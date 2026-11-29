@@ -1316,9 +1316,10 @@ def _reprice_items_from_authoritative_price_list(
     """
     if use_checkout_pricing:
         from ury.ury.api.item_price import item_price_release_states, price_valid_on
+        from ury.ury.doctype.ury_order.ury_order import invoice_pricing_date
         from ury.ury_pos.checkout_pricing import missing_item_price_rate
 
-        posting_date = frappe.utils.getdate(_doc_get(doc, "posting_date"))
+        posting_date = invoice_pricing_date(doc)
         release_states = None
     authorized = authorized_row_names or set()
     for item in _doc_get(doc, "items") or []:
