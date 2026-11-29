@@ -66,6 +66,19 @@ except ImportError:
 _COPY_RENDER_MARKER = object()
 
 
+def _property_business_date(pos_profile):
+	name = pos_profile
+	for doctype, field in (
+		("POS Profile", "branch"),
+		("Branch", "custom_property"),
+		("Property", "business_date"),
+	):
+		if not name or not frappe.db.exists("DocType", doctype) or not frappe.get_meta(doctype).has_field(field):
+			return None
+		name = frappe.db.get_value(doctype, name, field)
+	return name
+
+
 class CustomPOSInvoice(POSInvoice):
 	def validate(self):
 		from ury.ury.api.kitchen_ticket_history import protect_issued_bindings
@@ -146,13 +159,22 @@ class CustomPOSInvoice(POSInvoice):
 	def validate_pos_opening_entry(self):
 		from frappe.utils import get_datetime, get_time, getdate
 
-		has_opening_date = frappe.get_meta("POS Opening Entry").has_field("custom_business_date")
-		has_cutoff = frappe.get_meta("POS Profile").has_field("custom_business_day_start")
-		if not (has_opening_date or has_cutoff):
-			return super().validate_pos_opening_entry()
+		if not self.posting_date:
+			frappe.throw(_("POS-SHIFT-001: Posting date is required."))
+
+		start_time = None
+		if frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
+			start_time = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
+		# MariaDB can return midnight as timedelta(0).
+		cutoff = get_time(start_time) if start_time not in (None, "") else None
+		hotel_date = None
+		if cutoff is None:
+			hotel_date = _property_business_date(self.pos_profile)
+			if not hotel_date:
+				return super().validate_pos_opening_entry()
 
 		fields = ["name", "period_start_date"]
-		if has_opening_date:
+		if frappe.get_meta("POS Opening Entry").has_field("custom_business_date"):
 			fields.append("custom_business_date")
 		entries = frappe.get_all(
 			"POS Opening Entry",
@@ -162,27 +184,26 @@ class CustomPOSInvoice(POSInvoice):
 		if len(entries) != 1:
 			frappe.throw(_("POS-SHIFT-001: The POS profile must have exactly one open shift."))
 
-		start_time = None
-		if has_cutoff:
-			start_time = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
-		# MariaDB can return midnight as timedelta(0).
-		cutoff = get_time("04:00:00" if start_time in (None, "") else start_time)
-
 		def business_date(dt):
-			return dt.date() - timedelta(days=1) if dt.time() < cutoff else dt.date()
+			if cutoff is not None and dt.time() < cutoff:
+				return dt.date() - timedelta(days=1)
+			return dt.date()
 
 		opening = entries[0]
 		start = get_datetime(opening.period_start_date)
 		posted = get_datetime(f"{self.posting_date} {self.posting_time or '00:00:00'}")
-		pinned_date = opening.get("custom_business_date")
-		opening_date = getdate(pinned_date) if pinned_date else business_date(start)
-		invoice_date = self.get("custom_business_date")
-		matches_pinned_date = pinned_date and invoice_date and getdate(invoice_date) == opening_date
+		if start <= posted <= start + timedelta(days=1):
+			if posted.date() == start.date():
+				return
+			pinned_date = opening.get("custom_business_date")
+			opening_date = getdate(pinned_date) if pinned_date else business_date(start)
+			if cutoff is not None and business_date(posted) == opening_date:
+				return
+			hotel_date = hotel_date or _property_business_date(self.pos_profile)
+			if hotel_date and getdate(hotel_date) == opening_date:
+				return
 
-		if not start <= posted <= start + timedelta(days=1) or (
-			business_date(posted) != opening_date and not matches_pinned_date
-		):
-			frappe.throw(_("POS-SHIFT-001: The posting date and time fall outside the open shift."))
+		frappe.throw(_("POS-SHIFT-001: The posting date and time fall outside the open shift."))
 
 	def _snapshot_authorized_pricing_rows(self):
 		if cint(self.get("is_return")):
