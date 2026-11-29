@@ -83,6 +83,19 @@ class TestShiftWindow(unittest.TestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-001: Posting date is required"):
 			self.invoice.validate_pos_opening_entry()
 
+	def test_night_audit_rollover_before_profile_cutoff(self):
+		self.opening.custom_business_date = "2026-11-23"
+		self.configure_hotel("2026-11-23")
+		self.check_allowed()
+		self.configure_hotel("2026-11-24")
+		self.check_refused()
+
+	def test_blank_property_date_uses_profile_cutoff(self):
+		self.configure_hotel(None)
+		self.check_allowed()
+		self.invoice.posting_time = "04:00:00"
+		self.check_refused()
+
 	def test_matching_hotel_date(self):
 		self.configure_hotel("2026-11-23")
 		self.invoice.posting_time = "05:00:00"
