@@ -14,6 +14,7 @@ vi.mock("lucide-react", () => ({
   Star: () => <span>Star</span>,
   TrendingUp: () => <span>TrendingUp</span>,
   Bell: () => <span>Bell</span>,
+  ConciergeBell: () => <span>ConciergeBell</span>,
   Users: () => <span>Users</span>,
   LogOut: () => <span>LogOut</span>,
   Activity: () => <span>Activity</span>,

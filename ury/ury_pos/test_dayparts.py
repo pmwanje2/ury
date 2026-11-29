@@ -453,6 +453,119 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         hooks = _load("ury.ury.hooks.ury_pos_invoice", URY_PKG / "ury/hooks/ury_pos_invoice.py")
         return dayparts, hooks
 
+    def _channel_invoice(self, mapping, order_type, company="Bistro"):
+        framework, utils = _make_frappe()
+        _, hooks = self._load_hooks(framework, utils)
+        profile = Row(company="Bistro", currency="UGX")
+        if mapping is not None:
+            profile.custom_order_type_price_lists = mapping
+        framework.get_cached_doc.return_value = profile
+        framework.get_all.return_value = []
+
+        def get_value(doctype, filters, field=None, **kwargs):
+            if doctype == "Price List":
+                if filters == "Delivery Retail":
+                    return Row(name=filters, enabled=1, selling=1, currency="UGX", custom_company=company)
+                return "Menu Prices"
+            return "Menu" if field == "active_menu" else None
+
+        framework.db.get_value.side_effect = get_value
+        doc = Row(restaurant="Bistro", pos_profile="Main Till", order_type=order_type,
+                  selling_price_list="Client List", flags=SimpleNamespace())
+        hooks.validate_price_list(doc, "validate")
+        return doc.selling_price_list, doc.flags.ury_authoritative_price_list
+
+    def test_mapped_channel_survives_invoice_validation(self):
+        self.assertEqual(self._channel_invoice('{"Delivery":"Delivery Retail"}', "Delivery"),
+                         ("Delivery Retail", "Delivery Retail"))
+
+    def test_unmapped_blank_and_absent_channel_use_menu_prices(self):
+        for mapping in ('{"Delivery":"Delivery Retail"}', "  ", None):
+            with self.subTest(mapping=mapping):
+                self.assertEqual(self._channel_invoice(mapping, "Take Away"), ("Menu Prices", "Menu Prices"))
+
+    def test_cross_company_channel_price_list_refused(self):
+        with self.assertRaises(Refused):
+            self._channel_invoice('{"Delivery":"Delivery Retail"}', "Delivery", company="Another Company")
+
+    def test_channel_without_company_column(self):
+        from ury.ury_pos.channel_pricing import resolve_channel_price_list
+
+        framework, utils = _make_frappe()
+        self._load_hooks(framework, utils)
+        framework.get_meta.return_value.has_field.return_value = True
+        framework.db.has_column.return_value = False
+
+        def lookup(dt, name, fields, **kwargs):
+            self.assertNotIn("custom_company", fields)
+            return Row(name=name, enabled=1, selling=1, currency="UGX")
+
+        framework.db.get_value.side_effect = lookup
+        profile = Row(currency="UGX", custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+        self.assertEqual(resolve_channel_price_list(profile, "Delivery"), "Delivery Retail")
+        framework.db.has_column.assert_called_with("Price List", "custom_company")
+
+    def _assert_valid_channel_rate(
+        self, previous_type, incoming_list, *, today=date(2026, 11, 5), expected_rate=125, captured_at=None
+    ):
+        from ury.ury.doctype.ury_order.test_price_determination import ury_order
+
+        framework, utils = _make_frappe()
+        getdate = utils.getdate
+        utils.getdate = lambda value=None: today if value is None else getdate(value)
+        self.enterContext(patch.object(ury_order, "frappe", framework))
+        _, hooks = self._load_hooks(framework, utils)
+        # Keep the actual checkout date resolver in the otherwise stubbed order module.
+        sys.modules["ury.ury.doctype.ury_order.ury_order"].invoice_pricing_date = ury_order.invoice_pricing_date
+        framework.get_roles.return_value = ["URY Cashier"]
+        profile = Row(currency="UGX", custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+        framework.get_cached_doc.side_effect = lambda dt, name: (
+            Row(states=[Row(state="Approved")]) if dt == "Workflow" else profile
+        )
+        framework.get_all.side_effect = lambda dt, **kw: ["Approved"] if dt == "Workflow State" else []
+        framework.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
+            Row(name="Delivery Retail", selling=1, enabled=1, currency="UGX") if dt == "Price List" else
+            ("workflow_state" if field == "workflow_state_field" else "Price Release") if dt == "Workflow" else
+            999 if dt == "Item Price" else None
+        )
+        framework.db.get_list.return_value = [
+            Row(price_list_rate=80, workflow_state="Approved"),
+            Row(price_list_rate=125, workflow_state="Approved", customer="Hotel", valid_from="2026-11-01"),
+            Row(price_list_rate=200, workflow_state="Draft", customer="Hotel", valid_from="2026-11-02"),
+            Row(price_list_rate=300, workflow_state="Approved", customer="Hotel", valid_from="2026-11-10"),
+            Row(price_list_rate=400, workflow_state="Approved", customer="Other Hotel", valid_from="2026-11-03"),
+        ]
+        old = Row(order_type=previous_type, selling_price_list="Delivery Retail" if previous_type == "Delivery" else "Standard", items=[],
+                  posting_date="2026-11-05", ury_offline_captured_at=captured_at,
+                  custom_transaction_local_time="12:00:00", custom_transaction_weekday="Mon")
+        line = Row(name="row1", item_code="Fish", qty=1, rate=100, price_list_rate=100)
+        doc = Row(name="INV" if previous_type else None, branch="Branch", restaurant="Bistro", pos_profile="Till",
+                  order_type="Delivery", selling_price_list=incoming_list, items=[line],
+                  customer="Hotel", posting_date="2026-11-05", set_posting_time=0,
+                  flags=SimpleNamespace(), get_doc_before_save=lambda: old if previous_type else None)
+        hooks.before_validate(doc, "before_validate")
+        self.assertEqual(doc.selling_price_list, "Delivery Retail")
+        self.assertEqual((line.rate, line.price_list_rate), (expected_rate, expected_rate))
+
+    def test_channel_change_reprices_matching_header(self):
+        self._assert_valid_channel_rate("Dine In", "Delivery Retail")
+
+    def test_new_mapped_invoice_uses_valid_price(self):
+        self._assert_valid_channel_rate(None, "Delivery Retail")
+
+    def test_corrected_mapped_header_uses_valid_price(self):
+        for incoming in ("Other List", ""):
+            with self.subTest(incoming=incoming):
+                self._assert_valid_channel_rate("Delivery", incoming)
+
+    def test_carried_delivery_check_reprices_on_current_checkout_date(self):
+        self._assert_valid_channel_rate("Delivery", "Other List", today=TODAY, expected_rate=300)
+
+    def test_carried_offline_check_reprices_on_persisted_capture_date(self):
+        self._assert_valid_channel_rate(
+            "Delivery", "Other List", today=TODAY, captured_at=datetime(2026, 11, 5, 12)
+        )
+
     def _periods(self):
         return [
             Row(
@@ -704,6 +817,13 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
             new_doc.get_doc_before_save = lambda: None
             new_doc.set_pos_fields(for_validate=True)
             self.assertEqual(new_doc.selling_price_list, "Standard UGX")
+
+            aggregator = pos_inv_mod.CustomPOSInvoice(pos_profile="Till", order_type="Aggregators")
+            frappe_mock.get_cached_doc.return_value = Row(currency="UGX", custom_order_type_price_lists='{"Aggregators":"App Prices"}')
+            frappe_mock.db.get_value.return_value = Row(name="App Prices", selling=1, enabled=1, currency="UGX")
+            aggregator.flags.ury_authoritative_price_list = "App Prices"
+            aggregator.set_pos_fields(for_validate=True)
+            self.assertEqual(aggregator.selling_price_list, "App Prices")
 
             # Existing persisted Breakfast check MUST keep Breakfast Prices across period switch
             saved_doc = pos_inv_mod.CustomPOSInvoice(

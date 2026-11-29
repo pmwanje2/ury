@@ -1,7 +1,7 @@
 import { t } from "../i18n";
-import { Globe, Phone, ShoppingBag, Truck, Utensils } from "lucide-react";
+import { ConciergeBell, Globe, Phone, ShoppingBag, Truck, Utensils } from "lucide-react";
 
-export type OrderType = "Dine In" | "Take Away" | "Delivery" | "Phone In" | "Aggregators";
+export type OrderType = "Dine In" | "Take Away" | "Delivery" | "Phone In" | "Room Service" | "Aggregators";
 
 export type OrderTypes= {
     label: string;
@@ -29,6 +29,11 @@ export const ORDER_TYPES: OrderTypes[] = [
         label: "Phone In",
         value: "Phone In",
         icon: Phone
+    },
+    {
+        label: "Room Service",
+        value: "Room Service",
+        icon: ConciergeBell
     },
     {
         label: "Aggregators",

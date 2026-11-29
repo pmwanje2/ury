@@ -17,6 +17,7 @@ from frappe.utils import cint, flt, get_datetime, get_system_timezone, now_datet
 from erpnext.controllers.queries import item_query
 from ury.brand import coded_message
 from ury.ury_pos.api import getBranch, getBranchRoom, getRoom, posOpening
+from ury.ury_pos.checkout_pricing import missing_item_price_rate
 from ury.ury_pos.complimentary import check_is_comped_for_room_charge, set_split_comp_headers
 from ury.ury_pos.default_customer import get_default_customer_config, resolve_default_customer
 from ury.ury_pos import void_return_reopen as _void_ops
@@ -2824,23 +2825,10 @@ def price_items_for_invoice(
             item_price = price_valid_on(
                 item_code, price_list, posting_date, release_field, released, customer=customer,
             )
-            if not item_price:
-                try:
-                    raw_zero = frappe.db.get_value("Item", item_code, "custom_allow_zero_price")
-                except KeyError:
-                    raw_zero = 0
-                zero_ok = isinstance(raw_zero, (int, float, str, bool)) and cint(raw_zero) == 1
-                if zero_ok:
-                    item_price = frappe._dict(price_list_rate=0.0)
-                else:
-                    frappe.throw(
-                        coded_message(
-                            "PRICE-NOT-VALID",
-                            _("No released item price valid on {2} found for Item: {0} in Price List: {1}. Please check the price list settings.").format(item_code, price_list, posting_date),
-                        ),
-                        frappe.ValidationError,
-                    )
-            resolved_rate = item_price.price_list_rate
+            resolved_rate = (
+                item_price.price_list_rate if item_price and item_price.price_list_rate is not None
+                else missing_item_price_rate(item_code, price_list, posting_date)
+            )
 
         if not item_name or item_name == item_code:
             item_name = frappe.db.get_value("Item", item_code, "item_name") or item_name or item_code
@@ -4969,6 +4957,8 @@ def sync_order(
         _validate_customer_change(invoice, customer)
         invoice.customer = customer
 
+    saved_currency = invoice.get("currency") if invoice.name else None
+    original_order_type = invoice.order_type
     effective_order_type = invoice.order_type if collision_merge else (order_type or invoice.order_type)
     if not collision_merge:
         pax_value = no_of_pax
@@ -5156,13 +5146,24 @@ def sync_order(
         customer=customer,
         local_dt=stamp_meta["local_dt"],
     )
-    current_period_price_list = resolved_menu_meta.get("price_list")
+    from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
 
-    if effective_order_type == "Aggregators":
+    channel_price_list = resolve_channel_price_list(posprofile, effective_order_type, invoice_currency=saved_currency)
+    current_period_price_list = channel_price_list or resolved_menu_meta.get("price_list")
+
+    leaving_channel = (
+        original_order_type != effective_order_type and channel_price_list_name(posprofile, original_order_type)
+    )
+    if channel_price_list or (leaving_channel and effective_order_type != "Aggregators"):
+        price_list = current_period_price_list or posprofile.get("selling_price_list")
+        invoice.selling_price_list = price_list
+    elif effective_order_type == "Aggregators":
         price_list = frappe.db.get_value("Aggregator Settings",{"customer": customer, "parent": invoice.branch, "parenttype": "Branch"},"price_list",)
         
         if not price_list:
             frappe.throw(f"Price list for customer {customer} in branch {invoice.branch} not found in Aggregator Settings.")
+        if leaving_channel:
+            invoice.selling_price_list = price_list
     else:
         if not invoice.name or not past_item:
             if resolved_menu_meta.get("source") == "serving_period" and current_period_price_list:
@@ -7712,7 +7713,7 @@ def change_order_type(
     """Switch order_type on a draft POS Invoice, re-evaluating Tax Category, Tax Rule,
     taxes_and_charges, and non-exempt item taxes while logging the transition."""
     order_type = (order_type or "").strip()
-    valid_order_types = {"Dine In", "Take Away", "Delivery", "Phone In", "Aggregators"}
+    valid_order_types = {"Dine In", "Take Away", "Delivery", "Phone In", "Room Service", "Aggregators"}
     if order_type not in valid_order_types:
         frappe.throw(_("Invalid order type: {0}.").format(order_type), frappe.ValidationError)
 
@@ -7866,9 +7867,17 @@ def change_order_type(
         at=inv.get("ury_offline_captured_at"),
         cashier=True,
     )
+    from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
+
+    channel_price_list = resolve_channel_price_list(pos_prof, order_type, invoice_currency=inv.get("currency"))
+    order_type_changed = old_order_type != order_type
+    channel_pricing = bool(
+        channel_price_list or (order_type_changed and channel_price_list_name(pos_prof, old_order_type))
+    )
     keep_period_lock = False
     if (
-        old_period
+        not channel_pricing
+        and old_period
         and old_price_list
         and order_type != "Aggregators"
         and resolved_menu.get("source") != "room"
@@ -7880,7 +7889,7 @@ def change_order_type(
     if keep_period_lock:
         new_price_list = old_price_list
     else:
-        new_price_list = resolved_menu.get("price_list")
+        new_price_list = channel_price_list or resolved_menu.get("price_list")
         if order_type == "Aggregators" and not new_price_list:
             frappe.throw(
                 _("Price list for customer {0} in branch {1} not found in Aggregator Settings.").format(
@@ -7888,6 +7897,8 @@ def change_order_type(
                 ),
                 frappe.ValidationError,
             )
+        if channel_pricing and not new_price_list:
+            new_price_list = pos_prof.get("selling_price_list")
         if old_period and not dp_mod.serving_period_applies_to_order_type(
             inv.get("restaurant"), old_period, order_type
         ):
@@ -7897,7 +7908,7 @@ def change_order_type(
         inv.flags.ury_server_order_type_change = True
         inv.flags.ury_trusted_server_pricing = True
 
-    if new_price_list and new_price_list != old_price_list:
+    if (new_price_list and new_price_list != old_price_list) or (channel_pricing and order_type_changed):
         inv.selling_price_list = new_price_list
         if getattr(inv, "flags", None) is not None:
             inv.flags.ury_authoritative_price_list = new_price_list
@@ -7905,6 +7916,8 @@ def change_order_type(
         try:
             release_field, released = item_price_release_states()
         except Exception:
+            if channel_pricing:
+                raise
             release_field, released = (None, None)
         new_menu = resolved_menu.get("menu")
         for row in inv.get("items") or []:
@@ -7930,7 +7943,11 @@ def change_order_type(
                 if ip and ip.get("price_list_rate") is not None:
                     new_rate = flt(ip.get("price_list_rate"))
             except Exception:
+                if channel_pricing:
+                    raise
                 new_rate = None
+            if new_rate is None and channel_pricing:
+                new_rate = missing_item_price_rate(code, new_price_list, pricing_dt)
             if new_rate is None and new_menu:
                 menu_rate = frappe.db.get_value(
                     "URY Menu Item", {"parent": new_menu, "item": code}, "rate"

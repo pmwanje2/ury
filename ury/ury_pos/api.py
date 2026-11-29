@@ -117,6 +117,8 @@ def resolve_restaurant_menu(
     order_type_wise_menu -> active_menu), plus per-item daypart availability and
     active time-window Pricing Rule promo badges.
     """
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
+    from ury.ury_pos.checkout_pricing import allows_zero_price
     from ury.ury_pos.dayparts import (
         active_item_promos,
         evaluate_item_daypart,
@@ -137,7 +139,8 @@ def resolve_restaurant_menu(
         cashier=cashier,
     )
     menu = resolved.get("menu")
-    price_list = resolved.get("price_list")
+    channel_price_list = resolve_channel_price_list(pos_profile, order_type)
+    price_list = channel_price_list or resolved.get("price_list")
     active_period = resolved.get("serving_period")
     local_dt = resolved.get("local_dt")
     tz_name = resolved.get("timezone")
@@ -186,6 +189,8 @@ def resolve_restaurant_menu(
         try:
             release_field, released = item_price_release_states()
         except Exception:
+            if channel_price_list:
+                raise
             release_field, released = (None, None)
 
     company = (
@@ -230,7 +235,7 @@ def resolve_restaurant_menu(
 
     menu_items_with_image = []
     for item in menu_items:
-        resolved_rate = item.rate
+        resolved_rate = None if channel_price_list else item.rate
         if price_list:
             try:
                 ip = price_valid_on(
@@ -239,7 +244,12 @@ def resolve_restaurant_menu(
                 if ip and ip.get("price_list_rate") is not None:
                     resolved_rate = ip.get("price_list_rate")
             except Exception:
-                pass
+                if channel_price_list:
+                    raise
+        if channel_price_list and resolved_rate is None:
+            if not allows_zero_price(open_item_flags.get(item.item, {}).get("custom_allow_zero_price")):
+                continue
+            resolved_rate = 0.0
 
         daypart_status = evaluate_item_daypart(
             item, active_period=active_period, local_dt=local_dt, branch=branch
@@ -1844,11 +1854,19 @@ def getAggregator():
 
 
 @frappe.whitelist()
-def getAggregatorItem(aggregator):
-    branchName = getBranch()
+def getAggregatorItem(aggregator, pos_profile=None):
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
+    from ury.ury_pos.checkout_pricing import allows_zero_price
+
+    branchName = getBranch(pos_profile=pos_profile) if pos_profile else getBranch()
+    channel_price_list = None
+    if pos_profile:
+        profile = frappe.get_doc("POS Profile", pos_profile)
+        _authorize_pos_profile_access(profile, expected_branch=branchName)
+        channel_price_list = resolve_channel_price_list(profile, "Aggregators")
     aggregatorItem = []
     aggregatorItemList = []
-    priceList = frappe.db.get_value(
+    priceList = channel_price_list or frappe.db.get_value(
         "Aggregator Settings",
         {"customer": aggregator, "parent": branchName, "parenttype": "Branch"},
         "price_list",
@@ -1868,12 +1886,17 @@ def getAggregatorItem(aggregator):
         if frappe.db.get_value("Item", item_code, "disabled"):
             continue
         price = price_valid_on(item_code, priceList, today, release_field, released, customer=aggregator)
-        if not price:
-            continue
+        rate = price.price_list_rate if price else None
+        if rate is None:
+            if not channel_price_list or not allows_zero_price(
+                frappe.db.get_value("Item", item_code, "custom_allow_zero_price")
+            ):
+                continue
+            rate = 0.0
         aggregatorItemList.append({
             "item": item_code,
             "item_name": item_name,
-            "rate": price.price_list_rate,
+            "rate": rate,
             "item_image": frappe.db.get_value("Item", item_code, "image"),
         })
     return aggregatorItemList
@@ -4867,6 +4890,8 @@ def preview_order_totals(
     """
     from frappe.utils import flt, getdate
 
+    from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
+    from ury.ury_pos.checkout_pricing import missing_item_price_rate
     from ury.ury_pos.dayparts import resolve_menu_and_price_list, stamp_invoice_outlet_time
     from ury.ury_pos.default_customer import resolve_default_customer
     from ury.ury_pos.tax_determination import apply_order_type_tax, validate_efris_readiness
@@ -4912,11 +4937,9 @@ def preview_order_totals(
         if not is_super and orig_invoice.get("branch") and doc.branch and orig_invoice.branch != doc.branch:
             frappe.throw(_("Not permitted outside your active branch."), frappe.PermissionError)
 
-    effective_order_type = (
-        (order_type or "").strip()
-        or (orig_invoice.get("order_type") if orig_invoice else None)
-        or "Dine In"
-    )
+    requested_order_type = (order_type or "").strip()
+    orig_order_type = (orig_invoice.get("order_type") or "").strip() if orig_invoice else ""
+    effective_order_type = requested_order_type or orig_order_type or "Dine In"
     doc.order_type = effective_order_type
     doc.no_of_pax = cint(no_of_pax) or (cint(orig_invoice.get("no_of_pax")) if orig_invoice else 0)
     doc.restaurant_table = table or (orig_invoice.get("restaurant_table") if orig_invoice else None)
@@ -4959,7 +4982,12 @@ def preview_order_totals(
     stamp_at = captured_at if captured_at is not None else (orig_invoice.get("ury_offline_captured_at") if orig_invoice else None)
     stamp_meta = stamp_invoice_outlet_time(doc, at=stamp_at)
     local_dt = stamp_meta["local_dt"]
-    posting_date = getdate(local_dt.date() if local_dt else None)
+    if orig_invoice:
+        from ury.ury.doctype.ury_order.ury_order import invoice_pricing_date
+
+        posting_date = invoice_pricing_date(orig_invoice)
+    else:
+        posting_date = getdate(local_dt.date() if local_dt else None)
     doc.posting_date = posting_date
     doc.posting_time = stamp_meta["local_time"]
 
@@ -4972,10 +5000,15 @@ def preview_order_totals(
         customer=effective_customer,
         local_dt=local_dt,
     )
-    orig_order_type = (orig_invoice.get("order_type") or "").strip() if orig_invoice else ""
-    same_order_type = bool(orig_invoice) and (not orig_order_type or orig_order_type == effective_order_type)
-    active_price_list = resolved.get("price_list") or profile.get("selling_price_list")
-    price_list = (
+    channel_price_list = resolve_channel_price_list(
+        profile, effective_order_type, invoice_currency=orig_invoice.get("currency") if orig_invoice else doc.currency
+    )
+    same_order_type = bool(orig_invoice) and (
+        orig_order_type == effective_order_type
+        or (not requested_order_type and not orig_order_type and not channel_price_list)
+    )
+    active_price_list = channel_price_list or resolved.get("price_list") or profile.get("selling_price_list")
+    price_list = channel_price_list or (
         (orig_invoice.get("selling_price_list") if same_order_type and orig_invoice.get("selling_price_list") else None)
         or active_price_list
     )
@@ -4987,6 +5020,18 @@ def preview_order_totals(
         frappe.db.get_value("POS Profile", pos_profile, "cost_center") if pos_profile else None
     )
     warehouse = profile.get("warehouse")
+
+    channel_changed = orig_invoice and not same_order_type and (
+        channel_price_list or channel_price_list_name(profile, orig_order_type)
+    )
+    if not items and channel_changed:
+        # Feed saved lines through the same channel-switch path as an explicit cart.
+        # Row identities let it restore only the authorized price overrides.
+        items = [
+            row.as_dict() if callable(getattr(row, "as_dict", None)) else dict(row)
+            for row in orig_invoice.get("items") or []
+            if not cint(row.get("is_disposable"))
+        ]
 
     privileged_snapshots = {}
     if not items and orig_invoice is not None:
@@ -5056,6 +5101,8 @@ def preview_order_totals(
             try:
                 release_field, released = item_price_release_states()
             except Exception:
+                if channel_price_list or channel_changed:
+                    raise
                 release_field, released = (None, None)
 
         for idx, raw in enumerate(items):
@@ -5088,7 +5135,10 @@ def preview_order_totals(
                     if ip and ip.get("price_list_rate") is not None:
                         resolved_rate = flt(ip.get("price_list_rate"))
                 except Exception:
-                    resolved_rate = None
+                    if channel_price_list or channel_changed:
+                        raise
+            if resolved_rate is None and (channel_price_list or channel_changed):
+                resolved_rate = missing_item_price_rate(code, new_line_price_list, posting_date)
             if resolved_rate is None:
                 resolved_rate = flt(raw.get("rate") or raw.get("price") or 0)
             item_name = raw.get("item_name") or frappe.db.get_value("Item", code, "item_name") or code

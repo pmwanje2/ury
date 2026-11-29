@@ -679,7 +679,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const version = ++menuRequestVersion;
     try {
       set({ menuLoading: true, menuUnavailableOffline: false, error: null });
-      const items = await menuApi.getAggregatorMenu(aggregator);
+      const items = await menuApi.getAggregatorMenu(aggregator, get().posProfile?.name);
       if (version !== menuRequestVersion) return;
       
       const menuItems: MenuItem[] = items.map((item: any) => ({

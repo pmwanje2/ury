@@ -21,7 +21,8 @@ import importlib.util
 import json
 import sys
 import unittest
-from datetime import date, datetime
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -43,6 +44,11 @@ def _stub(name, **attrs):
     for k, v in attrs.items():
         setattr(mod, k, v)
     return mod
+
+
+def _online_invoice_pricing_stub():
+    name = "ury.ury.doctype.ury_order.ury_order"
+    return {name: _stub(name, invoice_pricing_date=lambda invoice: TODAY)}
 
 
 def _flt(value, precision=None):
@@ -598,6 +604,7 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
             patch.dict(
                 sys.modules,
                 {
+                    **_online_invoice_pricing_stub(),
                     "frappe": self.frappe,
                     "frappe.utils": self.utils,
                     "erpnext": self.erpnext_mod,
@@ -618,11 +625,7 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         self.tax_mod = _load_module("ury.ury_pos.tax_determination", URY_PKG / "ury_pos/tax_determination.py")
         self.api = _load_module("ury.ury_pos.api", URY_PKG / "ury_pos/api.py")
 
-    def test_preview_order_totals_is_stateless_and_returns_exact_breakdown(self):
-        self.assertTrue(
-            hasattr(self.api, "preview_order_totals"),
-            "preview_order_totals endpoint missing in ury/ury_pos/api.py",
-        )
+    def _preview_fixture(self, list_currency="UGX"):
         profile = Row(
             name="Main Till",
             branch="Main Branch",
@@ -664,6 +667,9 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         def db_get_value(dt, filters=None, fieldname=None, **kw):
             if dt == "URY Restaurant":
                 return "Main Menu" if fieldname == "active_menu" else "Kampala Bistro"
+            if dt == "Price List" and filters == "Delivery Retail":
+                record = Row(name=filters, enabled=1, selling=1, custom_company=profile.company, currency=list_currency)
+                return Row({key: record[key] for key in fieldname})
             if dt == "Price List":
                 return "Main Prices"
             if dt == "Branch":
@@ -683,6 +689,150 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         self.frappe.db.set_value.side_effect = AssertionError("preview_order_totals must never write to DB")
         self.frappe.db.commit.side_effect = AssertionError("preview_order_totals must never commit")
 
+        return profile, created_docs
+
+    def test_foreign_currency_channel_refused_for_menu_and_preview(self):
+        profile, _ = self._preview_fixture(list_currency="USD")
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        self.ip_mod.price_valid_on.side_effect = lambda *a, **kw: Row(price_list_rate=10)
+        self.frappe.get_all.side_effect = lambda dt, **kw: (
+            [Row(item="BURGER", item_name="Burger", rate=10)] if dt == "URY Menu Item" else []
+        )
+        with self.subTest(endpoint="menu"), self.assertRaisesRegex(Refused, "(?i)currency"):
+            self.api.resolve_restaurant_menu(profile.branch, order_type="Delivery", pos_profile=profile)
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            with self.subTest(endpoint="preview"), self.assertRaisesRegex(Refused, "(?i)currency"):
+                self.api.preview_order_totals(pos_profile=profile.name, order_type="Delivery", customer="Walk In",
+                                              items=[{"item": "BURGER", "qty": 1}])
+
+    def test_menu_shows_channel_item_price(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        self.frappe.get_all.side_effect = lambda dt, **kw: (
+            [Row(item="BURGER", item_name="Burger", rate=10)] if dt == "URY Menu Item" else []
+        )
+        self.ip_mod.price_valid_on.side_effect = lambda code, pl, *args, **kw: Row(
+            price_list_rate=15 if pl == "Delivery Retail" else 10
+        )
+        result = self.api.resolve_restaurant_menu(profile.branch, order_type="Delivery", pos_profile=profile)
+        self.assertEqual(result["items"][0]["rate"], 15)
+        self.assertEqual(result["price_list"], "Delivery Retail")
+
+    def test_channel_change_preview_without_cart(self):
+        profile, docs = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        saved = Row(order_type="Dine In", selling_price_list="Main Prices", items=[
+            Row(name="normal", item_code="BURGER", rate=10, qty=1),
+            Row(name="override", item_code="MILK", rate=3, qty=1, custom_price_overridden=1),
+        ])
+        lookup = self.frappe.get_doc.side_effect
+        self.frappe.get_doc.side_effect = lambda dt, name: saved if dt == "POS Invoice" else lookup(dt, name)
+        for previous_type in ("Dine In", ""):
+            with self.subTest(previous_type=previous_type), patch.object(self.api, "getBranch", return_value=profile.branch):
+                saved.order_type = previous_type
+                self.api.preview_order_totals(pos_profile=profile.name, order_type="Delivery",
+                                              invoice_name="INV", customer="Walk In")
+                self.assertEqual([row.rate for row in docs[-1].get("items")], [10000, 3])
+                self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
+    def test_implicit_order_type_preserves_legacy_check(self):
+        profile, docs = self._preview_fixture()
+        saved = Row(order_type="", selling_price_list="Saved Prices", items=[
+            Row(name="line", item_code="BURGER", qty=1, rate=37),
+        ])
+        lookup = self.frappe.get_doc.side_effect
+        self.frappe.get_doc.side_effect = lambda dt, name: saved if dt == "POS Invoice" else lookup(dt, name)
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            for items in (None, [{"name": "line", "item": "BURGER", "qty": 1}]):
+                with self.subTest(items=items):
+                    self.api.preview_order_totals(pos_profile=profile.name, invoice_name="INV",
+                                                  customer="Walk In", items=items)
+                    doc = docs[-1]
+                    self.assertEqual((doc.order_type, doc.selling_price_list, doc.get("items")[0].rate),
+                                     ("Dine In", "Saved Prices", 37))
+
+    def test_menu_omits_missing_channel_price_except_zero_allowed(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        self.frappe.get_all.side_effect = lambda dt, **kw: {
+            "URY Menu Item": [Row(item=code, item_name=code, rate=90) for code in ("BURGER", "WATER")],
+            "Item": [Row(name="BURGER", custom_allow_zero_price=0), Row(name="WATER", custom_allow_zero_price=1)],
+        }.get(dt, [])
+        self.ip_mod.price_valid_on.side_effect = lambda *a, **kw: None
+        menu = self.api.resolve_restaurant_menu(profile.branch, order_type="Delivery", pos_profile=profile)
+        self.assertEqual([(row["item"], row["rate"]) for row in menu["items"]], [("WATER", 0)])
+
+    def test_mapped_preview_requires_checkout_price(self):
+        profile, docs = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        lookup = self.frappe.db.get_value.side_effect
+        self.frappe.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
+            int(key == "WATER") if field == "custom_allow_zero_price" else lookup(dt, key, field, **kw)
+        )
+        self.ip_mod.price_valid_on.side_effect = lambda *a, **kw: None
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            for item in ("BURGER", "WATER"):
+                with self.subTest(item=item):
+                    args = dict(pos_profile=profile.name, order_type="Delivery", customer="Walk In",
+                                items=[{"item": item, "qty": 1, "rate": 999}])
+                    if item == "BURGER":
+                        with self.assertRaisesRegex(Refused, "PRICE-NOT-VALID"):
+                            self.api.preview_order_totals(**args)
+                    else:
+                        self.api.preview_order_totals(**args)
+                        self.assertEqual(docs[-1].get("items")[0].rate, 0)
+
+    def test_aggregator_enumerates_channel_items(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Aggregators":"Delivery Retail"}'
+        lookup = self.frappe.db.get_value.side_effect
+        self.frappe.db.get_value.side_effect = lambda dt, key, field, **kw: (
+            "Aggregator Default" if dt == "Aggregator Settings" else
+            None if dt == "Item" else lookup(dt, key, field, **kw)
+        )
+        self.frappe.get_all.side_effect = lambda dt, **kw: [
+            Row(item_code="BURGER", item_name="Burger")
+        ] if kw["filters"]["price_list"] == "Delivery Retail" else []
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            rows = self.api.getAggregatorItem("App", pos_profile=profile.name)
+        self.assertEqual([(r["item"], r["rate"]) for r in rows], [("BURGER", 10000)])
+        self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
+    def test_mapped_aggregator_menu_keeps_zero_allowed_items(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Aggregators":"Delivery Retail"}'
+        lookup = self.frappe.db.get_value.side_effect
+
+        def get_value(dt, key, field, **kwargs):
+            if dt == "Item":
+                return int(key == "WATER") if field == "custom_allow_zero_price" else None
+            return lookup(dt, key, field, **kwargs)
+
+        self.frappe.db.get_value.side_effect = get_value
+        self.frappe.get_all.return_value = [Row(item_code=code, item_name=code) for code in ("WATER", "BURGER")]
+        self.ip_mod.price_valid_on.side_effect = lambda *args, **kwargs: None
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            rows = self.api.getAggregatorItem("App", pos_profile=profile.name)
+        self.assertEqual([(r["item"], r["rate"]) for r in rows], [("WATER", 0)])
+
+    def test_channel_price_list_prices_preview_lines(self):
+        profile, docs = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{" Delivery ": " Delivery Retail "}'
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            self.api.preview_order_totals(
+                pos_profile=profile.name, order_type="Delivery", customer="Walk In",
+                items=[{"item": "BURGER", "qty": 1}],
+            )
+        self.assertEqual(docs[0].selling_price_list, "Delivery Retail")
+        self.assertEqual(docs[0].flags.ury_authoritative_price_list, "Delivery Retail")
+        self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
+    def test_preview_order_totals_is_stateless_and_returns_exact_breakdown(self):
+        self.assertTrue(
+            hasattr(self.api, "preview_order_totals"),
+            "preview_order_totals endpoint missing in ury/ury_pos/api.py",
+        )
+        _, created_docs = self._preview_fixture()
         with patch.object(self.api, "getBranch", return_value="Main Branch"):
             result = self.api.preview_order_totals(
                 pos_profile="Main Till",
@@ -714,7 +864,8 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
 
 
 class TestChangeOrderTypeTaxTransition(unittest.TestCase):
-    def test_change_order_type_exists_and_re_evaluates_tax_with_audit_comment(self):
+    @contextmanager
+    def _transition_fixture(self):
         frappe_mock, utils = _make_frappe_env()
         set_taxes_mock = MagicMock(return_value="Takeaway 0% Template")
         party_mod = _stub("erpnext.accounts.party", set_taxes=set_taxes_mock)
@@ -803,6 +954,7 @@ class TestChangeOrderTypeTaxTransition(unittest.TestCase):
             profile = Row(
                 name="Main Till",
                 company="Kampala Bistro Ltd",
+                currency="UGX",
                 branch="Main Branch",
                 custom_edit_order_type=1,
                 transfer_role_permissions=[Row(role="URY Manager")],
@@ -821,6 +973,124 @@ class TestChangeOrderTypeTaxTransition(unittest.TestCase):
             frappe_mock.get_all.return_value = []
             frappe_mock.db.get_value.return_value = None
 
+            yield order_mod, frappe_mock, profile, inv
+
+    def test_backdated_delivery_preview_matches_checkout(self):
+        with self._transition_fixture() as (order, framework, profile, inv):
+            profile.update(currency="UGX", custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+            inv.update(posting_date="2026-11-05", set_posting_time=1)
+            price_list = Row(name="Delivery Retail", currency="UGX", selling=1, enabled=1)
+            framework.db.get_value.side_effect = lambda dt, key, *a, **kw: (
+                price_list if dt == "Price List" and key == price_list.name else None
+            )
+            order.item_price_release_states.return_value = (None, None)
+            order.price_valid_on.side_effect = lambda item, pl, dt, *a, **kw: Row(
+                price_list_rate=125 if dt < date(2026, 11, 10) else 300
+            )
+            preview = FakeInvoice()
+            framework.new_doc.return_value = preview
+            api = _load_module("ury.ury_pos.api", URY_PKG / "ury_pos/api.py")
+            with patch.object(api, "getBranch", return_value=profile.branch):
+                api.preview_order_totals(pos_profile=profile.name, order_type="Delivery", invoice_name=inv.name)
+            order.change_order_type(inv.name, "Delivery")
+            self.assertEqual(inv["items"][0].rate, 125)
+            self.assertEqual(preview["items"][0].rate, inv["items"][0].rate)
+
+    def test_online_delivery_preview_matches_checkout_after_outlet_midnight(self):
+        with self._transition_fixture() as (order, framework, profile, inv):
+            profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+            inv.update(set_posting_time=0, ury_offline_captured_at=None)
+            price_list = Row(name="Delivery Retail", currency="UGX", selling=1, enabled=1)
+
+            def get_value(doctype, key, field, **kwargs):
+                if doctype == "URY Branch Operating Schedule" and field == "timezone":
+                    return "Asia/Tokyo"
+                if doctype == "Price List" and key == price_list.name:
+                    return price_list
+
+            framework.db.get_value.side_effect = get_value
+            order.item_price_release_states.return_value = (None, None)
+            order.price_valid_on.side_effect = lambda item, pl, dt, *a, **kw: Row(
+                price_list_rate=450 if dt >= date(2026, 11, 25) else 300
+            )
+            preview = FakeInvoice()
+            framework.new_doc.return_value = preview
+            api = _load_module("ury.ury_pos.api", URY_PKG / "ury_pos/api.py")
+            # At 19:00 UTC it is Tuesday in Kampala and already Wednesday in Tokyo.
+            instant = datetime(2026, 11, 24, 19, tzinfo=timezone.utc)
+            with (
+                patch.object(order._dayparts_mod(), "datetime", wraps=datetime) as clock,
+                patch.object(api, "getBranch", return_value=profile.branch),
+            ):
+                clock.now.return_value = instant
+                api.preview_order_totals(pos_profile=profile.name, order_type="Delivery", invoice_name=inv.name)
+                order.change_order_type(inv.name, "Delivery")
+            self.assertEqual(preview.custom_transaction_weekday, "Wed")
+            self.assertEqual(inv["items"][0].rate, 300)
+            self.assertEqual(preview["items"][0].rate, inv["items"][0].rate)
+
+    def test_mapped_list_must_match_existing_invoice_currency(self):
+        with self._transition_fixture() as (order, framework, profile, inv):
+            inv.currency = "USD"
+            profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+            framework.db.get_value.side_effect = lambda dt, key, *a, **kw: (
+                Row(name=key, currency="UGX", selling=1, enabled=1)
+                if dt == "Price List" and key == "Delivery Retail" else None
+            )
+            order.item_price_release_states.return_value = (None, None)
+            order.price_valid_on.return_value = Row(price_list_rate=18000)
+            with self.assertRaisesRegex(Refused, "(?i)currency"):
+                order.change_order_type(inv.name, "Delivery")
+            self.assertFalse(inv._saved)
+
+    def test_room_service_transition_prices_the_saved_line(self):
+        with self._transition_fixture() as (order, framework, profile, inv):
+            profile.update(currency="UGX", custom_order_type_price_lists='{"Room Service":"In-room Dining"}')
+            framework.db.get_value.side_effect = lambda dt, key, *a, **kw: (
+                Row(name=key, currency="UGX", selling=1, enabled=1)
+                if dt == "Price List" and key == "In-room Dining" else None
+            )
+            order.item_price_release_states.return_value = (None, None)
+            order.price_valid_on.return_value = Row(price_list_rate=18000)
+            order.change_order_type(inv.name, "Room Service")
+            self.assertTrue(inv._saved)
+            self.assertEqual((inv.order_type, inv.selling_price_list, inv["items"][0].rate),
+                             ("Room Service", "In-room Dining", 18000))
+            self.assertEqual(order.price_valid_on.call_args.args[1], "In-room Dining")
+
+    def test_mapped_switch_requires_checkout_price(self):
+        for allow_zero in (0, 1):
+            with self.subTest(allow_zero=allow_zero), self._transition_fixture() as (order, framework, profile, inv):
+                profile.custom_order_type_price_lists = '{"Take Away":"Counter Prices"}'
+                framework.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
+                    Row(name=key, selling=1, enabled=1, currency="UGX") if dt == "Price List" and key == "Counter Prices"
+                    else allow_zero if field == "custom_allow_zero_price" else None
+                )
+                order.item_price_release_states.return_value = (None, None)
+                order.price_valid_on.return_value = None
+                if allow_zero:
+                    order.change_order_type("POS-001", "Take Away")
+                    self.assertEqual(inv["items"][0].rate, 0)
+                else:
+                    with self.assertRaisesRegex(Refused, "PRICE-NOT-VALID"):
+                        order.change_order_type("POS-001", "Take Away")
+                    self.assertFalse(inv._saved)
+
+    def test_leaving_mapped_channel_requires_checkout_price(self):
+        with self._transition_fixture() as (order, framework, profile, inv):
+            profile.custom_order_type_price_lists = '{"Dine In":"Dining Room Prices"}'
+            inv.selling_price_list = "Dining Room Prices"
+            order.item_price_release_states.return_value = (None, None)
+            order.price_valid_on.return_value = None
+            destination = {"menu": "Counter Menu", "price_list": "Counter Prices"}
+            framework.db.get_value.side_effect = lambda dt, *a, **kw: 10000 if dt == "URY Menu Item" else None
+            with patch.object(order._dayparts_mod(), "resolve_menu_and_price_list", return_value=destination):
+                with self.assertRaisesRegex(Refused, "PRICE-NOT-VALID"):
+                    order.change_order_type("POS-001", "Take Away")
+            self.assertFalse(inv._saved)
+
+    def test_change_order_type_exists_and_re_evaluates_tax_with_audit_comment(self):
+        with self._transition_fixture() as (order_mod, _, _, inv):
             out = order_mod.change_order_type("POS-001", "Take Away")
             self.assertEqual(out["order_type"], "Take Away")
             self.assertEqual(inv.tax_category, "Take-Away Zero")
@@ -2316,6 +2586,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
             side_effect=lambda dt, name=None: orig_invoice if dt == "POS Invoice" else profile
         )
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),
@@ -2577,6 +2848,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
             )
         )
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),
@@ -2966,6 +3238,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
             }
 
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),
@@ -3341,6 +3614,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
         )
 
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),

@@ -190,6 +190,7 @@ def validate_outlet_transfer(inv, target_profile, *, table_branch=None):
 
 def rebind_outlet(inv, target, *, table_branch=None):
     from ury.ury.doctype.ury_order.ury_order import _dayparts_mod, invoice_pricing_date, price_items_for_invoice
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
     from ury.ury_pos.tax_determination import apply_order_type_tax
 
     destination_branch = table_branch or target.branch
@@ -220,7 +221,11 @@ def rebind_outlet(inv, target, *, table_branch=None):
         customer=inv.get("customer"),
     )
     inv.custom_serving_period = (resolved.get("serving_period") or {}).get("period_name")
-    price_list = resolved.get("price_list") or target.get("selling_price_list")
+    price_list = (
+        resolve_channel_price_list(target, inv.get("order_type"), invoice_currency=inv.get("currency"))
+        or resolved.get("price_list")
+        or target.get("selling_price_list")
+    )
     priced_warehouses = {}
     if price_list:
         inv.selling_price_list = price_list

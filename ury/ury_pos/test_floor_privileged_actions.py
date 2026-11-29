@@ -1172,6 +1172,27 @@ class TestFloorPrivilegedActions(unittest.TestCase):
                 self.floor.validate_outlet_transfer(inv, target)
             self.assertIn("currency", str(error.exception))
 
+    def test_transfer_reprices_from_destination_channel(self):
+        inv = self.h.add_invoice(order_type="Delivery")
+        target = self.h.profiles["Rooftop Till"]
+        target.update(custom_order_type_price_lists='{"Delivery":"Rooftop Delivery"}', selling_price_list="Standard")
+        price_list = FakeDoc(name="Rooftop Delivery", selling=1, enabled=1, currency=target.currency)
+        lookup = self.h.frappe.db.get_value
+
+        def get_value(dt, key, *args, **kwargs):
+            if dt == "Price List" and key == "Rooftop Delivery":
+                return price_list
+            return lookup(dt, key, *args, **kwargs)
+
+        with patch.object(self.h.frappe.db, "get_value", side_effect=get_value), \
+             patch.object(self.h.frappe.db, "has_column", return_value=False, create=True), \
+             patch.object(self.order, "price_items_for_invoice", return_value=[
+                 dict(rate=770, price_list_rate=770) for row in inv.items
+             ]) as price:
+            self.floor.rebind_outlet(inv, target)
+        self.assertEqual(price.call_args.args[1], "Rooftop Delivery")
+        self.assertEqual(inv.selling_price_list, "Rooftop Delivery")
+
     def test_rebinding_discards_origin_vat_and_preserves_option_rate(self):
         inv = self.h.add_invoice("INV-TAX", taxes_and_charges="Origin VAT")
         inv.items[1].update(custom_is_modifier=1, custom_parent_line_key="rk-1", rate=1250)

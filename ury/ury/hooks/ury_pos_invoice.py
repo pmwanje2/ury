@@ -1302,7 +1302,7 @@ def _persisted_authorized_price_rows(prev):
 
 
 def _reprice_items_from_authoritative_price_list(
-    doc, price_list, force_all=False, authorized_row_names=None
+    doc, price_list, force_all=False, authorized_row_names=None, use_checkout_pricing=False
 ):
     """Resolve authoritative selling Item Price rates before tender hooks run.
 
@@ -1314,6 +1314,13 @@ def _reprice_items_from_authoritative_price_list(
     REST writes always bill the real selling price list rate (with active Pricing Rules
     evaluated by ERPNext next).
     """
+    if use_checkout_pricing:
+        from ury.ury.api.item_price import item_price_release_states, price_valid_on
+        from ury.ury.doctype.ury_order.ury_order import invoice_pricing_date
+        from ury.ury_pos.checkout_pricing import missing_item_price_rate
+
+        posting_date = invoice_pricing_date(doc)
+        release_states = None
     authorized = authorized_row_names or set()
     for item in _doc_get(doc, "items") or []:
         if int(float(_doc_get(item, "is_disposable") or 0)) == 1:
@@ -1334,8 +1341,18 @@ def _reprice_items_from_authoritative_price_list(
         if not needs_fill:
             continue
         item_code = _doc_get(item, "item_code")
-        uom = _doc_get(item, "uom")
-        auth_rate = _lookup_authoritative_item_price(item_code, price_list, uom=uom)
+        if use_checkout_pricing:
+            if release_states is None:
+                release_states = item_price_release_states()
+            price = price_valid_on(
+                item_code, price_list, posting_date, *release_states, customer=_doc_get(doc, "customer")
+            )
+            auth_rate = (
+                price.price_list_rate if price and price.price_list_rate is not None
+                else missing_item_price_rate(item_code, price_list, posting_date)
+            )
+        else:
+            auth_rate = _lookup_authoritative_item_price(item_code, price_list, uom=_doc_get(item, "uom"))
         if auth_rate is not None:
             updates = {"price_list_rate": auth_rate, "rate": auth_rate}
             if force_all:
@@ -1591,8 +1608,9 @@ def enforce_authoritative_outlet_time(doc, method=None):
             if trusted_offline and validated_at is not None and getattr(flags, "_ury_offline_posting_dt", None) is None:
                 flags._ury_offline_posting_dt = validated_at
 
+    mapped_price_list = None
     if _doc_get(doc, "restaurant"):
-        validate_price_list(doc, method)
+        mapped_price_list = validate_price_list(doc, method)
     resolved_pl = (_doc_get(doc, "selling_price_list") or "").strip()
     if not resolved_pl and pos_profile:
         try:
@@ -1601,6 +1619,10 @@ def enforce_authoritative_outlet_time(doc, method=None):
                 resolved_pl = pp_pl.strip()
         except Exception:
             pass
+    order_type_changed = (
+        prev is not None
+        and ((_doc_get(doc, "order_type") or "").strip() != (_doc_get(prev, "order_type") or "").strip())
+    )
     if resolved_pl and not (
         is_super
         or trusted_pricing
@@ -1610,14 +1632,20 @@ def enforce_authoritative_outlet_time(doc, method=None):
         or server_disc_write
         or has_disc_approval
     ):
-        pl_corrected = bool(incoming_pl and resolved_pl != incoming_pl)
-        is_new_untrusted = prev is None
+        pl_corrected = resolved_pl != incoming_pl and bool(incoming_pl or mapped_price_list)
+        channel_changed = bool(order_type_changed and mapped_price_list)
+        if order_type_changed and not mapped_price_list and pos_profile:
+            from ury.ury_pos.channel_pricing import channel_price_list_name
+
+            profile = frappe.get_cached_doc("POS Profile", pos_profile)
+            channel_changed = bool(channel_price_list_name(profile, _doc_get(prev, "order_type")))
         authorized_rows = _persisted_authorized_price_rows(prev)
         _reprice_items_from_authoritative_price_list(
             doc,
             resolved_pl,
-            force_all=(is_new_untrusted or pl_corrected),
+            force_all=(prev is None or pl_corrected or channel_changed),
             authorized_row_names=authorized_rows,
+            use_checkout_pricing=bool(mapped_price_list or channel_changed),
         )
 
     # G42 direct-REST hardening: ensure direct POST /api/resource/POS Invoice (or PUT tampering
@@ -1631,10 +1659,6 @@ def enforce_authoritative_outlet_time(doc, method=None):
         or (is_super and prev is None and bool(_doc_get(doc, "taxes")))
     ):
         prev_is_exempt = prev is not None and int(float(_doc_get(prev, "custom_tax_exempt") or 0)) == 1
-        order_type_changed = (
-            prev is not None
-            and ((_doc_get(doc, "order_type") or "").strip() != (_doc_get(prev, "order_type") or "").strip())
-        )
         customer_changed = (
             prev is not None
             and bool((_doc_get(prev, "customer") or "").strip())
@@ -1707,7 +1731,7 @@ def enforce_authoritative_outlet_time(doc, method=None):
 
 
 def validate_price_list(doc, method):
-    """Keep the price list of the menu this check was rung on.
+    """Set the authoritative list and return its name when a channel mapping supplied it.
 
     Resolution mirrors how sync_order prices a line, so validate never re-prices a check from
     another menu: an aggregator check uses its Aggregator Settings price list; a table check
@@ -1731,6 +1755,17 @@ def validate_price_list(doc, method):
         doc.selling_price_list = pl
         if flags is not None:
             flags.ury_authoritative_price_list = pl
+
+    profile_name = _doc_get(doc, "pos_profile")
+    if profile_name:
+        from ury.ury_pos.channel_pricing import resolve_channel_price_list
+
+        channel_price_list = resolve_channel_price_list(
+            frappe.get_cached_doc("POS Profile", profile_name), doc.order_type, invoice_currency=_doc_get(doc, "currency")
+        )
+        if channel_price_list:
+            _finish(channel_price_list)
+            return channel_price_list
 
     if doc.order_type == "Aggregators":
         price_list = frappe.db.get_value(
