@@ -618,11 +618,7 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         self.tax_mod = _load_module("ury.ury_pos.tax_determination", URY_PKG / "ury_pos/tax_determination.py")
         self.api = _load_module("ury.ury_pos.api", URY_PKG / "ury_pos/api.py")
 
-    def test_preview_order_totals_is_stateless_and_returns_exact_breakdown(self):
-        self.assertTrue(
-            hasattr(self.api, "preview_order_totals"),
-            "preview_order_totals endpoint missing in ury/ury_pos/api.py",
-        )
+    def _preview_fixture(self):
         profile = Row(
             name="Main Till",
             branch="Main Branch",
@@ -664,6 +660,8 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         def db_get_value(dt, filters=None, fieldname=None, **kw):
             if dt == "URY Restaurant":
                 return "Main Menu" if fieldname == "active_menu" else "Kampala Bistro"
+            if dt == "Price List" and filters == "Delivery Retail":
+                return Row(name=filters, enabled=1, selling=1, custom_company=profile.company)
             if dt == "Price List":
                 return "Main Prices"
             if dt == "Branch":
@@ -683,6 +681,39 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         self.frappe.db.set_value.side_effect = AssertionError("preview_order_totals must never write to DB")
         self.frappe.db.commit.side_effect = AssertionError("preview_order_totals must never commit")
 
+        return profile, created_docs
+
+    def test_menu_shows_channel_item_price(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        self.frappe.get_all.side_effect = lambda dt, **kw: (
+            [Row(item="BURGER", item_name="Burger", rate=10)] if dt == "URY Menu Item" else []
+        )
+        self.ip_mod.price_valid_on.side_effect = lambda code, pl, *args, **kw: Row(
+            price_list_rate=15 if pl == "Delivery Retail" else 10
+        )
+        result = self.api.resolve_restaurant_menu(profile.branch, order_type="Delivery", pos_profile=profile)
+        self.assertEqual(result["items"][0]["rate"], 15)
+        self.assertEqual(result["price_list"], "Delivery Retail")
+
+    def test_channel_price_list_prices_preview_lines(self):
+        profile, docs = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{" Delivery ": " Delivery Retail "}'
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            self.api.preview_order_totals(
+                pos_profile=profile.name, order_type="Delivery", customer="Walk In",
+                items=[{"item": "BURGER", "qty": 1}],
+            )
+        self.assertEqual(docs[0].selling_price_list, "Delivery Retail")
+        self.assertEqual(docs[0].flags.ury_authoritative_price_list, "Delivery Retail")
+        self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
+    def test_preview_order_totals_is_stateless_and_returns_exact_breakdown(self):
+        self.assertTrue(
+            hasattr(self.api, "preview_order_totals"),
+            "preview_order_totals endpoint missing in ury/ury_pos/api.py",
+        )
+        profile, created_docs = self._preview_fixture()
         with patch.object(self.api, "getBranch", return_value="Main Branch"):
             result = self.api.preview_order_totals(
                 pos_profile="Main Till",

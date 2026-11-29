@@ -453,6 +453,41 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         hooks = _load("ury.ury.hooks.ury_pos_invoice", URY_PKG / "ury/hooks/ury_pos_invoice.py")
         return dayparts, hooks
 
+    def _channel_invoice(self, mapping, order_type, company="Bistro"):
+        framework, utils = _make_frappe()
+        _, hooks = self._load_hooks(framework, utils)
+        profile = Row(company="Bistro")
+        if mapping is not None:
+            profile.custom_order_type_price_lists = mapping
+        framework.get_cached_doc.return_value = profile
+        framework.get_all.return_value = []
+
+        def get_value(doctype, filters, field=None, **kwargs):
+            if doctype == "Price List":
+                if filters == "Delivery Retail":
+                    return Row(name=filters, enabled=1, selling=1, custom_company=company)
+                return "Menu Prices"
+            return "Menu" if field == "active_menu" else None
+
+        framework.db.get_value.side_effect = get_value
+        doc = Row(restaurant="Bistro", pos_profile="Main Till", order_type=order_type,
+                  selling_price_list="Client List", flags=SimpleNamespace())
+        hooks.validate_price_list(doc, "validate")
+        return doc.selling_price_list, doc.flags.ury_authoritative_price_list
+
+    def test_mapped_channel_survives_invoice_validation(self):
+        self.assertEqual(self._channel_invoice('{"Delivery":"Delivery Retail"}', "Delivery"),
+                         ("Delivery Retail", "Delivery Retail"))
+
+    def test_unmapped_blank_and_absent_channel_use_menu_prices(self):
+        for mapping in ('{"Delivery":"Delivery Retail"}', "  ", None):
+            with self.subTest(mapping=mapping):
+                self.assertEqual(self._channel_invoice(mapping, "Take Away"), ("Menu Prices", "Menu Prices"))
+
+    def test_cross_company_channel_price_list_refused(self):
+        with self.assertRaises(Refused):
+            self._channel_invoice('{"Delivery":"Delivery Retail"}', "Delivery", company="Another Company")
+
     def _periods(self):
         return [
             Row(
