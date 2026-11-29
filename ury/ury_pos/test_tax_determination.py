@@ -696,6 +696,37 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         self.assertEqual(result["items"][0]["rate"], 15)
         self.assertEqual(result["price_list"], "Delivery Retail")
 
+    def test_channel_change_preview_without_cart(self):
+        profile, docs = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        saved = Row(order_type="Dine In", selling_price_list="Main Prices", items=[
+            Row(name="normal", item_code="BURGER", rate=10, qty=1),
+            Row(name="override", item_code="MILK", rate=3, qty=1, custom_price_overridden=1),
+        ])
+        lookup = self.frappe.get_doc.side_effect
+        self.frappe.get_doc.side_effect = lambda dt, name: saved if dt == "POS Invoice" else lookup(dt, name)
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            self.api.preview_order_totals(pos_profile=profile.name, order_type="Delivery",
+                                          invoice_name="INV", customer="Walk In")
+        self.assertEqual([row.rate for row in docs[0].get("items")], [10000, 3])
+        self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
+    def test_aggregator_enumerates_channel_items(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Aggregators":"Delivery Retail"}'
+        lookup = self.frappe.db.get_value.side_effect
+        self.frappe.db.get_value.side_effect = lambda dt, key, field, **kw: (
+            "Aggregator Default" if dt == "Aggregator Settings" else
+            None if dt == "Item" else lookup(dt, key, field, **kw)
+        )
+        self.frappe.get_all.side_effect = lambda dt, **kw: [
+            Row(item_code="BURGER", item_name="Burger")
+        ] if kw["filters"]["price_list"] == "Delivery Retail" else []
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            rows = self.api.getAggregatorItem("App", pos_profile=profile.name)
+        self.assertEqual([(r["item"], r["rate"]) for r in rows], [("BURGER", 10000)])
+        self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
     def test_channel_price_list_prices_preview_lines(self):
         profile, docs = self._preview_fixture()
         profile.custom_order_type_price_lists = '{" Delivery ": " Delivery Retail "}'

@@ -488,6 +488,40 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         with self.assertRaises(Refused):
             self._channel_invoice('{"Delivery":"Delivery Retail"}', "Delivery", company="Another Company")
 
+    def test_channel_without_company_column(self):
+        from ury.ury_pos.channel_pricing import resolve_channel_price_list
+
+        framework, utils = _make_frappe()
+        self._load_hooks(framework, utils)
+        framework.get_meta.return_value.has_field.return_value = True
+        framework.db.has_column.return_value = False
+
+        def lookup(dt, name, fields, **kwargs):
+            self.assertNotIn("custom_company", fields)
+            return Row(name=name, enabled=1, selling=1)
+
+        framework.db.get_value.side_effect = lookup
+        profile = Row(custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+        self.assertEqual(resolve_channel_price_list(profile, "Delivery"), "Delivery Retail")
+        framework.db.has_column.assert_called_with("Price List", "custom_company")
+
+    def test_channel_change_reprices_matching_header(self):
+        framework, utils = _make_frappe()
+        _, hooks = self._load_hooks(framework, utils)
+        framework.get_roles.return_value = ["URY Cashier"]
+        framework.get_cached_doc.return_value = Row(custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+        framework.db.get_value.side_effect = lambda dt, *a, **kw: (
+            Row(name="Delivery Retail", selling=1, enabled=1) if dt == "Price List" else 125
+        )
+        old = Row(order_type="Dine In", selling_price_list="Standard", items=[],
+                  custom_transaction_local_time="12:00:00", custom_transaction_weekday="Mon")
+        line = Row(name="row1", item_code="Fish", qty=1, rate=100, price_list_rate=100)
+        doc = Row(name="INV", branch="Branch", restaurant="Bistro", pos_profile="Till",
+                  order_type="Delivery", selling_price_list="Delivery Retail", items=[line],
+                  flags=SimpleNamespace(), get_doc_before_save=lambda: old)
+        hooks.enforce_authoritative_outlet_time(doc)
+        self.assertEqual((line.rate, line.price_list_rate), (125, 125))
+
     def _periods(self):
         return [
             Row(
@@ -739,6 +773,13 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
             new_doc.get_doc_before_save = lambda: None
             new_doc.set_pos_fields(for_validate=True)
             self.assertEqual(new_doc.selling_price_list, "Standard UGX")
+
+            aggregator = pos_inv_mod.CustomPOSInvoice(pos_profile="Till", order_type="Aggregators")
+            frappe_mock.get_cached_doc.return_value = Row(custom_order_type_price_lists='{"Aggregators":"App Prices"}')
+            frappe_mock.db.get_value.return_value = Row(name="App Prices", selling=1, enabled=1)
+            aggregator.flags.ury_authoritative_price_list = "App Prices"
+            aggregator.set_pos_fields(for_validate=True)
+            self.assertEqual(aggregator.selling_price_list, "App Prices")
 
             # Existing persisted Breakfast check MUST keep Breakfast Prices across period switch
             saved_doc = pos_inv_mod.CustomPOSInvoice(
