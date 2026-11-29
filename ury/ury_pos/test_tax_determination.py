@@ -21,6 +21,7 @@ import importlib.util
 import json
 import sys
 import unittest
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -705,11 +706,44 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
         ])
         lookup = self.frappe.get_doc.side_effect
         self.frappe.get_doc.side_effect = lambda dt, name: saved if dt == "POS Invoice" else lookup(dt, name)
+        for previous_type in ("Dine In", ""):
+            with self.subTest(previous_type=previous_type), patch.object(self.api, "getBranch", return_value=profile.branch):
+                saved.order_type = previous_type
+                self.api.preview_order_totals(pos_profile=profile.name, order_type="Delivery",
+                                              invoice_name="INV", customer="Walk In")
+                self.assertEqual([row.rate for row in docs[-1].get("items")], [10000, 3])
+                self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
+    def test_menu_omits_missing_channel_price_except_zero_allowed(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        self.frappe.get_all.side_effect = lambda dt, **kw: {
+            "URY Menu Item": [Row(item=code, item_name=code, rate=90) for code in ("BURGER", "WATER")],
+            "Item": [Row(name="BURGER", custom_allow_zero_price=0), Row(name="WATER", custom_allow_zero_price=1)],
+        }.get(dt, [])
+        self.ip_mod.price_valid_on.side_effect = lambda *a, **kw: None
+        menu = self.api.resolve_restaurant_menu(profile.branch, order_type="Delivery", pos_profile=profile)
+        self.assertEqual([(row["item"], row["rate"]) for row in menu["items"]], [("WATER", 0)])
+
+    def test_mapped_preview_requires_checkout_price(self):
+        profile, docs = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+        lookup = self.frappe.db.get_value.side_effect
+        self.frappe.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
+            int(key == "WATER") if field == "custom_allow_zero_price" else lookup(dt, key, field, **kw)
+        )
+        self.ip_mod.price_valid_on.side_effect = lambda *a, **kw: None
         with patch.object(self.api, "getBranch", return_value=profile.branch):
-            self.api.preview_order_totals(pos_profile=profile.name, order_type="Delivery",
-                                          invoice_name="INV", customer="Walk In")
-        self.assertEqual([row.rate for row in docs[0].get("items")], [10000, 3])
-        self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+            for item in ("BURGER", "WATER"):
+                with self.subTest(item=item):
+                    args = dict(pos_profile=profile.name, order_type="Delivery", customer="Walk In",
+                                items=[{"item": item, "qty": 1, "rate": 999}])
+                    if item == "BURGER":
+                        with self.assertRaisesRegex(Refused, "PRICE-NOT-VALID"):
+                            self.api.preview_order_totals(**args)
+                    else:
+                        self.api.preview_order_totals(**args)
+                        self.assertEqual(docs[-1].get("items")[0].rate, 0)
 
     def test_aggregator_enumerates_channel_items(self):
         profile, _ = self._preview_fixture()
@@ -776,7 +810,8 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
 
 
 class TestChangeOrderTypeTaxTransition(unittest.TestCase):
-    def test_change_order_type_exists_and_re_evaluates_tax_with_audit_comment(self):
+    @contextmanager
+    def _transition_fixture(self):
         frappe_mock, utils = _make_frappe_env()
         set_taxes_mock = MagicMock(return_value="Takeaway 0% Template")
         party_mod = _stub("erpnext.accounts.party", set_taxes=set_taxes_mock)
@@ -883,6 +918,28 @@ class TestChangeOrderTypeTaxTransition(unittest.TestCase):
             frappe_mock.get_all.return_value = []
             frappe_mock.db.get_value.return_value = None
 
+            yield order_mod, frappe_mock, profile, inv
+
+    def test_mapped_switch_requires_checkout_price(self):
+        for allow_zero in (0, 1):
+            with self.subTest(allow_zero=allow_zero), self._transition_fixture() as (order, framework, profile, inv):
+                profile.custom_order_type_price_lists = '{"Take Away":"Counter Prices"}'
+                framework.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
+                    Row(name=key, selling=1, enabled=1) if dt == "Price List" and key == "Counter Prices"
+                    else allow_zero if field == "custom_allow_zero_price" else None
+                )
+                order.item_price_release_states.return_value = (None, None)
+                order.price_valid_on.return_value = None
+                if allow_zero:
+                    order.change_order_type("POS-001", "Take Away")
+                    self.assertEqual(inv["items"][0].rate, 0)
+                else:
+                    with self.assertRaisesRegex(Refused, "PRICE-NOT-VALID"):
+                        order.change_order_type("POS-001", "Take Away")
+                    self.assertFalse(inv._saved)
+
+    def test_change_order_type_exists_and_re_evaluates_tax_with_audit_comment(self):
+        with self._transition_fixture() as (order_mod, _, _, inv):
             out = order_mod.change_order_type("POS-001", "Take Away")
             self.assertEqual(out["order_type"], "Take Away")
             self.assertEqual(inv.tax_category, "Take-Away Zero")

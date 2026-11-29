@@ -509,15 +509,29 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         framework, utils = _make_frappe()
         _, hooks = self._load_hooks(framework, utils)
         framework.get_roles.return_value = ["URY Cashier"]
-        framework.get_cached_doc.return_value = Row(custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
-        framework.db.get_value.side_effect = lambda dt, *a, **kw: (
-            Row(name="Delivery Retail", selling=1, enabled=1) if dt == "Price List" else 125
+        profile = Row(custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+        framework.get_cached_doc.side_effect = lambda dt, name: (
+            Row(states=[Row(state="Approved")]) if dt == "Workflow" else profile
         )
+        framework.get_all.return_value = ["Approved"]
+        framework.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
+            Row(name="Delivery Retail", selling=1, enabled=1) if dt == "Price List" else
+            ("workflow_state" if field == "workflow_state_field" else "Price Release") if dt == "Workflow" else
+            999 if dt == "Item Price" else None
+        )
+        framework.db.get_list.return_value = [
+            Row(price_list_rate=80, workflow_state="Approved"),
+            Row(price_list_rate=125, workflow_state="Approved", customer="Hotel", valid_from="2026-11-01"),
+            Row(price_list_rate=200, workflow_state="Draft", customer="Hotel", valid_from="2026-11-02"),
+            Row(price_list_rate=300, workflow_state="Approved", customer="Hotel", valid_from="2026-11-10"),
+            Row(price_list_rate=400, workflow_state="Approved", customer="Other Hotel", valid_from="2026-11-03"),
+        ]
         old = Row(order_type="Dine In", selling_price_list="Standard", items=[],
                   custom_transaction_local_time="12:00:00", custom_transaction_weekday="Mon")
         line = Row(name="row1", item_code="Fish", qty=1, rate=100, price_list_rate=100)
         doc = Row(name="INV", branch="Branch", restaurant="Bistro", pos_profile="Till",
                   order_type="Delivery", selling_price_list="Delivery Retail", items=[line],
+                  customer="Hotel", posting_date="2026-11-05",
                   flags=SimpleNamespace(), get_doc_before_save=lambda: old)
         hooks.enforce_authoritative_outlet_time(doc)
         self.assertEqual((line.rate, line.price_list_rate), (125, 125))
