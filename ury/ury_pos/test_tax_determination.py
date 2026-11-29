@@ -713,7 +713,7 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
             hasattr(self.api, "preview_order_totals"),
             "preview_order_totals endpoint missing in ury/ury_pos/api.py",
         )
-        profile, created_docs = self._preview_fixture()
+        _, created_docs = self._preview_fixture()
         with patch.object(self.api, "getBranch", return_value="Main Branch"):
             result = self.api.preview_order_totals(
                 pos_profile="Main Till",

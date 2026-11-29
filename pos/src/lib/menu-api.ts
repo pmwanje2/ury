@@ -147,12 +147,13 @@ export const getRestaurantMenu = async (posProfile: string, room: string | null,
   return payload.items;
 };
 
-export const getAggregatorMenu = async (aggregator: string) => {
+export const getAggregatorMenu = async (aggregator: string, posProfile?: string) => {
   try {
     const response = await call.get<GetAggregatorMenuResponse>(
       'ury.ury_pos.api.getAggregatorItem',
       {
-        aggregator
+        aggregator,
+        pos_profile: posProfile,
       }
     );
     return response.message;

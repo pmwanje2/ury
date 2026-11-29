@@ -117,6 +117,7 @@ def resolve_restaurant_menu(
     order_type_wise_menu -> active_menu), plus per-item daypart availability and
     active time-window Pricing Rule promo badges.
     """
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
     from ury.ury_pos.dayparts import (
         active_item_promos,
         evaluate_item_daypart,
@@ -137,7 +138,7 @@ def resolve_restaurant_menu(
         cashier=cashier,
     )
     menu = resolved.get("menu")
-    price_list = resolved.get("price_list")
+    price_list = resolve_channel_price_list(pos_profile, order_type) or resolved.get("price_list")
     active_period = resolved.get("serving_period")
     local_dt = resolved.get("local_dt")
     tz_name = resolved.get("timezone")
@@ -1844,8 +1845,15 @@ def getAggregator():
 
 
 @frappe.whitelist()
-def getAggregatorItem(aggregator):
-    branchName = getBranch()
+def getAggregatorItem(aggregator, pos_profile=None):
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
+
+    branchName = getBranch(pos_profile=pos_profile) if pos_profile else getBranch()
+    channel_price_list = None
+    if pos_profile:
+        profile = frappe.get_doc("POS Profile", pos_profile)
+        _authorize_pos_profile_access(profile, expected_branch=branchName)
+        channel_price_list = resolve_channel_price_list(profile, "Aggregators")
     aggregatorItem = []
     aggregatorItemList = []
     priceList = frappe.db.get_value(
@@ -1867,7 +1875,7 @@ def getAggregatorItem(aggregator):
     for item_code, item_name in names.items():
         if frappe.db.get_value("Item", item_code, "disabled"):
             continue
-        price = price_valid_on(item_code, priceList, today, release_field, released, customer=aggregator)
+        price = price_valid_on(item_code, channel_price_list or priceList, today, release_field, released, customer=aggregator)
         if not price:
             continue
         aggregatorItemList.append({
@@ -4867,6 +4875,7 @@ def preview_order_totals(
     """
     from frappe.utils import flt, getdate
 
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
     from ury.ury_pos.dayparts import resolve_menu_and_price_list, stamp_invoice_outlet_time
     from ury.ury_pos.default_customer import resolve_default_customer
     from ury.ury_pos.tax_determination import apply_order_type_tax, validate_efris_readiness
@@ -4974,8 +4983,9 @@ def preview_order_totals(
     )
     orig_order_type = (orig_invoice.get("order_type") or "").strip() if orig_invoice else ""
     same_order_type = bool(orig_invoice) and (not orig_order_type or orig_order_type == effective_order_type)
-    active_price_list = resolved.get("price_list") or profile.get("selling_price_list")
-    price_list = (
+    channel_price_list = resolve_channel_price_list(profile, effective_order_type)
+    active_price_list = channel_price_list or resolved.get("price_list") or profile.get("selling_price_list")
+    price_list = channel_price_list or (
         (orig_invoice.get("selling_price_list") if same_order_type and orig_invoice.get("selling_price_list") else None)
         or active_price_list
     )

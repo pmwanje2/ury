@@ -5156,9 +5156,15 @@ def sync_order(
         customer=customer,
         local_dt=stamp_meta["local_dt"],
     )
-    current_period_price_list = resolved_menu_meta.get("price_list")
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
 
-    if effective_order_type == "Aggregators":
+    channel_price_list = resolve_channel_price_list(posprofile, effective_order_type)
+    current_period_price_list = channel_price_list or resolved_menu_meta.get("price_list")
+
+    if channel_price_list:
+        price_list = channel_price_list
+        invoice.selling_price_list = price_list
+    elif effective_order_type == "Aggregators":
         price_list = frappe.db.get_value("Aggregator Settings",{"customer": customer, "parent": invoice.branch, "parenttype": "Branch"},"price_list",)
         
         if not price_list:
@@ -7866,9 +7872,13 @@ def change_order_type(
         at=inv.get("ury_offline_captured_at"),
         cashier=True,
     )
+    from ury.ury_pos.channel_pricing import resolve_channel_price_list
+
+    channel_price_list = resolve_channel_price_list(pos_prof, order_type)
     keep_period_lock = False
     if (
-        old_period
+        not channel_price_list
+        and old_period
         and old_price_list
         and order_type != "Aggregators"
         and resolved_menu.get("source") != "room"
@@ -7880,7 +7890,7 @@ def change_order_type(
     if keep_period_lock:
         new_price_list = old_price_list
     else:
-        new_price_list = resolved_menu.get("price_list")
+        new_price_list = channel_price_list or resolved_menu.get("price_list")
         if order_type == "Aggregators" and not new_price_list:
             frappe.throw(
                 _("Price list for customer {0} in branch {1} not found in Aggregator Settings.").format(

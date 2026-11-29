@@ -1732,6 +1732,17 @@ def validate_price_list(doc, method):
         if flags is not None:
             flags.ury_authoritative_price_list = pl
 
+    profile_name = _doc_get(doc, "pos_profile")
+    if profile_name:
+        from ury.ury_pos.channel_pricing import resolve_channel_price_list
+
+        channel_price_list = resolve_channel_price_list(
+            frappe.get_cached_doc("POS Profile", profile_name), doc.order_type
+        )
+        if channel_price_list:
+            _finish(channel_price_list)
+            return
+
     if doc.order_type == "Aggregators":
         price_list = frappe.db.get_value(
             "Aggregator Settings",
