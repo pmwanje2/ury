@@ -17,6 +17,7 @@ from frappe.utils import cint, flt, get_datetime, get_system_timezone, now_datet
 from erpnext.controllers.queries import item_query
 from ury.brand import coded_message
 from ury.ury_pos.api import getBranch, getBranchRoom, getRoom, posOpening
+from ury.ury_pos.checkout_pricing import missing_item_price_rate
 from ury.ury_pos.complimentary import check_is_comped_for_room_charge, set_split_comp_headers
 from ury.ury_pos.default_customer import get_default_customer_config, resolve_default_customer
 from ury.ury_pos import void_return_reopen as _void_ops
@@ -2824,23 +2825,10 @@ def price_items_for_invoice(
             item_price = price_valid_on(
                 item_code, price_list, posting_date, release_field, released, customer=customer,
             )
-            if not item_price:
-                try:
-                    raw_zero = frappe.db.get_value("Item", item_code, "custom_allow_zero_price")
-                except KeyError:
-                    raw_zero = 0
-                zero_ok = isinstance(raw_zero, (int, float, str, bool)) and cint(raw_zero) == 1
-                if zero_ok:
-                    item_price = frappe._dict(price_list_rate=0.0)
-                else:
-                    frappe.throw(
-                        coded_message(
-                            "PRICE-NOT-VALID",
-                            _("No released item price valid on {2} found for Item: {0} in Price List: {1}. Please check the price list settings.").format(item_code, price_list, posting_date),
-                        ),
-                        frappe.ValidationError,
-                    )
-            resolved_rate = item_price.price_list_rate
+            resolved_rate = (
+                item_price.price_list_rate if item_price and item_price.price_list_rate is not None
+                else missing_item_price_rate(item_code, price_list, posting_date)
+            )
 
         if not item_name or item_name == item_code:
             item_name = frappe.db.get_value("Item", item_code, "item_name") or item_name or item_code
@@ -7913,7 +7901,7 @@ def change_order_type(
         inv.flags.ury_server_order_type_change = True
         inv.flags.ury_trusted_server_pricing = True
 
-    if new_price_list and new_price_list != old_price_list:
+    if new_price_list and (new_price_list != old_price_list or (channel_price_list and old_order_type != order_type)):
         inv.selling_price_list = new_price_list
         if getattr(inv, "flags", None) is not None:
             inv.flags.ury_authoritative_price_list = new_price_list
@@ -7921,6 +7909,8 @@ def change_order_type(
         try:
             release_field, released = item_price_release_states()
         except Exception:
+            if channel_price_list:
+                raise
             release_field, released = (None, None)
         new_menu = resolved_menu.get("menu")
         for row in inv.get("items") or []:
@@ -7946,7 +7936,11 @@ def change_order_type(
                 if ip and ip.get("price_list_rate") is not None:
                     new_rate = flt(ip.get("price_list_rate"))
             except Exception:
+                if channel_price_list:
+                    raise
                 new_rate = None
+            if new_rate is None and channel_price_list:
+                new_rate = missing_item_price_rate(code, new_price_list, pricing_dt)
             if new_rate is None and new_menu:
                 menu_rate = frappe.db.get_value(
                     "URY Menu Item", {"parent": new_menu, "item": code}, "rate"

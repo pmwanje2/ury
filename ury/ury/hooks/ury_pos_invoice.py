@@ -1302,7 +1302,7 @@ def _persisted_authorized_price_rows(prev):
 
 
 def _reprice_items_from_authoritative_price_list(
-    doc, price_list, force_all=False, authorized_row_names=None
+    doc, price_list, force_all=False, authorized_row_names=None, channel_changed=False
 ):
     """Resolve authoritative selling Item Price rates before tender hooks run.
 
@@ -1314,6 +1314,12 @@ def _reprice_items_from_authoritative_price_list(
     REST writes always bill the real selling price list rate (with active Pricing Rules
     evaluated by ERPNext next).
     """
+    if channel_changed:
+        from ury.ury.api.item_price import item_price_release_states, price_valid_on
+        from ury.ury_pos.checkout_pricing import missing_item_price_rate
+
+        posting_date = frappe.utils.getdate(_doc_get(doc, "posting_date"))
+        release_field, released = item_price_release_states()
     authorized = authorized_row_names or set()
     for item in _doc_get(doc, "items") or []:
         if int(float(_doc_get(item, "is_disposable") or 0)) == 1:
@@ -1334,8 +1340,16 @@ def _reprice_items_from_authoritative_price_list(
         if not needs_fill:
             continue
         item_code = _doc_get(item, "item_code")
-        uom = _doc_get(item, "uom")
-        auth_rate = _lookup_authoritative_item_price(item_code, price_list, uom=uom)
+        if channel_changed:
+            price = price_valid_on(
+                item_code, price_list, posting_date, release_field, released, customer=_doc_get(doc, "customer")
+            )
+            auth_rate = (
+                price.price_list_rate if price and price.price_list_rate is not None
+                else missing_item_price_rate(item_code, price_list, posting_date)
+            )
+        else:
+            auth_rate = _lookup_authoritative_item_price(item_code, price_list, uom=_doc_get(item, "uom"))
         if auth_rate is not None:
             updates = {"price_list_rate": auth_rate, "rate": auth_rate}
             if force_all:
@@ -1631,6 +1645,7 @@ def enforce_authoritative_outlet_time(doc, method=None):
             resolved_pl,
             force_all=(is_new_untrusted or pl_corrected or channel_changed),
             authorized_row_names=authorized_rows,
+            channel_changed=channel_changed,
         )
 
     # G42 direct-REST hardening: ensure direct POST /api/resource/POS Invoice (or PUT tampering
