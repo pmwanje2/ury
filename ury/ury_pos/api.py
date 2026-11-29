@@ -4982,7 +4982,7 @@ def preview_order_totals(
     stamp_at = captured_at if captured_at is not None else (orig_invoice.get("ury_offline_captured_at") if orig_invoice else None)
     stamp_meta = stamp_invoice_outlet_time(doc, at=stamp_at)
     local_dt = stamp_meta["local_dt"]
-    if orig_invoice and (cint(orig_invoice.get("set_posting_time")) or orig_invoice.get("ury_offline_captured_at")):
+    if orig_invoice:
         from ury.ury.doctype.ury_order.ury_order import invoice_pricing_date
 
         posting_date = invoice_pricing_date(orig_invoice)

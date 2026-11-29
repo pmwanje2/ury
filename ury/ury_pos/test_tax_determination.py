@@ -46,6 +46,11 @@ def _stub(name, **attrs):
     return mod
 
 
+def _online_invoice_pricing_stub():
+    name = "ury.ury.doctype.ury_order.ury_order"
+    return {name: _stub(name, invoice_pricing_date=lambda invoice: TODAY)}
+
+
 def _flt(value, precision=None):
     val = float(value or 0)
     if precision is not None:
@@ -599,6 +604,7 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
             patch.dict(
                 sys.modules,
                 {
+                    **_online_invoice_pricing_stub(),
                     "frappe": self.frappe,
                     "frappe.utils": self.utils,
                     "erpnext": self.erpnext_mod,
@@ -2580,6 +2586,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
             side_effect=lambda dt, name=None: orig_invoice if dt == "POS Invoice" else profile
         )
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),
@@ -2841,6 +2848,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
             )
         )
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),
@@ -3230,6 +3238,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
             }
 
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),
@@ -3605,6 +3614,7 @@ class TestDirectRestPosInvoiceOrderTypeTaxHardening(unittest.TestCase):
         )
 
         modules = {
+            **_online_invoice_pricing_stub(),
             "frappe": frappe_mock,
             "frappe.utils": utils,
             "ury.brand": _stub("ury.brand", coded_message=lambda k, m="": f"[POS-{k}] {m}"),
