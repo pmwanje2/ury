@@ -20,6 +20,8 @@ class TestShiftWindow(unittest.TestCase):
 		self.invoice.is_return = 0
 		self.opening = frappe._dict(name="Bar shift", period_start_date="2026-11-23 22:00:00")
 		self.entries = self.enterContext(patch.object(frappe, "get_all", return_value=[self.opening]))
+		self.db = self.enterContext(patch.object(frappe, "db", new=Mock()))
+		self.db.exists.return_value = False
 		self.meta = self.enterContext(patch.object(frappe, "get_meta", return_value=Mock()))
 		self.cutoff = self.enterContext(patch.object(frappe, "get_cached_value", return_value="04:00:00"))
 		self.enterContext(patch.object(sales_invoice, "getdate", side_effect=lambda d=None: getdate(d) if d else date(2026, 11, 24)))
@@ -60,13 +62,38 @@ class TestShiftWindow(unittest.TestCase):
 		self.cutoff.return_value = timedelta(0)
 		self.check_refused()
 
-	def test_matching_hotel_date(self):
-		self.invoice.posting_time = "05:00:00"
-		self.opening.custom_business_date = date(2026, 11, 23)
-		self.invoice.custom_business_date = "2026-11-23"
+	def configure_hotel(self, business_date):
+		values = {
+			("POS Profile", "Bar", "branch"): "Harbour",
+			("Branch", "Harbour", "custom_property"): "Harbour Hotel",
+			("Property", "Harbour Hotel", "business_date"): business_date,
+		}
+		self.db.exists.side_effect = lambda table, name: table == "DocType" and name in {
+			"POS Profile", "Branch", "Property",
+		}
+		self.db.get_value.side_effect = lambda *key: values[key]
+
+	def test_same_calendar_day_after_cutoff(self):
+		self.opening.period_start_date = "2026-11-24 02:30:00"
+		self.invoice.posting_time = "05:15:00"
 		self.check_allowed()
 
-	def test_invoice_date_alone_cannot_extend_shift(self):
+	def test_missing_posting_date(self):
+		self.invoice.posting_date = None
+		with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-001: Posting date is required"):
+			self.invoice.validate_pos_opening_entry()
+
+	def test_matching_hotel_date(self):
+		self.configure_hotel("2026-11-23")
+		self.invoice.posting_time = "05:00:00"
+		self.opening.custom_business_date = date(2026, 11, 23)
+		self.check_allowed()
+		self.configure_hotel("2026-11-24")
+		self.invoice.custom_business_date = "2026-11-23"
+		self.check_refused()
+
+	def test_forged_invoice_date_matching_opening_cannot_extend_shift(self):
+		self.opening.custom_business_date = "2026-11-23"
 		self.invoice.posting_time = "05:00:00"
 		self.invoice.custom_business_date = "2026-11-23"
 		self.check_refused()
@@ -107,16 +134,35 @@ class TestShiftWindow(unittest.TestCase):
 		self.assertEqual(self.invoice.set_posting_time, 0)
 
 	def test_inclusive_hotel_cap(self):
-		self.opening.custom_business_date = self.invoice.custom_business_date = "2026-11-23"
+		self.configure_hotel("2026-11-23")
+		self.opening.custom_business_date = "2026-11-23"
 		self.invoice.posting_time = "22:00:00"
 		self.check_allowed()
 		self.invoice.posting_time = "22:00:00.000001"
 		self.check_refused()
 
-	def test_opening_date_only_defaults_to_four(self):
+	def test_opening_date_only_delegates(self):
 		self.meta.side_effect = lambda doctype: Mock(has_field=lambda field: doctype == "POS Opening Entry")
-		self.check_allowed()
+		with self.assertRaisesRegex(frappe.ValidationError, "same day"):
+			self.invoice.validate_pos_opening_entry()
 		self.cutoff.assert_not_called()
+
+	def test_null_cutoff_delegates(self):
+		self.cutoff.return_value = None
+		with self.assertRaisesRegex(frappe.ValidationError, "same day"):
+			self.invoice.validate_pos_opening_entry()
+
+	def test_empty_cutoff_delegates(self):
+		self.cutoff.return_value = ""
+		with self.assertRaisesRegex(frappe.ValidationError, "same day"):
+			self.invoice.validate_pos_opening_entry()
+
+	def test_hotel_calendar_without_cutoff(self):
+		self.cutoff.return_value = None
+		self.configure_hotel("2026-11-23")
+		self.opening.custom_business_date = "2026-11-23"
+		self.invoice.posting_time = "05:00:00"
+		self.check_allowed()
 
 	def test_unconfigured_defers_to_native_validator(self):
 		self.meta.return_value.has_field.return_value = False
