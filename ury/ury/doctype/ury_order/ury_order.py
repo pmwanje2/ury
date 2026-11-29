@@ -4969,6 +4969,7 @@ def sync_order(
         _validate_customer_change(invoice, customer)
         invoice.customer = customer
 
+    original_order_type = invoice.order_type
     effective_order_type = invoice.order_type if collision_merge else (order_type or invoice.order_type)
     if not collision_merge:
         pax_value = no_of_pax
@@ -5156,19 +5157,24 @@ def sync_order(
         customer=customer,
         local_dt=stamp_meta["local_dt"],
     )
-    from ury.ury_pos.channel_pricing import resolve_channel_price_list
+    from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
 
     channel_price_list = resolve_channel_price_list(posprofile, effective_order_type)
     current_period_price_list = channel_price_list or resolved_menu_meta.get("price_list")
 
-    if channel_price_list:
-        price_list = channel_price_list
+    leaving_channel = (
+        original_order_type != effective_order_type and channel_price_list_name(posprofile, original_order_type)
+    )
+    if channel_price_list or (leaving_channel and effective_order_type != "Aggregators"):
+        price_list = current_period_price_list or posprofile.get("selling_price_list")
         invoice.selling_price_list = price_list
     elif effective_order_type == "Aggregators":
         price_list = frappe.db.get_value("Aggregator Settings",{"customer": customer, "parent": invoice.branch, "parenttype": "Branch"},"price_list",)
         
         if not price_list:
             frappe.throw(f"Price list for customer {customer} in branch {invoice.branch} not found in Aggregator Settings.")
+        if leaving_channel:
+            invoice.selling_price_list = price_list
     else:
         if not invoice.name or not past_item:
             if resolved_menu_meta.get("source") == "serving_period" and current_period_price_list:

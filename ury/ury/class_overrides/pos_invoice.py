@@ -346,24 +346,30 @@ class CustomPOSInvoice(POSInvoice):
 		# or a persisted open check's stamped Serving Period price list — never an unvalidated
 		# client payload on a new REST POST/PUT.
 		preserved_pl = None
-		if (self.get("order_type") or "") != "Aggregators":
-			flags = getattr(self, "flags", None)
-			auth_pl = (getattr(flags, "ury_authoritative_price_list", None) or "").strip() if flags else ""
-			if auth_pl:
-				preserved_pl = auth_pl
-			elif not (callable(getattr(self, "is_new", None)) and self.is_new()):
-				get_before = getattr(self, "get_doc_before_save", None)
-				prev = get_before() if callable(get_before) else None
-				prev_period = (
-					(prev.get("custom_serving_period") if hasattr(prev, "get") else getattr(prev, "custom_serving_period", None))
-					or ""
-				).strip() if prev is not None else ""
-				prev_pl = (
-					(prev.get("selling_price_list") if hasattr(prev, "get") else getattr(prev, "selling_price_list", None))
-					or ""
-				).strip() if prev is not None else ""
-				if prev_period and prev_pl:
-					preserved_pl = prev_pl
+		flags = getattr(self, "flags", None)
+		auth_pl = (getattr(flags, "ury_authoritative_price_list", None) or "").strip() if flags else ""
+		if self.get("order_type") == "Aggregators":
+			if auth_pl and self.get("pos_profile"):
+				from ury.ury_pos.channel_pricing import resolve_channel_price_list
+
+				profile = frappe.get_cached_doc("POS Profile", self.get("pos_profile"))
+				if resolve_channel_price_list(profile, "Aggregators") == auth_pl:
+					preserved_pl = auth_pl
+		elif auth_pl:
+			preserved_pl = auth_pl
+		elif not (callable(getattr(self, "is_new", None)) and self.is_new()):
+			get_before = getattr(self, "get_doc_before_save", None)
+			prev = get_before() if callable(get_before) else None
+			prev_period = (
+				(prev.get("custom_serving_period") if hasattr(prev, "get") else getattr(prev, "custom_serving_period", None))
+				or ""
+			).strip() if prev is not None else ""
+			prev_pl = (
+				(prev.get("selling_price_list") if hasattr(prev, "get") else getattr(prev, "selling_price_list", None))
+				or ""
+			).strip() if prev is not None else ""
+			if prev_period and prev_pl:
+				preserved_pl = prev_pl
 		res = super().set_pos_fields(for_validate=for_validate)
 		if preserved_pl:
 			self.selling_price_list = preserved_pl

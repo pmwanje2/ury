@@ -1856,7 +1856,7 @@ def getAggregatorItem(aggregator, pos_profile=None):
         channel_price_list = resolve_channel_price_list(profile, "Aggregators")
     aggregatorItem = []
     aggregatorItemList = []
-    priceList = frappe.db.get_value(
+    priceList = channel_price_list or frappe.db.get_value(
         "Aggregator Settings",
         {"customer": aggregator, "parent": branchName, "parenttype": "Branch"},
         "price_list",
@@ -1875,7 +1875,7 @@ def getAggregatorItem(aggregator, pos_profile=None):
     for item_code, item_name in names.items():
         if frappe.db.get_value("Item", item_code, "disabled"):
             continue
-        price = price_valid_on(item_code, channel_price_list or priceList, today, release_field, released, customer=aggregator)
+        price = price_valid_on(item_code, priceList, today, release_field, released, customer=aggregator)
         if not price:
             continue
         aggregatorItemList.append({
@@ -4875,7 +4875,7 @@ def preview_order_totals(
     """
     from frappe.utils import flt, getdate
 
-    from ury.ury_pos.channel_pricing import resolve_channel_price_list
+    from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
     from ury.ury_pos.dayparts import resolve_menu_and_price_list, stamp_invoice_outlet_time
     from ury.ury_pos.default_customer import resolve_default_customer
     from ury.ury_pos.tax_determination import apply_order_type_tax, validate_efris_readiness
@@ -4998,6 +4998,18 @@ def preview_order_totals(
     )
     warehouse = profile.get("warehouse")
 
+    channel_changed = orig_invoice and not same_order_type and (
+        channel_price_list or channel_price_list_name(profile, orig_order_type)
+    )
+    if not items and channel_changed:
+        # Feed saved lines through the same channel-switch path as an explicit cart.
+        # Row identities let it restore only the authorized price overrides.
+        items = [
+            row.as_dict() if callable(getattr(row, "as_dict", None)) else dict(row)
+            for row in orig_invoice.get("items") or []
+            if not cint(row.get("is_disposable"))
+        ]
+
     privileged_snapshots = {}
     if not items and orig_invoice is not None:
         for row in orig_invoice.get("items") or []:
@@ -5099,6 +5111,12 @@ def preview_order_totals(
                         resolved_rate = flt(ip.get("price_list_rate"))
                 except Exception:
                     resolved_rate = None
+            if resolved_rate is None and channel_changed:
+                if not cint(frappe.db.get_value("Item", code, "custom_allow_zero_price")):
+                    frappe.throw(
+                        _("No valid price for item {0} in Price List {1}.").format(code, new_line_price_list)
+                    )
+                resolved_rate = 0
             if resolved_rate is None:
                 resolved_rate = flt(raw.get("rate") or raw.get("price") or 0)
             item_name = raw.get("item_name") or frappe.db.get_value("Item", code, "item_name") or code

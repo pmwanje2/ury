@@ -1601,6 +1601,10 @@ def enforce_authoritative_outlet_time(doc, method=None):
                 resolved_pl = pp_pl.strip()
         except Exception:
             pass
+    order_type_changed = (
+        prev is not None
+        and ((_doc_get(doc, "order_type") or "").strip() != (_doc_get(prev, "order_type") or "").strip())
+    )
     if resolved_pl and not (
         is_super
         or trusted_pricing
@@ -1612,11 +1616,20 @@ def enforce_authoritative_outlet_time(doc, method=None):
     ):
         pl_corrected = bool(incoming_pl and resolved_pl != incoming_pl)
         is_new_untrusted = prev is None
+        channel_changed = False
+        if order_type_changed and pos_profile:
+            from ury.ury_pos.channel_pricing import channel_price_list_name
+
+            profile = frappe.get_cached_doc("POS Profile", pos_profile)
+            channel_changed = bool(
+                channel_price_list_name(profile, _doc_get(doc, "order_type"))
+                or channel_price_list_name(profile, _doc_get(prev, "order_type"))
+            )
         authorized_rows = _persisted_authorized_price_rows(prev)
         _reprice_items_from_authoritative_price_list(
             doc,
             resolved_pl,
-            force_all=(is_new_untrusted or pl_corrected),
+            force_all=(is_new_untrusted or pl_corrected or channel_changed),
             authorized_row_names=authorized_rows,
         )
 
@@ -1631,10 +1644,6 @@ def enforce_authoritative_outlet_time(doc, method=None):
         or (is_super and prev is None and bool(_doc_get(doc, "taxes")))
     ):
         prev_is_exempt = prev is not None and int(float(_doc_get(prev, "custom_tax_exempt") or 0)) == 1
-        order_type_changed = (
-            prev is not None
-            and ((_doc_get(doc, "order_type") or "").strip() != (_doc_get(prev, "order_type") or "").strip())
-        )
         customer_changed = (
             prev is not None
             and bool((_doc_get(prev, "customer") or "").strip())

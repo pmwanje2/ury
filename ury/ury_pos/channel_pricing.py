@@ -3,7 +3,8 @@
 import json
 
 
-def resolve_channel_price_list(profile, order_type):
+def channel_price_list_name(profile, order_type):
+    """Read the configured name without requiring the former channel to still be sellable."""
     raw = profile.get("custom_order_type_price_lists") if hasattr(profile, "get") else None
     if not isinstance(raw, (str, dict)) or not raw or not order_type:
         return None
@@ -26,12 +27,18 @@ def resolve_channel_price_list(profile, order_type):
         return None
     if len(matches) != 1 or not isinstance(matches[0], str):
         frappe.throw(frappe._("Set one Price List name for this order type."))
-    name = matches[0].strip()
+    return matches[0].strip() or None
+
+
+def resolve_channel_price_list(profile, order_type):
+    name = channel_price_list_name(profile, order_type)
     if not name:
         return None
 
+    import frappe
+
     fields = ["name", "enabled", "selling"]
-    if frappe.get_meta("Price List").has_field("custom_company"):
+    if frappe.db.has_column("Price List", "custom_company"):
         fields.append("custom_company")
     row = frappe.db.get_value("Price List", name, fields, as_dict=True)
     if (
