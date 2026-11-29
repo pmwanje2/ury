@@ -197,10 +197,9 @@ class CustomPOSInvoice(POSInvoice):
 				return
 			pinned_date = opening.get("custom_business_date")
 			opening_date = getdate(pinned_date) if pinned_date else business_date(start)
-			if cutoff is not None and business_date(posted) == opening_date:
-				return
 			hotel_date = hotel_date or _property_business_date(self.pos_profile)
-			if hotel_date and getdate(hotel_date) == opening_date:
+			posting_business_date = getdate(hotel_date) if hotel_date else business_date(posted)
+			if posting_business_date == opening_date:
 				return
 
 		frappe.throw(_("POS-SHIFT-001: The posting date and time fall outside the open shift."))
