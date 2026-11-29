@@ -22,7 +22,7 @@ import json
 import sys
 import unittest
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -988,6 +988,39 @@ class TestChangeOrderTypeTaxTransition(unittest.TestCase):
                 api.preview_order_totals(pos_profile=profile.name, order_type="Delivery", invoice_name=inv.name)
             order.change_order_type(inv.name, "Delivery")
             self.assertEqual(inv["items"][0].rate, 125)
+            self.assertEqual(preview["items"][0].rate, inv["items"][0].rate)
+
+    def test_online_delivery_preview_matches_checkout_after_outlet_midnight(self):
+        with self._transition_fixture() as (order, framework, profile, inv):
+            profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
+            inv.update(set_posting_time=0, ury_offline_captured_at=None)
+            price_list = Row(name="Delivery Retail", currency="UGX", selling=1, enabled=1)
+
+            def get_value(doctype, key, field, **kwargs):
+                if doctype == "URY Branch Operating Schedule" and field == "timezone":
+                    return "Asia/Tokyo"
+                if doctype == "Price List" and key == price_list.name:
+                    return price_list
+
+            framework.db.get_value.side_effect = get_value
+            order.item_price_release_states.return_value = (None, None)
+            order.price_valid_on.side_effect = lambda item, pl, dt, *a, **kw: Row(
+                price_list_rate=450 if dt >= date(2026, 11, 25) else 300
+            )
+            preview = FakeInvoice()
+            framework.new_doc.return_value = preview
+            api = _load_module("ury.ury_pos.api", URY_PKG / "ury_pos/api.py")
+            # At 19:00 UTC it is Tuesday in Kampala and already Wednesday in Tokyo.
+            instant = datetime(2026, 11, 24, 19, tzinfo=timezone.utc)
+            with (
+                patch.object(order._dayparts_mod(), "datetime", wraps=datetime) as clock,
+                patch.object(api, "getBranch", return_value=profile.branch),
+            ):
+                clock.now.return_value = instant
+                api.preview_order_totals(pos_profile=profile.name, order_type="Delivery", invoice_name=inv.name)
+                order.change_order_type(inv.name, "Delivery")
+            self.assertEqual(preview.custom_transaction_weekday, "Wed")
+            self.assertEqual(inv["items"][0].rate, 300)
             self.assertEqual(preview["items"][0].rate, inv["items"][0].rate)
 
     def test_mapped_list_must_match_existing_invoice_currency(self):
