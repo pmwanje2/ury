@@ -714,6 +714,22 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
                 self.assertEqual([row.rate for row in docs[-1].get("items")], [10000, 3])
                 self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
 
+    def test_implicit_order_type_preserves_legacy_check(self):
+        profile, docs = self._preview_fixture()
+        saved = Row(order_type="", selling_price_list="Saved Prices", items=[
+            Row(name="line", item_code="BURGER", qty=1, rate=37),
+        ])
+        lookup = self.frappe.get_doc.side_effect
+        self.frappe.get_doc.side_effect = lambda dt, name: saved if dt == "POS Invoice" else lookup(dt, name)
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            for items in (None, [{"name": "line", "item": "BURGER", "qty": 1}]):
+                with self.subTest(items=items):
+                    self.api.preview_order_totals(pos_profile=profile.name, invoice_name="INV",
+                                                  customer="Walk In", items=items)
+                    doc = docs[-1]
+                    self.assertEqual((doc.order_type, doc.selling_price_list, doc.get("items")[0].rate),
+                                     ("Dine In", "Saved Prices", 37))
+
     def test_menu_omits_missing_channel_price_except_zero_allowed(self):
         profile, _ = self._preview_fixture()
         profile.custom_order_type_price_lists = '{"Delivery":"Delivery Retail"}'
@@ -760,6 +776,23 @@ class TestPreviewOrderTotalsEndpoint(unittest.TestCase):
             rows = self.api.getAggregatorItem("App", pos_profile=profile.name)
         self.assertEqual([(r["item"], r["rate"]) for r in rows], [("BURGER", 10000)])
         self.assertEqual(self.ip_mod.price_valid_on.call_args.args[1], "Delivery Retail")
+
+    def test_mapped_aggregator_menu_keeps_zero_allowed_items(self):
+        profile, _ = self._preview_fixture()
+        profile.custom_order_type_price_lists = '{"Aggregators":"Delivery Retail"}'
+        lookup = self.frappe.db.get_value.side_effect
+
+        def get_value(dt, key, field, **kwargs):
+            if dt == "Item":
+                return int(key == "WATER") if field == "custom_allow_zero_price" else None
+            return lookup(dt, key, field, **kwargs)
+
+        self.frappe.db.get_value.side_effect = get_value
+        self.frappe.get_all.return_value = [Row(item_code=code, item_name=code) for code in ("WATER", "BURGER")]
+        self.ip_mod.price_valid_on.side_effect = lambda *args, **kwargs: None
+        with patch.object(self.api, "getBranch", return_value=profile.branch):
+            rows = self.api.getAggregatorItem("App", pos_profile=profile.name)
+        self.assertEqual([(r["item"], r["rate"]) for r in rows], [("WATER", 0)])
 
     def test_channel_price_list_prices_preview_lines(self):
         profile, docs = self._preview_fixture()
@@ -937,6 +970,19 @@ class TestChangeOrderTypeTaxTransition(unittest.TestCase):
                     with self.assertRaisesRegex(Refused, "PRICE-NOT-VALID"):
                         order.change_order_type("POS-001", "Take Away")
                     self.assertFalse(inv._saved)
+
+    def test_leaving_mapped_channel_requires_checkout_price(self):
+        with self._transition_fixture() as (order, framework, profile, inv):
+            profile.custom_order_type_price_lists = '{"Dine In":"Dining Room Prices"}'
+            inv.selling_price_list = "Dining Room Prices"
+            order.item_price_release_states.return_value = (None, None)
+            order.price_valid_on.return_value = None
+            destination = {"menu": "Counter Menu", "price_list": "Counter Prices"}
+            framework.db.get_value.side_effect = lambda dt, *a, **kw: 10000 if dt == "URY Menu Item" else None
+            with patch.object(order._dayparts_mod(), "resolve_menu_and_price_list", return_value=destination):
+                with self.assertRaisesRegex(Refused, "PRICE-NOT-VALID"):
+                    order.change_order_type("POS-001", "Take Away")
+            self.assertFalse(inv._saved)
 
     def test_change_order_type_exists_and_re_evaluates_tax_with_audit_comment(self):
         with self._transition_fixture() as (order_mod, _, _, inv):

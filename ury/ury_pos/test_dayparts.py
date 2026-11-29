@@ -505,7 +505,7 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         self.assertEqual(resolve_channel_price_list(profile, "Delivery"), "Delivery Retail")
         framework.db.has_column.assert_called_with("Price List", "custom_company")
 
-    def test_channel_change_reprices_matching_header(self):
+    def _assert_valid_channel_rate(self, previous_type, incoming_list):
         framework, utils = _make_frappe()
         _, hooks = self._load_hooks(framework, utils)
         framework.get_roles.return_value = ["URY Cashier"]
@@ -513,7 +513,7 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         framework.get_cached_doc.side_effect = lambda dt, name: (
             Row(states=[Row(state="Approved")]) if dt == "Workflow" else profile
         )
-        framework.get_all.return_value = ["Approved"]
+        framework.get_all.side_effect = lambda dt, **kw: ["Approved"] if dt == "Workflow State" else []
         framework.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
             Row(name="Delivery Retail", selling=1, enabled=1) if dt == "Price List" else
             ("workflow_state" if field == "workflow_state_field" else "Price Release") if dt == "Workflow" else
@@ -526,15 +526,27 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
             Row(price_list_rate=300, workflow_state="Approved", customer="Hotel", valid_from="2026-11-10"),
             Row(price_list_rate=400, workflow_state="Approved", customer="Other Hotel", valid_from="2026-11-03"),
         ]
-        old = Row(order_type="Dine In", selling_price_list="Standard", items=[],
+        old = Row(order_type=previous_type, selling_price_list="Delivery Retail" if previous_type == "Delivery" else "Standard", items=[],
                   custom_transaction_local_time="12:00:00", custom_transaction_weekday="Mon")
         line = Row(name="row1", item_code="Fish", qty=1, rate=100, price_list_rate=100)
-        doc = Row(name="INV", branch="Branch", restaurant="Bistro", pos_profile="Till",
-                  order_type="Delivery", selling_price_list="Delivery Retail", items=[line],
+        doc = Row(name="INV" if previous_type else None, branch="Branch", restaurant="Bistro", pos_profile="Till",
+                  order_type="Delivery", selling_price_list=incoming_list, items=[line],
                   customer="Hotel", posting_date="2026-11-05",
-                  flags=SimpleNamespace(), get_doc_before_save=lambda: old)
+                  flags=SimpleNamespace(), get_doc_before_save=lambda: old if previous_type else None)
         hooks.enforce_authoritative_outlet_time(doc)
+        self.assertEqual(doc.selling_price_list, "Delivery Retail")
         self.assertEqual((line.rate, line.price_list_rate), (125, 125))
+
+    def test_channel_change_reprices_matching_header(self):
+        self._assert_valid_channel_rate("Dine In", "Delivery Retail")
+
+    def test_new_mapped_invoice_uses_valid_price(self):
+        self._assert_valid_channel_rate(None, "Delivery Retail")
+
+    def test_corrected_mapped_header_uses_valid_price(self):
+        for incoming in ("Other List", ""):
+            with self.subTest(incoming=incoming):
+                self._assert_valid_channel_rate("Delivery", incoming)
 
     def _periods(self):
         return [
