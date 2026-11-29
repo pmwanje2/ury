@@ -505,9 +505,18 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         self.assertEqual(resolve_channel_price_list(profile, "Delivery"), "Delivery Retail")
         framework.db.has_column.assert_called_with("Price List", "custom_company")
 
-    def _assert_valid_channel_rate(self, previous_type, incoming_list):
+    def _assert_valid_channel_rate(
+        self, previous_type, incoming_list, *, today=date(2026, 11, 5), expected_rate=125, captured_at=None
+    ):
+        from ury.ury.doctype.ury_order.test_price_determination import ury_order
+
         framework, utils = _make_frappe()
+        getdate = utils.getdate
+        utils.getdate = lambda value=None: today if value is None else getdate(value)
+        self.enterContext(patch.object(ury_order, "frappe", framework))
         _, hooks = self._load_hooks(framework, utils)
+        # Keep the actual checkout date resolver in the otherwise stubbed order module.
+        sys.modules["ury.ury.doctype.ury_order.ury_order"].invoice_pricing_date = ury_order.invoice_pricing_date
         framework.get_roles.return_value = ["URY Cashier"]
         profile = Row(custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
         framework.get_cached_doc.side_effect = lambda dt, name: (
@@ -527,15 +536,16 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
             Row(price_list_rate=400, workflow_state="Approved", customer="Other Hotel", valid_from="2026-11-03"),
         ]
         old = Row(order_type=previous_type, selling_price_list="Delivery Retail" if previous_type == "Delivery" else "Standard", items=[],
+                  posting_date="2026-11-05", ury_offline_captured_at=captured_at,
                   custom_transaction_local_time="12:00:00", custom_transaction_weekday="Mon")
         line = Row(name="row1", item_code="Fish", qty=1, rate=100, price_list_rate=100)
         doc = Row(name="INV" if previous_type else None, branch="Branch", restaurant="Bistro", pos_profile="Till",
                   order_type="Delivery", selling_price_list=incoming_list, items=[line],
-                  customer="Hotel", posting_date="2026-11-05",
+                  customer="Hotel", posting_date="2026-11-05", set_posting_time=0,
                   flags=SimpleNamespace(), get_doc_before_save=lambda: old if previous_type else None)
-        hooks.enforce_authoritative_outlet_time(doc)
+        hooks.before_validate(doc, "before_validate")
         self.assertEqual(doc.selling_price_list, "Delivery Retail")
-        self.assertEqual((line.rate, line.price_list_rate), (125, 125))
+        self.assertEqual((line.rate, line.price_list_rate), (expected_rate, expected_rate))
 
     def test_channel_change_reprices_matching_header(self):
         self._assert_valid_channel_rate("Dine In", "Delivery Retail")
@@ -547,6 +557,14 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         for incoming in ("Other List", ""):
             with self.subTest(incoming=incoming):
                 self._assert_valid_channel_rate("Delivery", incoming)
+
+    def test_carried_delivery_check_reprices_on_current_checkout_date(self):
+        self._assert_valid_channel_rate("Delivery", "Other List", today=TODAY, expected_rate=300)
+
+    def test_carried_offline_check_reprices_on_persisted_capture_date(self):
+        self._assert_valid_channel_rate(
+            "Delivery", "Other List", today=TODAY, captured_at=datetime(2026, 11, 5, 12)
+        )
 
     def _periods(self):
         return [
