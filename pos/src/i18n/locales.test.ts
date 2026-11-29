@@ -44,8 +44,10 @@ describe('Arabic locale', () => {
   });
 
   it('translates every order type while stored values stay English', () => {
+    expect(ORDER_TYPES.map(({ value }) => value).sort()).toEqual(
+      ['Dine In', 'Take Away', 'Delivery', 'Phone In', 'Aggregators', 'Room Service'].sort(),
+    );
     for (const { value } of ORDER_TYPES) {
-      expect(['Dine In', 'Take Away', 'Delivery', 'Phone In', 'Aggregators']).toContain(value);
       expect(orderTypeLabel(value)).toBeTruthy();
       const key = value.toLowerCase().replace(/ /g, '_');
       expect(arFlat[`order_types.${key}`]).toBeTruthy();

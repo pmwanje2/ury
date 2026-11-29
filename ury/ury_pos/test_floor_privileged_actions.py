@@ -1176,7 +1176,7 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         inv = self.h.add_invoice(order_type="Delivery")
         target = self.h.profiles["Rooftop Till"]
         target.update(custom_order_type_price_lists='{"Delivery":"Rooftop Delivery"}', selling_price_list="Standard")
-        price_list = FakeDoc(name="Rooftop Delivery", selling=1, enabled=1)
+        price_list = FakeDoc(name="Rooftop Delivery", selling=1, enabled=1, currency=target.currency)
         lookup = self.h.frappe.db.get_value
 
         def get_value(dt, key, *args, **kwargs):

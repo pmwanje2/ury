@@ -456,7 +456,7 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
     def _channel_invoice(self, mapping, order_type, company="Bistro"):
         framework, utils = _make_frappe()
         _, hooks = self._load_hooks(framework, utils)
-        profile = Row(company="Bistro")
+        profile = Row(company="Bistro", currency="UGX")
         if mapping is not None:
             profile.custom_order_type_price_lists = mapping
         framework.get_cached_doc.return_value = profile
@@ -465,7 +465,7 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         def get_value(doctype, filters, field=None, **kwargs):
             if doctype == "Price List":
                 if filters == "Delivery Retail":
-                    return Row(name=filters, enabled=1, selling=1, custom_company=company)
+                    return Row(name=filters, enabled=1, selling=1, currency="UGX", custom_company=company)
                 return "Menu Prices"
             return "Menu" if field == "active_menu" else None
 
@@ -498,10 +498,10 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
 
         def lookup(dt, name, fields, **kwargs):
             self.assertNotIn("custom_company", fields)
-            return Row(name=name, enabled=1, selling=1)
+            return Row(name=name, enabled=1, selling=1, currency="UGX")
 
         framework.db.get_value.side_effect = lookup
-        profile = Row(custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+        profile = Row(currency="UGX", custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
         self.assertEqual(resolve_channel_price_list(profile, "Delivery"), "Delivery Retail")
         framework.db.has_column.assert_called_with("Price List", "custom_company")
 
@@ -518,13 +518,13 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
         # Keep the actual checkout date resolver in the otherwise stubbed order module.
         sys.modules["ury.ury.doctype.ury_order.ury_order"].invoice_pricing_date = ury_order.invoice_pricing_date
         framework.get_roles.return_value = ["URY Cashier"]
-        profile = Row(custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
+        profile = Row(currency="UGX", custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')
         framework.get_cached_doc.side_effect = lambda dt, name: (
             Row(states=[Row(state="Approved")]) if dt == "Workflow" else profile
         )
         framework.get_all.side_effect = lambda dt, **kw: ["Approved"] if dt == "Workflow State" else []
         framework.db.get_value.side_effect = lambda dt, key, field=None, **kw: (
-            Row(name="Delivery Retail", selling=1, enabled=1) if dt == "Price List" else
+            Row(name="Delivery Retail", selling=1, enabled=1, currency="UGX") if dt == "Price List" else
             ("workflow_state" if field == "workflow_state_field" else "Price Release") if dt == "Workflow" else
             999 if dt == "Item Price" else None
         )
@@ -819,8 +819,8 @@ class TestAuthoritativeOutletTimeAndPriceListAntiSpoofing(unittest.TestCase):
             self.assertEqual(new_doc.selling_price_list, "Standard UGX")
 
             aggregator = pos_inv_mod.CustomPOSInvoice(pos_profile="Till", order_type="Aggregators")
-            frappe_mock.get_cached_doc.return_value = Row(custom_order_type_price_lists='{"Aggregators":"App Prices"}')
-            frappe_mock.db.get_value.return_value = Row(name="App Prices", selling=1, enabled=1)
+            frappe_mock.get_cached_doc.return_value = Row(currency="UGX", custom_order_type_price_lists='{"Aggregators":"App Prices"}')
+            frappe_mock.db.get_value.return_value = Row(name="App Prices", selling=1, enabled=1, currency="UGX")
             aggregator.flags.ury_authoritative_price_list = "App Prices"
             aggregator.set_pos_fields(for_validate=True)
             self.assertEqual(aggregator.selling_price_list, "App Prices")
