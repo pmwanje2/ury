@@ -1,8 +1,9 @@
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import Mock, patch
 
 import frappe
+from erpnext.accounts.doctype.pos_invoice.pos_invoice import POSInvoice
 from erpnext.accounts.doctype.sales_invoice import sales_invoice
 from frappe.utils import getdate
 
@@ -89,6 +90,28 @@ class TestShiftWindow(unittest.TestCase):
 		self.invoice.is_return = 1
 		self.invoice.posting_time = "01:15:00"
 		self.check_allowed()
+
+	def test_offline_validate_uses_verified_capture(self):
+		capture = datetime(2026, 11, 24, 1, 30)
+		self.invoice.flags = frappe._dict(ury_trusted_offline_capture=True, _ury_offline_posting_dt=capture)
+		self.invoice.posting_time = "07:00:00"
+		self.invoice.set_posting_time = 0
+		with (
+			patch("ury.ury.api.kitchen_ticket_history.protect_issued_bindings"),
+			patch.object(CustomPOSInvoice, "_snapshot_authorized_pricing_rows", return_value={}),
+			patch.object(POSInvoice, "validate", self.invoice.validate_pos_opening_entry),
+		):
+			self.invoice.validate()
+		self.assertEqual(self.invoice.posting_date, capture.date())
+		self.assertEqual(self.invoice.posting_time, capture.time())
+		self.assertEqual(self.invoice.set_posting_time, 0)
+
+	def test_inclusive_hotel_cap(self):
+		self.opening.custom_business_date = self.invoice.custom_business_date = "2026-11-23"
+		self.invoice.posting_time = "22:00:00"
+		self.check_allowed()
+		self.invoice.posting_time = "22:00:00.000001"
+		self.check_refused()
 
 	def test_opening_date_only_defaults_to_four(self):
 		self.meta.side_effect = lambda doctype: Mock(has_field=lambda field: doctype == "POS Opening Entry")

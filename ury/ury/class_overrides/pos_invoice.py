@@ -1,3 +1,4 @@
+from datetime import timedelta
 from html import escape
 
 import frappe
@@ -141,6 +142,47 @@ class CustomPOSInvoice(POSInvoice):
 		finally:
 			if temp_offline_spt:
 				self.set_posting_time = 0
+
+	def validate_pos_opening_entry(self):
+		from frappe.utils import get_datetime, get_time, getdate
+
+		has_opening_date = frappe.get_meta("POS Opening Entry").has_field("custom_business_date")
+		has_cutoff = frappe.get_meta("POS Profile").has_field("custom_business_day_start")
+		if not (has_opening_date or has_cutoff):
+			return super().validate_pos_opening_entry()
+
+		fields = ["name", "period_start_date"]
+		if has_opening_date:
+			fields.append("custom_business_date")
+		entries = frappe.get_all(
+			"POS Opening Entry",
+			fields=fields,
+			filters={"pos_profile": self.pos_profile, "status": "Open", "docstatus": 1},
+		)
+		if len(entries) != 1:
+			frappe.throw(_("POS-SHIFT-001: The POS profile must have exactly one open shift."))
+
+		start_time = None
+		if has_cutoff:
+			start_time = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
+		# MariaDB can return midnight as timedelta(0).
+		cutoff = get_time("04:00:00" if start_time in (None, "") else start_time)
+
+		def business_date(dt):
+			return dt.date() - timedelta(days=1) if dt.time() < cutoff else dt.date()
+
+		opening = entries[0]
+		start = get_datetime(opening.period_start_date)
+		posted = get_datetime(f"{self.posting_date} {self.posting_time or '00:00:00'}")
+		pinned_date = opening.get("custom_business_date")
+		opening_date = getdate(pinned_date) if pinned_date else business_date(start)
+		invoice_date = self.get("custom_business_date")
+		matches_pinned_date = pinned_date and invoice_date and getdate(invoice_date) == opening_date
+
+		if not start <= posted <= start + timedelta(days=1) or (
+			business_date(posted) != opening_date and not matches_pinned_date
+		):
+			frappe.throw(_("POS-SHIFT-001: The posting date and time fall outside the open shift."))
 
 	def _snapshot_authorized_pricing_rows(self):
 		if cint(self.get("is_return")):
