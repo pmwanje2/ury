@@ -1856,6 +1856,7 @@ def getAggregator():
 @frappe.whitelist()
 def getAggregatorItem(aggregator, pos_profile=None):
     from ury.ury_pos.channel_pricing import resolve_channel_price_list
+    from ury.ury_pos.checkout_pricing import allows_zero_price
 
     branchName = getBranch(pos_profile=pos_profile) if pos_profile else getBranch()
     channel_price_list = None
@@ -1885,12 +1886,17 @@ def getAggregatorItem(aggregator, pos_profile=None):
         if frappe.db.get_value("Item", item_code, "disabled"):
             continue
         price = price_valid_on(item_code, priceList, today, release_field, released, customer=aggregator)
-        if not price:
-            continue
+        rate = price.price_list_rate if price else None
+        if rate is None:
+            if not channel_price_list or not allows_zero_price(
+                frappe.db.get_value("Item", item_code, "custom_allow_zero_price")
+            ):
+                continue
+            rate = 0.0
         aggregatorItemList.append({
             "item": item_code,
             "item_name": item_name,
-            "rate": price.price_list_rate,
+            "rate": rate,
             "item_image": frappe.db.get_value("Item", item_code, "image"),
         })
     return aggregatorItemList
@@ -4931,11 +4937,9 @@ def preview_order_totals(
         if not is_super and orig_invoice.get("branch") and doc.branch and orig_invoice.branch != doc.branch:
             frappe.throw(_("Not permitted outside your active branch."), frappe.PermissionError)
 
-    effective_order_type = (
-        (order_type or "").strip()
-        or (orig_invoice.get("order_type") if orig_invoice else None)
-        or "Dine In"
-    )
+    requested_order_type = (order_type or "").strip()
+    orig_order_type = (orig_invoice.get("order_type") or "").strip() if orig_invoice else ""
+    effective_order_type = requested_order_type or orig_order_type or "Dine In"
     doc.order_type = effective_order_type
     doc.no_of_pax = cint(no_of_pax) or (cint(orig_invoice.get("no_of_pax")) if orig_invoice else 0)
     doc.restaurant_table = table or (orig_invoice.get("restaurant_table") if orig_invoice else None)
@@ -4991,9 +4995,11 @@ def preview_order_totals(
         customer=effective_customer,
         local_dt=local_dt,
     )
-    orig_order_type = (orig_invoice.get("order_type") or "").strip() if orig_invoice else ""
-    same_order_type = bool(orig_invoice) and orig_order_type == effective_order_type
     channel_price_list = resolve_channel_price_list(profile, effective_order_type)
+    same_order_type = bool(orig_invoice) and (
+        orig_order_type == effective_order_type
+        or (not requested_order_type and not orig_order_type and not channel_price_list)
+    )
     active_price_list = channel_price_list or resolved.get("price_list") or profile.get("selling_price_list")
     price_list = channel_price_list or (
         (orig_invoice.get("selling_price_list") if same_order_type and orig_invoice.get("selling_price_list") else None)

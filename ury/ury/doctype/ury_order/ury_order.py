@@ -7866,12 +7866,16 @@ def change_order_type(
         at=inv.get("ury_offline_captured_at"),
         cashier=True,
     )
-    from ury.ury_pos.channel_pricing import resolve_channel_price_list
+    from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
 
     channel_price_list = resolve_channel_price_list(pos_prof, order_type)
+    order_type_changed = old_order_type != order_type
+    channel_pricing = bool(
+        channel_price_list or (order_type_changed and channel_price_list_name(pos_prof, old_order_type))
+    )
     keep_period_lock = False
     if (
-        not channel_price_list
+        not channel_pricing
         and old_period
         and old_price_list
         and order_type != "Aggregators"
@@ -7892,6 +7896,8 @@ def change_order_type(
                 ),
                 frappe.ValidationError,
             )
+        if channel_pricing and not new_price_list:
+            new_price_list = pos_prof.get("selling_price_list")
         if old_period and not dp_mod.serving_period_applies_to_order_type(
             inv.get("restaurant"), old_period, order_type
         ):
@@ -7901,7 +7907,7 @@ def change_order_type(
         inv.flags.ury_server_order_type_change = True
         inv.flags.ury_trusted_server_pricing = True
 
-    if new_price_list and (new_price_list != old_price_list or (channel_price_list and old_order_type != order_type)):
+    if (new_price_list and new_price_list != old_price_list) or (channel_pricing and order_type_changed):
         inv.selling_price_list = new_price_list
         if getattr(inv, "flags", None) is not None:
             inv.flags.ury_authoritative_price_list = new_price_list
@@ -7909,7 +7915,7 @@ def change_order_type(
         try:
             release_field, released = item_price_release_states()
         except Exception:
-            if channel_price_list:
+            if channel_pricing:
                 raise
             release_field, released = (None, None)
         new_menu = resolved_menu.get("menu")
@@ -7936,10 +7942,10 @@ def change_order_type(
                 if ip and ip.get("price_list_rate") is not None:
                     new_rate = flt(ip.get("price_list_rate"))
             except Exception:
-                if channel_price_list:
+                if channel_pricing:
                     raise
                 new_rate = None
-            if new_rate is None and channel_price_list:
+            if new_rate is None and channel_pricing:
                 new_rate = missing_item_price_rate(code, new_price_list, pricing_dt)
             if new_rate is None and new_menu:
                 menu_rate = frappe.db.get_value(
