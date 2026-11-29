@@ -30,14 +30,14 @@ def channel_price_list_name(profile, order_type):
     return matches[0].strip() or None
 
 
-def resolve_channel_price_list(profile, order_type):
+def resolve_channel_price_list(profile, order_type, *, invoice_currency=None):
     name = channel_price_list_name(profile, order_type)
     if not name:
         return None
 
     import frappe
 
-    fields = ["name", "enabled", "selling"]
+    fields = ["name", "enabled", "selling", "currency"]
     if frappe.db.has_column("Price List", "custom_company"):
         fields.append("custom_company")
     row = frappe.db.get_value("Price List", name, fields, as_dict=True)
@@ -46,4 +46,7 @@ def resolve_channel_price_list(profile, order_type):
         or (row.get("custom_company") and row.custom_company != profile.get("company"))
     ):
         frappe.throw(frappe._("Set an enabled selling Price List valid for the POS Profile company."))
+    currency = row.get("currency")
+    if not currency or currency != profile.get("currency") or (invoice_currency and currency != invoice_currency):
+        frappe.throw(frappe._("Price List {0} must use the same currency as the POS Profile and invoice.").format(name))
     return row.name

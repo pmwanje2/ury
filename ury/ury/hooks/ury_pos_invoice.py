@@ -1761,7 +1761,7 @@ def validate_price_list(doc, method):
         from ury.ury_pos.channel_pricing import resolve_channel_price_list
 
         channel_price_list = resolve_channel_price_list(
-            frappe.get_cached_doc("POS Profile", profile_name), doc.order_type
+            frappe.get_cached_doc("POS Profile", profile_name), doc.order_type, invoice_currency=_doc_get(doc, "currency")
         )
         if channel_price_list:
             _finish(channel_price_list)

@@ -4957,6 +4957,7 @@ def sync_order(
         _validate_customer_change(invoice, customer)
         invoice.customer = customer
 
+    saved_currency = invoice.get("currency") if invoice.name else None
     original_order_type = invoice.order_type
     effective_order_type = invoice.order_type if collision_merge else (order_type or invoice.order_type)
     if not collision_merge:
@@ -5147,7 +5148,7 @@ def sync_order(
     )
     from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
 
-    channel_price_list = resolve_channel_price_list(posprofile, effective_order_type)
+    channel_price_list = resolve_channel_price_list(posprofile, effective_order_type, invoice_currency=saved_currency)
     current_period_price_list = channel_price_list or resolved_menu_meta.get("price_list")
 
     leaving_channel = (
@@ -7712,7 +7713,7 @@ def change_order_type(
     """Switch order_type on a draft POS Invoice, re-evaluating Tax Category, Tax Rule,
     taxes_and_charges, and non-exempt item taxes while logging the transition."""
     order_type = (order_type or "").strip()
-    valid_order_types = {"Dine In", "Take Away", "Delivery", "Phone In", "Aggregators"}
+    valid_order_types = {"Dine In", "Take Away", "Delivery", "Phone In", "Room Service", "Aggregators"}
     if order_type not in valid_order_types:
         frappe.throw(_("Invalid order type: {0}.").format(order_type), frappe.ValidationError)
 
@@ -7868,7 +7869,7 @@ def change_order_type(
     )
     from ury.ury_pos.channel_pricing import channel_price_list_name, resolve_channel_price_list
 
-    channel_price_list = resolve_channel_price_list(pos_prof, order_type)
+    channel_price_list = resolve_channel_price_list(pos_prof, order_type, invoice_currency=inv.get("currency"))
     order_type_changed = old_order_type != order_type
     channel_pricing = bool(
         channel_price_list or (order_type_changed and channel_price_list_name(pos_prof, old_order_type))

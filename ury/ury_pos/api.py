@@ -4982,7 +4982,12 @@ def preview_order_totals(
     stamp_at = captured_at if captured_at is not None else (orig_invoice.get("ury_offline_captured_at") if orig_invoice else None)
     stamp_meta = stamp_invoice_outlet_time(doc, at=stamp_at)
     local_dt = stamp_meta["local_dt"]
-    posting_date = getdate(local_dt.date() if local_dt else None)
+    if orig_invoice and (cint(orig_invoice.get("set_posting_time")) or orig_invoice.get("ury_offline_captured_at")):
+        from ury.ury.doctype.ury_order.ury_order import invoice_pricing_date
+
+        posting_date = invoice_pricing_date(orig_invoice)
+    else:
+        posting_date = getdate(local_dt.date() if local_dt else None)
     doc.posting_date = posting_date
     doc.posting_time = stamp_meta["local_time"]
 
@@ -4995,7 +5000,9 @@ def preview_order_totals(
         customer=effective_customer,
         local_dt=local_dt,
     )
-    channel_price_list = resolve_channel_price_list(profile, effective_order_type)
+    channel_price_list = resolve_channel_price_list(
+        profile, effective_order_type, invoice_currency=orig_invoice.get("currency") if orig_invoice else doc.currency
+    )
     same_order_type = bool(orig_invoice) and (
         orig_order_type == effective_order_type
         or (not requested_order_type and not orig_order_type and not channel_price_list)

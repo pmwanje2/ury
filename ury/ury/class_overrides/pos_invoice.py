@@ -353,7 +353,7 @@ class CustomPOSInvoice(POSInvoice):
 				from ury.ury_pos.channel_pricing import resolve_channel_price_list
 
 				profile = frappe.get_cached_doc("POS Profile", self.get("pos_profile"))
-				if resolve_channel_price_list(profile, "Aggregators") == auth_pl:
+				if resolve_channel_price_list(profile, "Aggregators", invoice_currency=self.get("currency")) == auth_pl:
 					preserved_pl = auth_pl
 		elif auth_pl:
 			preserved_pl = auth_pl
