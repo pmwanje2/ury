@@ -87,7 +87,7 @@ test('a separate Open Item starts at one after a multiplied PLU', async () => {
   usePOSStore.setState({menuItems: [regular, {...regular, item: '002', id: '002', price: 0, custom_is_open_priced: 1}]});
   await act(async () => root.render(<POS />));
   await act(async () => screen.getByRole('button', {name: 'PLU'}).click());
-  const entry = container.querySelector('input[inputmode=numeric]')!;
+  const entry = document.querySelector('input[inputmode=numeric]')!;
   fireEvent.change(entry, {target: {value: '3×001'}});
   fireEvent.keyDown(entry, {key: 'Enter'});
   expect(usePOSStore.getState().activeOrders[0].quantity).toBe(3);

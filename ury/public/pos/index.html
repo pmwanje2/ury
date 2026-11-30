@@ -9,18 +9,20 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     {% if theme_style %}{% include "templates/includes/ury_theme.html" %}{% endif %}
     <title>{{ (brand.name if brand and brand.name else 'Maximus POS') | e }}</title>
-    <script type="module" crossorigin src="/assets/ury/pos/assets/index-DiotR7oB.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/ury/pos/assets/index-C3p5zFbk.css">
+    <script type="module" crossorigin src="/assets/ury/pos/assets/index-BFvYwy1U.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/ury/pos/assets/index-6fBJCNA6.css">
   </head>
   <body>
-    <div id="root"></div>
-    <footer class="py-2 text-center text-xs text-muted-foreground">
-      {{ (brand.name if brand and brand.name else 'Maximus POS') | e }} · AGPL-3.0 · <a href="{{ brand_source_url | e }}" class="underline">Source</a>
-    </footer>
+    <div id="root">
+      <footer class="py-2 text-center text-xs text-muted-foreground">
+        {{ (brand.name if brand and brand.name else 'Maximus POS') | e }} · AGPL-3.0 · <a href="{{ brand_source_url | e }}" class="underline">Source</a>
+      </footer>
+    </div>
     <script>
       window.csrf_token = "{{ csrf_token }}";
       if (!window.frappe) window.frappe = {};
       window.app_name = {{ app_name | default('') | tojson }};
+      window.brand_source_url = {{ brand_source_url | default('') | tojson }};
       frappe.boot = JSON.parse({{ boot | safe }});
       window.floor_pad = {{ floor_pad | default({'paired': false, 'till_open': false}) | tojson }};
     </script>

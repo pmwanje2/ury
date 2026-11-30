@@ -3,6 +3,7 @@ import { Button, Spinner } from '@ury/ui';
 import { useCaptainContext } from '../hooks/useCaptainContext';
 import ServiceRequestPanel from './ServiceRequestPanel';
 import ServiceRequestAlert from '../../components/ServiceRequestAlert';
+import { AgplAttribution } from '../../components/AgplAttribution';
 import { t } from '../../i18n';
 
 interface Props {
@@ -87,6 +88,7 @@ const CaptainRouteGuard: React.FC<Props> = ({ children }) => {
       </div>
       {children}
       <ServiceRequestPanel branch={branch} />
+      <AgplAttribution />
     </>
   );
 };

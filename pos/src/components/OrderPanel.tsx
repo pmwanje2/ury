@@ -1,6 +1,6 @@
 import { hasTillRole } from '../lib/home-route';
 import { coversLimit } from '@ury/core/covers';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2, Edit, FrownIcon, Plus, Loader2, MessageSquare, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
 import { usePOSStore, type OrderItem } from '../store/pos-store';
 import { cn } from '@ury/ui';
@@ -91,7 +91,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
   const namedSeats = Object.entries(seatNames)
     .filter(([seat, name]) => /^[1-9][0-9]?$/.test(seat) && name.trim())
     .map(([seat]) => Number(seat));
-  const seatLimit = Math.max(noOfPax || 0, 4, activeSeat, extraSeatLimit, ...namedSeats,
+  const seatLimit = Math.max(noOfPax || 1, activeSeat, extraSeatLimit, ...namedSeats,
     ...activeOrders.map((line) => line.seatNo || 0));
   const seats = Array.from({ length: Math.min(99, seatLimit) + 1 }, (_, index) => index);
   const user = useRootStore((state: RootState) => state.user);
@@ -101,7 +101,18 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
   const [editingItem, setEditingItem] = useState<typeof activeOrders[0] | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showCommentDialog, setShowCommentDialog] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [seatNameOpen, setSeatNameOpen] = useState(false);
+  const [openPlacementId, setOpenPlacementId] = useState<string | null>(null);
   const [mobileSummaryOpen, setMobileSummaryOpen] = useState(false);
+  const prevOrderCountRef = useRef(activeOrders.length);
+  useEffect(() => {
+    // Auto-collapse Order details as soon as items enter an empty cart so the live check tape stays front-and-center.
+    if (prevOrderCountRef.current === 0 && activeOrders.length > 0) {
+      setDetailsOpen(false);
+    }
+    prevOrderCountRef.current = activeOrders.length;
+  }, [activeOrders.length]);
   const [showServiceChargeDialog, setShowServiceChargeDialog] = useState(false);
   const [pendingSyncVoidApproval, setPendingSyncVoidApproval] = useState<{
     privilege: 'void_sent_item' | 'guest_count_change' | 'order_type_change' | 'pickup_other_check';
@@ -236,14 +247,22 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     ? (orderPreview.rounded_total || orderPreview.grand_total)
     : estimatedTotal;
   const effectiveItemLineTotal = (item: typeof activeOrders[0], idx: number) => {
-    const baseTotal = calculateItemTotal(item);
+    const baseTotal = roundCurrency(calculateItemTotal(item), activeCurrency);
     const previewRow = !outbox.offline ? orderPreview?.item_taxes?.[idx] : undefined;
-    if (previewRow && previewRow.item_code === item.id && previewRow.net_amount != null && Number.isFinite(previewRow.net_amount)) {
-      return previewRow.net_amount;
+    if (previewRow && previewRow.item_code === item.id) {
+      // Use authoritative server selling rate (`rate`) so VAT-inclusive items display their
+      // menu selling total rather than stripping tax into a false discount strikethrough.
+      if (previewRow.rate != null && Number.isFinite(previewRow.rate)) {
+        const addonsTotal = item.selectedAddons?.reduce((sum, addon) => sum + addon.price, 0) || 0;
+        return roundCurrency((previewRow.rate + addonsTotal) * item.quantity, activeCurrency);
+      }
+      if (previewRow.net_amount != null && Number.isFinite(previewRow.net_amount)) {
+        return roundCurrency(previewRow.net_amount, activeCurrency);
+      }
     }
     if (!item.selectedVariant && item.promo_rate != null && Number.isFinite(item.promo_rate) && item.promo_rate < item.price) {
       const addonsTotal = item.selectedAddons?.reduce((sum, addon) => sum + addon.price, 0) || 0;
-      return (item.promo_rate + addonsTotal) * item.quantity;
+      return roundCurrency((item.promo_rate + addonsTotal) * item.quantity, activeCurrency);
     }
     return baseTotal;
   };
@@ -637,11 +656,26 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
 
   const isInteractionDisabled = isOrderInteractionDisabled() || isSubmitting;
 
+  const nonZeroServerServiceChargeRows = useMemo(
+    () => serverServiceChargeRows.filter((row) => Math.abs(Number(row.tax_amount || 0)) > 0),
+    [serverServiceChargeRows],
+  );
+  const nonServiceChargeTaxRows = useMemo(
+    () => (hasServerPreview && orderPreview ? orderPreview.tax_rows.filter((row) => !isServiceChargePreviewRow(row)) : []),
+    [hasServerPreview, orderPreview],
+  );
+  const summarySubtotal = hasServerPreview && orderPreview
+    ? (orderPreview.subtotal ?? orderPreview.net_total)
+    : total;
+  const activeCustomerDisplay = selectedOrderType === 'Aggregators'
+    ? (selectedAggregator?.name || selectedCustomer?.name || '')
+    : (selectedCustomer?.name || '');
+
   return (
-    <div data-testid="order-panel" className="min-h-0 w-full flex-1 overflow-y-auto border-t border-border bg-background text-foreground lg:flex lg:h-full lg:w-96 lg:flex-none lg:flex-col lg:overflow-hidden lg:border-s lg:border-t-0">
-      <div className="min-h-0 overflow-y-auto border-b border-border p-4">
-        {outbox.queue && outbox.offline && <label className="block text-sm mb-2">{t('offline.round_target')}
-          <select data-testid="offline-round-target" className="block w-full border p-1" value={offlineTarget} disabled={isInteractionDisabled || outbox.replaying} onChange={(event) => {
+    <div data-testid="order-panel" className="min-h-0 w-full flex-1 overflow-y-auto border-t border-border bg-background text-foreground lg:flex lg:h-full lg:w-96 lg:flex-none lg:flex-col lg:overflow-y-auto lg:border-s lg:border-t-0">
+      <div className="shrink-0 border-b border-border px-3 py-2.5">
+        {outbox.queue && outbox.offline && <label className="block text-xs mb-2">{t('offline.round_target')}
+          <select data-testid="offline-round-target" className="block w-full rounded border p-1 text-xs" value={offlineTarget} disabled={isInteractionDisabled || outbox.replaying} onChange={(event) => {
             const id = event.target.value;
             const entry = outbox.rows.find((row) => row.client_order_id === id);
             const names = Object.assign({}, entry?.order.seat_names, ...(entry?.rounds.map((r) => r.seat_names) ?? []));
@@ -652,68 +686,145 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
             {outbox.rows.filter((row) => row.state === 'pending' && !row.settlement && row.next_round === 0).map((row) => <option key={row.client_order_id} value={row.client_order_id}>{row.order.customer} · {row.client_order_id.slice(0, 8)}</option>)}
           </select>
         </label>}
-        <div className="flex flex-wrap gap-2 text-sm font-semibold text-foreground">
-          {orderId && <span>{t('workstation.check')} {orderId}</span>}
-          {selectedTable && <span>{selectedTable}</span>}
-          {posProfile?.active_business_date && <time>{posProfile.active_business_date}</time>}
-        </div>
-        <OrderTypeSelect disabled={isInteractionDisabled} />
-        <div className="mt-3"><CustomerSelect disabled={isInteractionDisabled} /></div>
-        <input
-          type="text"
-          name="guest_label"
-          maxLength={40}
-          value={guestLabel ?? ''}
-          onChange={(e) => setGuestLabel(e.target.value)}
-          placeholder={t('cart.guest_label')}
-          aria-label={t('cart.guest_label')}
-          className="mt-3 w-full rounded-md border border-border px-3 py-1.5 text-sm"
-          disabled={isInteractionDisabled}
-        />
-        <div className="mt-3 flex items-center justify-between">
-          <span className="text-sm font-medium text-gray-700">{t('cart.pax')}</span>
-          <div className="flex items-center gap-2">
-            <Button
-              onClick={handlePaxDecrement}
-              variant="outline"
-              size="icon"
-              className="w-8 h-8 rounded-full"
-              disabled={isInteractionDisabled || noOfPax <= MIN_PAX}
-            >
-              -
-            </Button>
-            <span className="w-6 text-center">{noOfPax}</span>
-            <Button
-              onClick={handlePaxIncrement}
-              variant="outline"
-              size="icon"
-              className="w-8 h-8 rounded-full"
-              disabled={isInteractionDisabled || noOfPax >= maxCovers}
-            >
-              +
-            </Button>
+
+        {/* Compact check context strip (Oracle Simphony / SAP CCO check header) */}
+        <button
+          type="button"
+          data-testid="order-details-toggle"
+          aria-expanded={detailsOpen}
+          onClick={() => {
+            setDetailsOpen((prev) => {
+              const next = !prev;
+              if (next) setMobileSummaryOpen(false);
+              return next;
+            });
+          }}
+          className="w-full rounded-md border border-border/80 bg-gray-50/70 px-2.5 py-2 text-start transition-colors hover:bg-gray-100/80"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
+              <span className="inline-flex items-center rounded bg-blue-50 px-1.5 py-0.5 text-blue-800">
+                {orderTypeLabel(selectedOrderType)}
+              </span>
+              {selectedOrderType === DINE_IN && (
+                selectedTable ? (
+                  <span className="inline-flex items-center rounded bg-gray-200/80 px-1.5 py-0.5 text-gray-900">
+                    {selectedTable}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-amber-900">
+                    {t('cart.select_table')}
+                  </span>
+                )
+              )}
+              <span className="text-gray-600 font-medium">
+                {noOfPax} {t('cart.pax')}
+              </span>
+              {orderId && (
+                <span className="truncate text-gray-500 font-normal">
+                  {t('workstation.check')} {orderId}
+                </span>
+              )}
+            </div>
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-blue-700">
+              <span>{t('cart.order_details')}</span>
+              {detailsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </span>
           </div>
-        </div>
-        {selectedOrderType === DINE_IN && setActiveSeat && (
-          <div className="mt-3 flex flex-wrap items-center gap-1" role="group" aria-label={t('floor.seat')}>
-            {seats.map((seat) => (
-              <Button key={seat} type="button" variant={activeSeat === seat ? 'default' : 'outline'}
-                aria-pressed={activeSeat === seat} disabled={isInteractionDisabled} className="min-h-11 min-w-11 px-2"
-                onClick={() => setActiveSeat(seat)}>
-                {seat ? t('floor.seat_short', { seat }) : t('floor.table_shared')}
-                {seatNames[seat]?.trim() && ` · ${seatNames[seat].trim()}`}
-              </Button>
-            ))}
-            <Button type="button" variant="outline" className="min-h-11 min-w-11 px-2" aria-label={t('floor.add_seat')}
-              disabled={isInteractionDisabled || seatLimit >= 99}
-              onClick={() => { setExtraSeatLimit(seatLimit + 1); setActiveSeat(seatLimit + 1); }}>+</Button>
-            {activeSeat > 0 && <input
+          {(activeCustomerDisplay || guestLabel?.trim() || posProfile?.active_business_date) && (
+            <div className="mt-1 flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+              {activeCustomerDisplay && <span className="truncate">{activeCustomerDisplay}</span>}
+              {guestLabel?.trim() && <span className="shrink-0 font-medium text-foreground">· {guestLabel.trim()}</span>}
+              {posProfile?.active_business_date && (
+                <time className="ms-auto shrink-0 text-[11px] text-gray-400">{posProfile.active_business_date}</time>
+              )}
+            </div>
+          )}
+        </button>
+
+        {detailsOpen && (
+          <div
+            data-testid="order-details-drawer"
+            className="mt-2 max-h-[38vh] overflow-y-auto rounded-md border border-border bg-white p-3 space-y-2.5"
+          >
+            <OrderTypeSelect disabled={isInteractionDisabled} />
+            <div><CustomerSelect disabled={isInteractionDisabled} /></div>
+            <input
+              type="text"
+              name="guest_label"
+              maxLength={40}
+              value={guestLabel ?? ''}
+              onChange={(e) => setGuestLabel(e.target.value)}
+              placeholder={t('cart.guest_label')}
+              aria-label={t('cart.guest_label')}
               className="w-full rounded-md border border-border px-3 py-1.5 text-sm"
-              aria-label={t('floor.seat_guest_name', { seat: activeSeat })}
-              placeholder={t('floor.seat_guest_name', { seat: activeSeat })}
-              maxLength={40} disabled={isInteractionDisabled} value={seatNames[activeSeat] || ''}
-              onChange={(event) => setSeatName(activeSeat, event.target.value)}
-            />}
+              disabled={isInteractionDisabled}
+            />
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium text-gray-700">{t('cart.pax')}</span>
+              <div className="flex items-center gap-2">
+                <Button
+                  onClick={handlePaxDecrement}
+                  variant="outline"
+                  size="icon"
+                  className="w-8 h-8 rounded-full"
+                  disabled={isInteractionDisabled || noOfPax <= MIN_PAX}
+                >
+                  -
+                </Button>
+                <span className="w-6 text-center">{noOfPax}</span>
+                <Button
+                  onClick={handlePaxIncrement}
+                  variant="outline"
+                  size="icon"
+                  className="w-8 h-8 rounded-full"
+                  disabled={isInteractionDisabled || noOfPax >= maxCovers}
+                >
+                  +
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {selectedOrderType === DINE_IN && setActiveSeat && (
+          <div className="mt-2 space-y-1.5">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5" role="group" aria-label={t('floor.seat')}>
+              {seats.map((seat) => (
+                <Button key={seat} type="button" variant={activeSeat === seat ? 'default' : 'outline'}
+                  aria-pressed={activeSeat === seat} disabled={isInteractionDisabled}
+                  className="h-8 min-w-8 shrink-0 px-2.5 text-xs"
+                  onClick={() => { setActiveSeat(seat); if (seat === 0) setSeatNameOpen(false); }}>
+                  {seat ? t('floor.seat_short', { seat }) : t('floor.table_shared')}
+                  {seatNames[seat]?.trim() && ` · ${seatNames[seat].trim()}`}
+                </Button>
+              ))}
+              <Button type="button" variant="outline" className="h-8 min-w-8 shrink-0 px-2 text-xs" aria-label={t('floor.add_seat')}
+                disabled={isInteractionDisabled || seatLimit >= 99}
+                onClick={() => { setExtraSeatLimit(seatLimit + 1); setActiveSeat(seatLimit + 1); }}>+</Button>
+              {activeSeat > 0 && setSeatName && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  data-testid="seat-name-toggle"
+                  aria-expanded={seatNameOpen}
+                  className="h-8 shrink-0 px-2 text-xs text-blue-700"
+                  disabled={isInteractionDisabled}
+                  onClick={() => setSeatNameOpen((prev) => !prev)}
+                >
+                  {t('cart.name_seat', { seat: activeSeat })}
+                </Button>
+              )}
+            </div>
+            {activeSeat > 0 && seatNameOpen && setSeatName && (
+              <input
+                className="w-full rounded-md border border-border px-2.5 py-1 text-xs"
+                aria-label={t('floor.seat_guest_name', { seat: activeSeat })}
+                placeholder={t('floor.seat_guest_name', { seat: activeSeat })}
+                maxLength={40} disabled={isInteractionDisabled} value={seatNames[activeSeat] || ''}
+                onChange={(event) => setSeatName(activeSeat, event.target.value)}
+              />
+            )}
           </div>
         )}
       </div>
@@ -724,18 +835,24 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         <EmptyCartUI />
       ) : (
         <>
-          <div className="min-h-0 flex-1 overflow-y-auto px-6">
+          <div data-testid="order-items-list" className="min-h-[220px] flex-1 overflow-y-auto px-4">
             <HoldFireControls disabled={isInteractionDisabled || isSubmitting} />
             {activeOrders.map((item, idx) => {
-              const baseLineTotal = calculateItemTotal(item);
-              const lineTotal = effectiveItemLineTotal(item, idx);
+              const baseLineTotal = roundCurrency(calculateItemTotal(item), activeCurrency);
+              const lineTotal = roundCurrency(effectiveItemLineTotal(item, idx), activeCurrency);
+              const canEditPlacement = Boolean(
+                !item.invoiceItemName &&
+                setLinePlacement &&
+                (selectedOrderType === DINE_IN || (!categoriesDerived && categories.length > 0))
+              );
+              const isPlacementOpen = openPlacementId === item.uniqueId;
               if (item.isModifier) {
                 return (
                   <div
                     key={item.uniqueId}
                     data-testid={`modifier-child-${item.uniqueId}`}
                     className={cn(
-                      'ms-4 flex items-center justify-between border-b border-s-2 border-gray-100 border-s-blue-200 bg-gray-50/70 py-2 ps-3 pe-1 text-xs',
+                      'ms-4 flex items-center justify-between border-b border-s-2 border-gray-100 border-s-blue-200 bg-gray-50/70 py-1.5 ps-3 pe-1 text-xs',
                       isInteractionDisabled && 'opacity-50'
                     )}
                   >
@@ -764,16 +881,16 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                 <div
                   key={item.uniqueId}
                   className={cn(
-                    "flex flex-col py-4 border-b border-gray-100",
+                    "flex flex-col py-2.5 border-b border-gray-100",
                     isInteractionDisabled && "opacity-50"
                   )}
                 >
                   {(item.courseOverride || item.course) && (idx === 0 || (activeOrders[idx-1].courseOverride || activeOrders[idx-1].course) !== (item.courseOverride || item.course)) &&
-                    <h4 className="text-xs font-semibold text-muted-foreground">{item.courseOverride || item.course}</h4>}
-                  <div className="flex items-center justify-between">
+                    <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{item.courseOverride || item.course}</h4>}
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="font-medium text-foreground text-sm">{item.name}</h3>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="font-medium text-foreground text-sm leading-snug">{item.name}</h3>
                         {item.seatNo ? <Badge size="sm">{t('floor.seat_short', { seat: item.seatNo })}{seatNames[item.seatNo]?.trim() && ` · ${seatNames[item.seatNo].trim()}`}</Badge> : null}
                         {!item.ury_held && orderId && kotState[item.item] && (
                           <Badge
@@ -786,10 +903,10 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                         )}
                       </div>
                       {item.selectedVariant && (
-                        <p className="text-sm text-gray-600">{item.selectedVariant.name}</p>
+                        <p className="text-xs text-gray-600">{item.selectedVariant.name}</p>
                       )}
                       {item.selectedAddons && item.selectedAddons.length > 0 && (
-                        <p className="text-sm text-gray-500">
+                        <p className="text-xs text-gray-500">
                           {item.selectedAddons.map(addon => addon.name).join(', ')}
                         </p>
                       )}
@@ -818,95 +935,127 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                           ))}
                         </div>
                       )}
-                      {!item.invoiceItemName && setLinePlacement && (
-                        <div className="my-1 flex flex-wrap gap-1">
-                          {selectedOrderType === DINE_IN && <select
-                            aria-label={t('floor.seat')} className="min-h-11 max-w-full rounded-md border bg-background px-2 text-xs text-foreground"
-                            value={item.seatNo || 0} disabled={isInteractionDisabled}
-                            onChange={(event) => setLinePlacement(item.uniqueId!, { seatNo: Number(event.target.value) })}>
-                            {seats.map((seat) => <option key={seat} value={seat}>
-                              {seat ? t('floor.seat_short', { seat }) : t('floor.table_shared')}</option>)}
-                          </select>}
-                          {!categoriesDerived && categories.length > 0 && <select
-                            aria-label={t('floor.course')} className="min-h-11 max-w-full rounded-md border bg-background px-2 text-xs text-foreground"
-                            value={item.courseOverride || ''} disabled={isInteractionDisabled}
-                            onChange={(event) => setLinePlacement(item.uniqueId!, { courseOverride: event.target.value || undefined })}>
-                            <option value="">{t('floor.course')}{item.course ? ` · ${item.course}` : ''}</option>
-                            {categories.map((course) => <option key={course.name} value={course.name}>{course.label}</option>)}
-                          </select>}
-                        </div>
-                      )}
-                      <p className="flex items-center gap-1.5 text-gray-600 text-sm tabular-nums">
-                        <span>{checkMoney(lineTotal)}</span>
-                        {lineTotal < baseLineTotal && (
-                          <span className="text-xs text-gray-400 line-through">
-                            {checkMoney(baseLineTotal)}
-                          </span>
-                        )}
-                      </p>
                     </div>
-                    
-                    <div className="flex items-center gap-2">
+
+                    <div className="shrink-0 text-end tabular-nums">
+                      <p className="text-sm font-semibold text-foreground">{checkMoney(lineTotal)}</p>
+                      {lineTotal < baseLineTotal && (
+                        <p className="text-xs text-gray-400 line-through">
+                          {checkMoney(baseLineTotal)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        onClick={() => {
+                          const newQuantity = Math.max(0, Math.round((item.quantity - 1) * 1000) / 1000);
+                          if (newQuantity <= 0) {
+                            removeFromOrder(item.uniqueId!);
+                          } else {
+                            updateQuantity(item.uniqueId!, newQuantity);
+                          }
+                        }}
+                        variant="outline"
+                        size="icon"
+                        className="w-7 h-7 rounded-full"
+                        disabled={isInteractionDisabled}
+                      >
+                        -
+                      </Button>
+                      <span className="w-6 text-center text-sm font-medium tabular-nums">{item.quantity}</span>
+                      {(() => {
+                        const headroom = remainingHeadroom(
+                          availabilityByItem[item.item],
+                          cartQtyForItem(activeOrders, item.item),
+                        );
+                        const atCapacity = headroom !== undefined && headroom <= 0;
+                        return (
+                          <Button
+                            onClick={() => updateQuantity(item.uniqueId!, Math.round((item.quantity + 1) * 1000) / 1000)}
+                            variant="outline"
+                            size="icon"
+                            className="w-7 h-7 rounded-full"
+                            disabled={isInteractionDisabled || atCapacity}
+                            title={atCapacity ? t('cart.insufficient_capacity') : undefined}
+                          >
+                            +
+                          </Button>
+                        );
+                      })()}
+                      {canEditPlacement && (
+                        <button
+                          type="button"
+                          data-testid={`line-placement-toggle-${item.uniqueId}`}
+                          aria-expanded={isPlacementOpen}
+                          disabled={isInteractionDisabled}
+                          onClick={() => setOpenPlacementId(isPlacementOpen ? null : item.uniqueId!)}
+                          className="ms-1 inline-flex h-7 items-center gap-1 rounded border border-border bg-gray-50 px-2 text-xs text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                        >
+                          <span className="max-w-[7rem] truncate">
+                            {item.courseOverride || item.course || t('floor.course')}
+                          </span>
+                          {isPlacementOpen ? <ChevronUp className="h-3 w-3 shrink-0" /> : <ChevronDown className="h-3 w-3 shrink-0" />}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-0.5">
                       <Button
                         onClick={() => handleEdit(item)}
                         variant="ghost"
                         size="icon"
-                        className="text-blue-600 hover:text-blue-700"
+                        className="h-7 w-7 text-blue-600 hover:text-blue-700"
                         title={item.has_modifiers || item.is_combo_meal ? t('cart.modify') : t('cart.edit_item')}
                         disabled={isInteractionDisabled}
                       >
-                        <Edit className="w-4 h-4" />
+                        <Edit className="w-3.5 h-3.5" />
                       </Button>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          onClick={() => {
-                            const newQuantity = Math.max(0, Math.round((item.quantity - 1) * 1000) / 1000);
-                            if (newQuantity <= 0) {
-                              removeFromOrder(item.uniqueId!);
-                            } else {
-                              updateQuantity(item.uniqueId!, newQuantity);
-                            }
-                          }}
-                          variant="outline"
-                          size="icon"
-                          className="w-8 h-8 rounded-full"
-                          disabled={isInteractionDisabled}
-                        >
-                          -
-                        </Button>
-                        <span className="w-6 text-center">{item.quantity}</span>
-                        {(() => {
-                          const headroom = remainingHeadroom(
-                            availabilityByItem[item.item],
-                            cartQtyForItem(activeOrders, item.item),
-                          );
-                          const atCapacity = headroom !== undefined && headroom <= 0;
-                          return (
-                            <Button
-                              onClick={() => updateQuantity(item.uniqueId!, Math.round((item.quantity + 1) * 1000) / 1000)}
-                              variant="outline"
-                              size="icon"
-                              className="w-8 h-8 rounded-full"
-                              disabled={isInteractionDisabled || atCapacity}
-                              title={atCapacity ? t('cart.insufficient_capacity') : undefined}
-                            >
-                              +
-                            </Button>
-                          );
-                        })()}
-                      </div>
-                      
                       <Button
                         onClick={() => removeFromOrder(item.uniqueId!)}
                         variant="ghost"
                         size="icon"
-                        className="text-red-500 hover:text-red-600"
+                        className="h-7 w-7 text-red-500 hover:text-red-600"
                         disabled={isInteractionDisabled}
                       >
-                        <Trash2 className="w-5 h-5" />
+                        <Trash2 className="w-4 h-4" />
                       </Button>
                     </div>
                   </div>
+
+                  {canEditPlacement && isPlacementOpen && setLinePlacement && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 rounded-md bg-gray-50 p-2">
+                      {selectedOrderType === DINE_IN && (
+                        <select
+                          aria-label={t('floor.seat')}
+                          className="min-h-9 flex-1 rounded-md border bg-background px-2 text-xs text-foreground"
+                          value={item.seatNo || 0}
+                          disabled={isInteractionDisabled}
+                          onChange={(event) => setLinePlacement(item.uniqueId!, { seatNo: Number(event.target.value) })}
+                        >
+                          {seats.map((seat) => (
+                            <option key={seat} value={seat}>
+                              {seat ? t('floor.seat_short', { seat }) : t('floor.table_shared')}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {!categoriesDerived && categories.length > 0 && (
+                        <select
+                          aria-label={t('floor.course')}
+                          className="min-h-9 flex-1 rounded-md border bg-background px-2 text-xs text-foreground"
+                          value={item.courseOverride || ''}
+                          disabled={isInteractionDisabled}
+                          onChange={(event) => setLinePlacement(item.uniqueId!, { courseOverride: event.target.value || undefined })}
+                        >
+                          <option value="">{t('floor.course')}{item.course ? ` · ${item.course}` : ''}</option>
+                          {categories.map((course) => <option key={course.name} value={course.name}>{course.label}</option>)}
+                        </select>
+                      )}
+                    </div>
+                  )}
                   <HoldFireControls lineId={item.uniqueId} disabled={isInteractionDisabled || isSubmitting} />
                 </div>
               );
@@ -916,7 +1065,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                 onClick={clearOrder}
                 variant="ghost"
                 size="sm"
-                className="w-full text-gray-600 hover:text-gray-800 mt-4"
+                className="w-full text-gray-600 hover:text-gray-800 my-2"
                 disabled={isInteractionDisabled}
               >
                 {t('cart.clear_cart')}
@@ -926,7 +1075,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
           
           <div
             data-testid="order-tax-preview-footer"
-            className="sticky bottom-0 p-4 border-t border-border flex-shrink-0 bg-white lg:static"
+            className="sticky bottom-0 px-4 py-3 border-t border-border flex-shrink-0 bg-white lg:static"
           >
             {outbox.offline && (
               <div
@@ -937,159 +1086,164 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
               </div>
             )}
 
-            {/* Phone (390px) collapsible summary bar with >=44px touch target */}
-            <div className="lg:hidden mb-3">
-              <button
-                type="button"
-                data-testid="mobile-summary-toggle"
-                aria-expanded={mobileSummaryOpen}
-                onClick={() => setMobileSummaryOpen((prev) => !prev)}
-                className="min-h-11 w-full flex items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-start text-sm"
+            {/* Non-zero Service Charge row stays immediately visible & clickable for manager override */}
+            {showClientServiceChargeEstimate && activeServiceChargeRule && (
+              <div
+                data-testid="order-panel-sc-row"
+                className="mb-1.5 flex items-center justify-between gap-2 text-xs text-gray-700"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-xs text-gray-600">
-                    {t(hasServerPreview ? 'payment.subtotal' : 'privileged_actions.sc_summary_net')}: {checkMoney(hasServerPreview && orderPreview ? (orderPreview.subtotal ?? orderPreview.net_total) : total)}
-                    {hasServerPreview
-                      ? serverServiceChargeTotal > 0
-                        ? ` · ${serverServiceChargeRows[0]?.description || t('privileged_actions.service_charge')}: ${checkMoney(serverServiceChargeTotal)}`
-                        : ''
-                      : activeServiceChargeRule && estimatedServiceCharge > 0
-                        ? ` · ${activeServiceChargeRule.description || t('privileged_actions.service_charge')}: ${checkMoney(estimatedServiceCharge)}`
-                        : ''}
-                  </div>
-                  <div className="text-xs font-medium text-blue-700">
-                    {t('privileged_actions.sc_summary_toggle')}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5 font-semibold text-gray-900 tabular-nums">
-                  <span>{checkMoney(displayTotal)}</span>
-                  {mobileSummaryOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </div>
-              </button>
-              {mobileSummaryOpen && (
-                <div className="mt-2 rounded-md border border-gray-200 bg-white p-3 space-y-1.5 text-sm">
-                  <div className="flex items-center justify-between text-gray-600">
-                    <span>{t(hasServerPreview ? 'payment.subtotal' : 'privileged_actions.sc_summary_net')}</span>
-                    <span className="tabular-nums">{checkMoney(hasServerPreview && orderPreview ? (orderPreview.subtotal ?? orderPreview.net_total) : total)}</span>
-                  </div>
-                  {hasServerPreview && orderPreview && (
-                    <div className="flex items-center justify-between text-emerald-700 tabular-nums">
-                      <span>{t('cart.discount')}</span>
-                      <span>-{checkMoney(orderPreview.discount_amount)}</span>
-                    </div>
-                  )}
-                  {showClientServiceChargeEstimate && activeServiceChargeRule && (
-                    <div className="flex items-center justify-between gap-2 text-gray-700">
-                      <span className="min-w-0 truncate">
-                        {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
-                        {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
-                      </span>
-                      <span className="shrink-0 tabular-nums font-medium">
-                        {checkMoney(estimatedServiceCharge)}
-                      </span>
-                    </div>
-                  )}
-                  {hasServerPreview && orderPreview && !serverServiceChargeRows.length && <div className="flex justify-between text-sm">
-                    <span>{t('privileged_actions.service_charge')}</span><span>{checkMoney(0)}</span></div>}
-                  {hasServerPreview && orderPreview && !orderPreview.tax_rows.some(row => !isServiceChargePreviewRow(row)) && <div className="flex justify-between text-sm">
-                    <span>{t('cart.tax')}</span><span>{checkMoney(0)}</span></div>}
-                  {hasServerPreview && orderPreview && orderPreview.tax_rows.map((taxRow, idx) => (
-                    <div
-                      key={`${taxRow.description}-${idx}`}
-                      className="flex items-center justify-between gap-2 text-gray-600 tabular-nums"
+                {orderId ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowServiceChargeDialog(true)}
+                    className="min-w-0 truncate text-start text-blue-700 hover:underline"
+                  >
+                    {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
+                    {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
+                  </button>
+                ) : (
+                  <span className="min-w-0 truncate">
+                    {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
+                    {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
+                  </span>
+                )}
+                <span className="shrink-0 tabular-nums font-medium">
+                  {checkMoney(estimatedServiceCharge)}
+                </span>
+              </div>
+            )}
+            {hasServerPreview && orderPreview && nonZeroServerServiceChargeRows.map((scRow, idx) => {
+              const rowLabel = formatPreviewTaxLabel(scRow, orderPreview.net_total, t('privileged_actions.service_charge'));
+              return (
+                <div
+                  key={`${scRow.description}-${idx}`}
+                  data-testid="order-panel-sc-row"
+                  className="mb-1.5 flex items-center justify-between gap-2 text-xs text-gray-700 tabular-nums"
+                >
+                  {orderId ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowServiceChargeDialog(true)}
+                      className="min-w-0 truncate pe-2 text-start text-blue-700 hover:underline"
                     >
-                      <span className="min-w-0 truncate">
-                        {formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'))}
-                      </span>
-                      <span className="shrink-0">{checkMoney(taxRow.tax_amount)}</span>
-                    </div>
-                  ))}
-                  <div className="flex items-center justify-between border-t border-gray-100 pt-1.5 font-semibold text-gray-900">
-                    <span>{t('cart.total')}</span>
-                    <span className="tabular-nums">{checkMoney(displayTotal)}</span>
-                  </div>
+                      {rowLabel}
+                    </button>
+                  ) : (
+                    <span className="truncate pe-2">{rowLabel}</span>
+                  )}
+                  <span className="shrink-0 font-medium">{checkMoney(scRow.tax_amount)}</span>
                 </div>
-              )}
-            </div>
+              );
+            })}
 
-            {/* Desktop summary breakdown */}
-            <div className="hidden lg:block space-y-1.5 mb-3">
-              {hasServerPreview || showClientServiceChargeEstimate ? (
-                <>
-                  <div className="flex items-center justify-between text-xs text-gray-600 tabular-nums">
-                    <span>{hasServerPreview ? t('payment.subtotal') : t('privileged_actions.sc_summary_net')}</span>
-                    <span>{checkMoney(hasServerPreview && orderPreview ? (orderPreview.subtotal ?? orderPreview.net_total) : total)}</span>
+            {/* Unified compact tax & breakdown toggle (desktop + mobile) */}
+            {(hasServerPreview || showClientServiceChargeEstimate) ? (
+              <div className="mb-2">
+                <button
+                  type="button"
+                  data-testid="mobile-summary-toggle"
+                  aria-expanded={mobileSummaryOpen}
+                  onClick={() => {
+                    setMobileSummaryOpen((prev) => {
+                      const next = !prev;
+                      if (next) setDetailsOpen(false);
+                      return next;
+                    });
+                  }}
+                  className="min-h-11 w-full flex items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50/80 px-2.5 py-1.5 text-start text-xs hover:bg-gray-100/80"
+                >
+                  <div className="min-w-0 flex-1 truncate text-gray-600 tabular-nums">
+                    <span>
+                      {t(hasServerPreview ? 'payment.subtotal' : 'privileged_actions.sc_summary_net')}: {checkMoney(summarySubtotal)}
+                    </span>
+                    {hasServerPreview && orderPreview && Number(orderPreview.discount_amount || 0) > 0 && (
+                      <span className="text-emerald-700">
+                        {' '}· {t('cart.discount')}: -{checkMoney(orderPreview.discount_amount)}
+                      </span>
+                    )}
+                    {hasServerPreview && orderPreview && nonServiceChargeTaxRows.map((taxRow, idx) => (
+                      <span key={`${taxRow.description}-${idx}`}>
+                        {' '}· {formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'))}: {checkMoney(taxRow.tax_amount)}
+                      </span>
+                    ))}
                   </div>
-                  {hasServerPreview && orderPreview && (
-                    <div className="flex items-center justify-between text-xs text-emerald-700 tabular-nums">
-                      <span>{t('cart.discount')}</span>
-                      <span>-{checkMoney(orderPreview.discount_amount)}</span>
+                  <span className="flex shrink-0 items-center gap-1 font-medium text-blue-700">
+                    <span>{t('cart.toggle_breakdown')}</span>
+                    {mobileSummaryOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </span>
+                </button>
+                {mobileSummaryOpen && (
+                  <div className="mt-1.5 max-h-[24vh] overflow-y-auto rounded-md border border-gray-200 bg-white p-2.5 space-y-1 text-xs">
+                    <div className="flex items-center justify-between text-gray-600">
+                      <span>{t(hasServerPreview ? 'payment.subtotal' : 'privileged_actions.sc_summary_net')}</span>
+                      <span className="tabular-nums">{checkMoney(summarySubtotal)}</span>
                     </div>
-                  )}
-                  {showClientServiceChargeEstimate && activeServiceChargeRule && (
-                    <div
-                      data-testid="order-panel-sc-row"
-                      className="flex items-center justify-between gap-2 text-sm text-gray-700"
-                    >
-                      {orderId ? (
-                        <button
-                          type="button"
-                          onClick={() => setShowServiceChargeDialog(true)}
-                          className="min-w-0 truncate text-start text-blue-700 hover:underline"
-                        >
-                          {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
-                          {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
-                        </button>
-                      ) : (
+                    {hasServerPreview && orderPreview && (
+                      <div className="flex items-center justify-between text-emerald-700 tabular-nums">
+                        <span>{t('cart.discount')}</span>
+                        <span>-{checkMoney(orderPreview.discount_amount)}</span>
+                      </div>
+                    )}
+                    {showClientServiceChargeEstimate && activeServiceChargeRule && (
+                      <div className="flex items-center justify-between gap-2 text-gray-700">
                         <span className="min-w-0 truncate">
                           {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
                           {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
                         </span>
-                      )}
-                      <span className="shrink-0 tabular-nums font-medium">
-                        {checkMoney(estimatedServiceCharge)}
-                      </span>
-                    </div>
-                  )}
-                  {hasServerPreview && orderPreview && !serverServiceChargeRows.length && <div className="flex justify-between text-sm">
-                    <span>{t('privileged_actions.service_charge')}</span><span>{checkMoney(0)}</span></div>}
-                  {hasServerPreview && orderPreview && !orderPreview.tax_rows.some(row => !isServiceChargePreviewRow(row)) && <div className="flex justify-between text-sm">
-                    <span>{t('cart.tax')}</span><span>{checkMoney(0)}</span></div>}
-                  {hasServerPreview && orderPreview && orderPreview.tax_rows.map((taxRow, idx) => {
-                    const isScRow = isServiceChargePreviewRow(taxRow);
-                    const rowLabel = formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'));
-                    return (
-                      <div
-                        key={`${taxRow.description}-${idx}`}
-                        data-testid={isScRow ? 'order-panel-sc-row' : undefined}
-                        className="flex justify-between text-xs text-gray-600 tabular-nums"
-                      >
-                        {isScRow && orderId ? (
-                          <button
-                            type="button"
-                            onClick={() => setShowServiceChargeDialog(true)}
-                            className="min-w-0 truncate pe-2 text-start text-blue-700 hover:underline"
-                          >
-                            {rowLabel}
-                          </button>
-                        ) : (
-                          <span className="truncate pe-2">{rowLabel}</span>
-                        )}
-                        <span className="shrink-0">{checkMoney(taxRow.tax_amount)}</span>
+                        <span className="shrink-0 tabular-nums font-medium">
+                          {checkMoney(estimatedServiceCharge)}
+                        </span>
                       </div>
-                    );
-                  })}
-                </>
-              ) : !outbox.offline && previewLoading ? (
-                <p className="text-xs text-gray-400">{t('cart.tax_preview_loading')}</p>
-              ) : null}
-            </div>
+                    )}
+                    {hasServerPreview && orderPreview && !serverServiceChargeRows.length && (
+                      <div className="flex justify-between text-gray-600 tabular-nums">
+                        <span>{t('privileged_actions.service_charge')}</span>
+                        <span>{checkMoney(0)}</span>
+                      </div>
+                    )}
+                    {hasServerPreview && orderPreview && !nonServiceChargeTaxRows.length && (
+                      <div className="flex justify-between text-gray-600 tabular-nums">
+                        <span>{t('cart.tax')}</span>
+                        <span>{checkMoney(0)}</span>
+                      </div>
+                    )}
+                    {hasServerPreview && orderPreview && orderPreview.tax_rows.map((taxRow, idx) => {
+                      const isScRow = isServiceChargePreviewRow(taxRow);
+                      const isZeroScRow = isScRow && Math.abs(Number(taxRow.tax_amount || 0)) === 0;
+                      const rowLabel = formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'));
+                      return (
+                        <div
+                          key={`${taxRow.description}-${idx}`}
+                          data-testid={isZeroScRow ? 'order-panel-sc-row' : undefined}
+                          className="flex items-center justify-between gap-2 text-gray-600 tabular-nums"
+                        >
+                          {isScRow && orderId ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowServiceChargeDialog(true)}
+                              className="min-w-0 truncate text-start text-blue-700 hover:underline"
+                            >
+                              {rowLabel}
+                            </button>
+                          ) : (
+                            <span className="min-w-0 truncate">{rowLabel}</span>
+                          )}
+                          <span className="shrink-0">{checkMoney(taxRow.tax_amount)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : !outbox.offline && previewLoading ? (
+              <p className="mb-2 text-xs text-gray-400">{t('cart.tax_preview_loading')}</p>
+            ) : null}
 
             {!outbox.offline && orderPreview?.efris_warnings && orderPreview.efris_warnings.length > 0 && (
               <div
                 data-testid="efris-readiness-alert"
                 role="alert"
-                className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
+                className="mb-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
               >
                 <div className="flex items-start gap-1.5">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden />
@@ -1102,7 +1256,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
               </div>
             )}
 
-            <div className="flex justify-between items-center mb-4">
+            <div className="flex justify-between items-center mb-2.5">
               <div className="flex items-center gap-2">
                 <Button
                   onClick={() => setShowCommentDialog(true)}
