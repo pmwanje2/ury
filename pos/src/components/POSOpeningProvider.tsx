@@ -226,14 +226,10 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           setIsLoading(false);
           return;
         }
-        if (posProfile.custom_daily_pos_close === 1) {
-          const closeResponse = await validatePOSClose(posProfile.name);
-          if (!isCurrent()) return;
-          if (closeResponse.message === 'Failed') {
-            setBlockingState('dailyClosePending');
-            setIsLoading(false);
-            return;
-          }
+        const closeResponse = await validatePOSClose(posProfile.name);
+        if (!isCurrent()) return;
+        if (closeResponse.message === 'Failed') {
+          setBlockingState('dailyClosePending');
         }
         setIsLoading(false);
         return;
@@ -394,11 +390,12 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   }, [currentContext, setShowVoluntaryClosing, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
   useLayoutEffect(() => {
-    const revoke = (name?: string, recheck = blockingState === 'crossCompanyOpen') => {
+    const dailyClosePending = blockingState === 'dailyClosePending';
+    const revoke = (name?: string, recheck = blockingState === 'crossCompanyOpen' || dailyClosePending) => {
       if (name) pendingCloses.current?.add(name);
       const cleared = clearConfirmedOpening(userName, name);
       const existingEntry = existingEntryRef.current;
-      if (name && existingEntry?.name !== name && (existingEntry || !cleared)) return;
+      if (name && existingEntry?.name !== name && (existingEntry || (!cleared && !dailyClosePending))) return;
       ++checkSeqRef.current;
       setExistingEntry(null);
       if (recheck) {
@@ -589,6 +586,13 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   if (!existingEntry && !showVoluntaryClosing) {
     return (
       <POSOpeningScreen
+        activeProfile={posProfile?.name}
+        onSelectOverdueProfile={(profile) => {
+          if (!currentContext()) return;
+          void switchOutlet(profile).catch(error =>
+            handleScreenError('genericError', parseFrappeError(error) || t('outlets.switch_failed'))
+          );
+        }}
         onSuccess={handleOpeningSuccess}
         onError={handleScreenError}
         onContinue={(entry) => {
