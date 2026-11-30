@@ -613,6 +613,80 @@ class TestSplitCheckUpdates(unittest.TestCase):
                 self.assertEqual(json.loads(check.reload().custom_split_balance)["service_share"], 0.25)
                 self.assertEqual(self.service_fee(check), 0)
 
+    def assert_service_merge_rejected(self, target, source, *siblings):
+        checks = (target, source, *siblings)
+        before = [doc.as_dict() for doc in checks]
+        persisted = [frappe.get_doc("POS Invoice", doc.name).as_dict() for doc in checks]
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-MERGE-SERVICE-TERMS"):
+            self.fx.fx.merge(target, source)
+        self.assertEqual([doc.as_dict() for doc in checks], before)
+        self.assertEqual([doc.reload().as_dict() for doc in checks], persisted)
+
+    def test_add_check_split_waiver_conflict(self):
+        root, half = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        other = self.fx.configure(self.other_check, 2, [dict(item_code="Tea"), dict(item_code="Mint")])
+        other.db_set(dict(custom_split_balance=None, custom_service_charge_waived=1))
+        waived = self.fx.split(other, [other.items[0]])
+        self.assertEqual([self.service_fee(doc) for doc in (half, waived)], [10, 0])
+        self.omit_snapshot_fields(root, "service_share", "service_ranges", "service_allocation")
+        self.assert_service_merge_rejected(half, waived, root, other)
+
+    def unsplit_pair(self):
+        self.fx = r18.TestIssuedOwnership()
+        self.fx.setUp()
+        self.addCleanup(self.fx.doCleanups)
+        checks = self.fx.fx.prepare("USD", 2)
+        for check in checks:
+            check.db_set("custom_split_balance", None)
+        return [frappe.get_doc("POS Invoice", doc.name) for doc in checks]
+
+    def test_add_check_unsplit_waiver_conflict(self):
+        target, source = self.unsplit_pair()
+        source.db_set("custom_service_charge_waived", 1)
+        self.assert_service_merge_rejected(target, source)
+
+    def test_add_check_manager_override_conflict(self):
+        target, source = self.unsplit_pair()
+        target.db_set("custom_service_charge_override_amount", 20)
+        source.db_set("custom_service_charge_override_rate", 20)
+        self.assert_service_merge_rejected(target, source)
+
+    def test_add_check_identical_waivers(self):
+        target, source = self.unsplit_pair()
+        for doc in (target, source):
+            doc.db_set("custom_service_charge_waived", 1)
+        merged = self.fx.fx.merge(target, source)
+        self.assertEqual(merged.custom_service_charge_waived, 1)
+        self.assertEqual(merged.grand_total, 200)
+
+    def test_add_check_preserves_legacy_sibling_share(self):
+        from ury.ury_pos import pricing_actions
+
+        with patch.object(pricing_actions, "match_service_charge_rule", return_value=None):
+            root, sibling = self.split(two_items_each=True)
+            self.omit_snapshot_fields(root, "service_share", "service_ranges", "service_allocation")
+            self.other_check.db_set("custom_split_balance", None)
+            merged = self.fx.fx.merge(sibling, self.other_check)
+            self.assertEqual(json.loads(merged.custom_split_balance)["service_share"], 1.5)
+            root = frappe.get_doc("POS Invoice", root.name)
+            child = self.fx.split(root, [root.items[0]])
+            self.assertEqual([json.loads(doc.reload().custom_split_balance)["service_share"]
+                              for doc in (root, child)], [0.25, 0.25])
+
+    def test_add_check_preserves_unknown_legacy_sibling_lock(self):
+        from ury.ury_pos import pricing_actions
+
+        with patch.object(pricing_actions, "match_service_charge_rule", return_value=None):
+            root, sibling = self.split(two_items_each=True)
+            for doc in (root, sibling):
+                self.omit_snapshot_fields(doc, "service_share", "service_ranges", "service_allocation")
+            self.other_check.db_set("custom_split_balance", None)
+            self.fx.fx.merge(sibling, self.other_check)
+            root = frappe.get_doc("POS Invoice", root.name)
+            self.assertNotIn("service_share", json.loads(root.custom_split_balance))
+            with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+                self.fx.split(root, [root.items[0]])
+
     def independent_check_merge(self, grouped_destination):
         root, half = self.split(service_mode="Fixed Amount", fixed_amount=20)
         independent = self.other_check
