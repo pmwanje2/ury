@@ -16,7 +16,7 @@ import POSOpeningProvider from './POSOpeningProvider';
 const state = vi.hoisted(() => ({
   fetchPosProfile: vi.fn(),
   closing: false,
-  profile: { name: 'POS-1', company: 'Test Co', custom_daily_pos_close: 1, ury_offline_capture: 1 },
+  profile: { name: 'POS-1', company: 'Test Co', custom_daily_pos_close: 1, ury_offline_capture: 1 as number | string | boolean },
   user: { name: 'operator@example.com', roles: ['URY Cashier'] },
 }));
 vi.mock('../store/root-store', () => ({ useRootStore: () => ({ user: state.user }) }));
@@ -446,6 +446,60 @@ describe('bounded cross-tab revocation', () => {
     vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
     await render();
   }
+
+  it('keeps desktop Continue admission across equivalent offline capture values', async () => {
+    await render();
+    await act(async () => continueButton().click());
+    expect(container.textContent).toContain('POS workspace');
+    for (const enabled of ['1', true]) {
+      state.profile = { ...state.profile, ury_offline_capture: enabled };
+      await render();
+      expect(container.textContent).toContain('POS workspace');
+      expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+    }
+    state.profile = { ...state.profile, ury_offline_capture: 0 };
+    await render();
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    continueButton();
+  });
+
+  it('evicts mounted offline billing at the daily close cutoff', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-20T04:58:00Z'));
+      vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+      vi.mocked(validatePOSClose).mockResolvedValue({
+        message: 'Success', business_day_end_ms: Date.parse('2026-11-20T05:00:00Z'),
+      });
+      await render();
+      vi.setSystemTime(new Date('2026-11-20T04:59:00Z'));
+      await offlineRemount();
+      expect(container.textContent).toContain('POS workspace');
+      await act(async () => vi.advanceTimersByTimeAsync(120000));
+      expect(container.textContent).not.toContain('POS workspace');
+      continueButton();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts mounted offline billing when normal close records prune its history', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    await offlineRemount();
+    for (let i = 0; i < 51; i++) {
+      expect(container.textContent).toContain('POS workspace');
+      await act(async () => revokeConfirmedOpening('closer', 'sibling-' + i));
+      const newValue = localStorage.getItem(REVOCATIONS)!;
+      expect(JSON.parse(newValue).prunedThroughSeq).toBe(i === 50 ? 1 : 0);
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: REVOCATIONS, newValue }));
+      });
+    }
+    expect(readConfirmedOpening(key)).toBeNull();
+    expect(container.textContent).not.toContain('POS workspace');
+  });
 
   it.each([REVOCATIONS, null])('rechecks a mounted offline tab after storage removal (%s)', async eventKey => {
     vi.stubGlobal('BroadcastChannel', undefined);
