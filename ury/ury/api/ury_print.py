@@ -1,3 +1,5 @@
+import nh3
+from bs4 import BeautifulSoup
 import frappe
 from frappe import _
 
@@ -8,6 +10,7 @@ from cryptography import x509
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
+from ury.ury.print_format.receipt_css import receipt_declarations, receipt_stylesheet
 from ury.ury.doctype.ury_order.ury_order import _free_tables_if_no_open_invoices, check_split_target_access
 
 no_cache = 1
@@ -306,7 +309,45 @@ def _invoice_revision(doc):
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _delivery_response(delivery):
+# Parse in HTML fragment context on both boundaries, including cached QZ responses.
+# HTML5 parsing drops document wrappers. Preserve print CSS and inline logo/QR images.
+_RECEIPT_CLEANER = nh3.Cleaner(
+    tags=nh3.ALLOWED_TAGS | {"style", "main", "section"},
+    clean_content_tags={"script", "iframe", "object", "template", "noscript"},
+    attributes={
+        **nh3.ALLOWED_ATTRIBUTES,
+        "*": {"class", "id", "dir", "lang", "style", "title", "align", "width", "height"},
+        "style": {"media", "type"},
+    },
+    url_schemes={"http", "https", "mailto", "tel", "data"},
+    attribute_filter=lambda tag, attr, value: (
+        None if value.lstrip().lower().startswith("data:") and (tag, attr) != ("img", "src") else value
+    ),
+)
+
+
+def _receipt_fragment(html):
+    soup = BeautifulSoup(_RECEIPT_CLEANER.clean(html), "html.parser")
+    for style in soup.find_all("style"):
+        style.string = receipt_stylesheet(style.get_text())
+    for element in soup.select("[style]"):
+        element["style"] = receipt_declarations(element["style"])
+
+    # Normalize legacy snapshots and renderer-supplied wrappers before adding
+    # the transport-independent pair. Preserve other classes and attributes.
+    wrapper_classes = {"print-format-gutter", "print-format"}
+    for element in soup.select(".print-format-gutter, .print-format"):
+        classes = [name for name in element["class"] if name not in wrapper_classes]
+        if classes:
+            element["class"] = classes
+        else:
+            del element["class"]
+        if element.name == "div" and not element.attrs:
+            element.unwrap()
+    return f'<div class="print-format-gutter"><div class="print-format">{soup.decode_contents()}</div></div>'
+
+
+def _delivery_response(delivery, prepared_html=None):
     if not delivery.invoice_revision or not delivery.receipt_html:
         frappe.throw(_("Receipt authorization has expired. Prepare the receipt again."))
     return {
@@ -315,7 +356,7 @@ def _delivery_response(delivery):
         "invoice_revision": delivery.invoice_revision,
         "print_number": delivery.print_number,
         "copy_label": delivery.reprint_label or "",
-        "html": delivery.receipt_html,
+        "html": prepared_html if prepared_html is not None else _receipt_fragment(delivery.receipt_html),
         "print_url": f"/api/method/ury.ury.api.ury_print.receipt_delivery_view?delivery_id={delivery.name}",
     }
 
@@ -358,9 +399,9 @@ def prepare_receipt_delivery(invoice: str, request_id: str, approval_token=None,
         "doctype": "URY Receipt Delivery", "invoice": invoice,
         "print_number": meta["print_number"], "reprint_label": label,
         "invoice_revision": _invoice_revision(invoice_doc),
-        "receipt_html": f"<style>{styles}</style>{heading}{rendered['html']}",
+        "receipt_html": _receipt_fragment(f"<style>{styles}</style>{heading}{rendered['html']}"),
     }).insert(ignore_permissions=True, set_name=delivery_id)
-    return _delivery_response(delivery)
+    return _delivery_response(delivery, prepared_html=delivery.receipt_html)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -388,7 +429,10 @@ def receipt_delivery_view(delivery_id: str):
     frappe.local.flags.commit = True
     nonce = token_urlsafe(24)
     script = f'<script nonce="{nonce}">onafterprint=()=>window.close();onload=()=>window.print()</script>'
-    return Response("<!doctype html><meta charset=utf-8>" + row.receipt_html + script, mimetype="text/html",
+    fragment = _receipt_fragment(row.receipt_html)
+    page = ('<!doctype html><html><head><meta charset="utf-8"></head><body>'
+            f'{fragment}{script}</body></html>')
+    return Response(page, mimetype="text/html",
                     headers={"Cache-Control": "private, no-store", "Content-Security-Policy":
                              f"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                              f"font-src 'self' data:; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"})

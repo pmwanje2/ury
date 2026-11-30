@@ -542,3 +542,65 @@ class TestReceiptDelivery(BillPrintTestCase):
 			self.assertEqual(result["status"], "Success")
 			api.complete_receipt_delivery(invoice, first["delivery_id"])
 			effects.assert_called_once()
+
+	def prepare_delivery(self, css, markup):
+		from uuid import uuid4
+		from ury.ury.api import ury_print as api
+
+		invoice = "Fixture-" + uuid4().hex
+		request = str(uuid4())
+		frappe.get_doc({"doctype": "POS Invoice", "name": invoice, "docstatus": 1}).db_insert()
+		with patch("frappe.www.printview.get_html_and_style", return_value={"style": css, "html": markup}):
+			first = api.prepare_receipt_delivery(invoice, request)
+		return invoice, request, first
+
+	def test_delivery_preserves_print_styles_and_removes_active_markup(self):
+		from bs4 import BeautifulSoup
+		from ury.ury.api import ury_print as api
+		from ury.ury.print_format.thermal_layout import thermal_receipt_css
+
+		css = r'''/*x*/@IMPORT "/untrusted.css"; @\69 mport url("/untrusted-2.css");
+			@media print { .sr { background: url(//untrusted.example/a); color: navy; } }
+			.logo { background-image: url("data:image/png;base64,AA=="); }
+			.sr::after { content: "A&B"; }'''
+		inline = ("color: teal; background: url(https://untrusted.example/b); width: expression(untrusted); "
+		          "behavior: url(/untrusted.htc); -moz-binding: url(/untrusted.xml); "
+		          "cursor: url('javascript:untrusted'); border-image-source: url(/files/border.png)")
+		unsafe = f'''<ScRiPt>untrusted()</ScRiPt><div class="sr" style="{inline}">Check</div>
+			<img src="/logo.png" OnError="untrusted()">'''
+		fragment = f"{thermal_receipt_css()}{unsafe}"
+		invoice, request, first = self.prepare_delivery(css, fragment)
+		stored = frappe.db.get_value("URY Receipt Delivery", first["delivery_id"], "receipt_html")
+		# Simulate a pre-upgrade snapshot, bypassing the write boundary.
+		frappe.db.set_value("URY Receipt Delivery", first["delivery_id"], "receipt_html", f"<style>{css}</style>{fragment}")
+		retry = api.prepare_receipt_delivery(invoice, request)
+		response = api.receipt_delivery_view(first["delivery_id"])
+		html = response.get_data(as_text=True)
+		for channel, payload in (("storage", stored), ("fresh", first["html"]), ("cached", retry["html"]), ("view", html)):
+			with self.subTest(channel=channel):
+				self.assertNotIn("untrusted", payload)
+				for token in ('content: "A&B"', "@page { margin: 0; }", "@media print", "@media screen",
+				              "height: auto !important", "min-height: 0 !important", "display: block !important",
+				              "color: navy", "color: teal", "/files/border.png", "data:image/png;base64,AA=="):
+					self.assertIn(token, payload)
+		page = BeautifulSoup(html, "html.parser")
+		script, = page.find_all("script")
+		self.assertIn(f"script-src 'nonce-{script['nonce']}'", response.headers["Content-Security-Policy"])
+
+	def test_delivery_transports_share_one_print_format_wrapper(self):
+		from bs4 import BeautifulSoup
+		from ury.ury.api import ury_print as api
+
+		for cached in (False, True):
+			invoice, request, first = self.prepare_delivery("", '<main class="sr">Check</main>')
+			qz = first["html"]
+			if cached:
+				wrapped = '<div class="print-format-gutter"><div class="print-format"><main class="sr">Check</main></div></div>'
+				frappe.db.set_value("URY Receipt Delivery", first["delivery_id"], "receipt_html", wrapped)
+				qz = api.prepare_receipt_delivery(invoice, request)["html"]
+			view = api.receipt_delivery_view(first["delivery_id"]).get_data(as_text=True)
+			for channel, payload in (("qz", qz), ("view", view)):
+				with self.subTest(cached=cached, channel=channel):
+					page = BeautifulSoup(payload, "html.parser")
+					for selector in (".print-format-gutter", ".print-format", "div.print-format-gutter > div.print-format .sr"):
+						self.assertEqual(len(page.select(selector)), 1)

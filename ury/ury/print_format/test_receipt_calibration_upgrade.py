@@ -22,7 +22,7 @@ def templates():
 
 def original(path):
     repo = HERE.parents[2]
-    return subprocess.check_output(["git", "show", f"32c0027e:{path.relative_to(repo)}"], cwd=repo)
+    return subprocess.check_output(["git", "show", f"79d52904b0:{path.relative_to(repo)}"], cwd=repo)
 
 
 class CalibrationRegression(unittest.TestCase):

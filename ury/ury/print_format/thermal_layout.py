@@ -71,7 +71,7 @@ def resolve_thermal_print_config(pos_profile=None, doc=None, paper_width=None, p
 
 
 def thermal_receipt_css(pos_profile=None, doc=None, root_class="sr", paper_width=None,
-                        printable_width_mm=None, horizontal_offset_mm=None) -> str:
+                        printable_width_mm=None, horizontal_offset_mm=None, density=None) -> str:
     if not isinstance(root_class, str) or not re.fullmatch(r"[a-zA-Z_-][a-zA-Z0-9_-]*", root_class):
         raise ValueError("Invalid receipt root class")
     config = resolve_thermal_print_config(pos_profile, doc, paper_width, printable_width_mm, horizontal_offset_mm)
@@ -79,6 +79,11 @@ def thermal_receipt_css(pos_profile=None, doc=None, root_class="sr", paper_width
     width = config["effective_printable_width_mm"]
     offset = config["horizontal_offset_mm"]
     page = "size: A4; margin: 10mm;" if paper == "A4" else "margin: 0;"
+    if density is None:
+        density = "standard" if paper == "A4" else "compact"
+    if density not in ("standard", "compact"):
+        raise ValueError("Invalid receipt density")
+    compact = density == "compact"
     screen_width = "210mm" if paper == "A4" else paper
     # Reserve room for the translation when the driver reports a narrower roll.
     shift = f"width: calc(100% - {2 * abs(offset):g}mm); transform: translateX({offset:g}mm);" if offset else ""
@@ -87,14 +92,23 @@ def thermal_receipt_css(pos_profile=None, doc=None, root_class="sr", paper_width
 @page {{ {page} }}
 @media print {{
   html, body, .print-format-gutter, .print-format {{
-    width: 100% !important; max-width: none !important; min-height: 0 !important;
+    width: 100% !important; max-width: none !important; min-width: 0 !important;
+    display: block !important; height: auto !important; min-height: 0 !important;
     margin: 0 !important; padding: 0 !important; border: 0 !important;
     box-shadow: none !important; background: #fff !important;
   }}
 }}
 @media screen {{ .print-format {{ max-width: {screen_width} !important; min-height: 0 !important;
   padding: 2mm 0 !important; margin: 8px auto !important; }} }}
-{root} {{ width: 100%; max-width: {width:g}mm; box-sizing: border-box; margin: 0 auto; padding: 2mm 2mm; {shift} }}
+{root} {{ width: 100%; max-width: {width:g}mm; box-sizing: border-box; margin: 0 auto; padding: {1 if compact else 2}mm 2mm; line-height: {1.18 if compact else 1.3}; {shift} }}
+{root} hr {{ border: 0; border-top: 1px dashed; margin: {0.8 if compact else 1.2}mm 0; }}
+{root} .logo {{ max-height: {12 if compact else 18}mm; }}
+{root} .sr-meta {{ width: 100%; table-layout: fixed; border-collapse: collapse; }}
+{root} .sr-meta td {{ padding: {0.2 if compact else 0.4}mm 0 !important; vertical-align: top; }}
+{root} .sr-meta td:last-child {{ text-align: right; width: 58%; }}
+{root} .sr-sig {{ margin-top: {6 if compact else 9}mm; border-top: 1px solid; padding-top: 0.5mm; }}
+{root} .sr-sig + .sr-sig {{ margin-top: {4 if compact else 7}mm; }}
+{root} .sr-band, {root} .sr-ft {{ text-align: center; margin: {0.8 if compact else 1.5}mm 0; }}
 {root} td, {root} th {{ overflow-wrap: anywhere; word-break: break-word; }}
 {root} .q {{ width: 11%; white-space: nowrap; }}
 {root} .a {{ width: 42%; text-align: right; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }}
