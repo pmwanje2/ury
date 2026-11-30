@@ -5,7 +5,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import OrderPanel from '../src/components/OrderPanel';
 import Header from '../src/components/Header';
+import Footer from '../src/components/Footer';
 import POS from '../src/pages/POS';
+import { PLUKeypad } from '../src/components/PLUKeypad';
 import { previewOrderTotals } from '../src/lib/order-api';
 
 const posState = vi.hoisted(() => ({
@@ -306,5 +308,128 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     expect(toolbar.contains(pluBtn)).toBe(true);
     expect(toolbar.contains(allBtn)).toBe(true);
     expect(pluBtn.closest('.overflow-y-hidden')).toBeNull();
+  });
+
+  it('gives desktop OrderPanel a scroll fallback and coordinates drawers so Add New Order cannot be clipped on short registers', async () => {
+    render(<OrderPanel />);
+    const panel = screen.getByTestId('order-panel');
+    expect(panel.className).toMatch(/\blg:overflow-y-auto\b/);
+    expect(panel.className).not.toMatch(/\blg:overflow-hidden\b/);
+
+    await waitFor(() => expect(screen.getByTestId('mobile-summary-toggle')).toBeInTheDocument());
+    const detailsToggle = screen.getByTestId('order-details-toggle');
+    const summaryToggle = screen.getByTestId('mobile-summary-toggle');
+
+    fireEvent.click(detailsToggle);
+    expect(detailsToggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(summaryToggle);
+    expect(summaryToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(detailsToggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('portals the open PLU keypad to document.body with viewport height constraint so phone overflow-hidden never clips submit', () => {
+    const { container } = render(
+      <div className="overflow-hidden h-20">
+        <PLUKeypad multiplier={1} onLookup={() => true} />
+      </div>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^PLU/i }));
+    const pluInput = screen.getByRole('textbox', { name: /PLU/i });
+    const popover = pluInput.parentElement!;
+    expect(container.contains(popover)).toBe(false);
+    expect(document.body.contains(popover)).toBe(true);
+    expect(popover.className).toMatch(/\boverflow-y-auto\b/);
+  });
+
+  it('keeps serving period and tax status accessible at 1024px and via a compact header status control on narrower viewports', () => {
+    posState.activeServingPeriod = { period_name: 'Happy Hour', start_time: '16:00', end_time: '19:00' };
+    posState.activeTaxSummary = { label: 'VAT 18% Inclusive - THI' };
+    render(
+      <MemoryRouter initialEntries={['/register']}>
+        <Header />
+      </MemoryRouter>,
+    );
+    const periodBadge = screen.getByTestId('status-serving-period');
+    const taxBadge = screen.getByTestId('status-tax-badge');
+    expect(periodBadge.className).toMatch(/\blg:inline-flex\b/);
+    expect(taxBadge.className).toMatch(/\blg:inline-flex\b/);
+
+    const compactStatusBtn = screen.getByTestId('header-status-toggle');
+    expect(compactStatusBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(compactStatusBtn);
+    expect(compactStatusBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('header-status-popover')).toHaveTextContent(/Happy Hour.*VAT 18% Inclusive - THI/s);
+  });
+
+  it('keeps zero-amount server service-charge rows inside the expanded breakdown and preserves override access', async () => {
+    posState.orderId = 'POS-INV-001';
+    posState.isUpdatingOrder = true;
+    vi.mocked(previewOrderTotals).mockResolvedValue({
+      subtotal: 10000,
+      net_total: 8475,
+      discount_amount: 0,
+      grand_total: 10000,
+      rounded_total: 10000,
+      tax_rows: [
+        { description: 'Service Charge 10%', tax_amount: 0, is_service_charge: true },
+        { description: 'VAT 18% Inclusive', tax_amount: 1525 },
+      ],
+      item_taxes: [{ item_code: 'RICE', rate: 10000, net_amount: 8475, tax_amount: 1525 }],
+      efris_warnings: [],
+    } as any);
+
+    render(<OrderPanel />);
+    const footer = screen.getByTestId('order-tax-preview-footer');
+    await waitFor(() => expect(within(footer).getByTestId('mobile-summary-toggle')).toBeInTheDocument());
+
+    expect(within(footer).queryByTestId('order-panel-sc-row')).not.toBeInTheDocument();
+
+    fireEvent.click(within(footer).getByTestId('mobile-summary-toggle'));
+    const scRow = within(footer).getByTestId('order-panel-sc-row');
+    expect(within(scRow).getByRole('button', { name: /Service Charge 10%/i })).toBeInTheDocument();
+  });
+
+  it('rounds base and effective totals to currency precision so 3 * 0.10 in USD does not show a false strikethrough', async () => {
+    posState.currency = 'USD';
+    posState.posProfile = { ...posState.posProfile, currency: 'USD' };
+    posState.activeOrders = [
+      { id: 'MINT', item: 'MINT', uniqueId: 'ROW-USD', name: 'Mint', course: 'Sides', price: 0.1, quantity: 3 },
+    ];
+    vi.mocked(previewOrderTotals).mockResolvedValue({
+      subtotal: 0.3,
+      net_total: 0.3,
+      discount_amount: 0,
+      grand_total: 0.3,
+      rounded_total: 0.3,
+      tax_rows: [],
+      item_taxes: [{ item_code: 'MINT', rate: 0.1, net_amount: 0.3, tax_amount: 0 }],
+      efris_warnings: [],
+    } as any);
+
+    render(<OrderPanel />);
+    const itemsList = screen.getByTestId('order-items-list');
+    await waitFor(() => expect(previewOrderTotals).toHaveBeenCalled());
+    expect(itemsList.querySelector('.line-through')).toBeNull();
+  });
+
+  it('preserves AGPL-3.0 Source attribution inside both Cashier Footer and CaptainRouteGuard shells', () => {
+    (window as { brand_source_url?: string }).brand_source_url = 'https://example.org/source';
+    try {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/register']}>
+          <Footer />
+        </MemoryRouter>,
+      );
+      expect(container.textContent).toContain('AGPL-3.0');
+      expect(container.querySelector('a[href="https://example.org/source"]')).not.toBeNull();
+    } finally {
+      delete (window as { brand_source_url?: string }).brand_source_url;
+    }
+
+    const captainGuardSrc = readFileSync(
+      resolve(__dirname, '../src/captain/components/CaptainRouteGuard.tsx'),
+      'utf8',
+    );
+    expect(captainGuardSrc).toContain('AgplAttribution');
   });
 });
