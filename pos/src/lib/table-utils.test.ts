@@ -8,5 +8,5 @@ it('sorts table numbers naturally', () => {
 
 it('sorts merged table labels naturally', () => {
   expect(formatMergedTableLabelFromGroup(['T-10', 'T-2'])).toBe('T-2 + T-10');
-  expect(formatMergedTableLabel('T-10', 'T-2')).toBe('T-2 + T-10');
+  expect(formatMergedTableLabel('T-10', 'T-2, T-11, T-3')).toBe('T-10 + T-2 + T-3 + T-11');
 });

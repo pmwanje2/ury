@@ -429,22 +429,36 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         self.assertEqual(rows[0]["currency"], "UGX")
         self.assertEqual(rows[0]["conversion_rate"], 3700.0)
 
-    def test_credit_search_continues_past_noncredit_customers(self):
-        first_page = [frappe._dict(name=str(i), customer_name=str(i)) for i in range(20)]
-        second_page = [frappe._dict(name="AC-1", customer_name="Acme")]
-        self.f.get_list.side_effect = [first_page, second_page]
-        self.f.get_all.side_effect = [[], [frappe._dict(parent="AC-1", credit_limit=50000)]]
-        self.f.get_roles.return_value = ["URY Manager"]
+    def test_credit_search_without_limits_skips_customer_query(self):
+        self.f.get_all.return_value = []
+        self.f.get_list.return_value = []
         with patch.object(api, "frappe", self.f):
-            rows = api.credit_accounts("Till A", "A")
-        self.assertEqual([row["name"] for row in rows], ["AC-1"])
-        for call, page in zip(self.f.get_all.call_args_list, [first_page, second_page], strict=True):
-            self.assertEqual(call.args, ("Customer Credit Limit",))
-            self.assertEqual(call.kwargs["filters"], {
-                "parenttype": "Customer", "parentfield": "credit_limits", "company": "Hotel",
-                "credit_limit": [">", 0], "parent": ["in", [row.name for row in page]],
-            })
-        self.assertEqual([call.kwargs["start"] for call in self.f.get_list.call_args_list], [0, 20])
+            self.assertEqual(api.credit_accounts("Till A", "Acme"), [])
+        self.f.get_list.assert_not_called()
+        self.f.get_all.assert_called_once()
+
+    def test_credit_search_queries_limits_then_readable_customers_once(self):
+        self.profile.custom_order_type_customers = [frappe._dict(customer="House")]
+        self.f.get_all.return_value = [
+            frappe._dict(parent=name, credit_limit=limit) for name, limit in
+            [("Walk-in", 100), ("House", 200), ("AC-1", 500), ("Hidden", 800), ("AC-1", 300)]
+        ]
+        self.f.get_list.return_value = [frappe._dict(name="AC-1", customer_name="Acme")]
+        with patch.object(api, "frappe", self.f):
+            rows = api.credit_accounts("Till A", "Acme")
+        self.f.get_all.assert_called_once_with(
+            "Customer Credit Limit",
+            filters={"parenttype": "Customer", "parentfield": "credit_limits",
+                     "company": "Hotel", "credit_limit": [">", 0]},
+            fields=["parent", "credit_limit"], limit_page_length=0,
+        )
+        self.f.get_list.assert_called_once_with(
+            "Customer", filters={"disabled": 0, "name": ["in", ["AC-1", "Hidden"]]},
+            or_filters={"name": ["like", "%Acme%"], "customer_name": ["like", "%Acme%"]},
+            fields=["name", "customer_name"], order_by="customer_name asc, name asc", page_length=20,
+        )
+        self.assertEqual([(row["name"], row["limit"]) for row in rows], [("AC-1", 500)])
+        self.gl.assert_called_once()
 
     def test_credit_search_requires_till_access_and_customer_read(self):
         with patch.object(api, "frappe", self.f):
