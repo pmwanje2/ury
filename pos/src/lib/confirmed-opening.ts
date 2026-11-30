@@ -9,6 +9,7 @@ interface Revocations {
   epoch: string;
   seq: number;
   prunedThroughSeq: number;
+  reopenedThroughSeq?: number;
   entries: { id: string; seq: number }[];
 }
 
@@ -96,10 +97,45 @@ export function readConfirmedOpening(key: string | null) {
 export function openingRevocationSnapshot() {
   try {
     const store = readStore();
-    return { epoch: store?.epoch, seq: store?.seq ?? 0 };
+    const legacy = new Map<string, string | null>();
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(REVOKED_OPENING_PREFIX)) legacy.set(key, localStorage.getItem(key));
+    }
+    return { epoch: store?.epoch, seq: store?.seq ?? 0, legacy };
   } catch {
     return null;
   }
+}
+
+// Only a live lookup may retire an older close. Serialize the removal with
+// recordClose so a concurrent second close always retains its own sequence.
+export async function reconcileOnlineOpening(name: string, snapshot: ReturnType<typeof openingRevocationSnapshot>,
+  isCurrent: () => boolean) {
+  // An unavailable store cannot be modified or used for offline confirmation.
+  if (!snapshot) return isCurrent() && !isOpeningRevoked(name);
+  const { epoch, seq, legacy: priorLegacy } = snapshot;
+  const legacyKey = REVOKED_OPENING_PREFIX + name;
+  function inspect(remove: boolean): boolean | undefined {
+    if (!isCurrent()) return false;
+    const store = readStore();
+    const legacy = localStorage.getItem(legacyKey);
+    const records = store?.entries.filter(entry => entry.id === name) ?? [];
+    if ((epoch !== undefined && store?.epoch !== epoch) ||
+        seq < Math.max(store?.prunedThroughSeq ?? 0, store?.reopenedThroughSeq ?? 0) ||
+        records.some(entry => entry.seq > seq) ||
+        legacy !== (priorLegacy.get(legacyKey) ?? null)) return false;
+    if (legacy === null && !records.length) return true;
+    if (!remove) return undefined;
+    if (store && records.length) {
+      store.entries = store.entries.filter(entry => entry.id !== name);
+      store.reopenedThroughSeq = Math.max(store.reopenedThroughSeq ?? 0, ...records.map(entry => entry.seq));
+      localStorage.setItem(REVOCATIONS, JSON.stringify(store));
+    }
+    if (legacy !== null) localStorage.removeItem(legacyKey);
+    return true;
+  }
+  return inspect(false) ?? withStoreLock(() => inspect(true));
 }
 
 export async function writeConfirmedOpening(key: string, entry: Confirmation, isCurrent: () => boolean,

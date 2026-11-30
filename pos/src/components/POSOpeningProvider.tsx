@@ -1,4 +1,4 @@
-import { openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
+import { reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
@@ -149,7 +149,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     pendingCloses.current = closed;
     const wasClosed = (name: string) => closed.has(name) || isOpeningRevoked(name);
     const key = getUserSessionStorageKey('ury_offline_opening', userName);
-    const snapshot = key && offlineCaptureEnabled(posProfile) ? openingRevocationSnapshot() : null;
+    let snapshot: ReturnType<typeof openingRevocationSnapshot> = null;
     const invalidate = () => { if (key) sessionStorage.removeItem(key); };
     setActiveCutoff(undefined);
     setIsLoading(true);
@@ -157,7 +157,8 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     setExistingEntry(null);
     setNeedsOpeningChecklist(false);
 
-    const blockDailyClose = (name?: string) => {
+    const blockDailyClose = (openingId?: string) => {
+      const name = openingId?.trim() || undefined;
       if (name ? closed.has(name) : closed.size > 0) {
         void checkPOSStatus();
         return;
@@ -169,8 +170,8 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     let contextOpening: string | undefined;
     let dailyClosePending = false;
     try {
-      if (resumeEntry && wasClosed(resumeEntry.name)) resumeEntry = undefined;
       if (verifyContinue && resumeEntry) {
+        snapshot = openingRevocationSnapshot();
         const context = await getPOSOpeningContext(resumeEntry.pos_profile || posProfile.name);
         if (!isCurrent()) return;
         dailyClosePending = context.daily_close_pending === true;
@@ -183,11 +184,13 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
       let entries: POSOpeningEntryRef[] | null = resumeEntry ? [resumeEntry] : null;
       if (!resumeEntry && !dailyClosePending) {
+        snapshot = openingRevocationSnapshot();
         const response = await checkPOSOpening(userName);
         if (!isCurrent()) return;
         entries = normalizeOpenEntries(response.message);
       }
       if (!dailyClosePending && !resumeEntry && !entries?.length && isFloorPadActive()) {
+        snapshot = openingRevocationSnapshot();
         const context = await getPOSOpeningContext(posProfile.name).catch(error => {
           if (isLinkDown(error)) throw error;
           return null;
@@ -211,7 +214,15 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         }
       }
 
-      entries = entries?.filter(entry => !wasClosed(entry.name)) ?? null;
+      for (const entry of entries ?? []) {
+        const current = () => isCurrent() && !closed.has(entry.name);
+        const accepted = await reconcileOnlineOpening(entry.name, snapshot, current);
+        if (!isCurrent()) return;
+        if (!accepted || closed.has(entry.name)) {
+          void checkPOSStatus();
+          return;
+        }
+      }
       if (!entries?.length) {
         invalidate();
         // Gate on the Opening checklist BEFORE the opening screen: the
@@ -327,7 +338,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       const businessDayEnd = closeResponse.business_day_end_ms;
       if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
         invalidate();
-        blockDailyClose(closeResponse.overdue_opening ?? matchingEntry.name);
+        blockDailyClose(closeResponse.message === 'Failed' ? closeResponse.overdue_opening : matchingEntry.name);
         return;
       }
 
@@ -447,6 +458,11 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
       if (event.key === REVOCATIONS && event.newValue) {
         const store = JSON.parse(event.newValue);
+        // Retiring an obsolete record preserves seq and announces no new close.
+        const previous = event.oldValue && JSON.parse(event.oldValue);
+        if (previous && !Array.isArray(store) && store.seq !== undefined &&
+            store.seq === (Array.isArray(previous) ? previous[1] : previous.seq) &&
+            store.epoch === (Array.isArray(previous) ? previous[0] : previous.epoch)) return;
         const closedId = Array.isArray(store) ? store[2] : store.entries.at(-1)?.id;
         if (closedId) revoke(closedId);
         else if ((dailyClosePending || pendingCloses.current) &&
