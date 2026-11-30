@@ -460,3 +460,13 @@ test('accepts the exact previously acknowledged invoice when its client order ID
   await recovery.resolveReviewed(row.client_order_id, 'INV-ACK');
   await recovery.assertEmpty();
 });
+
+test('later rounds replay seat renames and explicit clears in order', async () => {
+  const q = await outbox();
+  const first = await q.capture({ ...data, seat_names: { 1: 'Grace', 2: 'Joe' } }, 100);
+  const edits = { 1: 'Susan', 2: '' };
+  await q.capture({ ...data, seat_names: edits }, 200, first.client_order_id);
+  expect((await q.list())[0].rounds[1].seat_names).toEqual(edits);
+  await q.replay();
+  expect(sends.map((send) => send.data.seat_names)).toEqual([{ 1: 'Grace', 2: 'Joe' }, edits]);
+});
