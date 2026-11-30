@@ -1,6 +1,7 @@
 """Add another round to each half of a taxed split, then settle their combined balance."""
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import frappe
@@ -9,6 +10,22 @@ from ury.ury.doctype.ury_order import test_pos_pr9_r18 as r18, ury_order as orde
 
 
 class TestSplitCheckUpdates(unittest.TestCase):
+    def test_offline_fee_family_row_budget(self):
+        from ury.setup_customizations import get_custom_fields
+
+        fixture = Path(frappe.get_app_path("ury", "fixtures", "custom_field.json"))
+        field, = (row for row in json.loads(fixture.read_text()) if row["name"] == "POS Invoice-custom_offline_fee_family")
+        setup_field, = (row for row in get_custom_fields()["POS Invoice"] if row["fieldname"] == field["fieldname"])
+        # Salama budgets 59,938 bytes for the other columns. Small Text costs
+        # 10 bytes here, while utf8mb4 VARCHAR(64) reserves 258.
+        for source, row in (("fixture", field), ("setup", setup_field)):
+            with self.subTest(source=source):
+                self.assertEqual((row["fieldtype"], row["length"]), ("Small Text", 0))
+                for flag in ("set_only_once", "hidden", "read_only", "no_copy"):
+                    self.assertEqual(row[flag], 1)
+                for flag in ("search_index", "unique"):
+                    self.assertEqual(row.get(flag, 0), 0)
+
     def split(self, rate=100, names='{"2":"Grace"}', service_mode=None, service_rate=10, minimum=0,
               basis="Pre-Discount Subtotal", fixed_amount=10, two_items_each=False, item_rates=None, initial_fee=None,
               override_amount=None):
