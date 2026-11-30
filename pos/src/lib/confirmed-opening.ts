@@ -9,7 +9,8 @@ interface Revocations {
   epoch: string;
   seq: number;
   prunedThroughSeq: number;
-  reopenedThroughSeq?: number;
+  reopenedThroughSeq?: number; // Global watermark from older writers.
+  retired?: { id: string; seq: number }[];
   entries: { id: string; seq: number }[];
 }
 
@@ -77,6 +78,28 @@ export function isOpeningRevoked(name: string) {
   }
 }
 
+function watermark(name: string, store: Revocations | null) {
+  return Math.max(store?.prunedThroughSeq ?? 0, store?.reopenedThroughSeq ?? 0,
+    store?.retired?.find(entry => entry.id === name)?.seq ?? 0);
+}
+
+type Snapshot = ReturnType<typeof openingRevocationSnapshot>;
+
+function overtaken(name: string, snapshot: Snapshot, store: Revocations | null) {
+  if (!snapshot) return false;
+  return (snapshot.epoch !== undefined && snapshot.epoch !== store?.epoch) ||
+    snapshot.seq < watermark(name, store) ||
+    !!store?.entries.some(entry => entry.id === name && entry.seq > snapshot.seq);
+}
+
+export function admissionOvertaken(name: string, snapshot: Snapshot) {
+  try {
+    return overtaken(name, snapshot, readStore());
+  } catch {
+    return false; // Live admission remains available if storage is unavailable.
+  }
+}
+
 export function readConfirmedOpening(key: string | null) {
   const entry = cachedOpening(key);
   if (!entry || typeof entry.epoch !== 'string' || !entry.epoch) return null;
@@ -84,8 +107,8 @@ export function readConfirmedOpening(key: string | null) {
     if (entry.daily_pos_close && !(typeof entry.business_day_end_ms === 'number' && Date.now() < entry.business_day_end_ms)) return null;
     const store = readStore();
     if (revoked(entry.name, store) || entry.epoch !== store?.epoch) return null;
-    const watermark = store?.prunedThroughSeq ?? 0;
-    if (watermark > 0 && (typeof entry.revocation_seq !== 'number' || entry.revocation_seq < watermark)) return null;
+    const through = watermark(entry.name, store);
+    if (through > 0 && (typeof entry.revocation_seq !== 'number' || entry.revocation_seq <= through)) return null;
     return entry;
   } catch {
     return null;
@@ -114,23 +137,38 @@ export async function reconcileOnlineOpening(name: string, snapshot: ReturnType<
   isCurrent: () => boolean) {
   // An unavailable store cannot be modified or used for offline confirmation.
   if (!snapshot) return isCurrent() && !isOpeningRevoked(name);
-  const { epoch, seq, legacy: priorLegacy } = snapshot;
+  const { legacy: priorLegacy } = snapshot;
   const legacyKey = REVOKED_OPENING_PREFIX + name;
   function inspect(remove: boolean): boolean | undefined {
     if (!isCurrent()) return false;
     const store = readStore();
     const legacy = localStorage.getItem(legacyKey);
     const records = store?.entries.filter(entry => entry.id === name) ?? [];
-    if ((epoch !== undefined && store?.epoch !== epoch) ||
-        seq < Math.max(store?.prunedThroughSeq ?? 0, store?.reopenedThroughSeq ?? 0) ||
-        records.some(entry => entry.seq > seq) ||
-        legacy !== (priorLegacy.get(legacyKey) ?? null)) return false;
+    if (overtaken(name, snapshot, store) || legacy !== (priorLegacy.get(legacyKey) ?? null)) return false;
     if (legacy === null && !records.length) return true;
     if (!remove) return undefined;
     if (store && records.length) {
       store.entries = store.entries.filter(entry => entry.id !== name);
-      store.reopenedThroughSeq = Math.max(store.reopenedThroughSeq ?? 0, ...records.map(entry => entry.seq));
-      localStorage.setItem(REVOCATIONS, JSON.stringify(store));
+      if (localStorage.getItem(REVOCATIONS)?.startsWith('[')) {
+        // A compact store only retains this ID. Its two-field successor is
+        // strictly smaller and invalidates confirmations through this close.
+        localStorage.setItem(REVOCATIONS, JSON.stringify([store.epoch, store.seq]));
+      } else {
+        const retiredSeq = Math.max(...records.map(entry => entry.seq));
+        store.retired = (store.retired ?? []).filter(entry => entry.id !== name);
+        store.retired.push({ id: name, seq: retiredSeq });
+        if (store.retired.length > maxRevocations) {
+          store.prunedThroughSeq = Math.max(store.prunedThroughSeq, store.retired.shift()!.seq);
+        }
+        try {
+          localStorage.setItem(REVOCATIONS, JSON.stringify(store));
+        } catch {
+          // Keep outstanding closes when the per-till retirement history fills storage.
+          store.prunedThroughSeq = Math.max(store.prunedThroughSeq, ...store.retired.map(entry => entry.seq));
+          delete store.retired;
+          localStorage.setItem(REVOCATIONS, JSON.stringify(store));
+        }
+      }
     }
     if (legacy !== null) localStorage.removeItem(legacyKey);
     return true;
@@ -143,8 +181,7 @@ export async function writeConfirmedOpening(key: string, entry: Confirmation, is
   return withStoreLock(() => {
     if (!isCurrent() || !snapshot) return;
     let store = readStore();
-    if ((snapshot.epoch !== undefined && snapshot.epoch !== store?.epoch) ||
-        snapshot.seq < (store?.prunedThroughSeq ?? 0) || revoked(entry.name, store)) {
+    if (overtaken(entry.name, snapshot, store) || revoked(entry.name, store)) {
       return false;
     }
     if (!store) {
@@ -152,7 +189,10 @@ export async function writeConfirmedOpening(key: string, entry: Confirmation, is
       localStorage.setItem(REVOCATIONS, JSON.stringify(store));
     }
     if (typeof store.epoch === 'string' && store.epoch) {
-      sessionStorage.setItem(key, JSON.stringify({ ...entry, revocation_seq: snapshot.seq, epoch: store.epoch }));
+      // An online verification follows all observed closes. The next close
+      // may claim the same sequence, so cache invalidation is inclusive.
+      const confirmedSeq = store.seq === 0 ? 0 : store.seq + 1;
+      sessionStorage.setItem(key, JSON.stringify({ ...entry, revocation_seq: confirmedSeq, epoch: store.epoch }));
     }
   });
 }
@@ -180,7 +220,8 @@ function recordClose(id: string) {
     localStorage.setItem(REVOCATIONS, JSON.stringify(store));
     return false;
   } catch {
-    const watermark = store.entries.at(-2)?.seq ?? store.prunedThroughSeq;
+    const watermark = Math.max(store.entries.at(-2)?.seq ?? 0, store.prunedThroughSeq,
+      store.reopenedThroughSeq ?? 0, ...(store.retired ?? []).map(entry => entry.seq));
     localStorage.setItem(REVOCATIONS, JSON.stringify([store.epoch, seq, id, watermark]));
     return true;
   }

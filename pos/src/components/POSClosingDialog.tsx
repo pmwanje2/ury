@@ -76,6 +76,8 @@ export function roundToCurrencyPrecision(amount: number, code?: string | null): 
 }
 
 interface POSClosingDialogProps {
+  requiredOpeningId?: string;
+  onRequiredOpeningMissing?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
@@ -413,7 +415,7 @@ function buildRows(
   };
 }
 
-const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosingDialogProps) => {
+const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
   const { posProfile, currency, paymentModes = NO_PAYMENT_MODES, paymentModeDetails = {} } = usePOSStore();
   const tillCurrency = posProfile?.currency || currency;
   const { user } = useRootStore();
@@ -613,14 +615,16 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
               is_own: e.user === user.name,
             }));
 
-      setAvailableOpenTills(openEntries);
-      const ownEntry = openEntries.find((entry) => entry.user === user.name) ?? null;
-      const chosenEntry = ownEntry ?? openEntries[0] ?? null;
+      const eligibleEntries = requiredOpeningId ? openEntries.filter(entry => entry.name === requiredOpeningId) : openEntries;
+      setAvailableOpenTills(eligibleEntries);
+      const ownEntry = eligibleEntries.find((entry) => entry.user === user.name) ?? null;
+      const chosenEntry = ownEntry ?? eligibleEntries[0] ?? null;
 
       if (!chosenEntry) {
         setOpeningEntry(null);
         setClosePreview(null);
         setLoadError(t('pos_closing.no_open_entry'));
+        if (requiredOpeningId) onRequiredOpeningMissing?.();
         return;
       }
 
@@ -631,7 +635,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
     } finally {
       setIsLoading(false);
     }
-  }, [posProfile, user, loadEntryDetails]);
+  }, [posProfile, user, loadEntryDetails, requiredOpeningId, onRequiredOpeningMissing]);
 
   useEffect(() => {
     if (!open) return;

@@ -1,4 +1,4 @@
-import { reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
+import { admissionOvertaken, reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
@@ -349,7 +349,16 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           daily_pos_close: businessDayEnd !== undefined,
         }, () => isCurrent() && !closed.has(matchingEntry.name), snapshot).catch(() => { if (isCurrent()) invalidate(); });
         if (!isCurrent()) return;
-        if (valid === false) closed.add(matchingEntry.name);
+        if (valid === false) {
+          invalidate();
+          void checkPOSStatus();
+          return;
+        }
+      }
+      if (admissionOvertaken(matchingEntry.name, snapshot)) {
+        invalidate();
+        void checkPOSStatus();
+        return;
       }
       if (wasClosed(matchingEntry.name)) {
         invalidate();
@@ -554,6 +563,8 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     return (
       <POSClosingDialog
         open={showClosingDialog}
+        requiredOpeningId={overdueOpening.current}
+        onRequiredOpeningMissing={handleOpeningSuccess}
         onOpenChange={(open) => {
           if (!open) setShowClosingDialog(false);
         }}
