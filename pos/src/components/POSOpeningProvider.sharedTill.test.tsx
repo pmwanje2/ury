@@ -212,7 +212,7 @@ describe('shared till continuation', () => {
       ...live, daily_close_pending: true, daily_close_opening_entry: id,
     }));
     await render('/register');
-    expect(container.textContent).toContain('Close Previous Session');
+    expect(container.textContent).toContain(id ? 'Close Previous Session' : 'Contact your manager');
     if (id) {
       await notifyClose('OTHER-TILL');
       expect(checkPOSOpening).toHaveBeenCalledTimes(1);
@@ -235,7 +235,10 @@ describe('shared till continuation', () => {
     if (timing === 'during validation') await notifyClose('OVERDUE-B');
     await act(async () => finish({ message: 'Failed' }));
     if (timing === 'after dialog') {
-      expect(container.textContent).toContain('Close Previous Session');
+      expect(container.textContent).toContain('Contact your manager');
+      expect(container.textContent).toMatch(/retry/i);
+      expect(container.textContent).not.toContain('Close Previous Session');
+      expect(container.querySelector('[aria-label="Cash count"]')).toBeNull();
       await notifyClose('OVERDUE-B');
     }
     expect(checkPOSOpening).toHaveBeenCalledTimes(2);
@@ -303,7 +306,7 @@ describe('shared till continuation', () => {
     vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed' });
     vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }));
     await render('/register');
-    expect(container.textContent).toContain('Close Previous Session');
+    expect(container.textContent).toContain('Contact your manager');
     await act(async () => {
       window.dispatchEvent(new StorageEvent('storage', {
         key: REVOCATIONS, newValue: JSON.stringify({ entries: [{ id: opening.name }] }),

@@ -365,6 +365,33 @@ class LoadedSlice2(unittest.TestCase):
         )
 
 
+class TestExactOpenTill(LoadedSlice2):
+    def test_exact_open_till(self):
+        old = Row(self.store.openings["OPEN-MAIN-1"], name="POS-OPE-OLD")
+        newer = [Row(old, name=f"NEW-{i}") for i in range(51)]
+
+        def page(doctype, filters, limit_page_length, **kwargs):
+            rows = [row for row in [*newer, old] if _match_filters(row, filters)]
+            return rows[:limit_page_length]
+
+        self.tc.frappe.get_all.side_effect = page
+        permission = self.enterContext(patch.object(self.tc.frappe, "has_permission", create=True))
+        permission.return_value = True
+
+        def lookup():
+            return self.tc.list_open_tills("Main Till", opening_entry="POS-OPE-OLD")
+
+        self.assertEqual([row["name"] for row in lookup()], [old.name])
+        permission.assert_called_with("POS Opening Entry", "read", doc=old.name)
+        permission.return_value = False
+        self.assertEqual(lookup(), [])
+        permission.return_value = True
+        old["pos_profile"] = "Other Till"
+        self.assertEqual(lookup(), [])
+        old.update(pos_profile="Main Till", status="Closed")
+        self.assertEqual(lookup(), [])
+
+
 class TestOverShortToleranceAndBlindClose(LoadedSlice2):
     """Matrix rows 26 & 29: Over/Short tolerance, Manager PIN + reason, Blind Close."""
 

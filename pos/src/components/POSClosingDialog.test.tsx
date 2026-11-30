@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import POSOpeningProvider from './POSOpeningProvider';
 import { REVOCATIONS } from '../lib/confirmed-opening';
 import { checkPOSOpening, validatePOSClose } from '../lib/pos-opening-api';
-import { db } from '@ury/core';
+import { call, db } from '@ury/core';
 vi.mock('../lib/pos-opening-api', async importOriginal => ({
   ...await importOriginal<typeof import('../lib/pos-opening-api')>(),
   checkPOSOpening: vi.fn(), validatePOSClose: vi.fn(),
@@ -134,10 +134,32 @@ describe("POSClosingDialog", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(call.get).mockImplementation(async (method, params) => {
+      if (method.endsWith('.list_open_tills') && params?.opening_entry === 'B') {
+        return { message: [{ ...mockOpeningEntry, name: 'B', user: 'other' }] };
+      }
+      return { message: { owner: 'test_user', multiple_cashier: 0 } };
+    });
     getOpenPosOpeningEntriesMock.mockResolvedValue([mockOpeningEntry]);
     getSubCashierPosInvoicesMock.mockResolvedValue(mockInvoices);
     getMainCashierPosInvoicesMock.mockResolvedValue(mockInvoices);
     getChecklistMock.mockResolvedValue({ logStatus: "Complete" });
+  });
+
+  it('blocks a mandatory close without an identified till', async () => {
+    render(<POSClosingDialog open mandatory onOpenChange={vi.fn()} />);
+    expect(await screen.findByText('pos.opening.contact_manager')).toBeInTheDocument();
+    expect(getOpenPosOpeningEntriesMock).not.toHaveBeenCalled();
+    expect(db.getDoc).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed exact lookup distinct from a closed till', async () => {
+    vi.mocked(call.get).mockRejectedValue(new Error('offline'));
+    const missing = vi.fn();
+    render(<POSClosingDialog open requiredOpeningId="B" onRequiredOpeningMissing={missing} onOpenChange={vi.fn()} />);
+    await screen.findByText('pos_closing.load_failed');
+    expect(missing).not.toHaveBeenCalled();
+    expect(getOpenPosOpeningEntriesMock).not.toHaveBeenCalled();
   });
 
   it.each([true, false])('honors an explicitly overdue till B (listed=%s)', async listed => {
@@ -145,9 +167,18 @@ describe("POSClosingDialog", () => {
     vi.mocked(checkPOSOpening).mockResolvedValue({ message: [own] });
     vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed', overdue_opening: 'B' })
       .mockResolvedValue({ message: 'Success' });
-    getOpenPosOpeningEntriesMock.mockResolvedValue(listed ? [own, { ...own, name: 'B', user: 'other' }] : [own]);
+    const newer = Array.from({ length: 50 }, (_, i) => ({ ...own, name: 'new-' + i }));
+    vi.mocked(call.get).mockImplementation(async (method, params) => {
+      if (!method.endsWith('.list_open_tills')) return { message: {} };
+      if (!params?.opening_entry) return { message: newer };
+      return { message: listed ? [{ ...own, name: 'B', user: 'other' }] : [] };
+    });
     render(<MemoryRouter initialEntries={['/orders']}><POSOpeningProvider>Workspace</POSOpeningProvider></MemoryRouter>);
     fireEvent.click(await screen.findByText('pos.opening.close_now'));
+    await waitFor(() => expect(call.get).toHaveBeenCalledWith(
+      'ury.ury_pos.till_controls.list_open_tills', { pos_profile: own.pos_profile, opening_entry: 'B' },
+    ));
+    expect(getOpenPosOpeningEntriesMock).not.toHaveBeenCalled();
     if (listed) {
       const cash = await screen.findByTestId('Cash');
       expect(db.getDoc).toHaveBeenCalledWith('POS Opening Entry', 'B');
