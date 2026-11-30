@@ -1202,6 +1202,21 @@ class TestOverrideContract(unittest.TestCase):
         with self.assertRaises(Invalid):
             self.api().set_my_pin("secret-pass-1", "2468")
 
+    def test_horizontal_setter_sanitizes_policy_and_outage_errors(self):
+        setter = MagicMock()
+        self.install_horizontal_store(setter)
+        for error, message in (
+            (Invalid("[SITEOPS-DOA-PIN] rejected 1234"), "pattern.*POS-AUTH-PIN-WEAK"),
+            (Invalid("POS-AUTH-PIN-WEAK rejected 1234"), "pattern.*POS-AUTH-PIN-WEAK"),
+            (Invalid("PIN is too weak: 1234"), "pattern.*POS-AUTH-PIN-WEAK"),
+            (Invalid("PIN provider offline"), "POS-AUTH-UNAVAILABLE"),
+            (RuntimeError("unexpected 1234"), "POS-AUTH-UNAVAILABLE"),
+        ):
+            setter.side_effect = error
+            with self.subTest(error=error), self.assertRaisesRegex(Invalid, message) as caught:
+                self.api().set_my_pin(pin_secret="1234")
+            self.assertNotIn("1234", str(caught.exception))
+
     def test_horizontal_checked_transport_is_consumed_once(self):
         seen = []
         def setter():

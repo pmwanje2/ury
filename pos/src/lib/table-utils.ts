@@ -1,5 +1,9 @@
 import type { Table, TableReservation } from './table-api';
 
+export function compareTableNames(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
 export function formatReservationTime(reservedAt?: string | null): string {
   if (!reservedAt) return '';
   try {
@@ -112,7 +116,7 @@ export function getMergeGroupMembers(table: Table, allTables: Table[]): string[]
     }
   }
 
-  return members.sort((a, b) => a.localeCompare(b));
+  return members.sort(compareTableNames);
 }
 
 export function formatMergedTableLabel(
@@ -122,12 +126,12 @@ export function formatMergedTableLabel(
   if (!primary) return '';
   const partners = parseMergedWith(mergedTables);
   if (!partners.length) return primary;
-  return [primary, ...partners.sort((a, b) => a.localeCompare(b))].join(' + ');
+  return [primary, ...partners.sort(compareTableNames)].join(' + ');
 }
 
 export function formatMergedTableLabelFromGroup(members: string[]): string {
   if (!members.length) return '';
-  return [...members].sort((a, b) => a.localeCompare(b)).join(' + ');
+  return [...members].sort(compareTableNames).join(' + ');
 }
 
 function buildMergeClusters(tables: Table[]): string[][] {
@@ -162,10 +166,10 @@ function buildMergeClusters(tables: Table[]): string[][] {
         }
       }
     }
-    clusters.push(cluster.sort((a, b) => a.localeCompare(b)));
+    clusters.push(cluster.sort(compareTableNames));
   }
 
-  clusters.sort((a, b) => a[0].localeCompare(b[0]));
+  clusters.sort((a, b) => compareTableNames(a[0], b[0]));
   return clusters;
 }
 

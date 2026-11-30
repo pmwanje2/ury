@@ -3863,11 +3863,23 @@ def _copy_request_key(invoice, idempotency_key):
     return sha256(json.dumps([invoice, idempotency_key]).encode()).hexdigest()
 
 
-def _fiscal_statuses(doc):
-    """Read the authoritative fiscal provider for the invoice and its linked bill."""
+def _site_efris_status_reader():
+    get_installed_apps = getattr(frappe, 'get_installed_apps', None)
+    if not callable(get_installed_apps) or 'uganda_compliance' not in (get_installed_apps() or []):
+        return None
+    if not frappe.db.has_column('POS Invoice', 'efris_irn'):
+        return None
     try:
         from uganda_compliance.efris.efris_queue import get_efris_status
     except ImportError:
+        return None
+    return get_efris_status
+
+
+def _fiscal_statuses(doc):
+    """Read the authoritative fiscal provider for the invoice and its linked bill."""
+    get_efris_status = _site_efris_status_reader()
+    if get_efris_status is None:
         return []
     primary = get_efris_status('POS Invoice', doc.name) or {}
     events = [primary]
@@ -4382,9 +4394,8 @@ def queue_fiscal_reprint(invoice: str, delivery: str | None = None):
 
 def process_pending_fiscal_reprints():
     """Scheduled worker: dispatch queued COPY #n reprints on network printers once FDN arrives."""
-    try:
-        from uganda_compliance.efris.efris_queue import get_efris_status
-    except ImportError:
+    get_efris_status = _site_efris_status_reader()
+    if get_efris_status is None:
         return
     from ury.ury.api.ury_print import _bill_printers
 
@@ -4441,20 +4452,43 @@ def process_pending_fiscal_reprints():
 
 @frappe.whitelist(methods=['GET'])
 def credit_accounts(pos_profile: str, query: str):
-    from ury.ury_pos.credit import balance, default_accounts, require_credit_access
+    from pypika.terms import ExistsCriterion
+
+    from ury.ury_pos.credit import CUSTOMER_CREDIT_LIMIT_ORDER, balance, default_accounts, require_credit_access
 
     profile = frappe.get_doc('POS Profile', pos_profile)
     require_credit_access(profile)
+    if not frappe.has_permission('Customer', 'read'):
+        frappe.throw('Not permitted to read customers.', frappe.PermissionError)
     text = query.strip()[:100]
     if not text or not profile.customer:
         return []
     pattern = '%' + text + '%'
-    accounts = frappe.get_list('Customer',
-        filters={'disabled': 0, 'name': ['not in', list(filter(None, default_accounts(profile)))],
-                 'credit_limits.company': profile.company, 'credit_limits.credit_limit': ['>', 0]},
+    customer = frappe.qb.DocType('Customer')
+    credit_row = frappe.qb.DocType('Customer Credit Limit')
+    eligible = frappe.qb.from_(credit_row).select(credit_row.name).where(
+        (credit_row.parenttype == 'Customer') & (credit_row.parentfield == 'credit_limits')
+        & (credit_row.parent == customer.name) & (credit_row.company == profile.company)
+        & (credit_row.credit_limit > 0)
+    )
+    accounts = frappe.qb.get_query(
+        'Customer', fields=['name', 'customer_name'],
+        filters={'disabled': 0, 'name': ['not in', sorted(filter(None, default_accounts(profile)))]},
         or_filters={'name': ['like', pattern], 'customer_name': ['like', pattern]},
-        fields=['name','customer_name','credit_limits.credit_limit as limit_amount'],
-        order_by='customer_name asc, name asc', page_length=20)
+        order_by='customer_name asc, name asc', limit=20, ignore_permissions=False,
+    ).where(ExistsCriterion(eligible)).run(as_dict=True)
+    if not accounts:
+        return []
+    limits = frappe.get_all(
+        'Customer Credit Limit',
+        filters={'parenttype': 'Customer', 'parentfield': 'credit_limits',
+                 'parent': ['in', [row.name for row in accounts]],
+                 'company': profile.company, 'credit_limit': ['>', 0]},
+        fields=['parent', 'credit_limit'], order_by=CUSTOMER_CREDIT_LIMIT_ORDER, limit_page_length=0,
+    )
+    by_customer = {}
+    for row in limits:
+        by_customer.setdefault(row.parent, row.credit_limit)
     currency = frappe.get_cached_value('Company', profile.company, 'default_currency')
     profile_currency = (profile.get('currency') or currency or '').strip()
     conversion_rate = 1.0
@@ -4475,9 +4509,12 @@ def credit_accounts(pos_profile: str, query: str):
             ) or 0.0
     result = []
     for row in accounts:
+        if row.name not in by_customer:
+            continue
+        limit = by_customer[row.name]
         outstanding = balance(row.name, profile.company)
         result.append(dict(name=row.name, customer_name=row.customer_name, balance=outstanding,
-                           limit=row.limit_amount, available=frappe.utils.flt(row.limit_amount)-outstanding,
+                           limit=limit, available=frappe.utils.flt(limit)-outstanding,
                            currency=currency, conversion_rate=conversion_rate))
     return result
 

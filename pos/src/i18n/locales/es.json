@@ -1098,6 +1098,7 @@
     "clear_pin": "Borrar PIN",
     "cleared": "Se borró el PIN de aprobación de {{name}}.",
     "clear_failed": "No se pudo borrar este PIN de aprobación.",
+    "error_weak_pin": "Elige un PIN de 4 a 8 dígitos. Evita los dígitos repetidos y los patrones predecibles.",
     "error_wrong_password": "Tu contraseña actual no coincide. Tu sesión de caja sigue activa."
   },
   "privileged_actions": {

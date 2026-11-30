@@ -5,7 +5,7 @@ import { Dialog, DialogContent, Button, Badge, Spinner, showToast, cn } from '@u
 import { getRooms, getTables, getActiveReservations, checkTableReservation, Room, Table, TableReservation } from '../lib/table-api';
 import { getTableOrder } from '../lib/order-api';
 import { TableShapeIcon } from './TableShapeIcon';
-import { getMergeGroupMembers, formatMergedTableLabelFromGroup, formatReservationTime, isReservationLockWindowActive } from '../lib/table-utils';
+import { compareTableNames, getMergeGroupMembers, formatMergedTableLabelFromGroup, formatReservationTime, isReservationLockWindowActive } from '../lib/table-utils';
 import { t } from '../i18n';
 
 interface Props {
@@ -25,7 +25,7 @@ const TableSelectionDialog: React.FC<Props> = ({ onClose }) => {
   const [tableWarning, setTableWarning] = useState<string | null>(null);
 
   const sortTables = (tables: Table[]): Table[] => {
-    return [...tables].sort((a, b) => a.name.localeCompare(b.name));
+    return [...tables].sort((a, b) => compareTableNames(a.name, b.name));
   };
 
   // Fetch active reservations for the branch

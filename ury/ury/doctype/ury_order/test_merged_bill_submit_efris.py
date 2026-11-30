@@ -44,6 +44,7 @@ def _load_modules():
 
 	frappe_mod = ModuleType("frappe")
 	frappe_mod._dict = _Dict
+	frappe_mod.get_installed_apps = lambda: []
 	frappe_mod._ = lambda msg, *a, **kw: msg
 	frappe_mod.whitelist = lambda *a, **kw: (lambda fn: fn)
 	frappe_mod.cache = MagicMock()
@@ -355,6 +356,21 @@ class TestEfrisPrintWaitConfiguration(unittest.TestCase):
 
 
 class TestPendingFiscalReprintQueue(unittest.TestCase):
+	def test_shared_bench_skips_provider_without_site_installation_or_column(self):
+		doc = SimpleNamespace(name="INV-001", company="Hotel")
+		provider = MagicMock()
+		for installed, has_column in (([], False), ([], True), (["uganda_compliance"], False)):
+			with self.subTest(installed=installed, has_column=has_column), patch.object(api, "frappe") as site, patch.dict(
+				sys.modules, {"uganda_compliance.efris.efris_queue": provider}
+			), patch("ury.ury_pos.tax_determination.frappe", site):
+				site.get_installed_apps.return_value = installed
+				site.db.has_column.return_value = has_column
+				self.assertEqual(api._fiscal_statuses(doc), [])
+				api._record_settlement_fiscal_intent(doc)
+				api.process_pending_fiscal_reprints()
+				provider.get_efris_status.assert_not_called()
+				site.get_all.assert_not_called()
+
 	def test_queue_fiscal_reprint_creates_idempotent_awaiting_fdn_log_row(self):
 		fn = getattr(api, "queue_fiscal_reprint", None)
 		self.assertTrue(callable(fn), "Missing api.queue_fiscal_reprint")
@@ -371,6 +387,10 @@ class TestPendingFiscalReprintQueue(unittest.TestCase):
 			return type("Row", (), {"insert": lambda _, **ikw: inserted.append(rec) or rec})()
 
 		fake_frappe = MagicMock()
+
+		fake_frappe.get_installed_apps.return_value = ["uganda_compliance"]
+
+		fake_frappe.db.has_column.return_value = True
 		fake_frappe.session = SimpleNamespace(user="cashier@example.com")
 		fake_frappe.get_roles.return_value = ["URY Cashier"]
 		fake_frappe.has_permission.return_value = True
@@ -411,6 +431,8 @@ class TestPendingFiscalReprintQueue(unittest.TestCase):
 			pos_profile="Main Till", restaurant_table="T1", custom_merged_pos_invoice=None,
 		)
 		fake_frappe = MagicMock()
+		fake_frappe.get_installed_apps.return_value = ["uganda_compliance"]
+		fake_frappe.db.has_column.return_value = True
 		fake_frappe.get_all.return_value = [row]
 		fake_frappe.get_doc.return_value = inv
 		fake_frappe.db.get_value.side_effect = lambda dt, name, field=None, **kw: (
@@ -448,6 +470,8 @@ class TestPendingFiscalReprintQueue(unittest.TestCase):
 			pos_profile="Main Till", restaurant_table="T1", custom_merged_pos_invoice=None,
 		)
 		fake_frappe = MagicMock()
+		fake_frappe.get_installed_apps.return_value = ["uganda_compliance"]
+		fake_frappe.db.has_column.return_value = True
 		fake_frappe.session = SimpleNamespace(user="Administrator")
 		user_transitions = []
 
@@ -494,6 +518,8 @@ class TestPendingFiscalReprintQueue(unittest.TestCase):
 		}
 		events = []
 		fake_frappe = MagicMock()
+		fake_frappe.get_installed_apps.return_value = ["uganda_compliance"]
+		fake_frappe.db.has_column.return_value = True
 		fake_frappe.session = SimpleNamespace(user="Administrator")
 		fake_frappe.set_user.side_effect = lambda u: setattr(fake_frappe.session, "user", u)
 		fake_frappe.get_all.return_value = [row1, row2]
@@ -550,6 +576,8 @@ class TestPendingFiscalReprintQueue(unittest.TestCase):
 					pos_profile="Till", restaurant_table="T1", custom_merged_pos_invoice=None,
 				)
 				fake_frappe = MagicMock()
+				fake_frappe.get_installed_apps.return_value = ["uganda_compliance"]
+				fake_frappe.db.has_column.return_value = True
 				fake_frappe.session = SimpleNamespace(user="Administrator")
 				fake_frappe.get_all.return_value = [row]
 				fake_frappe.get_doc.return_value = inv
