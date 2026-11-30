@@ -330,8 +330,8 @@ def get_custom_fields():
 				{
 					"fieldname": "custom_offline_fee_family",
 					"set_only_once": 1,
-					"length": 64,
-					"fieldtype": "Data",
+					"length": 0,
+					"fieldtype": "Small Text",
 					"label": "Offline Service Fee Family",
 					"insert_after": "custom_offline_conflict",
 					"read_only": 1,
