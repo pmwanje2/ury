@@ -1628,13 +1628,14 @@ def _require_service_share(share):
     return share
 
 
-def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1, service_allocation=None) -> None:
+def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1,
+                        service_allocation=None, service_ranges=None) -> None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
     Always normalizes `doc.taxes` order to:
         `[base_item_taxes..., Service Charge (idx S), Service Charge Tax (idx S+1, row_id=S)?, Charged Tip...]`
     so `row_id` never shifts across tip updates, discounts, order-type switches, splits, or merges.
-    Incremental rounds already carry the original fixed charge or minimum on their retained balance.
+    Incremental rounds charge only the amount still due above the retained service fee.
     """
     if not doc or cint(doc.get("is_return")) == 1:
         return
@@ -1691,7 +1692,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         return
 
     billable = _billable_items(doc)
-    if not billable and (not has_override_amount or doc.get("custom_split_group")):
+    if not billable and (not has_override_amount or doc.get("custom_split_group") or retained_balance is not None):
         doc.set("taxes", base_rows + tip_rows)
         _normalize_tax_indices(doc)
         return
@@ -1712,26 +1713,29 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         share = _require_service_share(service_share)
         if service_allocation and service_allocation["total"] == total:
             return service_allocation["amount"]
+        if service_ranges is not None:
+            from ury.ury_pos.split_balances import service_amount_for_ranges
+            return service_amount_for_ranges(total, service_ranges, prec)
         return flt(total * share, prec)
 
-    if has_override_amount and not has_override_rate:
+    retained_fee = sum(
+        flt(row.get("tax_amount_after_discount_amount", row.get("tax_amount")))
+        for row in retained_balance["taxes"]
+        if row.get("custom_pos_charge_kind") == "Service Charge"
+    ) if incremental else 0
+
+    if (has_override_amount and not has_override_rate) or (
+        not has_override and effective_rule["charge_mode"] == "Fixed Amount"
+    ):
+        fixed = flt(override_amount if has_override_amount else effective_rule["fixed_amount"])
+        # Older checks can retain their paid fixed fee without a recoverable fraction.
+        amount = retained_fee if service_share is None and retained_fee else allocated_amount(fixed)
         sc_row = {
             "charge_type": "Actual",
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": 0 if incremental else allocated_amount(flt(override_amount)),
-            "cost_center": cost_center,
-            "included_in_print_rate": 0,
-            "custom_pos_charge_kind": "Service Charge",
-        }
-    elif not has_override and effective_rule["charge_mode"] == "Fixed Amount":
-        sc_row = {
-            "charge_type": "Actual",
-            "account_head": account,
-            "description": desc,
-            "rate": 0.0,
-            "tax_amount": 0 if incremental else allocated_amount(flt(effective_rule["fixed_amount"])),
+            "tax_amount": max(0, flt(amount - retained_fee, prec)) if incremental else amount,
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1745,13 +1749,6 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
 
         computed_amt = None
         if incremental and floor_amt:
-            # Each sibling already owns its allocated share of the minimum.
-            # Only charge the excess above that retained fee on this check.
-            retained_fee = sum(
-                flt(row.get("tax_amount_after_discount_amount", row.get("tax_amount")))
-                for row in retained_balance["taxes"]
-                if row.get("custom_pos_charge_kind") == "Service Charge"
-            )
             if calc_basis == "Pre-Discount Subtotal":
                 retained_net = sum(
                     flt(row.get("net_amount")) + flt(row.get("distributed_discount_amount"))
@@ -1764,6 +1761,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
             whole_fee = flt((retained_net + added_net) * eff_rate / 100, prec)
             if whole_fee < floor_amt:
                 _require_service_share(service_share)
+                whole_fee = floor_amt
             computed_amt = max(0, flt(whole_fee - retained_fee, prec))
         elif calc_basis == "Pre-Discount Subtotal":
             computed_amt = flt(pre_disc_net * eff_rate / 100.0, prec)
