@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import POSOpeningProvider from "./POSOpeningProvider";
@@ -92,6 +93,8 @@ vi.mock("../i18n", () => ({
 describe("POSOpeningProvider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCheckPOSOpening.mockReset();
+    mockValidatePOSClose.mockReset();
     mockPathname = "/register";
     mockGetChecklist.mockResolvedValue({ logStatus: "Complete" });
   });
@@ -308,6 +311,10 @@ describe("POSOpeningProvider", () => {
     });
     expect(screen.queryByText("Orders Content")).not.toBeInTheDocument();
   });
+});
+
+beforeEach(() => {
+  mockValidatePOSClose.mockResolvedValue({ message: 'Success' });
 });
 
 describe('offline opening confirmation', () => {

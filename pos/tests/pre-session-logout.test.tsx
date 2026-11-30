@@ -246,7 +246,7 @@ describe('pre-session logout', () => {
 
   it('keeps Logout reachable inside the forced daily-close dialog', async () => {
     vi.mocked(getChecklist).mockResolvedValue({ ...checklist, logStatus: 'Complete' });
-    vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Failed' });
+    vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Failed', overdue_opening: opening.name });
     await render();
     await act(async () => button('Close Previous Session').click());
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();

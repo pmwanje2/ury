@@ -1482,17 +1482,30 @@ def _company_over_short_amount(closing, profile, variances):
 
 
 @frappe.whitelist(methods=["GET"])
-def list_open_tills(pos_profile: str) -> list[dict[str, Any]]:
+def list_open_tills(pos_profile: str, opening_entry: str | None = None) -> list[dict[str, Any]]:
 	"""List all open shifts for ``pos_profile`` (no financial totals exposed; safe for blind mode)."""
 	profile = frappe.get_doc("POS Profile", pos_profile)
 	_check_profile_access(profile)
+	filters = {"pos_profile": profile.name}
+	fields = ["name", "pos_profile", "user", "period_start_date", "posting_date"]
+	if opening_entry is None:
+		filters.update(docstatus=1, status="Open")
+	else:
+		filters["name"] = opening_entry
+		fields.extend(["docstatus", "status"])
 	rows = frappe.get_all(
 		"POS Opening Entry",
-		filters={"pos_profile": profile.name, "docstatus": 1, "status": "Open"},
-		fields=["name", "pos_profile", "user", "period_start_date", "posting_date"],
+		filters=filters,
+		fields=fields,
 		order_by="period_start_date desc",
 		limit_page_length=50,
 	)
+	if opening_entry is not None:
+		rows = [row for row in rows if row.docstatus == 1 and row.status in ("Open", "Closed")]
+		if not rows or not frappe.has_permission("POS Opening Entry", "read", doc=opening_entry):
+			frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
+		if rows[0].docstatus != 1 or rows[0].status != "Open":
+			return []
 	current = (frappe.session.user or "").casefold()
 	return [
 		{

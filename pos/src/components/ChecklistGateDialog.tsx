@@ -1,5 +1,5 @@
 import TillLogout from './TillLogout';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useMemo, useState } from 'react';
 import { Button, Input, Spinner, cn, messageToPlainText } from '@ury/ui';
 import { t } from '../i18n';
 import {
@@ -133,6 +133,12 @@ const toRowState = (items: ChecklistItem[]): ChecklistRowState[] =>
  * field, and submits once every mandatory item is checked.
  */
 const ChecklistGateDialog = ({ posProfile, checklistType, onComplete }: ChecklistGateDialogProps) => {
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
   const [rows, setRows] = useState<ChecklistRowState[]>([]);
   const [logName, setLogName] = useState<string | null>(null);
   const [blockedBy, setBlockedBy] = useState<ChecklistBlocker | null>(null);
@@ -168,7 +174,7 @@ const ChecklistGateDialog = ({ posProfile, checklistType, onComplete }: Checklis
       }
 
       if (logStatus === 'Complete') {
-        onComplete();
+        if (active.current) onComplete();
         return;
       }
 
@@ -207,7 +213,7 @@ const ChecklistGateDialog = ({ posProfile, checklistType, onComplete }: Checklis
         try {
           const response = await submitChecklist(posProfile, checklistType, [], logName ?? undefined);
           if (response.status === 'Complete') {
-            onComplete();
+            if (active.current) onComplete();
           } else {
             setSubmitError(t('checklist.incomplete_error'));
           }
@@ -261,7 +267,7 @@ const ChecklistGateDialog = ({ posProfile, checklistType, onComplete }: Checklis
       const response = await submitChecklist(posProfile, checklistType, items, logName ?? undefined);
 
       if (response.status === 'Complete') {
-        onComplete();
+        if (active.current) onComplete();
       } else {
         // Should not normally happen given the client-side button-disable
         // above, but handle it defensively rather than doing nothing.

@@ -84,7 +84,11 @@ const POSOpeningDialog = ({
             icon: <Lock className="w-5 h-5 me-2" />,
             onClick: onCloseNow,
           }
-        : undefined,
+        : {
+            label: t('pos.opening.retry'),
+            icon: <RefreshCw className="w-5 h-5 me-2" />,
+            onClick: onRetry,
+          },
     },
     mainCashierNotOpen: {
       icon: <UserX className="h-8 w-8 text-amber-600" />,
