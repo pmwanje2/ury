@@ -70,6 +70,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         def price(items, *args, **kwargs):
             return [dict(item_code=row["item"], item_name=row["item"], qty=row["qty"],
                          rate=tea_rate if row["item"] in ("Tea", "Juice") else 100, conversion_factor=1,
+                         custom_seat_no=row.get("custom_seat_no"),
                          reservation_line_key=row.get("reservation_line_key")) for row in items]
         check.set_missing_values = Mock()
         with patch.multiple(order, get_order_invoice=Mock(return_value=check),
@@ -389,3 +390,87 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.fx.fx.persist(check)
         with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
             self.sync(check, self.payload(check)[:1])
+
+    def legacy_round(self, check, added):
+        self.sync(check, self.payload(check), tea_rate=added, native_service=True)
+        check.reload()
+        self.assertEqual(check.net_total, 100 + added)
+        snapshot = json.loads(check.custom_split_balance)
+        self.assertEqual(snapshot.pop("service_share"), 0.5)
+        check.db_set("custom_split_balance", json.dumps(snapshot))
+
+    def keep_line(self, check, index, expected=None):
+        row = check.items[index]
+        with patch.object(order._void_ops, "resolve_pos_reason", return_value=dict(code="Guest", note="", is_waste=0)), patch.object(
+            order._void_ops, "require_pos_override", return_value="Administrator"
+        ):
+            self.sync(check, [dict(name=row.name, item=row.item_code, qty=row.qty)], expected=expected,
+                      native_service=True, approval_token="token", void_reason="Guest")
+
+    def assert_native_service(self, check, fee, vat):
+        doc = self.native_total(check.reload(), service_hook=True)
+        self.assertEqual({t.custom_pos_charge_kind: t.tax_amount for t in doc.taxes if t.custom_pos_charge_kind},
+                         {"Service Charge": fee, "Service Charge Tax": vat})
+
+    def test_legacy_discarded_sibling(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        self.legacy_round(child, 10)
+        root.discard()
+        self.keep_line(child, 0, 129.80)
+        self.assert_native_service(child, 10, 1.80)
+        self.assertEqual(json.loads(child.custom_split_balance)["service_share"], 0.5)
+
+    def test_legacy_unknown_floor_blocks_removal(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        self.legacy_round(child, 500)
+        self.legacy_round(root, 200)
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            self.keep_line(child, 0)
+
+    def test_legacy_unknown_floor_above_minimum(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        self.legacy_round(child, 500)
+        self.legacy_round(root, 200)
+        self.keep_line(child, 1, 619.50)
+        self.assert_native_service(child, 25, 4.50)
+        self.assertNotIn("service_share", json.loads(child.custom_split_balance))
+
+    def merge_seat_name(self, label):
+        root, child = self.split(names='{"1":"Jo","2":"Grace"}')
+        row = child.items[0]
+        self.sync(child, [dict(name=row.name, item=row.item_code, qty=1, custom_seat_no=2)],
+                  seat_names={"2": label, "3": "Sam"})
+        self.assertEqual(child.reload().items[0].custom_seat_no, 2)
+        merged = self.fx.fx.merge(root.reload(), child)
+        self.assertEqual(json.loads(merged.custom_seat_names),
+                         {"1": "Jo", "3": "Sam", **({"2": label} if label else {})})
+
+    def test_merge_renamed_seat(self):
+        self.merge_seat_name("Ada")
+
+    def test_merge_cleared_seat(self):
+        self.merge_seat_name("")
+
+    def test_legacy_submitted_zero_net_sibling(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        self.legacy_round(child, 200)
+        with order._split_discount_pricing(root, None):
+            root.apply_discount_on = "Net Total"
+            root.additional_discount_percentage = 100
+            root.calculate_taxes_and_totals()
+        self.fx.fx.persist(root)
+        self.assertEqual(root.reload().net_total, 0)
+        root.db_set("docstatus", 1)
+        self.keep_line(child, 0, 129.80)
+        self.assert_native_service(child, 10, 1.80)
+
+    def test_legacy_three_check_complement(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        self.legacy_round(child, 200)
+        self.sync(root, self.payload(root), tea_rate=100, native_service=True)
+        root.reload()
+        third = self.fx.split(root, [root.items[1]])
+        for sibling in (root, third):
+            self.assertEqual(json.loads(sibling.custom_split_balance)["service_share"], 0.25)
+        self.keep_line(child, 0, 129.80)
+        self.assert_native_service(child, 10, 1.80)
