@@ -10,7 +10,8 @@ from ury.ury.doctype.ury_order import test_pos_pr9_r18 as r18, ury_order as orde
 
 class TestSplitCheckUpdates(unittest.TestCase):
     def split(self, rate=100, names='{"2":"Grace"}', service_mode=None, service_rate=10, minimum=0,
-              basis="Pre-Discount Subtotal", fixed_amount=10, two_items_each=False, item_rates=None, initial_fee=None):
+              basis="Pre-Discount Subtotal", fixed_amount=10, two_items_each=False, item_rates=None, initial_fee=None,
+              override_amount=None):
         fx = r18.TestIssuedOwnership()
         fx.setUp()
         self.addCleanup(fx.doCleanups)
@@ -39,6 +40,9 @@ class TestSplitCheckUpdates(unittest.TestCase):
             for row, price in zip(rows, item_rates, strict=True):
                 row.update(rate=price, price_list_rate=price)
         root = fx.configure(root, 2, rows)
+        if override_amount is not None:
+            root.db_set(dict(custom_service_charge_override_amount=override_amount,
+                             custom_service_charge_reason="Guest recovery", custom_service_charge_approver="Administrator"))
         root.db_set("custom_seat_names", names)
         child = frappe.get_doc(dict(doctype="POS Invoice", name="floor-child", disable_rounded_total=1,
                                     ignore_pricing_rule=1))
@@ -594,6 +598,48 @@ class TestSplitCheckUpdates(unittest.TestCase):
         sibling.db_set("custom_split_balance", None)
         with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
             allocate_split_balances(frappe.get_doc("POS Invoice", check.name), {row.name: 1}, 2, 2)
+
+    def test_orders_void_keeps_fixed_fee_ownership(self):
+        root, child = self.split(service_mode="Fixed Amount", fixed_amount=20, two_items_each=True)
+        before = json.loads(root.custom_split_balance)
+        self.fx.issue(root, root.items)
+        self.fx.void(root, root.items[0])
+        after = json.loads(root.custom_split_balance)
+        for field in ("service_share", "service_ranges", "service_allocation"):
+            self.assertEqual(after[field], before[field])
+        self.assertEqual(self.service_fee(root), 10)
+        self.sync(root, self.payload(root), native_service=True)
+        self.assertEqual([self.service_fee(doc) for doc in (root, child)], [10, 10])
+
+    def test_disabled_rule_locks_unresolved_saved_fee(self):
+        from ury.ury_pos import pricing_actions
+        from ury.ury_pos.split_balances import allocate_split_balances
+
+        root, child = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        self.omit_snapshot_fields(child, "service_share", "service_ranges", "service_allocation")
+        root.db_set("custom_split_balance", None)
+        self.assertEqual(self.service_fee(child), 10)
+        with patch.object(pricing_actions, "match_service_charge_rule", return_value=None):
+            with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+                persisted = frappe.get_doc("POS Invoice", child.name)
+                allocate_split_balances(persisted, {persisted.items[0].name: 0.5}, 2, 2)
+
+    def test_legacy_binding_minimum_without_saved_shares(self):
+        root, child = self.split(service_mode="Percentage", service_rate=1, minimum=30,
+                                 two_items_each=True, item_rates=(100, 50, 100, 50))
+        for check in (root, child):
+            self.omit_snapshot_fields(check, "service_share", "service_ranges", "service_allocation")
+        self.assertEqual([self.service_fee(doc) for doc in (child, root)], [10, 20])
+        self.keep_line(child, 0)
+        self.assertEqual([self.service_fee(doc) for doc in (child, root)], [10, 20])
+
+    def test_manager_override_survives_child_round(self):
+        root, child = self.split(service_mode="Fixed Amount", fixed_amount=20, initial_fee=10, override_amount=10)
+        self.assertEqual([self.service_fee(doc) for doc in (root, child)], [5, 5])
+        self.sync(child, self.payload(child), native_service=True)
+        self.assertEqual([self.service_fee(doc) for doc in (root, child)], [5, 5])
+        self.assertEqual(child.custom_service_charge_reason, "Guest recovery")
+        self.assertEqual(child.custom_service_charge_approver, "Administrator")
 
     def offline_collision(self):
         from ury.ury_pos import pricing_actions
