@@ -92,6 +92,7 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
   const [baselineDetails, setBaselineDetails] = useState('');
   const details = usePOSStore(orderDetails);
   const activeOrders = usePOSStore((s) => s.activeOrders);
+  const originalSentItems = usePOSStore((s) => s.originalSentItems);
   const activeTable = useRef<string | undefined>(undefined);
   const loadVersion = useRef(0);
   const viewAllowed = useRef(false);
@@ -175,6 +176,8 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
 
   const deltaLines: OrderDeltaLine[] = [];
   if (baselineItems) {
+    // Fire Now updates the confirmed hold state independently of the round's cart edits.
+    const confirmedHeld = new Map(originalSentItems.map(item => [item.invoice_item_name, item.ury_held]));
     const baselineMap = new Map(baselineItems.map((b) => [b.uniqueId!, b]));
     const currentMap = new Map(activeOrders.map((i) => [i.uniqueId!, i]));
     const uniqueIds = new Set<string>([...baselineMap.keys(), ...currentMap.keys()]);
@@ -182,6 +185,7 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
     uniqueIds.forEach((uid) => {
       const base = baselineMap.get(uid);
       const cur = currentMap.get(uid);
+      const heldAtServer = base?.invoiceItemName ? confirmedHeld.get(base.invoiceItemName) : undefined;
       const baseQty = base?.quantity ?? 0;
       const curQty = cur?.quantity ?? 0;
       const source = cur ?? base!;
@@ -199,7 +203,7 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
         uniqueId: uid,
         detailsChanged: Boolean(base && cur && (
           (base.comment || '') !== (cur.comment || '') ||
-          base.ury_held !== cur.ury_held ||
+          (heldAtServer ?? base.ury_held) !== cur.ury_held ||
           base.seatNo !== cur.seatNo ||
           base.courseOverride !== cur.courseOverride
         )),

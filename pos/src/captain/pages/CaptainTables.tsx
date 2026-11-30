@@ -209,7 +209,9 @@ export default function CaptainTables() {
       setTables(sorted);
     } catch (err) {
       if (request !== tableRequest.current) return;
-      const cached = readCachedTables(cacheKey);
+      const cached = readCachedTables(cacheKey) ?? readCachedTables(roomName)?.filter(
+        table => table && typeof table.name === 'string' && (!table.branch || table.branch === branch)
+      );
       if (cached) {
         setTables(sortTablesByMergeGroups(cached));
         setTablesError(null);
