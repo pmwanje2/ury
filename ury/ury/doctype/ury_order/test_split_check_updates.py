@@ -599,6 +599,22 @@ class TestSplitCheckUpdates(unittest.TestCase):
         with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
             allocate_split_balances(frappe.get_doc("POS Invoice", check.name), {row.name: 1}, 2, 2)
 
+    def test_resplit_locks_unresolved_zero_fee_with_disabled_rule(self):
+        from ury.ury_pos import pricing_actions
+        from ury.ury_pos.split_balances import allocate_split_balances
+
+        check, sibling = self.split()
+        row = check.items[0]
+        with patch.object(pricing_actions, "match_service_charge_rule", return_value=None):
+            self.sync(check, [dict(name=row.name, item=row.item_code, qty=2)], native_service=True)
+            self.omit_snapshot_fields(check.reload(), "service_share", "service_ranges", "service_allocation")
+            sibling.db_set("custom_split_balance", None)
+            self.assertEqual(self.service_fee(check), 0)
+            persisted = frappe.get_doc("POS Invoice", check.name)
+            self.assertEqual(persisted.items[0].qty, 2)
+            with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+                allocate_split_balances(persisted, {persisted.items[0].name: 1}, 2, 2)
+
     def test_orders_void_keeps_fixed_fee_ownership(self):
         root, child = self.split(service_mode="Fixed Amount", fixed_amount=20, two_items_each=True)
         before = json.loads(root.custom_split_balance)
@@ -681,6 +697,34 @@ class TestSplitCheckUpdates(unittest.TestCase):
                 self.sync(check, [*rows, dict(item="Juice", qty=1)], native_service=True)
                 self.assertEqual(self.service_fee(check), 20)
                 self.assertEqual(check.reload().items[-1].item_code, "Juice")
+
+    def test_manual_split_preserves_pre_upgrade_collision_family(self):
+        from ury.ury_pos.split_balances import allocate_split_balances, service_fee_family_members
+
+        online, source = self.offline_collision()
+        source.db_set("custom_offline_fee_family", None)
+        self.sync(source, [dict(item="Tea", qty=1), dict(item="Juice", qty=1)], native_service=True)
+        source.reload()
+        persist = self.fx.fx.persist
+
+        def validated_save(doc):
+            doc._doc_before_save = frappe.get_doc("POS Invoice", doc.name)
+            doc.validate_set_only_once()
+            persist(doc)
+
+        with patch.object(self.fx.fx, "persist", validated_save):
+            child = self.fx.split(source, [source.items[-1]])
+        self.assertIsNone(source.reload().custom_offline_fee_family)
+        self.assertEqual(child.custom_offline_fee_family, source.ury_client_order_id)
+        for check in (source, child):
+            members = service_fee_family_members(check, {"custom_split_group": source.custom_split_group}, ["name"])
+            self.assertEqual({member.name for member in members}, {source.name, child.name})
+            self.sync(check, [dict(name=row.name, item=row.item_code, qty=2) for row in check.items],
+                      native_service=True)
+            check.reload()
+            balances = allocate_split_balances(check, {check.items[0].name: 1}, 2, 2)
+            self.assertEqual([part["service_share"] for part in balances], [0.25, 0.25])
+        self.assertEqual([self.service_fee(doc) for doc in (online, source, child)], [20, 10, 10])
 
     def test_offline_collision_preserves_independent_fixed_fees(self):
         online, _ = self.offline_collision()
