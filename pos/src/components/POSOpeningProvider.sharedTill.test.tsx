@@ -293,6 +293,15 @@ describe('paired shared till', () => {
     expect(checkPOSOpening).toHaveBeenCalledTimes(1);
   });
 
+  it('honors live daily-close pending on auto-join with a stale profile', async () => {
+    state.profile.custom_daily_pos_close = 0;
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, daily_close_pending: true }));
+    await render('/register');
+    expect(container.textContent).toContain("Yesterday's session was never closed");
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(sessionStorage.getItem(cacheKey)).toBeNull();
+  });
+
   it('blocks billing and cache confirmation when daily close is pending', async () => {
     vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Failed' });
     await render();
@@ -461,6 +470,25 @@ describe('bounded cross-tab revocation', () => {
     await render();
     expect(checkPOSOpening).toHaveBeenCalledTimes(2);
     continueButton();
+  });
+
+  it('leaves online-admitted billing when disconnected across the cutoff', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-20T04:58:00Z'));
+      vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+      vi.mocked(validatePOSClose).mockResolvedValue({
+        message: 'Success', business_day_end_ms: Date.parse('2026-11-20T05:00:00Z'),
+      });
+      await render('/register');
+      expect(container.textContent).toContain('POS workspace');
+      vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
+      await act(async () => vi.advanceTimersByTimeAsync(180000));
+      expect(container.textContent).not.toContain('POS workspace');
+      expect(readConfirmedOpening(key)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('evicts mounted offline billing at the daily close cutoff', async () => {
