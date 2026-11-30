@@ -1,3 +1,4 @@
+import nh3
 import frappe
 from frappe import _
 
@@ -306,6 +307,23 @@ def _invoice_revision(doc):
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+# Parse in HTML fragment context on both boundaries, including cached QZ responses.
+# HTML5 parsing drops document wrappers. Preserve print CSS and inline logo/QR images.
+_RECEIPT_CLEANER = nh3.Cleaner(
+    tags=nh3.ALLOWED_TAGS | {"style", "main", "section"},
+    clean_content_tags={"script", "iframe", "object", "template", "noscript"},
+    attributes={
+        **nh3.ALLOWED_ATTRIBUTES,
+        "*": {"class", "id", "dir", "lang", "style", "title", "align", "width", "height"},
+        "style": {"media", "type"},
+    },
+    url_schemes={"http", "https", "mailto", "tel", "data"},
+    attribute_filter=lambda tag, attr, value: (
+        None if value.lstrip().lower().startswith("data:") and (tag, attr) != ("img", "src") else value
+    ),
+)
+
+
 def _delivery_response(delivery):
     if not delivery.invoice_revision or not delivery.receipt_html:
         frappe.throw(_("Receipt authorization has expired. Prepare the receipt again."))
@@ -342,6 +360,7 @@ def prepare_receipt_delivery(invoice: str, request_id: str, approval_token=None,
         as_dict=True, for_update=True,
     )
     if existing:
+        existing.receipt_html = _RECEIPT_CLEANER.clean(existing.receipt_html or "")
         return _delivery_response(existing)
 
     print_format = print_format or resolve_safe_pos_print_format()
@@ -358,7 +377,7 @@ def prepare_receipt_delivery(invoice: str, request_id: str, approval_token=None,
         "doctype": "URY Receipt Delivery", "invoice": invoice,
         "print_number": meta["print_number"], "reprint_label": label,
         "invoice_revision": _invoice_revision(invoice_doc),
-        "receipt_html": f"<style>{styles}</style>{heading}{rendered['html']}",
+        "receipt_html": _RECEIPT_CLEANER.clean(f"<style>{styles}</style>{heading}{rendered['html']}"),
     }).insert(ignore_permissions=True, set_name=delivery_id)
     return _delivery_response(delivery)
 
@@ -388,7 +407,10 @@ def receipt_delivery_view(delivery_id: str):
     frappe.local.flags.commit = True
     nonce = token_urlsafe(24)
     script = f'<script nonce="{nonce}">onafterprint=()=>window.close();onload=()=>window.print()</script>'
-    return Response("<!doctype html><meta charset=utf-8>" + row.receipt_html + script, mimetype="text/html",
+    fragment = _RECEIPT_CLEANER.clean(row.receipt_html)
+    page = ('<!doctype html><html><head><meta charset="utf-8"></head><body class="print-format-gutter">'
+            f'<div class="print-format">{fragment}</div>{script}</body></html>')
+    return Response(page, mimetype="text/html",
                     headers={"Cache-Control": "private, no-store", "Content-Security-Policy":
                              f"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                              f"font-src 'self' data:; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"})
