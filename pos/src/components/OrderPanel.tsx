@@ -79,7 +79,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     originalSentItems = [],
     orderComment,
     setOrderComment,
-    guestLabel,
+    guestLabel, seatNames = {}, setSeatName,
     setGuestLabel,
     noOfPax,
     setNoOfPax,
@@ -578,6 +578,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         waiter: user.name,
         comments: orderComment || undefined,
         // an existing order always sends its label, so clearing the box clears it
+        ...(selectedOrderType === DINE_IN && Object.keys(seatNames).length ? { seat_names: seatNames } : {}),
         ...(guestLabel?.trim() || isUpdatingOrder ? { guest_label: guestLabel?.trim() ?? '' } : {}),
       };
 
@@ -648,6 +649,17 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         </div>
         <OrderTypeSelect disabled={isInteractionDisabled} />
         <div className="mt-3"><CustomerSelect disabled={isInteractionDisabled} /></div>
+        <input
+          type="text"
+          name="guest_label"
+          maxLength={40}
+          value={guestLabel ?? ''}
+          onChange={(e) => setGuestLabel(e.target.value)}
+          placeholder={t('cart.guest_label')}
+          aria-label={t('cart.guest_label')}
+          className="mt-3 w-full rounded-md border border-border px-3 py-1.5 text-sm"
+          disabled={isInteractionDisabled}
+        />
         <div className="mt-3 flex items-center justify-between">
           <span className="text-sm font-medium text-gray-700">{t('cart.pax')}</span>
           <div className="flex items-center gap-2">
@@ -679,11 +691,19 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                 aria-pressed={activeSeat === seat} disabled={isInteractionDisabled} className="min-h-11 min-w-11 px-2"
                 onClick={() => setActiveSeat(seat)}>
                 {seat ? t('floor.seat_short', { seat }) : t('floor.table_shared')}
+                {seatNames[seat]?.trim() && ` · ${seatNames[seat].trim()}`}
               </Button>
             ))}
             <Button type="button" variant="outline" className="min-h-11 min-w-11 px-2" aria-label={t('floor.add_seat')}
               disabled={isInteractionDisabled || seatLimit >= 99}
               onClick={() => { setExtraSeatLimit(seatLimit + 1); setActiveSeat(seatLimit + 1); }}>+</Button>
+            {activeSeat > 0 && <input
+              className="w-full rounded-md border border-border px-3 py-1.5 text-sm"
+              aria-label={t('floor.seat_guest_name', { seat: activeSeat })}
+              placeholder={t('floor.seat_guest_name', { seat: activeSeat })}
+              maxLength={40} disabled={isInteractionDisabled} value={seatNames[activeSeat] || ''}
+              onChange={(event) => setSeatName(activeSeat, event.target.value)}
+            />}
           </div>
         )}
       </div>
@@ -744,7 +764,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="font-medium text-foreground text-sm">{item.name}</h3>
-                        {item.seatNo ? <Badge size="sm">{t('floor.seat_short', { seat: item.seatNo })}</Badge> : null}
+                        {item.seatNo ? <Badge size="sm">{t('floor.seat_short', { seat: item.seatNo })}{seatNames[item.seatNo]?.trim() && ` · ${seatNames[item.seatNo].trim()}`}</Badge> : null}
                         {!item.ury_held && orderId && kotState[item.item] && (
                           <Badge
                             size="sm"
@@ -898,17 +918,6 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
             data-testid="order-tax-preview-footer"
             className="sticky bottom-0 p-4 border-t border-border flex-shrink-0 bg-white lg:static"
           >
-            <input
-              type="text"
-              name="guest_label"
-              maxLength={40}
-              value={guestLabel ?? ''}
-              onChange={(e) => setGuestLabel(e.target.value)}
-              placeholder={t('cart.guest_label')}
-              aria-label={t('cart.guest_label')}
-              className="mb-3 w-full rounded-md border border-border px-3 py-1.5 text-sm"
-              disabled={isInteractionDisabled}
-            />
             {outbox.offline && (
               <div
                 data-testid="offline-estimate-badge"

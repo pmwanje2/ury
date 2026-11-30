@@ -810,6 +810,21 @@ def _guest_label(value):
     return label or None
 
 
+def _seat_names(value):
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, dict) or len(value) > 99:
+        frappe.throw(_("Expected guest names indexed by seat number."), frappe.ValidationError)
+    result = {}
+    valid_seats = {str(i) for i in range(1, 100)}
+    for seat, name in value.items():
+        if str(seat) not in valid_seats or not isinstance(name, str):
+            frappe.throw(_("Invalid seat number or guest name."), frappe.ValidationError)
+        if label := _guest_label(name):
+            result[str(seat)] = label
+    return result
+
+
 def _split_kots_to_move(source, move_map, reservations_enabled, *, anchored=None):
     """Move connected tickets only when all their issued lines move together."""
     by_key = defaultdict(dict)
@@ -1156,7 +1171,13 @@ def _apply_check_split(
     new_invoice.custom_bill_print_count = 0
     new_invoice.custom_kot_reprint_count = 0
     # the new check is named for who it is for, else keeps the source label
-    new_invoice.custom_guest_label = guest_label or source.get("custom_guest_label")
+    seat_names = _seat_names(source.get("custom_seat_names") or {})
+    moved_seats = {str(cint(row.get("custom_seat_no"))) for row in source.items
+                   if move_map.get(row.name) and not row.get("custom_parent_line_key")}
+    moved_names = {seat: name for seat, name in seat_names.items() if seat in moved_seats}
+    new_invoice.custom_seat_names = json.dumps(moved_names)
+    seat_label = moved_names.get(next(iter(moved_seats))) if len(moved_seats) == 1 else None
+    new_invoice.custom_guest_label = guest_label or seat_label or source.get("custom_guest_label")
 
     if customer:
         new_invoice.customer = customer
@@ -4416,6 +4437,7 @@ def sync_order(
     order_type_approval_token=None,
     privilege_reason=None,
     privilege_reason_note=None,
+    seat_names=None,
 ):
     # None keeps the order's label; any string, blank included, replaces it
     clear_guest_label = guest_label is not None and not str(guest_label).strip()
@@ -5073,6 +5095,13 @@ def sync_order(
     invoice.mobile_number = customerdoc.mobile_number
     if comments is not None:
         invoice.custom_comments = comments
+    if seat_names is not None:
+        updates = json.loads(seat_names) if isinstance(seat_names, str) else seat_names
+        names = _seat_names(updates)
+        existing = _seat_names(invoice.get("custom_seat_names") or {})
+        for seat in updates:
+            existing.pop(str(seat), None)
+        invoice.custom_seat_names = json.dumps({**existing, **names})
     if clear_guest_label:
         invoice.custom_guest_label = ""
     elif guest_label:
@@ -5355,10 +5384,13 @@ def sync_order(
     for source, item_dict in zip(items, priced_items, strict=True):
         old_row = previous_rows.get(source.get("name")) if source.get("name") else None
         origin_row = old_row or previous_by_key.get(source.get("reservation_line_key"))
+        if origin_row and isinstance(invoice.get("custom_split_balance"), str):
+            item_dict.update(name=origin_row.name, conversion_factor=origin_row.conversion_factor,
+                             uom=origin_row.uom, stock_uom=origin_row.stock_uom)
         if origin_row and origin_row.get("custom_origin_invoice_item"):
             item_dict["custom_origin_invoice_item"] = origin_row.get("custom_origin_invoice_item")
             item_dict["custom_kitchen_anchor"] = origin_row.get("custom_kitchen_anchor")
-        if source.get("name"):
+        if source.get("name") and (old_row or not invoice.get("custom_split_balance")):
             item_dict["name"] = source["name"]
         # Preserve server-authorised price overrides, open items, and line comps across normal edits.
         if old_row and (
@@ -5401,6 +5433,12 @@ def sync_order(
     # G42: Apply SAP MWST / Simphony order-type tax determination before service charge, expected_total & save
     tx_mod.apply_order_type_tax(invoice, posprofile, customer_doc=customerdoc)
     _sync_service_charge(invoice, posprofile)
+
+    if invoice.docstatus == 0 and isinstance(invoice.get("custom_split_balance"), str) and invoice.custom_split_balance:
+        from ury.ury_pos.split_balances import refresh_order_balance
+
+        invoice.set_missing_item_details(for_validate=True)
+        refresh_order_balance(invoice, previous_rows.values(), *_split_balance_precisions(invoice, invoice.company))
 
     if expected_total is not None:
         # Compare the server-priced, tax-inclusive total without reapplying profile defaults.

@@ -714,10 +714,11 @@ def _consolidation_keys(checks, snapshots):
     return keys
 
 
-def combine_split_balances(checks, currency_places, base_places):
+def combine_split_balances(checks, currency_places, base_places, *, line_keys=None):
     """Sum the saved charges, including the item and tax identities on each check."""
     saved = [get_saved_split_balance(doc) if doc.get("custom_split_balance") else None for doc in checks]
-    line_keys = _consolidation_keys(checks, saved)
+    if line_keys is None:
+        line_keys = _consolidation_keys(checks, saved)
     if not any(saved):
         return None, line_keys
 
@@ -806,6 +807,84 @@ def combine_split_balances(checks, currency_places, base_places):
                 "base_taxable_amount": detail.get("base_taxable_amount", detail.get("taxable_amount")),
             }, DETAIL_AMOUNTS)
     return combined, line_keys
+
+
+def refresh_order_balance(check, previous_rows, currency_places, base_places):
+    """Keep the retained historical shares and price only accepted additional units."""
+    previous = {row.name: row for row in previous_rows}
+    current = {}
+    additions = []
+    for row in check.items:
+        if not row.name:
+            row.set_new_name()
+        if row.name in current:
+            frappe.throw(coded_message("SPLIT-ALLOCATION-LOCKED", _("Duplicate split item identity.")))
+        current[row.name] = row
+        old = previous.get(row.name)
+        if old and old.item_code != row.item_code:
+            frappe.throw(coded_message("SPLIT-ALLOCATION-LOCKED", _("A split item cannot change identity.")))
+        extra = _decimal(row.qty) - (_decimal(old.qty) if old else 0)
+        if extra > 0:
+            additions.append(dict(row.as_dict(), qty=float(extra)))
+
+    removed = {}
+    for name, row in previous.items():
+        kept = _decimal(current[name].qty) if name in current else Decimal(0)
+        if kept < _decimal(row.qty):
+            removed[name] = float(_decimal(row.qty) - kept)
+    if not additions and not removed:
+        return
+
+    # Use the intact, persisted invoice for its original tax details and remainder rounding.
+    retained = frappe.get_doc("POS Invoice", check.name)
+    saved = get_saved_split_balance(retained)
+    list(_allocated_rows(retained, saved))
+    places = currency_places, base_places
+    remainder, _ = allocate_split_balances(retained, removed, *places)
+    surviving = [row for row in retained.items if row.name in remainder["items"]]
+    retained.set("items", surviving)
+    for row in surviving:
+        row.qty = float(_decimal(row.qty) - _decimal(removed.get(row.name)))
+    if additions:
+        set_split_balance(retained, remainder, [row.name for row in surviving])
+        # Price the new order fragment with native taxes, without charging the
+        # original fixed discount, fixed fees or tender tip a second time.
+        delta = frappe.get_doc(dict(check.as_dict(), items=additions, payments=[], item_wise_tax_details=[],
+                                    custom_split_balance=None, custom_split_group=None, custom_charged_tip=0,
+                                    discount_amount=0, __islocal=1))
+        delta.name = frappe.generate_hash(length=16)
+        if delta.taxes_and_charges and not cint(delta.get("custom_tax_exempt")):
+            delta.set("taxes", [])
+            delta.set_taxes()
+        else:
+            # Consolidation can carry independent historic tax chains. Additional
+            # items on a check without a template follow its original charge chain.
+            rules = _saved_tax_pricing_rules(retained, saved)
+            taxes = []
+            for index, (tax, rule) in enumerate(zip(delta.taxes, rules)):
+                if index and saved["taxes"][index].get("previous_charge") == 0:
+                    break
+                if tax.get("dont_recompute_tax"):
+                    tax.update(rule)
+                taxes.append(tax)
+            delta.set("taxes", taxes)
+        from ury.ury_pos.pricing_actions import sync_service_charge
+
+        sync_service_charge(delta)
+        for tax in delta.taxes:
+            if tax.charge_type == "Actual":
+                tax.tax_amount = 0
+            tax.dont_recompute_tax = 0
+        delta.set_qty_as_per_stock_uom()
+        delta.calculate_taxes_and_totals()
+        delta.flags.ury_split_discount_reprice = _DISCOUNT_REPRICE
+        increment, _ = allocate_split_balances(delta, {}, *places)
+        set_split_balance(delta, increment, [row.name for row in delta.items])
+        # A quantity increase has the same child name in both fragments.
+        balance, _ = combine_split_balances([retained, delta], *places, line_keys={name: name for name in current})
+    else:
+        balance = remainder
+    set_split_balance(check, balance, [row.name for row in check.items])
 
 
 def _allocated_rows(doc, snapshot):

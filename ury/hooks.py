@@ -784,6 +784,7 @@ fixtures = [
                     "POS Profile-custom_enable_payment_without_printing",
                     "POS Invoice-custom_comments",
                     "POS Invoice-custom_guest_label",
+                    "POS Invoice-custom_seat_names",
                     "POS Profile-custom_multiple_cashier_configuration",
                     "POS Profile-custom_enable_multiple_cashier",
                     "POS Profile User-custom_main_cashier",

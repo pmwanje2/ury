@@ -71,3 +71,14 @@ it('resetOrderState and clearTableOrder clear the label', () => {
   usePOSStore.getState().clearTableOrder();
   expect(guest().guestLabel).toBe('');
 });
+
+
+it('restores seat names when opening a table and clears them on the next table', async () => {
+  const order = orderWithItems('Susan');
+  getTableOrderMock.mockResolvedValue({ message: { ...order.message, custom_seat_names: '{"2":"Grace"}' } });
+  await usePOSStore.getState().loadTableOrder('T1');
+  expect(usePOSStore.getState().seatNames).toEqual({ 2: 'Grace' });
+  getTableOrderMock.mockResolvedValue({ message: null });
+  await usePOSStore.getState().loadTableOrder('T2');
+  expect(usePOSStore.getState().seatNames).toEqual({});
+});

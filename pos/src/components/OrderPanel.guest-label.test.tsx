@@ -90,7 +90,7 @@ it("clearing the label on an existing order sends it blank so the server clears 
 });
 
 it("shows the check guest field before adding items and names the selected seat", () => {
-  const previous = { ...state };
+  const previous = state.activeOrders;
   const setSeatName = vi.fn();
   Object.assign(state, {
     activeOrders: [], selectedOrderType: "Dine In", activeSeat: 1, setActiveSeat: vi.fn(),
@@ -104,6 +104,7 @@ it("shows the check guest field before adding items and names the selected seat"
     fireEvent.change(screen.getByDisplayValue("Grace"), { target: { value: "Jo" } });
     expect(setSeatName).toHaveBeenCalledWith(1, "Jo");
   } finally {
-    Object.assign(state, previous);
+    Object.assign(state, { activeOrders: previous, selectedOrderType: 'Take Away', activeSeat: 0,
+      seatNames: {}, setSeatName: undefined, setActiveSeat: undefined });
   }
 });

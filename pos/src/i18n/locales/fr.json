@@ -1327,6 +1327,7 @@
   "floor": {
     "seat": "Place",
     "seat_number": "Place {{seat}}",
+    "seat_guest_name": "Nom du client P{{seat}} (facultatif)",
     "seat_short": "P{{seat}}",
     "table_shared": "Table",
     "add_seat": "Ajouter une place",

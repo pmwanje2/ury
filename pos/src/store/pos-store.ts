@@ -18,6 +18,7 @@ import { getMenuCourses } from '../lib/menu-course-api';
 import { t } from '../i18n';
 import { getCustomerGroups, getCustomerTerritories } from '../lib/customer-api';
 import { DEFAULT_ORDER_TYPE, OrderType } from '../data/order-types';
+import { getCheckSeatNames, parseSeatNames } from '../lib/seat-names';
 import { getTableOrder, TableOrder } from '../lib/order-api';
 import { getPaymentModes, getPaymentModeDetails, type PaymentModeConfig } from '../lib/payment-api';
 import { beginOpenTableRead, openTableReadCurrent, rememberOpenTableCheck, forgetOpenTableCheck } from '../offline/open-table-checks';
@@ -239,6 +240,8 @@ interface POSState {
   isInitializing: boolean;
   orderComment: string;
   /** Short name for the order or check (Susan, Seat 2); not a Customer. */
+  seatNames: Record<number, string>;
+  setSeatName: (seat: number, name: string) => void;
   guestLabel: string;
   noOfPax: number;
   lastModifiedTime: string | null;
@@ -396,6 +399,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   activeTaxSummary: null,
   activePriceList: null,
   orderComment: '',
+  seatNames: {},
   guestLabel: '',
   noOfPax: 1,
   lastModifiedTime: null,
@@ -478,6 +482,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       orderId: null,
       originalSentItems: [],
       orderComment: '',
+      seatNames: {},
       guestLabel: '',
       noOfPax: 1,
       lastModifiedTime: null,
@@ -1018,6 +1023,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     set({ 
       activeOrders: [],
       selectedOrderType: type,
+      seatNames: {},
       activeSeat: 0,
       isUpdatingOrder: false,
       editCustomer: null,
@@ -1034,6 +1040,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   setSelectedItem: (item) => set({ selectedItem: item }),
   setSelectedAggregator: (aggregator) => set({ selectedAggregator: aggregator }),
   setOrderComment: (comment: string) => set({ orderComment: comment }),
+  setSeatName: (seat, name) => set((state) => ({ seatNames: { ...state.seatNames, [seat]: name } })),
   setGuestLabel: (label: string) => set({ guestLabel: label }),
   setNoOfPax: (pax: number) => set({ noOfPax: normalizeCovers(pax) }),
   setShowVoluntaryClosing: (show: boolean) => set({ showVoluntaryClosing: show }),
@@ -1235,6 +1242,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           noOfPax: normalizeCovers(order.no_of_pax),
           lastModifiedTime: order.modified || null,
           orderComment: order.custom_comments || '',
+          seatNames: parseSeatNames(order.custom_seat_names),
           guestLabel: order.custom_guest_label || '',
         });
       } else {
@@ -1262,6 +1270,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           noOfPax: normalizeCovers(order?.no_of_pax),
           lastModifiedTime: order?.modified || null,
           orderComment: order?.custom_comments || '',
+          seatNames: parseSeatNames(order?.custom_seat_names),
           guestLabel: order?.custom_guest_label || '',
         });
       }
@@ -1280,6 +1289,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         noOfPax: 1,
         lastModifiedTime: null,
         orderComment: '',
+        seatNames: {},
         guestLabel: '',
       });
     } finally {
@@ -1300,6 +1310,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       noOfPax: 1,
       lastModifiedTime: null,
       orderComment: '',
+      seatNames: {},
       guestLabel: '',
     });
   },
@@ -1311,7 +1322,16 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       isUpdatingOrder: orderId !== null,
       orderId,
       originalSentItems: originalItems ?? [],
+      seatNames: {},
     });
+    if (orderId && get().selectedOrderType === 'Dine In') {
+      const user = getSessionUser();
+      void getCheckSeatNames(orderId).then((names) => {
+        if (get().orderId === orderId && getSessionUser() === user) {
+          set((state) => ({ seatNames: { ...names, ...state.seatNames } }));
+        }
+      }).catch(() => { /* Offline edits submit only the seats entered locally. */ });
+    }
   },
 
   resetOrderState: () => {
@@ -1334,6 +1354,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       error: null,
       selectedOrderType: DEFAULT_ORDER_TYPE,
       orderComment: '',
+      seatNames: {},
       guestLabel: '',
       noOfPax: 1,
       lastModifiedTime: null,
