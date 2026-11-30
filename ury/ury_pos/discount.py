@@ -866,6 +866,28 @@ def _row_manual_discount_map(doc, precision):
     return out
 
 
+def _full_discount(effective_percent, basis, after_total):
+    return effective_percent >= 100 or (basis > 0 and after_total <= 0)
+
+
+def persisted_full_discount(doc):
+    """Read the approved invoice's native discount base before pricing a new round."""
+    percent = flt(doc.get("additional_discount_percentage"))
+    amount = flt(doc.get("discount_amount"))
+    after = doc.get("net_total" if doc.get("apply_discount_on") == "Net Total" else "grand_total")
+    if percent >= 100 or (after is not None and _full_discount(percent, amount, flt(after))):
+        return True
+    # Manual line discounts can also exhaust the approved basis. Automatic
+    # promotional prices are excluded by the same summary used for approval.
+    approved = flt(doc.get("custom_discount_approved_percent")) or flt(_read_meta(doc).get("approved_percent"))
+    if approved >= 100 and amount == 0 and percent == 0:
+        summary = _compute_manual_discount_summary(doc, currency_precision(doc))
+        return summary["discount_total"] > 0 and _full_discount(
+            summary["effective_percent"], summary["discount_basis"], summary["grand_total"]
+        )
+    return False
+
+
 def _compute_manual_discount_summary(doc, precision):
     """Compute pre-discount total, manual line discount total, header discount total,
     effective manual %, and after total from the invoice state.
@@ -1460,8 +1482,7 @@ def apply_discount_to_invoice(
         has_positive_discount
         and (
             is_explicit_comp
-            or effective_pct >= 100.0
-            or (summary["discount_basis"] > 0 and flt(summary["after_total"], prec) <= 0)
+            or _full_discount(effective_pct, summary["discount_basis"], flt(summary["after_total"], prec))
         )
     )
     privilege = "complimentary" if is_comp else "discount"
@@ -1976,9 +1997,7 @@ def validate_pos_discount(doc, method=None):
     approval_amount = company_approval_amount(
         doc, curr_summary["discount_total"], frappe, currency_and_rate=approval_currency
     )
-    is_comp = curr_summary["effective_percent"] >= 100.0 or (
-        curr_summary["discount_basis"] > 0 and flt(curr_summary["after_total"], prec) <= 0
-    )
+    is_comp = _full_discount(curr_summary["effective_percent"], curr_summary["discount_basis"], flt(curr_summary["after_total"], prec))
     privilege = "complimentary" if is_comp else "discount"
 
     # 4) Determine whether the discount changed or increased relative to saved doc

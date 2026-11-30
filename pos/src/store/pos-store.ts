@@ -241,6 +241,7 @@ interface POSState {
   orderComment: string;
   /** Short name for the order or check (Susan, Seat 2); not a Customer. */
   seatNames: Record<number, string>;
+  dirtySeatNames: Record<number, string>;
   setSeatName: (seat: number, name: string) => void;
   guestLabel: string;
   noOfPax: number;
@@ -400,6 +401,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   activePriceList: null,
   orderComment: '',
   seatNames: {},
+  dirtySeatNames: {},
   guestLabel: '',
   noOfPax: 1,
   lastModifiedTime: null,
@@ -483,6 +485,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       originalSentItems: [],
       orderComment: '',
       seatNames: {},
+      dirtySeatNames: {},
       guestLabel: '',
       noOfPax: 1,
       lastModifiedTime: null,
@@ -1024,6 +1027,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       activeOrders: [],
       selectedOrderType: type,
       seatNames: {},
+      dirtySeatNames: {},
       activeSeat: 0,
       isUpdatingOrder: false,
       editCustomer: null,
@@ -1040,7 +1044,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   setSelectedItem: (item) => set({ selectedItem: item }),
   setSelectedAggregator: (aggregator) => set({ selectedAggregator: aggregator }),
   setOrderComment: (comment: string) => set({ orderComment: comment }),
-  setSeatName: (seat, name) => set((state) => ({ seatNames: { ...state.seatNames, [seat]: name } })),
+  setSeatName: (seat, name) => set((state) => ({
+    seatNames: { ...state.seatNames, [seat]: name },
+    dirtySeatNames: { ...state.dirtySeatNames, [seat]: name },
+  })),
   setGuestLabel: (label: string) => set({ guestLabel: label }),
   setNoOfPax: (pax: number) => set({ noOfPax: normalizeCovers(pax) }),
   setShowVoluntaryClosing: (show: boolean) => set({ showVoluntaryClosing: show }),
@@ -1243,6 +1250,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           lastModifiedTime: order.modified || null,
           orderComment: order.custom_comments || '',
           seatNames: parseSeatNames(order.custom_seat_names),
+          dirtySeatNames: {},
           guestLabel: order.custom_guest_label || '',
         });
       } else {
@@ -1271,6 +1279,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           lastModifiedTime: order?.modified || null,
           orderComment: order?.custom_comments || '',
           seatNames: parseSeatNames(order?.custom_seat_names),
+          dirtySeatNames: {},
           guestLabel: order?.custom_guest_label || '',
         });
       }
@@ -1290,6 +1299,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         lastModifiedTime: null,
         orderComment: '',
         seatNames: {},
+        dirtySeatNames: {},
         guestLabel: '',
       });
     } finally {
@@ -1311,6 +1321,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       lastModifiedTime: null,
       orderComment: '',
       seatNames: {},
+      dirtySeatNames: {},
       guestLabel: '',
     });
   },
@@ -1323,6 +1334,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       orderId,
       originalSentItems: originalItems ?? [],
       seatNames: {},
+      dirtySeatNames: {},
     });
     if (orderId && get().selectedOrderType === 'Dine In') {
       const user = getSessionUser();
@@ -1355,6 +1367,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       selectedOrderType: DEFAULT_ORDER_TYPE,
       orderComment: '',
       seatNames: {},
+      dirtySeatNames: {},
       guestLabel: '',
       noOfPax: 1,
       lastModifiedTime: null,

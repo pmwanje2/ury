@@ -69,7 +69,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
 
         def price(items, *args, **kwargs):
             return [dict(item_code=row["item"], item_name=row["item"], qty=row["qty"],
-                         rate=tea_rate if row["item"] == "Tea" else 100, conversion_factor=1,
+                         rate=tea_rate if row["item"] in ("Tea", "Juice") else 100, conversion_factor=1,
                          reservation_line_key=row.get("reservation_line_key")) for row in items]
         check.set_missing_values = Mock()
         with patch.multiple(order, get_order_invoice=Mock(return_value=check),
@@ -84,7 +84,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
                              last_modified_time=check.modified, waiter="Administrator", pos_profile=check.pos_profile,
                              order_type="Dine In", invoice=check.name, expected_total=expected, **options)
 
-    def native_total(self, check):
+    def native_total(self, check, *, service_hook=False):
         """Run the invoice controller on a fresh DB read with the fixture's missing POS masters."""
         doc = frappe.get_doc("POS Invoice", check.name)
         doc.customer, doc.is_pos = "Walk-in", 1
@@ -100,6 +100,10 @@ class TestSplitCheckUpdates(unittest.TestCase):
         doc.validate_pos_opening_entry = doc.validate_item_cost_centers = doc.validate_warehouse = Mock()
         doc.validate_tax_account_company = doc.validate_debit_to_acc = Mock()
         doc.validate_party = doc.validate_currency = Mock()
+        if service_hook:
+            from ury.ury_pos.pricing_actions import sync_service_charge_on_before_validate
+
+            sync_service_charge_on_before_validate(doc)
         doc.validate()
         self.assertEqual(doc.grand_total, check.grand_total)
         return doc
@@ -171,11 +175,17 @@ class TestSplitCheckUpdates(unittest.TestCase):
             check.custom_is_complimentary = int(marked)
         if not split:
             check.custom_split_balance = check.custom_split_group = None
+        approval = json.dumps({"approver": "Manager", "approved_percent": 100})
+        check.ury_discount_meta = approval
         self.fx.fx.persist(check)
+        check.reload()
+        self.assertEqual(bool(check.custom_split_balance), split)
+        before_modified = check.modified
         with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
             self.sync(check, self.payload(check))
         check = self.native_total(check.reload())
         self.assertEqual((check.grand_total, len(check.items)), (0, 1))
+        self.assertEqual((check.ury_discount_meta, check.modified), (approval, before_modified))
 
     def test_complimentary_round(self):
         self.comp_round(split=True)
@@ -273,25 +283,92 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.assertEqual((check.custom_guest_label, json.loads(check.custom_seat_names)), ("Pat", {"2": "Jo"}))
         self.assertEqual(check.grand_total, 0)
 
-    def removal_round(self, index, remaining):
-        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
-        check = self.fx.fx.merge(root, child)
+    def removal_round(self, index, remaining, *, extra=0, merge=True, basis="Pre-Discount Subtotal", percent=0, mode="Percentage", fee=20):
+        root, child = self.split(service_mode=mode, service_rate=5, minimum=20, basis=basis)
+        check = self.fx.fx.merge(root, child) if merge else child
+        if percent:
+            with order._split_discount_pricing(check, None):
+                check.apply_discount_on = "Net Total"
+                check.additional_discount_percentage = percent
+            self.fx.fx.persist(check)
         def rows():
             return [dict(name=r.name, item=r.item_code, qty=r.qty) for r in check.items]
-        self.sync(check, [*rows(), dict(item="Tea", qty=1)], tea_rate=300, expected=619.50)
+        self.sync(check, [*rows(), dict(item="Tea", qty=1)], tea_rate=300, native_service=True)
         payload = rows()
-        payload.pop(index)
+        if index is None:
+            payload.clear()
+        else:
+            payload.pop(index)
+        if extra:
+            payload.append(dict(item="Juice", qty=1))
         with patch.object(order._void_ops, "resolve_pos_reason", return_value=dict(code="Guest", note="", is_waste=0)), patch.object(
             order._void_ops, "require_pos_override", return_value="Administrator"
         ):
-            self.sync(check, payload, tea_rate=300, expected=round(remaining * 1.18 + 23.60, 2),
+            self.sync(check, payload, tea_rate=extra or 300, expected=round((remaining * (1 - percent / 100) + fee) * 1.18, 2),
                       native_service=True, approval_token="token", void_reason="Guest")
-        check = self.native_total(check.reload())
-        for kind, amount in (("Service Charge", 20), ("Service Charge Tax", 3.60)):
-            self.assertAlmostEqual(sum(t.tax_amount for t in check.taxes if t.custom_pos_charge_kind == kind), amount)
+        check.reload()
+        for doc in (check, self.native_total(check, service_hook=True)) if remaining else (check,):
+            self.assertEqual(doc.grand_total, round((remaining * (1 - percent / 100) + fee) * 1.18, 2))
+            for kind, amount in (("Service Charge", fee), ("Service Charge Tax", round(fee * 0.18, 2))):
+                self.assertAlmostEqual(sum(t.tax_amount for t in doc.taxes if t.custom_pos_charge_kind == kind), amount)
 
     def test_remove_original_item(self):
         self.removal_round(0, 400)
 
     def test_remove_later_item(self):
         self.removal_round(-1, 200)
+
+    def test_mixed_removal_and_addition(self):
+        self.removal_round(-1, 350, extra=150)
+
+    def test_sibling_removal(self):
+        self.removal_round(-1, 100, merge=False, fee=10)
+
+    def test_post_discount_removal(self):
+        self.removal_round(0, 400, basis="Post-Discount Subtotal", percent=10)
+
+    def test_flat_service_removal(self):
+        self.removal_round(0, 400, mode="Fixed Amount", fee=10)
+
+    def test_sibling_crosses_minimum(self):
+        self.minimum_service_round(200, 15, 2.70, merge=False)
+
+    def test_successive_service_rounds(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        check = self.fx.fx.merge(root, child)
+        for code, rate, expected in (("Tea", 100, 377.60), ("Juice", 150, 557.55)):
+            rows = [dict(item=r.item_code, name=r.name, qty=r.qty) for r in check.items]
+            self.sync(check, [*rows, dict(item=code, qty=1)], tea_rate=rate, expected=expected, native_service=True)
+            self.native_total(check.reload())
+
+    def test_removing_last_item_clears_service(self):
+        self.removal_round(None, 0, fee=0)
+
+    def test_comped_removal_requires_void_authorization(self):
+        check, _ = self.split()
+        check.custom_is_complimentary = 1
+        self.fx.fx.persist(check)
+        with patch.object(order._void_ops, "can_perform_pos_privilege", return_value=False), self.assertRaisesRegex(
+            frappe.PermissionError, order._void_ops.CODE_AUTH_REQUIRED
+        ):
+            self.sync(check, [])
+
+    def test_free_menu_item_does_not_lock_the_check(self):
+        check, _ = self.split(rate=0)
+        self.sync(check, self.payload(check), expected=17.70)
+        self.assertEqual(self.native_total(check.reload()).grand_total, 17.70)
+
+    def test_comped_quantity_increase(self):
+        check, _ = self.split()
+        check.custom_is_complimentary = 1
+        self.fx.fx.persist(check)
+        row = self.payload(check)[0]
+        with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
+            self.sync(check, [dict(row, qty=2)])
+
+    def test_comped_rate_increase(self):
+        check, _ = self.split(rate=80)
+        check.custom_is_complimentary = 1
+        self.fx.fx.persist(check)
+        with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
+            self.sync(check, self.payload(check)[:1])

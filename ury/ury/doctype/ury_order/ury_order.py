@@ -29,6 +29,7 @@ from ury.ury_pos.discount import (
     get_check_discounts as _get_check_discounts_impl,
     list_discount_options as _list_discount_options_impl,
     parse_discount_request,
+    persisted_full_discount,
     user_discount_limit,
     with_currency_precision,
     _above_limit,
@@ -3714,6 +3715,13 @@ def _validate_customer_change(invoice, customer):
         )
 
 
+def _refuse_comp_addition():
+    frappe.throw(coded_message(
+        "COMP-CHECK-LOCKED",
+        _("This check has an approved comp. Start a new check for additional items."),
+    ), frappe.ValidationError)
+
+
 def _previous_line_snapshot(invoice_items):
     """Snapshot the already-saved invoice lines for the previous-vs-current diff.
 
@@ -4674,12 +4682,6 @@ def sync_order(
                 frappe.PermissionError,
             )
 
-    if invoice.get("custom_is_complimentary") in (1, "1"):
-        frappe.throw(coded_message(
-            "COMP-CHECK-LOCKED",
-            _("This check has an approved comp. Start a new check for additional items."),
-        ), frappe.ValidationError)
-
     if table:
         # Enforce server-side reservation lock check ONLY for NEW table orders or table changes
         is_new_order = not bool(getattr(invoice, "name", None)) or (
@@ -4755,6 +4757,22 @@ def sync_order(
     _normalize_current_line_keys(items)
     if not append and past_item:
         items = _restore_grouped_line_keys(items, invoice.items)
+    previous_by_key = {
+        snapshot["reservation_line_key"]: row
+        for row, snapshot in zip(invoice.items, past_item, strict=True)
+        if snapshot.get("reservation_line_key")
+    }
+    # Determine comp status from the persisted prices, before applying this round.
+    full_comp = bool(invoice.name and (
+        check_is_comped_for_room_charge(invoice)
+        or persisted_full_discount(invoice)
+    ))
+    if full_comp:
+        for item in items:
+            prior = previous_rows.get(item.get("name")) or previous_by_key.get(item.get("reservation_line_key"))
+            if append or not prior or item.get("item") != prior.item_code or flt(item.get("qty")) > flt(prior.qty):
+                _refuse_comp_addition()
+
     parent_holds = {
         row.get("reservation_line_key"): cint(row.get("ury_held"))
         for row in past_item if row.get("reservation_line_key") and not row.get("custom_parent_line_key")
@@ -5292,11 +5310,6 @@ def sync_order(
 
     apply_count_delta(invoice.branch, past_item, past_item + items if append else items, invoice=invoice)
 
-    previous_by_key = {
-        snapshot["reservation_line_key"]: row
-        for row, snapshot in zip(invoice.items, past_item, strict=True)
-        if snapshot.get("reservation_line_key")
-    }
     period_crossed = (
         bool(invoice.name and past_item)
         and effective_order_type != "Aggregators"
@@ -5442,6 +5455,8 @@ def sync_order(
             for field in ("fire_at", "fire_confirmation_pending", "custom_course", "custom_seat_no"):
                 if old_row.get(field) is not None:
                     item_dict[field] = old_row.get(field)
+        if full_comp and origin_row and flt(item_dict.get("rate")) > flt(origin_row.rate):
+            _refuse_comp_addition()
         invoice.append("items", item_dict)
 
     # G42: Apply SAP MWST / Simphony order-type tax determination before service charge, expected_total & save

@@ -1527,7 +1527,25 @@ def _normalize_tax_indices(doc) -> None:
         _set_row_attr(row, "idx", idx)
 
 
-def sync_service_charge(doc, profile=None, *, retained_balance=None) -> None:
+def allocated_service_share(doc, profile, snapshot):
+    """Read this check's fraction of the fixed charge or minimum from its split."""
+    if "service_share" in snapshot:
+        return snapshot["service_share"]
+    # Older snapshots only stored the monetary allocation. A fee below the
+    # configured minimum is the sibling's allocated part of that minimum.
+    rule = match_service_charge_rule(doc, profile) if profile else None
+    if rule:
+        fixed = flt(doc.get("custom_service_charge_override_amount")) or flt(rule.get(
+            "fixed_amount" if rule["charge_mode"] == "Fixed Amount" else "min_amount_floor"
+        ))
+        if fixed > 0:
+            amount = sum(flt(row.get("tax_amount")) for row in snapshot["taxes"]
+                         if row.get("custom_pos_charge_kind") == "Service Charge")
+            return min(1, amount / fixed)
+    return 1
+
+
+def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1) -> None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
     Always normalizes `doc.taxes` order to:
@@ -1613,7 +1631,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None) -> None:
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": 0 if incremental else flt(override_amount, prec),
+            "tax_amount": 0 if incremental else flt(flt(override_amount) * service_share, prec),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1624,7 +1642,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None) -> None:
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": 0 if incremental else flt(effective_rule["fixed_amount"], prec),
+            "tax_amount": 0 if incremental else flt(flt(effective_rule["fixed_amount"]) * service_share, prec),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1632,7 +1650,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None) -> None:
     else:
         eff_rate = flt(override_rate) if has_override_rate else flt(effective_rule["rate"])
         calc_basis = effective_rule.get("calculation_basis") or "Post-Discount Subtotal"
-        floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"), prec)
+        floor_amt = 0.0 if has_override else flt(flt(effective_rule.get("min_amount_floor")) * service_share, prec)
 
         computed_amt = None
         if incremental and floor_amt:

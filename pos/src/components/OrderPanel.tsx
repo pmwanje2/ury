@@ -79,7 +79,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     originalSentItems = [],
     orderComment,
     setOrderComment,
-    guestLabel, seatNames = {}, setSeatName,
+    guestLabel, seatNames = {}, dirtySeatNames = {}, setSeatName,
     setGuestLabel,
     noOfPax,
     setNoOfPax,
@@ -332,7 +332,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
       const submission = await submitOrderOfflineAware({
         profile: posProfile,
         user,
-        order: target ? { ...target.order, seat_names: seatNames, items: orderData.items } : orderData,
+        order: target ? { ...target.order, seat_names: orderData.seat_names, items: orderData.items } : orderData,
         total: total + (target ? target.rounds[target.rounds.length - 1].expected_total : 0),
         clientOrderId: target?.client_order_id,
         onlineSubmit: (ids) =>
@@ -578,7 +578,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         waiter: user.name,
         comments: orderComment || undefined,
         // an existing order always sends its label, so clearing the box clears it
-        ...(selectedOrderType === DINE_IN && Object.keys(seatNames).length ? { seat_names: seatNames } : {}),
+        ...(selectedOrderType === DINE_IN && Object.keys(dirtySeatNames).length ? { seat_names: dirtySeatNames } : {}),
         ...(guestLabel?.trim() || isUpdatingOrder ? { guest_label: guestLabel?.trim() ?? '' } : {}),
       };
 
@@ -641,7 +641,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
             const id = event.target.value;
             const entry = outbox.rows.find((row) => row.client_order_id === id);
             const names = Object.assign({}, entry?.order.seat_names, ...(entry?.rounds.map((r) => r.seat_names) ?? []));
-            usePOSStore.setState({ seatNames: names });
+            usePOSStore.setState({ seatNames: names, dirtySeatNames: {} });
             setOfflineTarget(id);
           }}>
             <option value="">{t('offline.new_order')}</option>
