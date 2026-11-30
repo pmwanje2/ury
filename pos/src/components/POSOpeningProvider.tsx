@@ -79,7 +79,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const [blockingState, setBlockingState] = useState<OpeningBlockingState | null>(null);
   const [blockingMessage, setBlockingMessage] = useState<string>('');
   const [existingEntry, setExistingEntry] = useState<POSOpeningEntryRef | null>(null);
-  const [offlineCutoff, setOfflineCutoff] = useState<number>();
+  const [activeCutoff, setActiveCutoff] = useState<{ deadline: number; offline: boolean }>();
   const existingEntryRef = useRef(existingEntry);
   useLayoutEffect(() => { existingEntryRef.current = existingEntry; }, [existingEntry]);
   // Set once checkPOSOpening() confirms the POS is open but today's Opening
@@ -144,17 +144,20 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     const key = getUserSessionStorageKey('ury_offline_opening', userName);
     const snapshot = key && offlineCaptureEnabled(posProfile) ? openingRevocationSnapshot() : null;
     const invalidate = () => { if (key) sessionStorage.removeItem(key); };
-    setOfflineCutoff(undefined);
+    setActiveCutoff(undefined);
     setIsLoading(true);
     clearBlockingState();
     setExistingEntry(null);
     setNeedsOpeningChecklist(false);
 
+    let dailyClosePending = false;
     try {
       if (resumeEntry && wasClosed(resumeEntry.name)) resumeEntry = undefined;
       if (verifyContinue && resumeEntry) {
         const context = await getPOSOpeningContext(posProfile.name);
         if (!isCurrent()) return;
+        dailyClosePending = context.daily_close_pending === true;
+        if (dailyClosePending) invalidate();
         const occupied = context.occupied_entry;
         if (occupied?.joinable !== true || occupied.name !== resumeEntry.name ||
             context.selected_profile !== resumeEntry.pos_profile || context.company !== resumeEntry.company ||
@@ -171,6 +174,8 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           return null;
         });
         if (!isCurrent()) return;
+        dailyClosePending ||= context?.daily_close_pending === true;
+        if (dailyClosePending) invalidate();
         const occupied = context?.occupied_entry;
         if (
           context && occupied?.joinable === true && occupied.name &&
@@ -212,6 +217,11 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
             setIsLoading(false);
             return;
           }
+        }
+        if (dailyClosePending) {
+          setBlockingState('dailyClosePending');
+          setIsLoading(false);
+          return;
         }
         if (posProfile.custom_daily_pos_close === 1) {
           const closeResponse = await validatePOSClose(posProfile.name);
@@ -282,12 +292,17 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         }
       }
 
+      if (dailyClosePending) {
+        setBlockingState('dailyClosePending');
+        setIsLoading(false);
+        return;
+      }
       let businessDayEnd: number | undefined;
       if (posProfile.custom_daily_pos_close === 1) {
         const closeResponse = await validatePOSClose(posProfile.name);
         businessDayEnd = closeResponse.business_day_end_ms;
         if (!isCurrent()) return;
-        if (closeResponse.message === 'Failed') {
+        if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
           invalidate();
           setBlockingState('dailyClosePending');
           setIsLoading(false);
@@ -308,13 +323,16 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         setIsLoading(false);
         return;
       }
+      if (businessDayEnd !== undefined) setActiveCutoff({ deadline: businessDayEnd, offline: false });
       setIsLoading(false);
     } catch (error) {
       if (!isCurrent()) return;
       const confirmed = !verifyContinue && isLinkDown(error) && offlineCaptureEnabled(posProfile) ? readConfirmedOpening(key) : null;
       if (confirmed && !closed.has(confirmed.name) && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company &&
           (posProfile.custom_daily_pos_close !== 1 || confirmed.daily_pos_close === true)) {
-        setOfflineCutoff(confirmed.daily_pos_close ? confirmed.business_day_end_ms : undefined);
+        if (confirmed.daily_pos_close && confirmed.business_day_end_ms !== undefined) {
+          setActiveCutoff({ deadline: confirmed.business_day_end_ms, offline: true });
+        }
         setExistingEntry(confirmed);
         setIsLoading(false);
         return;
@@ -422,17 +440,18 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   }, [userName, checkPOSStatus]);
 
   useLayoutEffect(() => {
-    if (!existingEntry || offlineCutoff === undefined || !isGated) return;
+    if (!existingEntry || !activeCutoff || !isGated) return;
     const key = getUserSessionStorageKey('ury_offline_opening', userName);
     let timer: number | undefined;
     const revalidate = () => {
       window.clearTimeout(timer);
-      if (readConfirmedOpening(key)?.name !== existingEntry.name || Date.now() >= offlineCutoff) {
+      if ((activeCutoff.offline && readConfirmedOpening(key)?.name !== existingEntry.name) || Date.now() >= activeCutoff.deadline) {
         clearConfirmedOpening(userName, existingEntry.name);
         setExistingEntry(null);
+        if (!activeCutoff.offline) void checkPOSStatus();
         return;
       }
-      timer = window.setTimeout(revalidate, Math.min(offlineCutoff - Date.now(), 0x7fffffff));
+      timer = window.setTimeout(revalidate, Math.min(activeCutoff.deadline - Date.now(), 0x7fffffff));
     };
     revalidate();
     window.addEventListener('focus', revalidate);
@@ -442,7 +461,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       window.removeEventListener('focus', revalidate);
       document.removeEventListener('visibilitychange', revalidate);
     };
-  }, [existingEntry, offlineCutoff, userName, isGated]);
+  }, [existingEntry, activeCutoff, userName, isGated, checkPOSStatus]);
 
   const captureEnabled = offlineCaptureEnabled(posProfile);
   useLayoutEffect(() => {
