@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Store, RefreshCw, AlertTriangle, Lock, LogOut } from 'lucide-react';
 import { Button, Badge, Select, SelectItem, Spinner, showToast } from '@ury/ui';
 import { useTillLogout } from './TillLogout';
@@ -67,13 +67,20 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
     return new Date(timestamp).toLocaleString();
   }, [occupied?.period_start_date, context?.session_start]);
 
+  const requestRef = useRef(0);
+  useLayoutEffect(() => () => { ++requestRef.current; }, []);
+
   const loadContext = async (posProfile?: string) => {
+    const request = ++requestRef.current;
+    setIsSubmitting(false);
     setIsLoading(true);
     setError(null);
     try {
       const data = await getPOSOpeningContext(posProfile);
+      if (request !== requestRef.current) return;
       setContext(data);
     } catch (err) {
+      if (request !== requestRef.current) return;
       const message = parseFrappeError(err);
       setError(message || t('pos_opening.error_loading'));
 
@@ -82,7 +89,7 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
         onError?.('permissionDenied', message || undefined);
       }
     } finally {
-      setIsLoading(false);
+      if (request === requestRef.current) setIsLoading(false);
     }
   };
 
@@ -199,6 +206,7 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
       return;
     }
 
+    const request = ++requestRef.current;
     setIsSubmitting(true);
     setError(null);
 
@@ -209,9 +217,11 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
         balance_details: balances,
       });
 
+      if (request !== requestRef.current) return;
       showToast.success(t('pos_opening.session_opened_success'));
       onSuccess?.();
     } catch (err) {
+      if (request !== requestRef.current) return;
       const serverMessage = parseFrappeError(err);
       const displayMessage = serverMessage ? mapCreateError(serverMessage) : t('pos_opening.error_opening');
       setError(displayMessage);
@@ -223,7 +233,7 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
         onError?.('mainCashierNotOpen', serverMessage || undefined);
       }
     } finally {
-      setIsSubmitting(false);
+      if (request === requestRef.current) setIsSubmitting(false);
     }
   };
 

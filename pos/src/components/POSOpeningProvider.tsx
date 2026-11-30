@@ -109,6 +109,14 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const settled = isSettledRoute(location.pathname);
   const isGated = isOpeningGatedRoute(location.pathname);
 
+  const userName = user?.name;
+  const posProfileRef = useRef(posProfile);
+  useLayoutEffect(() => { posProfileRef.current = posProfile; }, [posProfile]);
+
+  const contextGenRef = useRef(0);
+  const [generation, setGeneration] = useState(0);
+  const currentContext = useCallback(() => generation === contextGenRef.current, [generation]);
+
   const canAccessDesk = user?.name === 'Administrator';
 
   const clearBlockingState = useCallback(() => {
@@ -119,20 +127,22 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
   const handleScreenError = useCallback(
     (state: OpeningBlockingState, message?: string) => {
+      if (!currentContext()) return;
       setBlockingState(state);
       setBlockingMessage(message || '');
     },
-    []
+    [currentContext]
   );
 
   // resumeEntry: continue on another operator's joinable open till. It takes
   // the same company/profile, checklist and daily-close path as an own entry.
   const checkPOSStatus = useCallback(async (resumeEntry?: POSOpeningEntryRef) => {
+    const posProfile = posProfileRef.current;
     const seq = ++checkSeqRef.current;
     const isCurrent = () => seq === checkSeqRef.current;
     if (!posProfile || !isGated) return;
 
-    const key = getUserSessionStorageKey('ury_offline_opening', user?.name);
+    const key = getUserSessionStorageKey('ury_offline_opening', userName);
     const invalidate = () => { if (key) sessionStorage.removeItem(key); };
     setIsLoading(true);
     clearBlockingState();
@@ -142,7 +152,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     try {
       const response = resumeEntry
         ? { message: [resumeEntry] }
-        : await checkPOSOpening(user?.name);
+        : await checkPOSOpening(userName);
       if (!isCurrent()) return;
       let entries = normalizeOpenEntries(response.message);
       if (!resumeEntry && !entries?.length && isFloorPadActive()) {
@@ -303,7 +313,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
       setIsLoading(false);
     }
-  }, [posProfile, user?.name, isGated, clearBlockingState]);
+  }, [userName, isGated, clearBlockingState]);
 
   const refreshOutletShiftMeta = useCallback(() => {
     void fetchPosProfile?.();
@@ -311,21 +321,31 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   }, [fetchPosProfile, fetchAvailableOutlets]);
 
   const handleOpeningSuccess = useCallback(() => {
+    if (!currentContext()) return;
     clearBlockingState();
     checkPOSStatus();
     refreshOutletShiftMeta();
-  }, [clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
+  }, [currentContext, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
   const handleClosingSuccess = useCallback(() => {
+    if (!currentContext()) return;
+    const key = getUserSessionStorageKey('ury_offline_opening', userName);
+    if (key) sessionStorage.removeItem(key);
+    setExistingEntry(null);
+    setShowVoluntaryClosing(false);
     clearBlockingState();
     checkPOSStatus();
     refreshOutletShiftMeta();
-  }, [clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
+  }, [currentContext, userName, setShowVoluntaryClosing, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
   useLayoutEffect(() => {
+    setGeneration(++contextGenRef.current);
     void checkPOSStatus();
-    return () => { ++checkSeqRef.current; };
-  }, [checkPOSStatus]);
+    return () => {
+      ++contextGenRef.current;
+      ++checkSeqRef.current;
+    };
+  }, [checkPOSStatus, posProfile?.name, posProfile?.company, settled]);
 
   if (settled) return <>{children}</>;
 
@@ -376,11 +396,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
             onOpenChange={(open) => {
               if (!open) setShowVoluntaryClosing(false);
             }}
-            onClosingSubmitted={() => {
-              setShowVoluntaryClosing(false);
-              checkPOSStatus();
-              refreshOutletShiftMeta();
-            }}
+            onClosingSubmitted={handleClosingSuccess}
           />
         )}
       </>
@@ -412,6 +428,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         posProfile={posProfile.name}
         checklistType="Opening"
         onComplete={() => {
+          if (!currentContext()) return;
           setNeedsOpeningChecklist(false);
           checkPOSStatus(existingEntry || undefined);
         }}
@@ -425,6 +442,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         onSuccess={handleOpeningSuccess}
         onError={handleScreenError}
         onContinue={(entry) => {
+          if (!currentContext()) return;
           checkPOSStatus(entry);
           refreshOutletShiftMeta();
         }}
@@ -449,11 +467,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           onOpenChange={(open) => {
             if (!open) setShowVoluntaryClosing(false);
           }}
-          onClosingSubmitted={() => {
-            setShowVoluntaryClosing(false);
-            checkPOSStatus();
-            refreshOutletShiftMeta();
-          }}
+          onClosingSubmitted={handleClosingSuccess}
         />
       )}
     </>
