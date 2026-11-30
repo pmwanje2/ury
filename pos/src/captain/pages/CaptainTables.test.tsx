@@ -110,6 +110,26 @@ describe('CaptainTables', () => {
     expect(navigate).toHaveBeenCalledWith('/order/table/Bar%2FB%20%231');
   });
 
+  it('recovers legacy offline tables for the current branch and untagged tables', async () => {
+    const { getTables } = await import('../../lib/table-api');
+    vi.mocked(getTables).mockRejectedValueOnce(new TypeError('Offline'));
+    localStorage.removeItem('ury_captain_tables_cache:["Mumbai","Hall A"]');
+    const key = 'ury_captain_tables_cache:Hall A';
+    localStorage.setItem(key, JSON.stringify([
+      { name: 'Local', branch: 'Mumbai' },
+      { name: 'Legacy' },
+      { name: 'Other', branch: 'Delhi' },
+    ]));
+    try {
+      render(<CaptainTables />);
+      expect(await screen.findByTestId('table-Local')).toBeInTheDocument();
+      expect(screen.getByTestId('table-Legacy')).toBeInTheDocument();
+      expect(screen.queryByTestId('table-Other')).not.toBeInTheDocument();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('handles table API calls', async () => {
     const { getRooms, getTables } = await import('../../lib/table-api');
     const mockGetRooms = getRooms as ReturnType<typeof vi.fn>;
