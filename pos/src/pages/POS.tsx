@@ -71,13 +71,13 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
   } = usePOSStore();
   const layout = useMemo(() => workstation(posProfile?.custom_workstation_layout, currency || ''), [posProfile, currency]);
   const [page, setPage] = useState('');
-  const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(false);
   const searching = Boolean(searchQuery?.trim());
   const canShowCategories = !layout.pages.length && !checkDetail;
-  const showSidebar = canShowCategories && categoriesOpen && !searching;
+  const showMobileCategories = canShowCategories && mobileCategoriesOpen && !searching;
   const selectedCategoryLabel = selectedCategory && tData(categories?.find(c => c.name === selectedCategory)?.label || selectedCategory);
   useEffect(() => {
-    if (searching) setCategoriesOpen(false);
+    if (searching) setMobileCategoriesOpen(false);
   }, [searching]);
   const [quantity, setQuantity] = useState(1);
   const [dialogQuantity, setDialogQuantity] = useState(1);
@@ -339,8 +339,8 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col overflow-hidden lg:flex-row">
-      {showSidebar && (
-        <div className="min-h-0 max-h-[35%] overflow-auto lg:max-h-none">
+      {canShowCategories && (
+        <div className={cn("min-h-0 max-h-[35%] overflow-auto lg:block lg:max-h-none lg:shrink-0", !showMobileCategories && "hidden")}>
           <Sidebar disabled={isMenuInteractionDisabled()} />
         </div>
       )}
@@ -376,8 +376,8 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
                 disabled={isMenuInteractionDisabled()}
               /> */}
               
-              {canShowCategories && <button type="button" aria-expanded={showSidebar} disabled={searching}
-                className="min-h-11 shrink-0 rounded border px-3" onClick={() => setCategoriesOpen(open => !open)}>
+              {canShowCategories && <button type="button" aria-expanded={showMobileCategories} disabled={searching}
+                className="min-h-11 shrink-0 rounded border px-3 lg:hidden" onClick={() => setMobileCategoriesOpen(open => !open)}>
                 {t('pos_sidebar.categories')}
               </button>}
               {canShowCategories && selectedCategory && <button type="button" onClick={() => setSelectedCategory('')}

@@ -30,7 +30,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
   };
 
   return (
-    <SidebarContainer disabled={disabled}>
+    <SidebarContainer className="w-48" disabled={disabled}>
       {/* Categories List */}
       <nav className="flex-1 p-3 overflow-y-auto">
         <SidebarCard className="p-3">
@@ -51,7 +51,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
             
             <div className="flex min-w-0 flex-1 items-center gap-3 ms-1">
               <Grid3X3 className="w-4 h-4 text-gray-500" />
-              <span className="truncate" title={t('pos_sidebar.all_items')}>{t('pos_sidebar.all_items')}</span>
+              <span className="min-w-0 flex-1 truncate" title={t('pos_sidebar.all_items')}>{t('pos_sidebar.all_items')}</span>
             </div>
             
             <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
@@ -84,7 +84,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
                       courseName={category.name}
                       className="w-4 h-4 text-gray-500 flex-shrink-0"
                     />
-                    <span className="truncate text-start" title={tData(category.label)}>{tData(category.label)}</span>
+                    <span className="min-w-0 flex-1 truncate text-start" title={tData(category.label)}>{tData(category.label)}</span>
                   </div>
                   <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
                     {count}

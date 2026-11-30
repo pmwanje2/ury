@@ -161,7 +161,7 @@ export function MenuItemCard({
       className={cn(
         // min-h, not h: a wrapped stock chip grows the card instead of running under the stepper.
         'relative flex min-h-60 cursor-pointer flex-col overflow-hidden rounded-lg bg-white shadow-sm transition-shadow hover:shadow-md',
-        compact && 'min-h-24 border-s-4',
+        compact && 'min-h-[88px] border-s-4',
         compact && categoryAccentClassName,
         isDisabled && 'pointer-events-none cursor-not-allowed opacity-50',
         className
@@ -225,7 +225,7 @@ export function MenuItemCard({
         )}
       </div>
       <div className="flex flex-1 flex-col p-3">
-        <h3 className={cn('line-clamp-2 text-sm font-medium leading-5 text-gray-900', compact && hasTopEndAction && 'pe-11')} title={name}>
+        <h3 className={cn('line-clamp-2 text-sm font-medium leading-5 text-gray-900', compact && hasTopEndAction && 'pe-9')} title={name}>
           {name}
         </h3>
         {/* The course gets a row of its own so it is never squeezed against the
@@ -234,7 +234,10 @@ export function MenuItemCard({
             end above the stepper zone: on a 2-column phone grid the card is
             ~166px wide and the stepper alone is ~112px, so neither may sit
             beside it. */}
-        <p className="max-w-full truncate text-xs leading-4 text-gray-500" title={course}>
+        <p className={cn(
+          'max-w-full truncate text-xs leading-4 text-gray-500',
+          compactWhenNoImage && course && 'self-start rounded-full bg-gray-100 px-2'
+        )} title={course}>
           {course || '\u00a0'}
         </p>
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">

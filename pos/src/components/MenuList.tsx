@@ -92,8 +92,8 @@ const MenuList: React.FC<MenuListProps> = ({ pageItems, onItemClick, availabilit
           </div>
         ) : (
           <div className={cn(
-            "grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3",
-            query && "gap-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6",
+            "grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-3",
+            query && "gap-2",
             isInteractionDisabled && "opacity-50 pointer-events-none"
           )}>
             {filteredItems.map((item) => (
