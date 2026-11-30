@@ -69,7 +69,12 @@ class TestSplitCheckUpdates(unittest.TestCase):
 
         def save(**kwargs):
             check.calculate_taxes_and_totals()
-            self.fx.fx.persist(check)
+            if check.is_new():
+                check.name = "offline-collision"
+                check.set_parent_in_children()
+                self.fx.fx.checks.reload(check)
+            else:
+                self.fx.fx.persist(check)
         check.save = save
         check.set_missing_item_details = Mock()
         check.restaurant_table = None
@@ -91,7 +96,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
             order.sync_order(items=payload, cashier=None, owner=None, mode_of_payment="Cash",
                              customer="Walk-in", no_of_pax=1, last_invoice=check.name,
                              last_modified_time=check.modified, waiter="Administrator", pos_profile=check.pos_profile,
-                             order_type="Dine In", invoice=check.name, expected_total=expected, **options)
+                             order_type="Dine In", invoice=options.pop("invoice", check.name), expected_total=expected, **options)
 
     def native_total(self, check, *, service_hook=False):
         """Run the invoice controller on a fresh DB read with the fixture's missing POS masters."""
@@ -541,6 +546,66 @@ class TestSplitCheckUpdates(unittest.TestCase):
             self.assertIn("POS-SPLIT-ALLOCATION-LOCKED", str(error))
         else:
             self.assertEqual([part["service_share"] for part in parts], [0.25, 0.25])
+
+    def resplit_without_group(self, *, child):
+        from ury.ury_pos.split_balances import allocate_split_balances
+
+        root, split_child = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        for doc in (root, split_child):
+            doc.db_set({"custom_split_balance": None, "custom_split_group": None})
+        self.assertEqual(split_child.custom_split_from, root.name)
+        check, sibling = (split_child, root) if child else (root, split_child)
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            allocate_split_balances(check.reload(), {check.items[0].name: 0.5}, 2, 2)
+        self.assertEqual(self.service_fee(sibling), 10)
+
+    def test_resplit_legacy_child_with_only_parent_link(self):
+        self.resplit_without_group(child=True)
+
+    def test_resplit_legacy_root_with_only_child_link(self):
+        self.resplit_without_group(child=False)
+
+    def test_repeating_shares_preserve_saved_fixed_fees(self):
+        root, child = self.split(service_mode="Fixed Amount", fixed_amount=30, two_items_each=True,
+                                 item_rates=(100, 50, 100, 50))
+        for check, share in ((root, 2 / 3), (child, 1 / 3)):
+            self.omit_snapshot_fields(check, "service_ranges", "service_allocation")
+            self.assertEqual(json.loads(check.custom_split_balance)["service_share"], share)
+        for check in (child, root):
+            self.keep_line(check, 0)
+            self.assertEqual([self.service_fee(doc) for doc in (child, root)], [10, 20])
+
+    def test_offline_collision_preserves_independent_fixed_fees(self):
+        from ury.ury_pos import pricing_actions
+
+        self.fx = r18.TestIssuedOwnership()
+        self.fx.setUp()
+        self.addCleanup(self.fx.doCleanups)
+        online, _ = self.fx.fx.prepare("USD", 2)
+        online.db_set("custom_split_balance", None)
+        online.items[0].db_set("ury_held", 0)
+        online = frappe.get_doc("POS Invoice", online.name)
+        frappe.get_doc(dict(doctype="URY Table", name="T-1", branch=online.branch)).db_insert()
+        frappe.db.set_value("POS Profile", online.pos_profile, {
+            "custom_offline_collision_policy": "Auto Split Check", "ury_offline_capture": 1,
+        })
+        rule = dict(charge_mode="Fixed Amount", fixed_amount=20, account_head="Service", description="Service")
+        self.enterContext(patch.object(pricing_actions, "match_service_charge_rule", return_value=rule))
+        self.sync(online, self.payload(online), native_service=True)
+        online.db_set("restaurant_table", "T-1")
+        replay = frappe.copy_doc(online)
+        replay.name = None
+        replay.set("items", [])
+        replay.set("taxes", [])
+        captured = frappe.utils.now_datetime()
+        with patch.object(order, "_offline_capture_time", return_value=captured):
+            self.sync(replay, [dict(item="Tea", qty=1)], native_service=True, invoice=None, table="T-1",
+                      client_order_id="f9c2dead-beef-4444-8888-111122223333", captured_at=captured)
+        self.assertEqual(replay.reload().custom_split_from, online.name)
+        self.assertEqual(self.service_fee(replay), 20)
+        self.sync(online, [dict(name=row.name, item=row.item_code, qty=row.qty + 1) for row in online.items],
+                  native_service=True)
+        self.assertEqual(self.service_fee(online), 20)
 
     def test_legacy_penny_after_sibling_goes_to_zero(self):
         a, b = self.split(service_mode="Fixed Amount", fixed_amount=20.01, two_items_each=True,
