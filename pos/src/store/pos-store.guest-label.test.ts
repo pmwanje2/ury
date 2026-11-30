@@ -93,3 +93,31 @@ it('keeps only operator edits and explicit clears in the round seat patch', asyn
   await usePOSStore.getState().loadTableOrder('T1');
   expect(usePOSStore.getState().dirtySeatNames).toEqual({});
 });
+
+function namedCheck(id: string, seat: string) {
+  return { message: { ...orderWithItems(null).message, name: id, custom_seat_names: JSON.stringify({ 1: seat }) } };
+}
+
+it('keeps edits with the selected check when the previous table responds last', async () => {
+  let finishA!: (response: ReturnType<typeof namedCheck>) => void;
+  getTableOrderMock.mockReturnValueOnce(new Promise(resolve => { finishA = resolve; }));
+  getTableOrderMock.mockResolvedValueOnce(namedCheck('CHECK-B', 'Pat'));
+  const store = usePOSStore.getState;
+  store().setSelectedTable('A', null);
+  store().setSelectedTable('B', null);
+  await vi.waitFor(() => expect(store().orderId).toBe('CHECK-B'));
+  store().setSeatName(1, 'Ada');
+  finishA(namedCheck('CHECK-A', 'Jo'));
+  await Promise.resolve();
+  expect(store()).toMatchObject({
+    selectedTable: 'B', orderId: 'CHECK-B', seatNames: { 1: 'Ada' }, dirtySeatNames: { 1: 'Ada' },
+  });
+});
+
+it('drops a reverted name from the dirty seat patch', async () => {
+  getTableOrderMock.mockResolvedValue(namedCheck('CHECK-B', 'Pat'));
+  await usePOSStore.getState().loadTableOrder('B');
+  usePOSStore.getState().setSeatName(1, 'Ada');
+  usePOSStore.getState().setSeatName(1, 'Pat');
+  expect(usePOSStore.getState().dirtySeatNames).toEqual({});
+});

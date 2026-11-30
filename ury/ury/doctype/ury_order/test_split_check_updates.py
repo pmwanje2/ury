@@ -283,7 +283,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.assertEqual((check.custom_guest_label, json.loads(check.custom_seat_names)), ("Pat", {"2": "Jo"}))
         self.assertEqual(check.grand_total, 0)
 
-    def removal_round(self, index, remaining, *, extra=0, merge=True, basis="Pre-Discount Subtotal", percent=0, mode="Percentage", fee=20):
+    def removal_round(self, index, remaining, *, extra=0, merge=True, basis="Pre-Discount Subtotal", percent=0, mode="Percentage", fee=20, legacy=False):
         root, child = self.split(service_mode=mode, service_rate=5, minimum=20, basis=basis)
         check = self.fx.fx.merge(root, child) if merge else child
         if percent:
@@ -293,7 +293,14 @@ class TestSplitCheckUpdates(unittest.TestCase):
             self.fx.fx.persist(check)
         def rows():
             return [dict(name=r.name, item=r.item_code, qty=r.qty) for r in check.items]
-        self.sync(check, [*rows(), dict(item="Tea", qty=1)], tea_rate=300, native_service=True)
+        self.sync(check, [*rows(), dict(item="Tea", qty=1)], tea_rate=200 if legacy else 300, native_service=True)
+        if legacy:
+            check.reload()
+            self.assertEqual(check.net_total, 300)
+            self.assertEqual(sum(t.tax_amount for t in check.taxes if t.custom_pos_charge_kind == "Service Charge"), 15)
+            snapshot = json.loads(check.custom_split_balance)
+            self.assertEqual(snapshot.pop("service_share"), 0.5)
+            check.db_set("custom_split_balance", json.dumps(snapshot))
         payload = rows()
         if index is None:
             payload.clear()
@@ -323,6 +330,9 @@ class TestSplitCheckUpdates(unittest.TestCase):
 
     def test_sibling_removal(self):
         self.removal_round(-1, 100, merge=False, fee=10)
+
+    def test_legacy_sibling_removal(self):
+        self.removal_round(-1, 100, merge=False, fee=10, legacy=True)
 
     def test_post_discount_removal(self):
         self.removal_round(0, 400, basis="Post-Discount Subtotal", percent=10)
