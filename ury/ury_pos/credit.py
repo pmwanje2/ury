@@ -4,6 +4,7 @@ import frappe
 from frappe.utils import flt
 
 
+CUSTOMER_CREDIT_LIMIT_ORDER = "idx asc, name asc"
 CASHIER_ROLES = {"URY Cashier", "URY Manager"}
 
 
@@ -43,8 +44,10 @@ def credit_limit(customer, company):
                 "parentfield": "credit_limits",
                 "parent": customer,
                 "company": company,
+                "credit_limit": [">", 0],
             },
             "credit_limit",
+            order_by=CUSTOMER_CREDIT_LIMIT_ORDER,
             for_update=True,
         )
     )

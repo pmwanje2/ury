@@ -118,11 +118,6 @@ vi.mock("../lib/print", () => ({
   printOrder: vi.fn().mockResolvedValue(undefined),
 }));
 
-// Mock table utils
-vi.mock("../lib/table-utils", () => ({
-  formatMergedTableLabel: vi.fn((table) => table),
-}));
-
 // Mock i18n with proper number formatting support
 vi.mock("../i18n", () => ({
   t: (key: string, opts?: any) => {
@@ -149,7 +144,11 @@ vi.mock("../components/PaymentDialog", () => ({
 }));
 
 vi.mock("../components/BillSplitDialog", () => ({
-  default: () => <div data-testid="split-dialog" />,
+  default: ({ onConfirm }: React.ComponentProps<typeof import("../components/BillSplitDialog").default>) => (
+    <button data-testid="split-dialog" onClick={() => onConfirm({
+      itemsToMove: [{ name: "row-2", qty: 1 }, { name: "row-10", qty: 2 }],
+    })}>Confirm split</button>
+  ),
 }));
 
 vi.mock("../components/BillMergeDialog", () => ({
@@ -514,6 +513,19 @@ describe("Orders modifiers edit and void parity (R1 M2)", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("orders split approval claim items lexicographically by invoice row name", async () => {
+    const { splitBill } = await import("../lib/order-api");
+    vi.mocked(splitBill).mockRejectedValueOnce(new Error("[POS-AUTH-REQUIRED]"));
+    render(<Orders />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm split" }));
+    const approval = await screen.findByTestId("manager-approval-dialog");
+    expect(JSON.parse(approval.dataset.claim!)).toEqual({
+      action: "split_bill",
+      source_invoice: order.name,
+      move_items: [["row-10", 2], ["row-2", 1]],
+    });
   });
 
   it("void approval amount includes linked child modifier rows proportionally", async () => {

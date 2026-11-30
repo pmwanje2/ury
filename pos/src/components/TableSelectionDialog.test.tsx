@@ -30,7 +30,8 @@ vi.mock("../store/pos-store", () => ({
   }),
 }));
 
-vi.mock("../lib/table-utils", () => ({
+vi.mock("../lib/table-utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/table-utils")>()),
   getMergeGroupMembers: () => [],
   formatMergedTableLabelFromGroup: () => null,
   formatReservationTime: () => '',

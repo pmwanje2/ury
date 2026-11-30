@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
 from pathlib import Path
-import sys
 
 from unittest import TestCase
 from unittest.mock import patch
@@ -176,7 +175,7 @@ class SiteContracts(TestCase):
         queue = row(api._COPY_LOG, name=f"PENDING-EFRIS-{invoice.name}", invoice=invoice.name,
                     status="AWAITING_FDN", job_owner="Administrator", print_job_id=f"PENDING-EFRIS-{invoice.name}")
         fiscal = SimpleNamespace(get_efris_status=lambda *args: {"fdn": "FDN-1", "efris_status": "Submitted"})
-        with patch.dict(sys.modules, {"uganda_compliance.efris.efris_queue": fiscal}), patch.object(
+        with patch.object(api, "_site_efris_status_reader", side_effect=lambda: fiscal.get_efris_status), patch.object(
             api, "_closed_branch", return_value="Main"
         ), patch.object(
             api, "_closed_invoice", return_value=invoice
@@ -242,7 +241,7 @@ class SiteContracts(TestCase):
         invoice = row("POS Invoice", name=self.prefix, docstatus=1, status="Paid")
         queue_name = "PENDING-EFRIS-" + invoice.name
         fiscal = SimpleNamespace(get_efris_status=lambda *args: {"fdn": "F-1", "efris_status": "Submitted"})
-        with patch.dict(sys.modules, {"uganda_compliance.efris.efris_queue": fiscal}), patch.object(
+        with patch.object(api, "_site_efris_status_reader", side_effect=lambda: fiscal.get_efris_status), patch.object(
             api, "_closed_branch", return_value="Main"
         ), patch.object(api, "_closed_invoice", return_value=invoice), patch.object(
             api, "_open_isolated_copy_db", return_value=None
@@ -264,7 +263,7 @@ class SiteContracts(TestCase):
 
         doc = row("POS Invoice", name=self.prefix, docstatus=1, status="Paid")
         fiscal = SimpleNamespace(get_efris_status=lambda *args: {"fdn": "F-1", "efris_status": "Submitted"})
-        with patch.dict(sys.modules, {"uganda_compliance.efris.efris_queue": fiscal}), patch.object(
+        with patch.object(api, "_site_efris_status_reader", side_effect=lambda: fiscal.get_efris_status), patch.object(
             api, "_closed_branch", return_value="Main"
         ), patch.object(api, "_closed_invoice", return_value=doc):
             with self.assertRaises(frappe.PermissionError):
