@@ -455,9 +455,11 @@ describe('confirmed shift closure', () => {
     fireEvent.change(input, { target: { value: '150000' } });
     const complete = { logStatus: 'Complete', logName: null, items: [], blockedBy: null };
     let finish!: () => void;
-    const checklist = vi.spyOn(checklistApi, 'getChecklist').mockResolvedValueOnce(complete)
+    const offline = new TypeError('Failed to fetch');
+    const checklist = vi.spyOn(checklistApi, 'getChecklist').mockRejectedValue(offline)
+      .mockResolvedValueOnce(complete)
       .mockImplementationOnce(() => new Promise((resolve, reject) => {
-        finish = () => route === '/settings' ? resolve(complete) : reject(new TypeError('Failed to fetch'));
+        finish = () => route === '/settings' ? resolve(complete) : reject(offline);
       }));
     fireEvent.click(screen.getByRole('button', { name: /^Close POS$/i }));
     fireEvent.click(await screen.findByRole('button', { name: /Yes, Close POS/i }));
@@ -468,10 +470,11 @@ describe('confirmed shift closure', () => {
       expect(submit).toHaveBeenCalledWith('CLOSE-1');
     }
     expect.soft(sessionStorage.getItem(key)).toBeNull();
+    check.mockRejectedValue(offline);
     await act(async () => finish());
     if (route === '/settings') expect(await screen.findByText('Session Closed')).toBeInTheDocument();
-    check.mockRejectedValue(new TypeError('Failed to fetch'));
     await act(() => router.navigate('/orders'));
+    expect(await screen.findByText(/Failed to fetch/)).toBeInTheDocument();
     expect(screen.queryByText('POS workspace')).toBeNull();
   });
 });

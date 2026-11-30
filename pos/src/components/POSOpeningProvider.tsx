@@ -1,3 +1,4 @@
+import { POS_SHIFT_CLOSED } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
@@ -329,14 +330,22 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
   const handleClosingSuccess = useCallback(() => {
     if (!currentContext()) return;
-    const key = getUserSessionStorageKey('ury_offline_opening', userName);
-    if (key) sessionStorage.removeItem(key);
-    setExistingEntry(null);
     setShowVoluntaryClosing(false);
     clearBlockingState();
     checkPOSStatus();
     refreshOutletShiftMeta();
-  }, [currentContext, userName, setShowVoluntaryClosing, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
+  }, [currentContext, setShowVoluntaryClosing, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
+
+  useLayoutEffect(() => {
+    const onShiftClosed = (event: Event) => {
+      if ((event as CustomEvent<{ user: string }>).detail.user !== userName) return;
+      ++checkSeqRef.current;
+      setExistingEntry(null);
+      setIsLoading(false);
+    };
+    window.addEventListener(POS_SHIFT_CLOSED, onShiftClosed);
+    return () => window.removeEventListener(POS_SHIFT_CLOSED, onShiftClosed);
+  }, [userName]);
 
   useLayoutEffect(() => {
     setGeneration(++contextGenRef.current);
@@ -345,7 +354,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       ++contextGenRef.current;
       ++checkSeqRef.current;
     };
-  }, [checkPOSStatus, posProfile?.name, posProfile?.company, settled]);
+  }, [checkPOSStatus, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, settled]);
 
   if (settled) return <>{children}</>;
 
@@ -436,7 +445,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     );
   }
 
-  if (!existingEntry) {
+  if (!existingEntry && !showVoluntaryClosing) {
     return (
       <POSOpeningScreen
         onSuccess={handleOpeningSuccess}
@@ -452,7 +461,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
   return (
     <>
-      {children}
+      {existingEntry && children}
       {/*
         Voluntary close (Header menu "Close Shift"), distinct from the
         dailyClosePending forced path above. Rendered as an overlay

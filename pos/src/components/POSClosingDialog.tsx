@@ -1,3 +1,4 @@
+import { revokeConfirmedOpening } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -961,6 +962,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         period_end_date: formatDateTime(periodEndDate),
         tip_declarations: tipDeclarationsPayload,
       });
+      revokeConfirmedOpening(user?.name);
       setPendingCloseDoc(null);
       setCloseOtherToken(null);
       setCloseOtherReason(null);
@@ -1130,6 +1132,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         await submitPosClosingEntry(docName);
       }
 
+      revokeConfirmedOpening(user?.name);
       // Final success -- stop tracking the draft.
       setPendingCloseDoc(null);
 
@@ -1246,6 +1249,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
                 }))
               : undefined,
         });
+        revokeConfirmedOpening(user?.name);
         setShowForceClose(false);
         await onClosingSubmitted?.();
         onOpenChange(false);
