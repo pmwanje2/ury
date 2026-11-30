@@ -72,3 +72,27 @@ class ThermalLayoutTest(unittest.TestCase):
                 self.assertIn(token, css)
         for css in (thermal_receipt_css(paper_width="A4"), thermal_receipt_css(density="standard")):
             self.assertIn("max-height: 18mm", css)
+
+    def test_outlet_controls(self):
+        import frappe
+        from .thermal_layout import validate_calibration, resolve_thermal_print_config, thermal_receipt_css
+        for key, values in {
+            "density": [None, "Dense"], "show_logo": [None, "false", 2, 1.0],
+            "receipt_header": [123, "x" * 121], "receipt_footer_note": [[], "x" * 241],
+            "receipt_amounts": [None, "Gross"],
+        }.items():
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(frappe.ValidationError):
+                    validate_calibration("80mm", **{key: value})
+        for paper, density in (("80mm", "Compact"), ("58mm", "Compact"), ("A4", "Standard")):
+            self.assertEqual(resolve_thermal_print_config(paper_width=paper)["density"], density)
+        profile = {"custom_receipt_density": "Standard"}
+        self.assertIn("max-height: 18mm", thermal_receipt_css(profile))
+        self.assertIn("max-height: 12mm", thermal_receipt_css(profile, density="compact"))
+
+    def test_profile_control_fixtures(self):
+        fields = json.loads((Path(__file__).resolve().parents[2] / "fixtures/custom_field.json").read_text())
+        for field, kind in (("density", "Select"), ("show_logo", "Check"), ("footer_note", "Small Text"),
+                            ("header", "Data"), ("amounts", "Select")):
+            matches = [(f["dt"], f["fieldtype"]) for f in fields if f["fieldname"] == "custom_receipt_" + field]
+            self.assertEqual(matches, [("POS Profile", kind)])
