@@ -26,6 +26,7 @@ const MenuList: React.FC<MenuListProps> = ({ pageItems, onItemClick, availabilit
     error,
     selectedCategory,
     searchQuery,
+    setSearchQuery,
     quickFilter,
     fetchMenuItems,
     isMenuInteractionDisabled,
@@ -38,12 +39,13 @@ const MenuList: React.FC<MenuListProps> = ({ pageItems, onItemClick, availabilit
     fetchMenuItems();
   }, [fetchMenuItems]);
 
+  const query = searchQuery.trim();
   const filteredItems = useMemo(() => {
     const page = pageItems && new Set(pageItems);
+    const searchTerm = query.toLowerCase();
     const filtered = menuItems.filter(item => {
-      const searchTerm = searchQuery.toLowerCase();
-      const matchesCategory = page ? page.has(item.item) : !selectedCategory || item.course === selectedCategory;
-      const matchesSearch = !searchQuery || 
+      const matchesCategory = Boolean(query) || (page ? page.has(item.item) : !selectedCategory || item.course === selectedCategory);
+      const matchesSearch = !query ||
         item.name.toLowerCase().includes(searchTerm) ||
         item.item.toLowerCase().includes(searchTerm);
       const matchesFilter = quickFilter === 'all' || 
@@ -53,13 +55,23 @@ const MenuList: React.FC<MenuListProps> = ({ pageItems, onItemClick, availabilit
     });
 
     return sortMenuItemsByAvailability(filtered, availabilityMap);
-  }, [pageItems, menuItems, selectedCategory, searchQuery, quickFilter, availabilityMap]);
+  }, [pageItems, menuItems, selectedCategory, query, quickFilter, availabilityMap]);
 
   const isInteractionDisabled = isMenuInteractionDisabled() || isOrderInteractionDisabled();
 
   return (
     <div className="flex-1 overflow-auto bg-muted [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
       <div className="max-w-screen-xl mx-auto p-4 pb-40">
+        {query && !menuLoading && !error && !menuUnavailableOffline && (
+          <div className="mb-2 flex items-center justify-between gap-2 text-sm">
+            <span role="status" className="min-w-0 truncate">
+              {t(filteredItems.length === 1 ? 'menu.search_result' : 'menu.search_results', { count: filteredItems.length, query })}
+            </span>
+            <button type="button" className="shrink-0 rounded px-2 py-1 underline" onClick={() => setSearchQuery('')}>
+              {t('common.clear')}
+            </button>
+          </div>
+        )}
         {menuLoading ? (
           <div className="h-96">
             <Spinner message={t('common.loading_menu_items')} />
@@ -80,7 +92,8 @@ const MenuList: React.FC<MenuListProps> = ({ pageItems, onItemClick, availabilit
           </div>
         ) : (
           <div className={cn(
-            "grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3",
+            "grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-3",
+            query && "gap-2",
             isInteractionDisabled && "opacity-50 pointer-events-none"
           )}>
             {filteredItems.map((item) => (

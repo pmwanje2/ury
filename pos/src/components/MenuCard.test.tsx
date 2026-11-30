@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import MenuCard from './MenuCard';
+import { categoryAccentForCourse } from '../lib/category-accent';
 import type { ItemAvailability } from '../lib/availability-api';
 
 vi.mock('@ury/core', () => ({ formatCurrency: (amount: number) => `Rs. ${amount}` }));
@@ -17,6 +18,12 @@ const entry = (fields: Partial<ItemAvailability>): ItemAvailability => ({
 });
 
 describe('MenuCard availability gating', () => {
+  it('compacts image-less tiles with a course accent', () => {
+    render(<MenuCard {...baseProps} availabilityActions={{ canRestore: false, update: vi.fn() }} />);
+    expect(screen.queryByText('CH')).toBeNull();
+    expect(screen.getByRole('button', { name: baseProps.name })).toHaveClass('min-h-[88px]', 'border-s-4', categoryAccentForCourse(baseProps.course));
+  });
+
   it('lets a cashier mark a dish sold out without adding it to an order', async () => {
     const update = vi.fn().mockResolvedValue(undefined);
     const onClick = vi.fn();

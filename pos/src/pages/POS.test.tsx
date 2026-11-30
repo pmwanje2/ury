@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("../i18n", () => ({
@@ -92,9 +92,18 @@ describe("POS", () => {
     expect(screen.getByText("menu.special_items")).toBeInTheDocument();
   });
 
-  it("renders all components", () => {
-    render(<POS />);
+  it("keeps desktop categories visible while the mobile selector opens and search closes it", () => {
+    const { rerender } = render(<POS />);
+    const toggle = screen.getByRole("button", { name: "pos_sidebar.categories" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveClass("lg:hidden");
+    expect(screen.getByText("Sidebar").parentElement).toHaveClass("hidden", "lg:block");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
 
+    expect(screen.getByText("Sidebar")).toBeInTheDocument();
+    vi.mocked(posStore.usePOSStore).mockReturnValue({ ...posStore.usePOSStore(), searchQuery: "tea" });
+    rerender(<POS />);
     expect(screen.getByText("Sidebar")).toBeInTheDocument();
     expect(screen.getByText("OrderPanel")).toBeInTheDocument();
     expect(screen.getByText("MenuList")).toBeInTheDocument();

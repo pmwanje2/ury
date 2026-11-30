@@ -23,11 +23,11 @@ vi.mock("../i18n", () => ({
 }));
 
 vi.mock("@ury/ui", () => ({
-  SidebarContainer: ({ children, disabled }: any) => <div data-testid="sidebar" data-disabled={disabled}>{children}</div>,
+  SidebarContainer: ({ children, disabled, className }: any) => <div className={className} data-testid="sidebar" data-disabled={disabled}>{children}</div>,
   SidebarCard: ({ children }: any) => <div>{children}</div>,
   SidebarActiveIndicator: () => <div data-testid="active-indicator" />,
   Button: ({ children, disabled, ...props }: any) => <button {...props} disabled={disabled}>{children}</button>,
-  Badge: ({ children }: any) => <div>{children}</div>,
+  Badge: ({ children, className }: any) => <div className={className}>{children}</div>,
   sidebarItemVariants: ({ active }: any) => active ? "active-sidebar-item" : "sidebar-item",
 }));
 
@@ -48,6 +48,27 @@ describe("Sidebar", () => {
       orderComment: "",
       setOrderComment: vi.fn(),
     });
+  });
+
+  it("returns to All Items when the selected course loses its last item", () => {
+    const state = { ...mockUsePOSStore(), selectedCategory: "Desserts", menuLoading: false };
+    mockUsePOSStore.mockReturnValue(state);
+    const { rerender } = render(<Sidebar />);
+    expect(screen.getByTitle("Desserts")).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(state.setSelectedCategory).not.toHaveBeenCalled();
+
+    const menuItems = state.menuItems.slice(0, 2);
+    mockUsePOSStore.mockReturnValue({ ...state, menuItems, menuLoading: true });
+    rerender(<Sidebar />);
+    expect(state.setSelectedCategory).not.toHaveBeenCalled();
+
+    mockUsePOSStore.mockReturnValue({ ...state, menuItems });
+    rerender(<Sidebar />);
+    expect(state.setSelectedCategory).toHaveBeenCalledExactlyOnceWith("");
+    expect(screen.queryByTitle("Desserts")).toBeNull();
+    expect(screen.getByTestId("sidebar")).toHaveClass("w-48");
+    expect(within(screen.getByRole("button", { name: /Main Course/ })).getByText("2")).toHaveClass("shrink-0");
+    expect(screen.getByTitle("pos_sidebar.all_items")).toBeInTheDocument();
   });
 
   it("renders sidebar container", () => {

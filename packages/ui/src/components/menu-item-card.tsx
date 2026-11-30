@@ -20,6 +20,9 @@ export interface MenuItemCardProps {
   promoBadge?: string | null
   daypartLabel?: string | null
   imageUrl?: string | null
+  compactWhenNoImage?: boolean
+  categoryAccentClassName?: string
+  hasTopEndAction?: boolean
   course?: string
   onClick?: () => void
   /** Opens item options (variants/add-ons). Wired to double-click, long-press, and keyboard. */
@@ -50,6 +53,9 @@ export function MenuItemCard({
   originalPriceLabel,
   promoBadge,
   daypartLabel,
+  compactWhenNoImage,
+  categoryAccentClassName,
+  hasTopEndAction,
   imageUrl,
   course,
   onClick,
@@ -67,6 +73,9 @@ export function MenuItemCard({
   const [imageFailed, setImageFailed] = useState(false)
   const isDisabled = Boolean(disabled || unavailableMessage)
   const showImage = Boolean(imageUrl) && !imageFailed
+  const compact = compactWhenNoImage && !showImage
+  const reserveActionSpace = compact && hasTopEndAction
+  const compactBadgeRow = compact && Boolean(promoBadge || unavailableMessage)
   const showQtyControls = typeof quantity === 'number' && quantity > 0
   // Cards that can show the stepper keep room for it under their content.
   const hasStepper = Boolean(onIncrement || onDecrement)
@@ -153,6 +162,8 @@ export function MenuItemCard({
       className={cn(
         // min-h, not h: a wrapped stock chip grows the card instead of running under the stepper.
         'relative flex min-h-60 cursor-pointer flex-col overflow-hidden rounded-lg bg-white shadow-sm transition-shadow hover:shadow-md',
+        compact && 'min-h-[88px] border-s-4',
+        compact && categoryAccentClassName,
         isDisabled && 'pointer-events-none cursor-not-allowed opacity-50',
         className
       )}
@@ -185,7 +196,7 @@ export function MenuItemCard({
       }}
       aria-disabled={isDisabled || undefined}
     >
-      <div className="relative h-24 shrink-0">
+      <div className={cn('relative h-24 shrink-0', compact && 'order-last h-0', compactBadgeRow && 'h-7')}>
         {showImage ? (
           <img
             src={imageUrl!}
@@ -194,7 +205,7 @@ export function MenuItemCard({
             style={{ filter: 'saturate(0.7) brightness(0.95)' }}
             onError={() => setImageFailed(true)}
           />
-        ) : (
+        ) : compact ? null : (
           <div className="flex h-full w-full items-center justify-center bg-gray-200 text-2xl font-medium text-gray-400">
             {name.slice(0, 2).toUpperCase()}
           </div>
@@ -215,7 +226,7 @@ export function MenuItemCard({
         )}
       </div>
       <div className="flex flex-1 flex-col p-3">
-        <h3 className="line-clamp-2 text-sm font-medium leading-5 text-gray-900" title={name}>
+        <h3 className={cn('line-clamp-2 text-sm font-medium leading-5 text-gray-900', reserveActionSpace && 'me-11')} title={name}>
           {name}
         </h3>
         {/* The course gets a row of its own so it is never squeezed against the
@@ -224,7 +235,11 @@ export function MenuItemCard({
             end above the stepper zone: on a 2-column phone grid the card is
             ~166px wide and the stepper alone is ~112px, so neither may sit
             beside it. */}
-        <p className="max-w-full truncate text-xs leading-4 text-gray-500" title={course}>
+        <p className={cn(
+          'max-w-full truncate text-xs leading-4 text-gray-500',
+          compactWhenNoImage && course && 'self-start rounded-full bg-gray-100 px-2',
+          reserveActionSpace && 'me-11 whitespace-normal break-words'
+        )} title={course}>
           {course || '\u00a0'}
         </p>
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -256,7 +271,10 @@ export function MenuItemCard({
         <div
           role="group"
           aria-label={`${name} quantity ${formatQty(quantity)}`}
-          className="absolute bottom-2 end-2 z-10 flex max-w-[calc(100%-1rem)] items-center rounded-md bg-white/95 shadow"
+          className={cn(
+            'absolute bottom-2 end-2 z-10 flex max-w-[calc(100%-1rem)] items-center rounded-md bg-white/95 shadow',
+            compactBadgeRow && 'bottom-9'
+          )}
           onClick={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
