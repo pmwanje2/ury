@@ -88,7 +88,11 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
   const activeCurrency = posProfile?.currency || storeCurrency;
   const checkMoney = (amount: number) => formatCurrency(amount, activeCurrency, { fixedPrecision: true });
   const [extraSeatLimit, setExtraSeatLimit] = useState(0);
-  const seatLimit = Math.max(noOfPax || 0, 4, activeSeat, extraSeatLimit, ...activeOrders.map((line) => line.seatNo || 0));
+  const namedSeats = Object.entries(seatNames)
+    .filter(([seat, name]) => /^[1-9][0-9]?$/.test(seat) && name.trim())
+    .map(([seat]) => Number(seat));
+  const seatLimit = Math.max(noOfPax || 0, 4, activeSeat, extraSeatLimit, ...namedSeats,
+    ...activeOrders.map((line) => line.seatNo || 0));
   const seats = Array.from({ length: Math.min(99, seatLimit) + 1 }, (_, index) => index);
   const user = useRootStore((state: RootState) => state.user);
   const outbox = useOutbox(posProfile, user);

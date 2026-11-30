@@ -1773,7 +1773,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
             from ury.ury_pos.split_balances import service_amount_for_ranges
             return service_amount_for_ranges(total, service_ranges, prec)
         units = Decimal(str(total)) * Decimal(str(share)) * 10**prec
-        if 0 < share < 1 and units != units.to_integral_value():
+        if share > 0 and units != units.to_integral_value():
             frappe.throw(coded_message(
                 "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
             ))
