@@ -5436,10 +5436,12 @@ def sync_order(
         if source.get("name") and (old_row or not invoice.get("custom_split_balance")):
             item_dict["name"] = source["name"]
         # Preserve server-authorised price overrides, open items, and line comps across normal edits.
-        if old_row and (
-            cint(old_row.get("custom_price_overridden")) == 1
-            or cint(old_row.get("custom_is_open_item")) == 1
-            or cint(old_row.get("custom_is_complimentary")) == 1
+        # On a comped check the earlier guard also verified key-only matches, item codes and quantities.
+        price_row = origin_row if full_comp else old_row
+        if price_row and (
+            cint(price_row.get("custom_price_overridden")) == 1
+            or cint(price_row.get("custom_is_open_item")) == 1
+            or cint(price_row.get("custom_is_complimentary")) == 1
         ):
             for preserved_field in (
                 "rate",
@@ -5462,10 +5464,13 @@ def sync_order(
                 "item_tax_rate",
                 "custom_efris_tax_category",
             ):
-                if old_row.get(preserved_field) is not None:
-                    item_dict[preserved_field] = old_row.get(preserved_field)
-            if old_row.get("custom_is_open_item") and old_row.get("item_name"):
-                item_dict["item_name"] = old_row.get("item_name")
+                if price_row.get(preserved_field) is not None:
+                    item_dict[preserved_field] = price_row.get(preserved_field)
+            # ERPNext recalculates the rate from the list price during save.
+            if cint(price_row.get("custom_is_complimentary")) and not flt(price_row.rate):
+                item_dict["discount_percentage"] = 100
+            if price_row.get("custom_is_open_item") and price_row.get("item_name"):
+                item_dict["item_name"] = price_row.get("item_name")
         item_dict["ury_held"] = cint(source.get("ury_held"))
         if old_row and cint(old_row.get("ury_held")):
             for field in ("fire_at", "fire_confirmation_pending", "custom_course", "custom_seat_no"):

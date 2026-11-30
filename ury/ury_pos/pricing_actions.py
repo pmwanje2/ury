@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 import json
 import math
 from typing import Any
@@ -1767,8 +1767,20 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         eff_rate = flt(override_rate) if has_override_rate else flt(effective_rule["rate"])
         calc_basis = effective_rule.get("calculation_basis") or "Post-Discount Subtotal"
         floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"))
-        if service_share is not None:
-            floor_amt = allocated_amount(floor_amt)
+
+        def apply_floor(percentage):
+            if not floor_amt:
+                return percentage
+            known_amount = service_allocation and service_allocation["total"] == floor_amt
+            if service_share is None or (service_ranges is None and not known_amount):
+                upper = Decimal(str(floor_amt))
+                if service_share is not None:
+                    upper = (upper * Decimal(str(service_share))).quantize(
+                        Decimal(1).scaleb(-prec), rounding=ROUND_CEILING,
+                    )
+                if Decimal(str(percentage)) >= upper:
+                    return percentage
+            return max(percentage, allocated_amount(floor_amt))
 
         computed_amt = None
         if incremental and floor_amt:
@@ -1782,15 +1794,11 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
                 retained_net = flt(retained_balance["header"].get("net_total"))
                 added_net = flt(pre_disc_net * (1 - flt(doc.get("additional_discount_percentage")) / 100), prec)
             whole_fee = flt((retained_net + added_net) * eff_rate / 100, prec)
-            if whole_fee < floor_amt:
-                _require_service_share(service_share)
-                whole_fee = floor_amt
+            whole_fee = apply_floor(whole_fee)
             computed_amt = max(0, flt(whole_fee - retained_fee, prec))
         elif calc_basis == "Pre-Discount Subtotal":
             computed_amt = flt(pre_disc_net * eff_rate / 100.0, prec)
-            if floor_amt > 0 and computed_amt < floor_amt:
-                _require_service_share(service_share)
-                computed_amt = floor_amt
+            computed_amt = apply_floor(computed_amt)
 
         if computed_amt is not None:
             sc_row = {
@@ -1814,14 +1822,15 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
             else:
                 est_post_net = pre_disc_net
 
-            if floor_amt > 0 and flt(est_post_net * eff_rate / 100.0, prec) < floor_amt:
-                _require_service_share(service_share)
+            percentage = flt(est_post_net * eff_rate / 100.0, prec)
+            amount = apply_floor(percentage)
+            if amount > percentage:
                 sc_row = {
                     "charge_type": "Actual",
                     "account_head": account,
                     "description": desc,
                     "rate": 0.0,
-                    "tax_amount": floor_amt,
+                    "tax_amount": amount,
                     "cost_center": cost_center,
                     "included_in_print_rate": 0,
                     "custom_pos_charge_kind": "Service Charge",

@@ -456,7 +456,12 @@ def allocate_split_balances(check, move_map, currency_places, base_places):
             header = snapshot["header"]
             if adjustment in header and rounded in header and header.get(grand) is not None and check.get(rounded):
                 header[rounded] = _amount(_units(header[grand], places) + _units(header[adjustment], places), places)
-    if saved is None or "service_share" in saved:
+    legacy_parent = saved is None and check.get("custom_split_group")
+    if legacy_parent and move_map:
+        frappe.throw(coded_message(
+            "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
+        ))
+    if not legacy_parent and (saved is None or "service_share" in saved):
         share = _decimal((saved or {}).get("service_share", 1))
         child_share = share * Decimal(local_ratio.numerator) / Decimal(local_ratio.denominator)
         source["service_share"], child["service_share"] = float(share - child_share), float(child_share)
@@ -880,13 +885,15 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
     return combined, line_keys
 
 
-def _legacy_service_ranges(balances, owner):
+def _legacy_service_ranges(balances, owner, fees, total):
     # A sibling may already have persisted its boundaries on an earlier edit.
     start = Fraction(0)
     own_ranges = None
     for name in sorted(balances):
         part = balances[name]
         end = start + Fraction(str(part["service_share"]))
+        if _prorate_minor(total, end) - _prorate_minor(total, start) != fees[name]:
+            return None
         spans = [[start, end]] if end > start else []
         saved = part.get("service_ranges")
         if saved is not None and [[Fraction(a), Fraction(b)] for a, b in saved] != spans:
@@ -929,7 +936,7 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
     retained = frappe.get_doc("POS Invoice", check.name)
     saved = get_saved_split_balance(retained)
     list(_allocated_rows(retained, saved))
-    from ury.ury_pos.pricing_actions import sync_service_charge
+    from ury.ury_pos.pricing_actions import match_service_charge_rule, sync_service_charge
 
     has_service = any(tax.get("custom_pos_charge_kind") == "Service Charge" for tax in saved["taxes"])
     service_share = saved.get("service_share")
@@ -946,13 +953,29 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
                 and all(part.get("service_share") is not None and 0 <= part["service_share"] <= 1
                         for part in balances.values())
                 and sum(_decimal(part["service_share"]) for part in balances.values()) == 1):
-            if service_ranges is None:
-                service_ranges = _legacy_service_ranges(balances, retained.name)
-            if has_service and service_allocation is None:
-                total = sum(_service_fee_units(part, currency_places) for part in balances.values())
-                owned = _service_fee_units(saved, currency_places)
-                if abs(_decimal(service_share) * total - owned) < 1:
-                    service_allocation = dict(total=_amount(total, currency_places), amount=_amount(owned, currency_places))
+            fees = {}
+            remembered_totals = set()
+            for name, part in balances.items():
+                allocation = part.get("service_allocation")
+                if allocation:
+                    remembered_totals.add(_units(allocation["total"], currency_places))
+                    fees[name] = _units(allocation["amount"], currency_places)
+                else:
+                    fees[name] = _service_fee_units(part, currency_places)
+            total = sum(fees.values())
+            if total > 0 and remembered_totals.issubset({total}) and all(
+                abs(_decimal(balances[name]["service_share"]) * total - fee) < 1 for name, fee in fees.items()
+            ):
+                if service_ranges is None and profile and not flt(check.get("custom_service_charge_override_amount")):
+                    # A newly binding minimum needs boundaries. Fixed fees keep their
+                    # monetary history and cannot acquire a penny by sibling name.
+                    rule = match_service_charge_rule(check, profile) or {}
+                    minimum = _units(rule.get("min_amount_floor"), currency_places)
+                    if rule.get("charge_mode") == "Percentage" and 0 < minimum < total:
+                        service_ranges = _legacy_service_ranges(balances, retained.name, fees, total)
+                if service_allocation is None:
+                    service_allocation = dict(total=_amount(total, currency_places),
+                                              amount=_amount(fees[retained.name], currency_places))
     places = currency_places, base_places
     remainder, _ = allocate_split_balances(retained, removed, *places)
     surviving = [row for row in retained.items if row.name in remainder["items"]]
