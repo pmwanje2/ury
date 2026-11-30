@@ -5,10 +5,12 @@ import { offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { useLocation } from 'react-router-dom';
 import {
   checkPOSOpening,
+  getPOSOpeningContext,
   parseFrappeError,
   validatePOSClose,
   POSOpeningEntryRef,
 } from '../lib/pos-opening-api';
+import { isFloorPadActive } from '../lib/floor-session';
 import { getChecklist } from '../lib/checklist-api';
 import { usePOSStore } from '../store/pos-store';
 import { useRootStore } from '../store/root-store';
@@ -138,15 +140,25 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       const response = resumeEntry
         ? { message: [resumeEntry] }
         : await checkPOSOpening(user?.name);
-      const entries = normalizeOpenEntries(response.message);
+      let entries = normalizeOpenEntries(response.message);
+      if (!resumeEntry && !entries?.length && isFloorPadActive()) {
+        const context = await getPOSOpeningContext(posProfile.name).catch(() => null);
+        const occupied = context?.occupied_entry;
+        if (
+          context && occupied?.joinable === true && occupied.name &&
+          context.selected_profile === posProfile.name &&
+          context.company === posProfile.company && !context.multi_cashier?.enabled
+        ) {
+          entries = [{
+            name: occupied.name,
+            company: context.company,
+            pos_profile: context.selected_profile,
+            period_start_date: occupied.period_start_date,
+          }];
+        }
+      }
 
-      // No open entry for this user -> show the native opening screen.
-      // ERPNext v16's check_opening_entry returns an empty list here; older
-      // versions returned 1. Either shape means "not opened" -- without the
-      // empty-list arm the opening-checklist gate below is skipped entirely
-      // and the cashier hits the server-side Dependent Checklist validation
-      // as a hard error with no UI path to clear it.
-      if (response.message === 1 || !entries || entries.length === 0) {
+      if (!entries?.length) {
         invalidate();
         // Gate on the Opening checklist BEFORE the opening screen: the
         // role-based Dependent Checklist validations (grillax port) block
