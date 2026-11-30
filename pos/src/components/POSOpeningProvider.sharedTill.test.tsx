@@ -909,6 +909,27 @@ describe('bounded cross-tab revocation', () => {
     expect.soft(sessionStorage.getItem(key)).toBeNull();
   });
 
+  it('rechecks an admitted online-only register after an anonymous compact close', async () => {
+    state.profile.ury_offline_capture = 0;
+    const oldValue = JSON.stringify(['epoch', 1]);
+    const newValue = JSON.stringify(['epoch', 2]);
+    localStorage.setItem(REVOCATIONS, oldValue);
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    expect(sessionStorage.getItem(key)).toBeNull();
+
+    vi.mocked(checkPOSOpening).mockClear().mockResolvedValue({ message: [] });
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }));
+    localStorage.setItem(REVOCATIONS, newValue);
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: REVOCATIONS, oldValue, newValue }));
+    });
+    expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(container.textContent).toContain('Open POS Session');
+  });
+
   it('rechecks offline admission when capture is disabled on the refreshed profile', async () => {
     vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
     await render();

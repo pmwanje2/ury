@@ -163,6 +163,7 @@ describe("POSClosingDialog", () => {
 
   it.each([
     ['compact', ['epoch', 1, 'A', 0], ['epoch', 1]],
+    ['modern and legacy under quota', ['epoch', 1, 'A', 0], ['epoch', 2, 0]],
     ['compact legacy', ['epoch', 1], ['epoch', 2, 0]],
     ['legacy', { epoch: 'epoch', seq: 1, entries: [], prunedThroughSeq: 1 },
       { epoch: 'epoch', seq: 2, entries: [], prunedThroughSeq: 1, retired: [{ id: 'A', seq: 2 }] }],

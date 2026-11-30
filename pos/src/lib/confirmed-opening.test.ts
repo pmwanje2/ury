@@ -60,10 +60,14 @@ it('refuses a confirmation write overtaken by a retired close', async () => {
   expect(sessionStorage.getItem(key)).toBeNull();
 });
 
-it.each(['normal', 'compact', 'full'])('retires a legacy close durably with %s storage', async mode => {
+it.each(['normal', 'compact', 'full'].flatMap(mode => [false, true].map(modern => ({ mode, modern }))))(
+  'retires a legacy close durably with $mode storage (modern=$modern)', async ({ mode, modern }) => {
   await writeConfirmedOpening(key, opening, () => true);
   expect(readConfirmedOpening(key)?.revocation_seq).toBe(0);
+  if (modern) await revokeConfirmedOpening('closer', 'A');
+  const retiredSeq = modern ? 2 : 1;
   const stale = openingRevocationSnapshot();
+  expect(stale?.seq).toBe(retiredSeq - 1);
   const marker = 'ury_revoked_opening:A';
   localStorage.setItem(marker, 'closed');
   expect(readConfirmedOpening(key)).toBeNull();
@@ -83,11 +87,12 @@ it.each(['normal', 'compact', 'full'])('retires a legacy close durably with %s s
   }
   expect(await reconcile).toBe(true);
   expect(localStorage.getItem(marker)).toBeNull();
+  expect(await reconcileOnlineOpening('A', stale, () => true)).toBe(false);
   if (mode === 'compact') {
-    expect(JSON.parse(localStorage.getItem(REVOCATIONS)!)).toEqual([live?.epoch, 1]);
+    expect(JSON.parse(localStorage.getItem(REVOCATIONS)!)).toEqual([live?.epoch, retiredSeq]);
   }
   expect(readConfirmedOpening(key)).toBeNull();
   expect(await writeConfirmedOpening('stale', opening, () => true, stale)).toBe(false);
   await writeConfirmedOpening('fresh', opening, () => true, live);
-  expect(readConfirmedOpening('fresh')?.revocation_seq).toBe(2);
+  expect(readConfirmedOpening('fresh')?.revocation_seq).toBe(retiredSeq + 1);
 });
