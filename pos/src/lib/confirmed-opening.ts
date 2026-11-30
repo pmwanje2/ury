@@ -173,10 +173,11 @@ export async function reconcileOnlineOpening(name: string, snapshot: ReturnType<
     if (overtaken(name, snapshot, store) || legacy !== (priorLegacy.get(legacyKey) ?? null)) return false;
     if (legacy === null && !records.length) return true;
     if (!remove) return undefined;
-    if (!records.length) {
+    if (legacy !== null) {
       // A legacy marker has no sequence to retire. Allocate one before deleting
       // it, and advance only this lookup for this till past the new watermark.
       const next = store ?? emptyStore();
+      next.entries = next.entries.filter(entry => entry.id !== name);
       const seq = ++next.seq;
       retire(next, name, seq);
       try {

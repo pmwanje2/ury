@@ -468,7 +468,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       if (event.key === REVOCATIONS && event.newValue) {
         const closedId = storageClose(event.oldValue, event.newValue);
         if (closedId) revoke(closedId);
-        else if (closedId === undefined && (dailyClosePending || pendingCloses.current)) {
+        else if (closedId === undefined && (dailyClosePending || pendingCloses.current || existingEntryRef.current)) {
           revoke(undefined, true);
         }
         const active = existingEntryRef.current;
