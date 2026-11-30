@@ -10,7 +10,7 @@ from ury.ury.doctype.ury_order import test_pos_pr9_r18 as r18, ury_order as orde
 
 class TestSplitCheckUpdates(unittest.TestCase):
     def split(self, rate=100, names='{"2":"Grace"}', service_mode=None, service_rate=10, minimum=0,
-              basis="Pre-Discount Subtotal"):
+              basis="Pre-Discount Subtotal", fixed_amount=10, two_items_each=False):
         fx = r18.TestIssuedOwnership()
         fx.setUp()
         self.addCleanup(fx.doCleanups)
@@ -19,19 +19,22 @@ class TestSplitCheckUpdates(unittest.TestCase):
         root.taxes[-1].db_insert()
         if service_mode:
             from ury.ury_pos import pricing_actions
-            rule = dict(charge_mode=service_mode, rate=service_rate, fixed_amount=10, min_amount_floor=minimum,
+            rule = dict(charge_mode=service_mode, rate=service_rate, fixed_amount=fixed_amount, min_amount_floor=minimum,
                         taxable=1, calculation_basis=basis,
                         account_head="Service", description="Service")
             self.service_rule = rule
             self.enterContext(patch.object(pricing_actions, "match_service_charge_rule", return_value=rule))
             for idx, tax in enumerate((
-                dict(charge_type="Actual", account_head="Service", tax_amount=20 if service_mode == "Percentage" else 10,
+                dict(charge_type="Actual", account_head="Service", tax_amount=(minimum or 20) if service_mode == "Percentage" else fixed_amount,
                      custom_pos_charge_kind="Service Charge"),
                 dict(charge_type="On Previous Row Amount", row_id=2, account_head="VAT", rate=18,
                      custom_pos_charge_kind="Service Charge Tax"),
             )):
                 root.append("taxes", dict(name=f"sc-{idx}", **tax)).db_insert()
-        root = fx.configure(root, 2, [dict(item_code="Fish", rate=rate, price_list_rate=rate), dict(item_code="Bread", custom_seat_no=2)])
+        rows = [dict(item_code="Fish", rate=rate, price_list_rate=rate), dict(item_code="Bread", custom_seat_no=2)]
+        if two_items_each:
+            rows.extend([dict(item_code="Rice"), dict(item_code="Soup", custom_seat_no=2)])
+        root = fx.configure(root, 2, rows)
         root.db_set("custom_seat_names", names)
         child = frappe.get_doc(dict(doctype="POS Invoice", name="floor-child", disable_rounded_total=1,
                                     ignore_pricing_rule=1))
@@ -43,7 +46,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         with patch.object(order, "_load_check_for_split", return_value=root), patch.object(
             order, "_authorize_check_split", return_value=root.company
         ), patch.object(frappe, "new_doc", return_value=child):
-            order.split_bill(root.name, [{"name": root.items[1].name, "qty": 1}])
+            order.split_bill(root.name, [{"name": row.name, "qty": 1} for row in root.items[1::2]])
         self.fx = fx
         return root.reload(), child.reload()
 
@@ -413,6 +416,36 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.assertEqual({t.custom_pos_charge_kind: t.tax_amount for t in doc.taxes if t.custom_pos_charge_kind},
                          {"Service Charge": fee, "Service Charge Tax": vat})
 
+    def test_legacy_fixed_charge_change_locks_removal(self):
+        root, child = self.split(service_mode="Fixed Amount")
+        for check in (root, child):
+            self.legacy_round(check, 10)
+            self.assertEqual(sum(t.tax_amount for t in check.taxes
+                                 if t.custom_pos_charge_kind == "Service Charge"), 5)
+        self.service_rule["fixed_amount"] = 20
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            self.keep_line(child, 0)
+
+    def check_residual_after_removals(self, mode):
+        checks = self.split(service_mode=mode, service_rate=1, minimum=20.01, fixed_amount=20.01, two_items_each=True)
+
+        def fees():
+            return [sum(t.tax_amount for t in check.reload().taxes
+                        if t.custom_pos_charge_kind == "Service Charge") for check in checks]
+
+        allocated = fees()
+        self.assertEqual(sorted(allocated), [10, 10.01])
+        for check in checks:
+            self.assertEqual(len(check.items), 2)
+            self.keep_line(check, 0)
+        self.assertEqual(fees(), allocated)
+
+    def test_fixed_charge_residual_after_removals(self):
+        self.check_residual_after_removals("Fixed Amount")
+
+    def test_binding_minimum_residual_after_removals(self):
+        self.check_residual_after_removals("Percentage")
+
     def test_rate_change_with_explicit_sibling_share(self):
         root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
         self.legacy_round(child, 200)
@@ -469,6 +502,14 @@ class TestSplitCheckUpdates(unittest.TestCase):
         for check in (root, child):
             check.items[0].db_set("custom_seat_no", 1)
         child.db_set("custom_seat_names", "{}")
+        merged = self.fx.fx.merge(root.reload(), child.reload())
+        self.assertEqual(json.loads(merged.custom_seat_names), {"1": "Jo"})
+
+    def test_merge_named_overlapping_seat(self):
+        root, child = self.split(names='{"1":"Jo"}')
+        for check in (root, child):
+            check.items[0].db_set("custom_seat_no", 1)
+        child.db_set("custom_seat_names", '{"1":"Ada"}')
         merged = self.fx.fx.merge(root.reload(), child.reload())
         self.assertEqual(json.loads(merged.custom_seat_names), {"1": "Jo"})
 
