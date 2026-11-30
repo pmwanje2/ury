@@ -7,7 +7,7 @@ export function parseSeatNames(raw?: string | null): Record<number, string> {
     if (!names || typeof names !== 'object' || Array.isArray(names)) return {};
     return Object.fromEntries(Object.entries(names).filter(([seat, name]) =>
       /^[1-9][0-9]?$/.test(seat) && typeof name === 'string',
-    ));
+    ).map(([seat, name]) => [seat, (name as string).trim()]));
   } catch {
     return {};
   }

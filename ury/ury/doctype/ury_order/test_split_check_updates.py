@@ -283,7 +283,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.assertEqual((check.custom_guest_label, json.loads(check.custom_seat_names)), ("Pat", {"2": "Jo"}))
         self.assertEqual(check.grand_total, 0)
 
-    def removal_round(self, index, remaining, *, extra=0, merge=True, basis="Pre-Discount Subtotal", percent=0, mode="Percentage", fee=20, legacy=False):
+    def removal_round(self, index, remaining, *, extra=0, merge=True, basis="Pre-Discount Subtotal", percent=0, mode="Percentage", fee=20, legacy=False, legacy_root=False):
         root, child = self.split(service_mode=mode, service_rate=5, minimum=20, basis=basis)
         check = self.fx.fx.merge(root, child) if merge else child
         if percent:
@@ -301,6 +301,10 @@ class TestSplitCheckUpdates(unittest.TestCase):
             snapshot = json.loads(check.custom_split_balance)
             self.assertEqual(snapshot.pop("service_share"), 0.5)
             check.db_set("custom_split_balance", json.dumps(snapshot))
+            if legacy_root:
+                sibling = json.loads(root.custom_split_balance)
+                sibling.pop("service_share")
+                root.db_set("custom_split_balance", json.dumps(sibling))
         payload = rows()
         if index is None:
             payload.clear()
@@ -333,6 +337,9 @@ class TestSplitCheckUpdates(unittest.TestCase):
 
     def test_legacy_sibling_removal(self):
         self.removal_round(-1, 100, merge=False, fee=10, legacy=True)
+
+    def test_legacy_removal_with_floor_bound_legacy_sibling(self):
+        self.removal_round(-1, 100, merge=False, fee=10, legacy=True, legacy_root=True)
 
     def test_post_discount_removal(self):
         self.removal_round(0, 400, basis="Post-Discount Subtotal", percent=10)

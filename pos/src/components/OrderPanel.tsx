@@ -641,7 +641,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
             const id = event.target.value;
             const entry = outbox.rows.find((row) => row.client_order_id === id);
             const names = Object.assign({}, entry?.order.seat_names, ...(entry?.rounds.map((r) => r.seat_names) ?? []));
-            usePOSStore.setState({ seatNames: names, dirtySeatNames: {} });
+            usePOSStore.getState().loadOfflineSeatNames(names);
             setOfflineTarget(id);
           }}>
             <option value="">{t('offline.new_order')}</option>

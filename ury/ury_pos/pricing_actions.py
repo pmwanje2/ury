@@ -1527,22 +1527,60 @@ def _normalize_tax_indices(doc) -> None:
         _set_row_attr(row, "idx", idx)
 
 
-def allocated_service_share(doc, profile, snapshot):
-    """Read this check's fraction of the fixed charge or minimum from its split."""
-    if "service_share" in snapshot:
-        return snapshot["service_share"]
-    # Older snapshots only stored the monetary allocation. A fee below the
-    # configured minimum is the sibling's allocated part of that minimum.
+def _legacy_floor_share(doc, snapshot):
+    """Only a fixed or floor-bound monetary charge identifies the split fraction."""
+    profile = frappe.get_cached_doc("POS Profile", doc.pos_profile) if doc.get("pos_profile") else None
     rule = match_service_charge_rule(doc, profile) if profile else None
-    if rule:
-        fixed = flt(doc.get("custom_service_charge_override_amount")) or flt(rule.get(
-            "fixed_amount" if rule["charge_mode"] == "Fixed Amount" else "min_amount_floor"
-        ))
-        if fixed > 0:
-            amount = sum(flt(row.get("tax_amount")) for row in snapshot["taxes"]
-                         if row.get("custom_pos_charge_kind") == "Service Charge")
-            return min(1, amount / fixed)
-    return 1
+    if not rule or flt(doc.get("custom_service_charge_override_rate")) > 0:
+        return None
+    fee = sum(flt(t.get("tax_amount")) for t in snapshot["taxes"]
+              if t.get("custom_pos_charge_kind") == "Service Charge")
+    fixed = flt(doc.get("custom_service_charge_override_amount"))
+    if not fixed and rule["charge_mode"] == "Fixed Amount":
+        fixed = flt(rule.get("fixed_amount"))
+    if not fixed:
+        net = flt(snapshot["header"].get("net_total"))
+        if rule.get("calculation_basis") == "Pre-Discount Subtotal":
+            net += sum(flt(row.get("distributed_discount_amount")) for row in snapshot["items"].values())
+        if fee <= flt(net * flt(rule.get("rate")) / 100, _doc_precision(doc)):
+            return None
+        fixed = flt(rule.get("min_amount_floor"))
+    return min(1, fee / fixed) if fixed > 0 and fee > 0 else None
+
+
+def recover_legacy_service_share(doc, snapshot):
+    """Recover a legacy allocation from the persisted members of the split group."""
+    group = doc.get("custom_split_group")
+    if not group:
+        return 1
+    siblings = frappe.get_all("POS Invoice", filters={
+        "custom_split_group": group, "name": ["!=", doc.name], "docstatus": ["!=", 2],
+    }, fields=["name", "custom_split_balance"])
+    remaining = 1
+    unresolved = []
+    for sibling in siblings:
+        balance = json.loads(sibling.custom_split_balance or "{}")
+        share = balance.get("service_share")
+        if share is None and balance:
+            share = _legacy_floor_share(frappe.get_doc("POS Invoice", sibling.name), balance)
+        if share is None:
+            unresolved.append(balance)
+        else:
+            remaining -= share
+    remaining = max(0, remaining)
+    if not unresolved:
+        return remaining
+    own = _legacy_floor_share(doc, snapshot)
+    if own is not None:
+        return min(remaining, own)
+    # No floor-bound fee survives on these siblings. Use the split allocator's
+    # relative net weights, falling back to quantity for zero-value checks.
+    balances = [snapshot, *unresolved]
+    weights = [flt(b.get("header", {}).get("net_total")) for b in balances]
+    if not sum(weights):
+        weights = [sum(flt(row.get("qty")) for row in b.get("items", {}).values()) for b in balances]
+    total_weight = sum(weights)
+    return remaining * weights[0] / total_weight if total_weight else remaining / len(weights)
 
 
 def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1) -> None:

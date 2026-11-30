@@ -241,7 +241,9 @@ interface POSState {
   orderComment: string;
   /** Short name for the order or check (Susan, Seat 2); not a Customer. */
   seatNames: Record<number, string>;
+  loadedSeatNames: Record<number, string>;
   dirtySeatNames: Record<number, string>;
+  loadOfflineSeatNames: (names: Record<number, string>) => void;
   setSeatName: (seat: number, name: string) => void;
   guestLabel: string;
   noOfPax: number;
@@ -356,6 +358,8 @@ const calculateItemPrice = (item: OrderItem): number => {
   return basePrice + addonsTotal;
 };
 
+let tableLoadRequestId = 0;
+
 export const usePOSStore = create<POSStore>((set, get) => ({
   menuItems: [],
   categories: [],
@@ -401,6 +405,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   activePriceList: null,
   orderComment: '',
   seatNames: {},
+  loadedSeatNames: {},
   dirtySeatNames: {},
   guestLabel: '',
   noOfPax: 1,
@@ -471,7 +476,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     sessionStorage.removeItem('menuCategories');
     storage.removeItem('currencySymbol');
 
+    ++tableLoadRequestId;
     set({
+      orderLoading: false,
       requiresOutletSelection: false,
       activeOrders: [],
       activeSeat: 0,
@@ -485,6 +492,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       originalSentItems: [],
       orderComment: '',
       seatNames: {},
+      loadedSeatNames: {},
       dirtySeatNames: {},
       guestLabel: '',
       noOfPax: 1,
@@ -1003,6 +1011,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     set({ selectedCustomer: resolveDefaultCustomer(selectedOrderType, posProfile) });
   },
   setSelectedTable: (table: string | null, room: string | null, doNotLoadOrder: boolean = false) => {
+    if (doNotLoadOrder && table !== get().selectedTable) {
+      ++tableLoadRequestId;
+      set({ orderLoading: false });
+    }
     set((state) => ({ selectedTable: table, selectedRoom: room, activeSeat: state.selectedTable === table ? state.activeSeat : 0 }));
     if (table ) {
       if (!doNotLoadOrder) 
@@ -1023,10 +1035,13 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     // (the aggregator flow owns its customer).
     const followDefault = !isUpdatingOrder && customerSource === 'auto';
 
-    set({ 
+    ++tableLoadRequestId;
+    set({
+      orderLoading: false,
       activeOrders: [],
       selectedOrderType: type,
       seatNames: {},
+      loadedSeatNames: {},
       dirtySeatNames: {},
       activeSeat: 0,
       isUpdatingOrder: false,
@@ -1044,10 +1059,18 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   setSelectedItem: (item) => set({ selectedItem: item }),
   setSelectedAggregator: (aggregator) => set({ selectedAggregator: aggregator }),
   setOrderComment: (comment: string) => set({ orderComment: comment }),
-  setSeatName: (seat, name) => set((state) => ({
-    seatNames: { ...state.seatNames, [seat]: name },
-    dirtySeatNames: { ...state.dirtySeatNames, [seat]: name },
-  })),
+  loadOfflineSeatNames: (names) => {
+    ++tableLoadRequestId;
+    const loadedSeatNames = Object.fromEntries(Object.entries(names).map(([seat, name]) => [seat, name.trim()]));
+    set({ orderLoading: false, seatNames: loadedSeatNames, loadedSeatNames, dirtySeatNames: {} });
+  },
+  setSeatName: (seat, name) => set((state) => {
+    const dirtySeatNames = { ...state.dirtySeatNames };
+    const normalized = name.trim();
+    if (normalized === (state.loadedSeatNames[seat] ?? '')) delete dirtySeatNames[seat];
+    else dirtySeatNames[seat] = normalized;
+    return { seatNames: { ...state.seatNames, [seat]: name }, dirtySeatNames };
+  }),
   setGuestLabel: (label: string) => set({ guestLabel: label }),
   setNoOfPax: (pax: number) => set({ noOfPax: normalizeCovers(pax) }),
   setShowVoluntaryClosing: (show: boolean) => set({ showVoluntaryClosing: show }),
@@ -1164,13 +1187,15 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   },
 
   loadTableOrder: async (table: string) => {
+    const requestId = ++tableLoadRequestId;
     const read = beginOpenTableRead(getSessionUser());
-    const stale = () => read ? !openTableReadCurrent(read, getSessionUser()) : !!getSessionUser();
+    const stale = () => requestId !== tableLoadRequestId || (read ? !openTableReadCurrent(read, getSessionUser()) : !!getSessionUser());
     try {
       set({ orderLoading: true, error: null });
       const response = await getTableOrder(table, true);
       if (stale()) return;
       const order = response.message;
+      const loadedSeatNames = parseSeatNames(order?.custom_seat_names);
       if (order && order.name && order.items && order.items.length > 0) {
         const orderItems: OrderItem[] = order.items.map(item => {
           const orderItem = {
@@ -1249,7 +1274,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           noOfPax: normalizeCovers(order.no_of_pax),
           lastModifiedTime: order.modified || null,
           orderComment: order.custom_comments || '',
-          seatNames: parseSeatNames(order.custom_seat_names),
+          seatNames: loadedSeatNames,
+          loadedSeatNames,
           dirtySeatNames: {},
           guestLabel: order.custom_guest_label || '',
         });
@@ -1278,7 +1304,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           noOfPax: normalizeCovers(order?.no_of_pax),
           lastModifiedTime: order?.modified || null,
           orderComment: order?.custom_comments || '',
-          seatNames: parseSeatNames(order?.custom_seat_names),
+          seatNames: loadedSeatNames,
+          loadedSeatNames,
           dirtySeatNames: {},
           guestLabel: order?.custom_guest_label || '',
         });
@@ -1299,17 +1326,20 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         lastModifiedTime: null,
         orderComment: '',
         seatNames: {},
+        loadedSeatNames: {},
         dirtySeatNames: {},
         guestLabel: '',
       });
     } finally {
-      set({ orderLoading: false });
+      if (requestId === tableLoadRequestId) set({ orderLoading: false });
     }
   },
 
   clearTableOrder: () => {
     const { selectedOrderType, posProfile } = get();
+    ++tableLoadRequestId;
     set({
+      orderLoading: false,
       tableOrder: null,
       activeOrders: [],
       selectedCustomer: resolveDefaultCustomer(selectedOrderType, posProfile),
@@ -1321,26 +1351,36 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       lastModifiedTime: null,
       orderComment: '',
       seatNames: {},
+      loadedSeatNames: {},
       dirtySeatNames: {},
       guestLabel: '',
     });
   },
 
   setOrderForUpdate: (orderId, customer, modified, originalItems) => {
-    set({ 
+    const requestId = ++tableLoadRequestId;
+    set({
+      orderLoading: false,
       editCustomer: orderId && customer ? { invoice: orderId, customer } : null,
       lastModifiedTime: modified ?? null,
       isUpdatingOrder: orderId !== null,
       orderId,
       originalSentItems: originalItems ?? [],
       seatNames: {},
+      loadedSeatNames: {},
       dirtySeatNames: {},
     });
     if (orderId && get().selectedOrderType === 'Dine In') {
       const user = getSessionUser();
       void getCheckSeatNames(orderId).then((names) => {
-        if (get().orderId === orderId && getSessionUser() === user) {
-          set((state) => ({ seatNames: { ...names, ...state.seatNames } }));
+        if (requestId === tableLoadRequestId && get().orderId === orderId && getSessionUser() === user) {
+          set((state) => ({
+            loadedSeatNames: names,
+            seatNames: { ...names, ...state.seatNames },
+            dirtySeatNames: Object.fromEntries(Object.entries(state.seatNames)
+              .filter(([seat, name]) => name.trim() !== (names[Number(seat)] ?? ''))
+              .map(([seat, name]) => [seat, name.trim()])),
+          }));
         }
       }).catch(() => { /* Offline edits submit only the seats entered locally. */ });
     }
@@ -1349,6 +1389,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   resetOrderState: () => {
     const { fetchMenuItems, posProfile } = get();
     
+    ++tableLoadRequestId;
     set({
       selectedCustomer: resolveDefaultCustomer(DEFAULT_ORDER_TYPE, posProfile),
       customerSource: 'auto',
@@ -1367,6 +1408,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       selectedOrderType: DEFAULT_ORDER_TYPE,
       orderComment: '',
       seatNames: {},
+      loadedSeatNames: {},
       dirtySeatNames: {},
       guestLabel: '',
       noOfPax: 1,

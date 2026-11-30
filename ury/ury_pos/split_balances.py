@@ -510,7 +510,15 @@ def get_saved_split_balance(doc):
         raw = None
     if not raw:
         doc.custom_split_balance = None
-    return json.loads(raw) if raw else None
+        return None
+    snapshot = json.loads(raw)
+    if "service_share" not in snapshot and any(
+        tax.get("custom_pos_charge_kind") == "Service Charge" for tax in snapshot.get("taxes", ())
+    ):
+        from ury.ury_pos.pricing_actions import recover_legacy_service_share
+
+        snapshot["service_share"] = recover_legacy_service_share(doc, snapshot)
+    return snapshot
 
 
 def _repricing_split_discount(doc):
@@ -853,10 +861,10 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
     retained = frappe.get_doc("POS Invoice", check.name)
     saved = get_saved_split_balance(retained)
     list(_allocated_rows(retained, saved))
-    from ury.ury_pos.pricing_actions import allocated_service_share, sync_service_charge
+    from ury.ury_pos.pricing_actions import sync_service_charge
 
     has_service = any(tax.get("custom_pos_charge_kind") == "Service Charge" for tax in saved["taxes"])
-    service_share = allocated_service_share(retained, profile, saved) if has_service else None
+    service_share = saved["service_share"] if has_service else None
     places = currency_places, base_places
     remainder, _ = allocate_split_balances(retained, removed, *places)
     surviving = [row for row in retained.items if row.name in remainder["items"]]

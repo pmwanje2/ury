@@ -466,7 +466,7 @@ test('later rounds replay seat renames and explicit clears in order', async () =
   const { usePOSStore } = await import('../src/store/pos-store');
   const names = { 1: 'Ada', 2: 'Grace', 3: 'Jo' };
   const first = await q.capture({ ...data, seat_names: names }, 100);
-  usePOSStore.setState({ seatNames: names, dirtySeatNames: {} });
+  usePOSStore.getState().loadOfflineSeatNames(names);
   usePOSStore.getState().setSeatName(1, 'Susan');
   usePOSStore.getState().setSeatName(3, '');
   const edits = { 1: 'Susan', 3: '' };

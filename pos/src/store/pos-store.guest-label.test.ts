@@ -121,3 +121,20 @@ it('drops a reverted name from the dirty seat patch', async () => {
   usePOSStore.getState().setSeatName(1, 'Pat');
   expect(usePOSStore.getState().dirtySeatNames).toEqual({});
 });
+
+it('keeps the newer load pending and ignores it after clearing the table', async () => {
+  let finishA!: (response: ReturnType<typeof namedCheck>) => void;
+  let finishB!: (response: ReturnType<typeof namedCheck>) => void;
+  getTableOrderMock.mockReturnValueOnce(new Promise(resolve => { finishA = resolve; }));
+  getTableOrderMock.mockReturnValueOnce(new Promise(resolve => { finishB = resolve; }));
+  const store = usePOSStore.getState;
+  const first = store().loadTableOrder('A');
+  const second = store().loadTableOrder('B');
+  finishA(namedCheck('CHECK-A', 'Jo'));
+  await first;
+  expect(store().orderLoading).toBe(true);
+  store().clearTableOrder();
+  finishB(namedCheck('CHECK-B', 'Pat'));
+  await second;
+  expect(store()).toMatchObject({ orderLoading: false, orderId: null, loadedSeatNames: {}, dirtySeatNames: {} });
+});
