@@ -65,9 +65,16 @@ export interface POSOpeningContext {
   rooms?: string[];
   session_start?: string;
   daily_close_pending: boolean;
+  daily_close_opening_entry?: string | null;
   multi_cashier: POSOpeningMultiCashierFlags;
   permissions: POSOpeningPermissions;
   occupied_entry?: POSOpeningOccupiedEntry | null;
+}
+
+export function dailyCloseOpeningId(context?: POSOpeningContext | null) {
+  // Older servers identified the overdue single-cashier till via occupied_entry.
+  return context?.daily_close_opening_entry === undefined
+    ? context?.occupied_entry?.name : context.daily_close_opening_entry ?? undefined;
 }
 
 export interface POSOpeningContextResponse {

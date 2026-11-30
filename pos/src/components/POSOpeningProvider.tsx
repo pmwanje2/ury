@@ -6,6 +6,7 @@ import { offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { useLocation } from 'react-router-dom';
 import {
   checkPOSOpening,
+  dailyCloseOpeningId,
   getPOSOpeningContext,
   parseFrappeError,
   validatePOSClose,
@@ -74,6 +75,7 @@ function getHttpStatus(error: unknown): number | undefined {
 const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   // Include notifications that arrive before a pending server lookup identifies its opening.
   const pendingCloses = useRef<Set<string> | null>(null);
+  const closeSequence = useRef(0);
   const overdueOpening = useRef<string>(undefined);
   const pendingOutletContinue = useRef<{ user: string | undefined; entry: POSOpeningEntryRef } | null>(null);
   const checkSeqRef = useRef(0);
@@ -172,7 +174,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         const context = await getPOSOpeningContext(resumeEntry.pos_profile || posProfile.name);
         if (!isCurrent()) return;
         dailyClosePending = context.daily_close_pending === true;
-        contextOpening = context.occupied_entry?.name;
+        contextOpening = dailyCloseOpeningId(context);
         if (dailyClosePending) invalidate();
         const occupied = context.occupied_entry;
         if (occupied?.joinable !== true || occupied.name !== resumeEntry.name ||
@@ -194,7 +196,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         dailyClosePending ||= context?.daily_close_pending === true;
         if (dailyClosePending) invalidate();
         const occupied = context?.occupied_entry;
-        contextOpening = occupied?.name;
+        contextOpening = dailyCloseOpeningId(context);
         if (
           context && occupied?.joinable === true && occupied.name &&
           context.selected_profile === posProfile.name &&
@@ -279,7 +281,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           ? await getPOSOpeningContext(posProfile.name) : null;
         if (!isCurrent()) return;
         if (selectedContext?.daily_close_pending) {
-          blockDailyClose(selectedContext.occupied_entry?.name);
+          blockDailyClose(dailyCloseOpeningId(selectedContext));
           return;
         } else if (!wasClosed(matchingEntry.name)) {
           setExistingEntry(matchingEntry);
@@ -317,7 +319,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
 
       if (dailyClosePending) {
-        blockDailyClose(contextOpening ?? matchingEntry.name);
+        blockDailyClose(contextOpening);
         return;
       }
       const closeResponse = await validatePOSClose(posProfile.name);
@@ -406,10 +408,11 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   useLayoutEffect(() => {
     const dailyClosePending = blockingState === 'dailyClosePending';
     const revoke = (name?: string, recheck = blockingState === 'crossCompanyOpen' || dailyClosePending) => {
+      ++closeSequence.current;
       if (name) pendingCloses.current?.add(name);
       const cleared = clearConfirmedOpening(userName, name);
       const existingEntry = existingEntryRef.current;
-      if (name && dailyClosePending && name !== overdueOpening.current) return;
+      if (name && dailyClosePending && overdueOpening.current && name !== overdueOpening.current) return;
       if (name && !dailyClosePending && existingEntry?.name !== name && (existingEntry || !cleared)) return;
       ++checkSeqRef.current;
       setExistingEntry(null);
@@ -605,6 +608,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   if (!existingEntry && !showVoluntaryClosing) {
     return (
       <POSOpeningScreen
+        closeSequence={closeSequence}
         activeProfile={posProfile?.name}
         onSelectOverdueProfile={(profile) => {
           if (!currentContext()) return;

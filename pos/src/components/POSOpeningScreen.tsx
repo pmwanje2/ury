@@ -5,6 +5,7 @@ import { useTillLogout } from './TillLogout';
 import { formatCurrency } from '@ury/core';
 import { useRootStore } from '../store/root-store';
 import {
+  dailyCloseOpeningId,
   createPOSOpening,
   getPOSOpeningContext,
   parseFrappeError,
@@ -25,6 +26,7 @@ type OpeningBlockingState =
 
 interface POSOpeningScreenProps {
   activeProfile?: string;
+  closeSequence?: React.RefObject<number>;
   onSelectOverdueProfile?: (profile: string) => void;
   onSuccess?: () => void;
   onError?: (state: OpeningBlockingState, message?: string, overdueOpening?: string) => void;
@@ -49,7 +51,7 @@ function formatOpeningTime(value: string): string {
   return new Date(value.replace(' ', 'T')).toLocaleString(getActiveLanguage());
 }
 
-const POSOpeningScreen = ({ activeProfile, onSelectOverdueProfile, onSuccess, onError, onContinue }: POSOpeningScreenProps) => {
+const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile, onSuccess, onError, onContinue }: POSOpeningScreenProps) => {
   const { user } = useRootStore();
 
   const [context, setContext] = useState<POSOpeningContext | null>(null);
@@ -78,11 +80,15 @@ const POSOpeningScreen = ({ activeProfile, onSelectOverdueProfile, onSuccess, on
     setIsLoading(true);
     setError(null);
     try {
+      const sequence = closeSequence?.current;
       const data = await getPOSOpeningContext(posProfile);
       if (request !== requestRef.current) return;
+      if (sequence !== closeSequence?.current && (data.daily_close_pending || data.occupied_entry)) {
+        return void loadContext(posProfile);
+      }
       setContext(data);
       if (data.daily_close_pending && data.selected_profile === activeProfile) {
-        onError?.('dailyClosePending', undefined, data.occupied_entry?.name);
+        onError?.('dailyClosePending', undefined, dailyCloseOpeningId(data));
       }
     } catch (err) {
       if (request !== requestRef.current) return;

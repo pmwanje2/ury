@@ -2467,9 +2467,15 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
 
     # Daily close pre-check for the selected POS Profile.
     daily_close_pending = False
+    daily_close_opening_entry = None
     if pos_profile_name:
         try:
-            daily_close_pending = validate_pos_close(pos_profile_name) == "Failed"
+            validation = validate_pos_close(pos_profile_name, include_business_day_end=True)
+            if isinstance(validation, dict):
+                daily_close_pending = validation["status"] == "Failed"
+                daily_close_opening_entry = validation.get("overdue_opening")
+            else:
+                daily_close_pending = validation == "Failed"
         except Exception:
             daily_close_pending = False
 
@@ -2556,6 +2562,7 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         "restaurant": pos_profile_data.get("restaurant") if pos_profile_data else None,
         "payment_modes": payment_modes,
         "daily_close_pending": daily_close_pending,
+        "daily_close_opening_entry": daily_close_opening_entry,
         "multi_cashier": multi_cashier,
         "permissions": {"create": can_create, "submit": can_submit},
         "open_entries": open_entries,
