@@ -172,14 +172,44 @@ describe('shared till continuation', () => {
     expect(container.textContent).toContain("Yesterday's session was never closed");
   });
 
-  it('explains a pending daily close through the existing gate instead of hiding Continue', async () => {
-    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, daily_close_pending: true }));
+  it('rechecks for a newly pending daily close on Continue', async () => {
     await render();
-    vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Failed' });
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, daily_close_pending: true }));
     await act(async () => continueButton().click());
     expect(container.textContent).not.toContain('POS workspace');
     expect(container.textContent).toContain("Yesterday's session was never closed");
     expect(createPOSOpening).not.toHaveBeenCalled();
+  });
+
+  it.each(['Failed', 'Success'])('offers Close Previous Session on a fresh desktop with stale daily-close settings (validation %s)', async message => {
+    state.profile.custom_daily_pos_close = 0;
+    vi.mocked(validatePOSClose).mockResolvedValue({ message });
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({
+      ...context, daily_close_pending: true, occupied_entry: { ...context.occupied_entry, joinable: false },
+    }));
+    await render('/register');
+    expect(getChecklist).toHaveBeenCalledWith('POS-1', 'Opening');
+    const close = [...container.querySelectorAll('button')].find(button => button.textContent === 'Close Previous Session');
+    expect(close).toBeDefined();
+    expect(container.textContent).not.toContain('Till already open');
+    await act(async () => close!.click());
+    expect(container.textContent).toContain('Submit closing');
+  });
+
+  it('rechecks admission when another tab closes the overdue personal opening', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [opening] });
+    vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed' });
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }));
+    await render('/register');
+    expect(container.textContent).toContain('Close Previous Session');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: REVOCATIONS, newValue: JSON.stringify({ entries: [{ id: opening.name }] }),
+      }));
+    });
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('Close Previous Session');
+    expect(container.querySelector('input')).not.toBeNull();
   });
 
   it('keeps the opening checklist gate and resumes the same till when completed', async () => {
