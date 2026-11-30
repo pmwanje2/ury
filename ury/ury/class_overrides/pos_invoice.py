@@ -394,6 +394,12 @@ class CustomPOSInvoice(POSInvoice):
 			from ury.ury_pos.scoped_split_taxes import calculate_scoped_split_taxes
 
 			base_calculate = lambda: calculate_scoped_split_taxes(self)
+		if snapshot and not _repricing_split_discount(self):
+			# Native pricing starts with a pre-discount pass. Rebuild its temporary breakup
+			# before restoring the final, allocated charges and details below.
+			for tax in self.taxes:
+				if tax.dont_recompute_tax and tax.charge_type == "Actual":
+					tax.dont_recompute_tax = 0
 		# Preserve original item rates when creating a draft as well as when repricing a split.
 		with with_currency_precision(self):
 			result = calculate_taxes_and_totals_for_service_charge(

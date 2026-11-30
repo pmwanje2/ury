@@ -564,6 +564,9 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
       // Fill POS store
       posStore.resetOrderState();
       posStore.setSelectedOrderType(order.order_type);
+      if (order.restaurant_table) {
+        posStore.setSelectedTable(order.restaurant_table, order.custom_restaurant_room || null, true);
+      }
       posStore.setOrderForUpdate(
         order.name,
         order.customer,
@@ -579,9 +582,6 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
           ury_held: Number(item.ury_held || 0),
         })),
       );
-      if (order.restaurant_table) {
-        posStore.setSelectedTable(order.restaurant_table, order.custom_restaurant_room || null,true);
-      }
       if (order.order_type === 'Aggregators') {
         const customer = order.custom_aggregator_id || order.customer;
         if (customer) {

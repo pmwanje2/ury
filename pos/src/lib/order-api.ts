@@ -71,6 +71,7 @@ export interface POSInvoice {
   no_of_pax?: number;
   custom_comments?: string | null;
   ury_client_order_id?: string | null;
+  custom_seat_names?: string | null;
   custom_guest_label?: string | null;
   modified?: string;
   held_update_previous_modified?: string;
@@ -145,6 +146,7 @@ export interface SyncOrderRequest {
   last_modified_time?: string;
   comments?: string | null;
   /** absent keeps the order's label; "" clears it */
+  seat_names?: Record<number, string>;
   guest_label?: string;
   room?: string;
   approval_token?: string;

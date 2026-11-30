@@ -1313,6 +1313,7 @@
   "floor": {
     "seat": "Asiento",
     "seat_number": "Asiento {{seat}}",
+    "seat_guest_name": "Nombre del cliente A{{seat}} (opcional)",
     "seat_short": "A{{seat}}",
     "table_shared": "Mesa",
     "add_seat": "Añadir asiento",

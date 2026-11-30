@@ -2155,14 +2155,14 @@ def get_open_pos_opening_entries(pos_profile):
 
 
 @frappe.whitelist()
-def validate_pos_close(pos_profile):
+def validate_pos_close(pos_profile, include_business_day_end=False):
     enable_unclosed_pos_check = frappe.db.get_value("POS Profile",pos_profile,"custom_daily_pos_close")
     
     if enable_unclosed_pos_check:
         from ury.ury.api.ury_dashboard import _business_day_bounds
 
         branch = frappe.db.get_value("POS Profile", pos_profile, "branch")
-        start_of_day, _end = _business_day_bounds(
+        start_of_day, end_of_day = _business_day_bounds(
             branch, default_hours=5, now=frappe.utils.now_datetime()
         )
 
@@ -2179,8 +2179,17 @@ def validate_pos_close(pos_profile):
         )
     
         if unclosed_pos_opening:
+            if include_business_day_end and frappe.has_permission(
+                "POS Opening Entry", "read", doc=unclosed_pos_opening
+            ):
+                return {"status": "Failed", "overdue_opening": unclosed_pos_opening}
             return "Failed"
         
+        if include_business_day_end:
+            from zoneinfo import ZoneInfo
+
+            end = end_of_day.replace(tzinfo=ZoneInfo(frappe.utils.get_system_timezone()))
+            return {"status": "Success", "business_day_end_ms": int(end.timestamp() * 1000)}
         return "Success"
     
     return "Success"
@@ -2460,9 +2469,15 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
 
     # Daily close pre-check for the selected POS Profile.
     daily_close_pending = False
+    daily_close_opening_entry = None
     if pos_profile_name:
         try:
-            daily_close_pending = validate_pos_close(pos_profile_name) == "Failed"
+            validation = validate_pos_close(pos_profile_name, include_business_day_end=True)
+            if isinstance(validation, dict):
+                daily_close_pending = validation["status"] == "Failed"
+                daily_close_opening_entry = validation.get("overdue_opening")
+            else:
+                daily_close_pending = validation == "Failed"
         except Exception:
             daily_close_pending = False
 
@@ -2549,6 +2564,7 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         "restaurant": pos_profile_data.get("restaurant") if pos_profile_data else None,
         "payment_modes": payment_modes,
         "daily_close_pending": daily_close_pending,
+        "daily_close_opening_entry": daily_close_opening_entry,
         "multi_cashier": multi_cashier,
         "permissions": {"create": can_create, "submit": can_submit},
         "open_entries": open_entries,

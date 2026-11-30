@@ -688,6 +688,8 @@ class DiscountBase(unittest.TestCase):
             return True
         if doctype == "POS Privilege Rule":
             return any(all(r.get(k) == v for k, v in (name or {}).items()) for r in self.privilege_rules)
+        if doctype == "POS Invoice" and isinstance(name, dict):
+            return bool(self._get_all(doctype, filters=name))
         return (doctype, name) in self.docs
 
     def _db_get_value(self, doctype, filters, fieldname=None, as_dict=False, **kw):
@@ -883,6 +885,9 @@ class DiscountBase(unittest.TestCase):
                 for k, v in filters.items():
                     if isinstance(v, (list, tuple)) and v[0] == "!=":
                         if doc.get(k) == v[1]:
+                            ok = False
+                    elif v == ["is", "not set"]:
+                        if doc.get(k):
                             ok = False
                     elif doc.get(k) != v:
                         ok = False

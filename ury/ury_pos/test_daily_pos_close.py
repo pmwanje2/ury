@@ -5,7 +5,7 @@ posting date, is compared with the start of the branch business day.
 """
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from ury.ury.api import ury_dashboard
@@ -69,6 +69,16 @@ class TestDailyPOSClose(unittest.TestCase):
         }
         opening.update(values)
         self.openings.append(opening)
+
+    def test_offline_expiry_uses_the_branch_cutoff_in_site_time(self):
+        self.branch = "Branch B"  # 07:00 in the site's UTC+3 timezone
+        self.frappe.utils.get_system_timezone.return_value = "Africa/Kampala"
+        for hour, end_day in ((6, 2), (7, 3)):
+            with self.subTest(hour=hour):
+                self.now = datetime(2026, 10, 2, hour)
+                result = api.validate_pos_close("Till A", include_business_day_end=True)
+                expected = datetime(2026, 10, end_day, 4, tzinfo=timezone.utc)
+                self.assertEqual(result, {"status": "Success", "business_day_end_ms": int(expected.timestamp() * 1000)})
 
     def test_session_two_business_days_old_blocks(self):
         self._opening("2026-09-30 22:00:00")

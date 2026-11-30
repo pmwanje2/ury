@@ -29,6 +29,7 @@ from ury.ury_pos.discount import (
     get_check_discounts as _get_check_discounts_impl,
     list_discount_options as _list_discount_options_impl,
     parse_discount_request,
+    persisted_full_discount,
     user_discount_limit,
     with_currency_precision,
     _above_limit,
@@ -810,6 +811,32 @@ def _guest_label(value):
     return label or None
 
 
+def _seat_names(value, *, include_blank=False):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            frappe.throw(_("Expected guest names indexed by seat number."), frappe.ValidationError)
+    if not isinstance(value, dict) or len(value) > 99:
+        frappe.throw(_("Expected guest names indexed by seat number."), frappe.ValidationError)
+    result = {}
+    valid_seats = {str(i) for i in range(1, 100)}
+    for seat, name in value.items():
+        if str(seat) not in valid_seats or not isinstance(name, str):
+            frappe.throw(_("Invalid seat number or guest name."), frappe.ValidationError)
+        label = _guest_label(name)
+        if label or include_blank:
+            result[str(seat)] = label
+    return result
+
+
+def _stored_seat_names(doc):
+    try:
+        return _seat_names(doc.get("custom_seat_names") or {})
+    except frappe.ValidationError:
+        return {}
+
+
 def _split_kots_to_move(source, move_map, reservations_enabled, *, anchored=None):
     """Move connected tickets only when all their issued lines move together."""
     by_key = defaultdict(dict)
@@ -1095,9 +1122,11 @@ def _apply_check_split(
             item.custom_kitchen_anchor = item.get("custom_kitchen_anchor") or source.name
         if origin in anchored_origins or 0 < moved < item.qty:
             item.custom_origin_invoice_item = origin
-    split_root = source.get("custom_split_from") or source.name
+    from ury.ury_pos.split_balances import (
+        allocate_split_balances, effective_offline_fee_family, is_independent_fee_root, set_split_balance,
+    )
 
-    from ury.ury_pos.split_balances import allocate_split_balances, set_split_balance
+    split_root = source.name if is_independent_fee_root(source) else source.get("custom_split_from") or source.name
 
     # Freeze balances only on priced documents. Older unpriced drafts still
     # use native pricing when no previous calculation is available.
@@ -1124,6 +1153,11 @@ def _apply_check_split(
         "customer_name",
         "selling_price_list",
         "taxes_and_charges",
+        "custom_service_charge_override_amount",
+        "custom_service_charge_override_rate",
+        "custom_service_charge_waived",
+        "custom_service_charge_reason",
+        "custom_service_charge_approver",
         "custom_tax_exempt",
         "custom_serving_period",
         "company",
@@ -1148,6 +1182,7 @@ def _apply_check_split(
     split_group = source.get("custom_split_group") or frappe.generate_hash(length=10)
     source.custom_split_group = split_group
 
+    new_invoice.custom_offline_fee_family = effective_offline_fee_family(source)
     new_invoice.custom_split_from = split_root
     new_invoice.custom_split_group = split_group
     new_invoice.invoice_printed = 0
@@ -1156,7 +1191,13 @@ def _apply_check_split(
     new_invoice.custom_bill_print_count = 0
     new_invoice.custom_kot_reprint_count = 0
     # the new check is named for who it is for, else keeps the source label
-    new_invoice.custom_guest_label = guest_label or source.get("custom_guest_label")
+    seat_names = _stored_seat_names(source)
+    moved_seats = {str(cint(row.get("custom_seat_no"))) for row in source.items
+                   if move_map.get(row.name) and not row.get("custom_parent_line_key")}
+    moved_names = {seat: name for seat, name in seat_names.items() if seat in moved_seats}
+    new_invoice.custom_seat_names = json.dumps(moved_names)
+    seat_label = moved_names.get(next(iter(moved_seats))) if len(moved_seats) == 1 else None
+    new_invoice.custom_guest_label = guest_label or seat_label or source.get("custom_guest_label")
 
     if customer:
         new_invoice.customer = customer
@@ -2040,17 +2081,63 @@ def _validate_and_collect_source_tenders(destination, sources):
     return movable, carried_room
 
 
+def _validate_merge_service_terms(checks):
+    terms = {
+        (
+            cint(doc.get("custom_service_charge_waived")) == 1,
+            max(0, flt(doc.get("custom_service_charge_override_rate"))),
+            max(0, flt(doc.get("custom_service_charge_override_amount"))),
+        )
+        for doc in checks
+    }
+    if len(terms) > 1:
+        frappe.throw(coded_message(
+            "MERGE-SERVICE-TERMS",
+            _("Cannot add checks with different service charge waivers or overrides."),
+        ))
+
+
+def _preserve_legacy_sibling_shares(checks):
+    from ury.ury_pos.pricing_actions import recover_legacy_service_share
+    from ury.ury_pos.split_balances import service_fee_family_members
+
+    participants = [doc.name for doc in checks]
+    siblings = {}
+    for check in checks:
+        if group := check.get("custom_split_group"):
+            for row in service_fee_family_members(check, {
+                "custom_split_group": group, "name": ["not in", participants], "docstatus": ["!=", 2],
+            }, fields=["name", "custom_split_balance"]):
+                siblings[row.name] = row.custom_split_balance
+
+    # Determine every share against the same evidence before writing any of them.
+    recovered = {}
+    for name in sorted(siblings):
+        if not siblings[name] or json.loads(siblings[name]).get("service_share") is not None:
+            continue
+        sibling = frappe.get_doc("POS Invoice", name, for_update=True)
+        snapshot = json.loads(sibling.custom_split_balance or "{}")
+        if snapshot and snapshot.get("service_share") is None:
+            share = recover_legacy_service_share(sibling, snapshot)
+            if share is not None:
+                snapshot["service_share"] = share
+                recovered[name] = json.dumps(snapshot, separators=(",", ":"))
+    for name, raw in recovered.items():
+        frappe.db.set_value("POS Invoice", name, "custom_split_balance", raw)
+
+
 def _prepare_split_consolidation(destination, sources, company):
     from ury.ury_pos.split_balances import combine_split_balances
 
     checks = [destination, *sources]
     if not any(doc.get("custom_split_group") or doc.get("custom_split_balance") for doc in checks):
         return None, None, {}
+    _preserve_legacy_sibling_shares(checks)
+    dependants = _shared_kitchen_dependants([doc.name for doc in checks])
+    balance, line_keys = combine_split_balances(checks, *_split_balance_precisions(destination, company))
     if not destination.get("custom_split_group"):
         destination.custom_split_group = next((doc.get("custom_split_group") for doc in sources
                                                if doc.get("custom_split_group")), None)
-    dependants = _shared_kitchen_dependants([doc.name for doc in checks])
-    balance, line_keys = combine_split_balances(checks, *_split_balance_precisions(destination, company))
     return balance, dependants, line_keys
 
 
@@ -2299,6 +2386,7 @@ def consolidate_checks(destination, sources):
     """
     source_tenders, carried_room = _validate_and_collect_source_tenders(destination, sources)
     checks = [destination, *sources]
+    _validate_merge_service_terms(checks)
     if any(check.get("custom_split_group") or check.get("custom_split_balance") for check in checks):
         for check in checks:
             _scope_whole_check_comp_for_merge(check)
@@ -2327,8 +2415,19 @@ def consolidate_checks(destination, sources):
     verified_priv_child_rates = {}
     merged_items = {line_keys[row.name]: row for row in destination.items} if split_consolidation else {}
     billing_keys = [line_keys[row.name] for row in destination.items] if split_balance else []
+    seat_names = _stored_seat_names(destination)
+    occupied_seats = {str(cint(row.get("custom_seat_no"))) for row in destination.items}
+    contributed_names = {}
     for source in sources:
+        source_names = _stored_seat_names(source)
+        for seat, name in source_names.items():
+            if seat not in occupied_seats:
+                seat_names.setdefault(seat, name)
         for row in source.items:
+            seat = str(cint(row.get("custom_seat_no")))
+            if seat != "0" and seat not in occupied_seats:
+                contributed_names[seat] = source_names.get(seat)
+            occupied_seats.add(seat)
             origin = row.get("custom_origin_invoice_item") or row.name
             key = line_keys.get(row.name)
             appended = merged_items.get(key)
@@ -2361,6 +2460,8 @@ def consolidate_checks(destination, sources):
                 if appended.get("reservation_line_key"):
                     verified_priv_child_rates[("rkey", str(appended.get("reservation_line_key")))] = verified_rate
 
+    seat_names.update(contributed_names)
+    destination.custom_seat_names = json.dumps({seat: name for seat, name in seat_names.items() if name})
     if split_consolidation:
         _reassign_merged_kitchen_anchors(destination, sources, dependants)
         if split_balance:
@@ -3682,6 +3783,13 @@ def _validate_customer_change(invoice, customer):
         )
 
 
+def _refuse_comp_addition():
+    frappe.throw(coded_message(
+        "COMP-CHECK-LOCKED",
+        _("This check has an approved comp. Start a new check for additional items."),
+    ), frappe.ValidationError)
+
+
 def _previous_line_snapshot(invoice_items):
     """Snapshot the already-saved invoice lines for the previous-vs-current diff.
 
@@ -4416,6 +4524,7 @@ def sync_order(
     order_type_approval_token=None,
     privilege_reason=None,
     privilege_reason_note=None,
+    seat_names=None,
 ):
     # None keeps the order's label; any string, blank included, replaces it
     clear_guest_label = guest_label is not None and not str(guest_label).strip()
@@ -4552,6 +4661,8 @@ def sync_order(
                     invoice_doc.selling_price_list = existing_meta.get("selling_price_list")
                 if existing_meta.get("taxes_and_charges"):
                     invoice_doc.taxes_and_charges = existing_meta.get("taxes_and_charges")
+                invoice_doc.ury_client_order_id = client_order_id
+                invoice_doc.custom_offline_fee_family = client_order_id
                 invoice_doc.custom_split_from = collision_plan["custom_split_from"]
                 invoice_doc.custom_split_group = collision_plan["custom_split_group"]
                 invoice_doc.custom_offline_conflict = 1
@@ -4716,6 +4827,31 @@ def sync_order(
     _normalize_current_line_keys(items)
     if not append and past_item:
         items = _restore_grouped_line_keys(items, invoice.items)
+    if not append:
+        requested_keys = {item["name"]: item.get("reservation_line_key") for item in items if item.get("name")}
+        for old_row, snapshot in zip(invoice.items, past_item, strict=True):
+            if not snapshot.get("reservation_line_key") and requested_keys.get(old_row.get("name")):
+                snapshot["reservation_line_key"] = requested_keys[old_row.get("name")]
+        _backfill_previous_line_keys(past_item, items)
+    previous_by_key = {
+        snapshot["reservation_line_key"]: row
+        for row, snapshot in zip(invoice.items, past_item, strict=True)
+        if snapshot.get("reservation_line_key")
+    }
+    # Determine comp status from the persisted prices, before applying this round.
+    full_comp = bool(invoice.name and (
+        check_is_comped_for_room_charge(invoice)
+        or persisted_full_discount(invoice)
+    ))
+    if full_comp:
+        matched_names = set()
+        for item in items:
+            prior = previous_rows.get(item.get("name")) or previous_by_key.get(item.get("reservation_line_key"))
+            if (append or not prior or prior.name in matched_names or item.get("item") != prior.item_code
+                    or flt(item.get("qty")) > flt(prior.qty)):
+                _refuse_comp_addition()
+            matched_names.add(prior.name)
+
     parent_holds = {
         row.get("reservation_line_key"): cint(row.get("ury_held"))
         for row in past_item if row.get("reservation_line_key") and not row.get("custom_parent_line_key")
@@ -4759,12 +4895,6 @@ def sync_order(
             frappe.throw(_("URY_ALREADY_SENT: Sent lines cannot be held again."))
         if old and cint(old.get("ury_held")) and not cint(item.get("ury_held")):
             frappe.throw(_("URY_HOLD_REQUIRES_FIRE: Use Fire to send held lines."))
-    if not append:
-        requested_keys = {item["name"]: item.get("reservation_line_key") for item in items if item.get("name")}
-        for old_row, snapshot in zip(invoice.items, past_item, strict=True):
-            if not snapshot.get("reservation_line_key") and requested_keys.get(old_row.get("name")):
-                snapshot["reservation_line_key"] = requested_keys[old_row.get("name")]
-        _backfill_previous_line_keys(past_item, items)
     held_names = {name for name, row in previous_rows.items() if cint(row.get("ury_held"))}
     requested_names = {item.get("name") for item in items}
     if not append and held_names - requested_names and any(not item.get("name") for item in items):
@@ -5073,6 +5203,10 @@ def sync_order(
     invoice.mobile_number = customerdoc.mobile_number
     if comments is not None:
         invoice.custom_comments = comments
+    if seat_names is not None:
+        names = _stored_seat_names(invoice)
+        names.update(_seat_names(seat_names, include_blank=True))
+        invoice.custom_seat_names = json.dumps({seat: name for seat, name in names.items() if name})
     if clear_guest_label:
         invoice.custom_guest_label = ""
     elif guest_label:
@@ -5249,11 +5383,6 @@ def sync_order(
 
     apply_count_delta(invoice.branch, past_item, past_item + items if append else items, invoice=invoice)
 
-    previous_by_key = {
-        snapshot["reservation_line_key"]: row
-        for row, snapshot in zip(invoice.items, past_item, strict=True)
-        if snapshot.get("reservation_line_key")
-    }
     period_crossed = (
         bool(invoice.name and past_item)
         and effective_order_type != "Aggregators"
@@ -5355,16 +5484,21 @@ def sync_order(
     for source, item_dict in zip(items, priced_items, strict=True):
         old_row = previous_rows.get(source.get("name")) if source.get("name") else None
         origin_row = old_row or previous_by_key.get(source.get("reservation_line_key"))
+        if origin_row and isinstance(invoice.get("custom_split_balance"), str):
+            item_dict.update(name=origin_row.name, conversion_factor=origin_row.conversion_factor,
+                             uom=origin_row.uom, stock_uom=origin_row.stock_uom)
         if origin_row and origin_row.get("custom_origin_invoice_item"):
             item_dict["custom_origin_invoice_item"] = origin_row.get("custom_origin_invoice_item")
             item_dict["custom_kitchen_anchor"] = origin_row.get("custom_kitchen_anchor")
-        if source.get("name"):
+        if source.get("name") and (old_row or not invoice.get("custom_split_balance")):
             item_dict["name"] = source["name"]
         # Preserve server-authorised price overrides, open items, and line comps across normal edits.
-        if old_row and (
-            cint(old_row.get("custom_price_overridden")) == 1
-            or cint(old_row.get("custom_is_open_item")) == 1
-            or cint(old_row.get("custom_is_complimentary")) == 1
+        # On a comped check the earlier guard also verified key-only matches, item codes and quantities.
+        price_row = origin_row if full_comp else old_row
+        if price_row and (
+            cint(price_row.get("custom_price_overridden")) == 1
+            or cint(price_row.get("custom_is_open_item")) == 1
+            or cint(price_row.get("custom_is_complimentary")) == 1
         ):
             for preserved_field in (
                 "rate",
@@ -5387,20 +5521,33 @@ def sync_order(
                 "item_tax_rate",
                 "custom_efris_tax_category",
             ):
-                if old_row.get(preserved_field) is not None:
-                    item_dict[preserved_field] = old_row.get(preserved_field)
-            if old_row.get("custom_is_open_item") and old_row.get("item_name"):
-                item_dict["item_name"] = old_row.get("item_name")
+                if price_row.get(preserved_field) is not None:
+                    item_dict[preserved_field] = price_row.get(preserved_field)
+            # ERPNext recalculates the rate from the list price during save.
+            if cint(price_row.get("custom_is_complimentary")) and not flt(price_row.rate):
+                item_dict["discount_percentage"] = 100
+            if price_row.get("custom_is_open_item") and price_row.get("item_name"):
+                item_dict["item_name"] = price_row.get("item_name")
         item_dict["ury_held"] = cint(source.get("ury_held"))
         if old_row and cint(old_row.get("ury_held")):
             for field in ("fire_at", "fire_confirmation_pending", "custom_course", "custom_seat_no"):
                 if old_row.get(field) is not None:
                     item_dict[field] = old_row.get(field)
+        if full_comp and origin_row and flt(item_dict.get("rate")) > flt(origin_row.rate):
+            _refuse_comp_addition()
         invoice.append("items", item_dict)
 
     # G42: Apply SAP MWST / Simphony order-type tax determination before service charge, expected_total & save
     tx_mod.apply_order_type_tax(invoice, posprofile, customer_doc=customerdoc)
     _sync_service_charge(invoice, posprofile)
+
+    if invoice.docstatus == 0 and isinstance(invoice.get("custom_split_balance"), str) and invoice.custom_split_balance:
+        from ury.ury_pos.split_balances import refresh_order_balance
+
+        invoice.set_missing_item_details(for_validate=True)
+        refresh_order_balance(
+            invoice, previous_rows.values(), *_split_balance_precisions(invoice, invoice.company), profile=posprofile,
+        )
 
     if expected_total is not None:
         # Compare the server-priced, tax-inclusive total without reapplying profile defaults.

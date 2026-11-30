@@ -1,3 +1,4 @@
+import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-session';
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
 import { t, tUser } from '../i18n';
@@ -136,6 +137,7 @@ const Header = () => {
     setShowUserMenu(!showUserMenu);
   };
 
+  const [switchingWaiter, setSwitchingWaiter] = useState(false);
   const { loggingOut, handleLogout } = useTillLogout();
 
   const handleClearCache = async () => {
@@ -221,6 +223,16 @@ const Header = () => {
           )}
 
           {/* G36: POS employee clock-in/out pill (hidden when HR attendance absent) */}
+          {user && posProfile && isFloorPadActive() && !isStaySignedIn(user, posProfile) && (
+            <Button type="button" variant="outline" disabled={outbox.offline || outbox.replaying || loggingOut || switchingWaiter}
+              onClick={async () => {
+                setSwitchingWaiter(true);
+                try { await floorSignOut(); }
+                finally { setSwitchingWaiter(false); }
+              }}>
+              {t('header.switch_waiter')}
+            </Button>
+          )}
           <TimeclockButton
             posProfile={posProfileName}
             disabled={outbox.offline || outbox.replaying}

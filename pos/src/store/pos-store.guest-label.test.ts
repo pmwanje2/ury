@@ -71,3 +71,70 @@ it('resetOrderState and clearTableOrder clear the label', () => {
   usePOSStore.getState().clearTableOrder();
   expect(guest().guestLabel).toBe('');
 });
+
+
+it('restores seat names when opening a table and clears them on the next table', async () => {
+  const order = orderWithItems('Susan');
+  getTableOrderMock.mockResolvedValue({ message: { ...order.message, custom_seat_names: '{"2":"Grace"}' } });
+  await usePOSStore.getState().loadTableOrder('T1');
+  expect(usePOSStore.getState().seatNames).toEqual({ 2: 'Grace' });
+  getTableOrderMock.mockResolvedValue({ message: null });
+  await usePOSStore.getState().loadTableOrder('T2');
+  expect(usePOSStore.getState().seatNames).toEqual({});
+});
+
+it('keeps only operator edits and explicit clears in the round seat patch', async () => {
+  const order = orderWithItems('Susan');
+  getTableOrderMock.mockResolvedValue({ message: { ...order.message, custom_seat_names: '{"2":"Grace","3":"Jo"}' } });
+  await usePOSStore.getState().loadTableOrder('T1');
+  usePOSStore.getState().setSeatName(1, 'Ada');
+  usePOSStore.getState().setSeatName(3, '');
+  expect(usePOSStore.getState().dirtySeatNames).toEqual({ 1: 'Ada', 3: '' });
+  await usePOSStore.getState().loadTableOrder('T1');
+  expect(usePOSStore.getState().dirtySeatNames).toEqual({});
+});
+
+function namedCheck(id: string, seat: string) {
+  return { message: { ...orderWithItems(null).message, name: id, custom_seat_names: JSON.stringify({ 1: seat }) } };
+}
+
+it('keeps edits with the selected check when the previous table responds last', async () => {
+  let finishA!: (response: ReturnType<typeof namedCheck>) => void;
+  getTableOrderMock.mockReturnValueOnce(new Promise(resolve => { finishA = resolve; }));
+  getTableOrderMock.mockResolvedValueOnce(namedCheck('CHECK-B', 'Pat'));
+  const store = usePOSStore.getState;
+  store().setSelectedTable('A', null);
+  store().setSelectedTable('B', null);
+  await vi.waitFor(() => expect(store().orderId).toBe('CHECK-B'));
+  store().setSeatName(1, 'Ada');
+  finishA(namedCheck('CHECK-A', 'Jo'));
+  await Promise.resolve();
+  expect(store()).toMatchObject({
+    selectedTable: 'B', orderId: 'CHECK-B', seatNames: { 1: 'Ada' }, dirtySeatNames: { 1: 'Ada' },
+  });
+});
+
+it('drops a reverted name from the dirty seat patch', async () => {
+  getTableOrderMock.mockResolvedValue(namedCheck('CHECK-B', 'Pat'));
+  await usePOSStore.getState().loadTableOrder('B');
+  usePOSStore.getState().setSeatName(1, 'Ada');
+  usePOSStore.getState().setSeatName(1, 'Pat');
+  expect(usePOSStore.getState().dirtySeatNames).toEqual({});
+});
+
+it('keeps the newer load pending and ignores it after clearing the table', async () => {
+  let finishA!: (response: ReturnType<typeof namedCheck>) => void;
+  let finishB!: (response: ReturnType<typeof namedCheck>) => void;
+  getTableOrderMock.mockReturnValueOnce(new Promise(resolve => { finishA = resolve; }));
+  getTableOrderMock.mockReturnValueOnce(new Promise(resolve => { finishB = resolve; }));
+  const store = usePOSStore.getState;
+  const first = store().loadTableOrder('A');
+  const second = store().loadTableOrder('B');
+  finishA(namedCheck('CHECK-A', 'Jo'));
+  await first;
+  expect(store().orderLoading).toBe(true);
+  store().clearTableOrder();
+  finishB(namedCheck('CHECK-B', 'Pat'));
+  await second;
+  expect(store()).toMatchObject({ orderLoading: false, orderId: null, loadedSeatNames: {}, dirtySeatNames: {} });
+});

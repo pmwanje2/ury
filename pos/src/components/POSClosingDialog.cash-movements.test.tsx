@@ -41,7 +41,8 @@ vi.mock('../lib/checklist-api', () => ({
   getChecklist: (...args: unknown[]) => getChecklistMock(...args),
 }));
 
-vi.mock('@ury/core', () => ({
+vi.mock('@ury/core', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@ury/core')>(),
   shouldMaskAmounts: vi.fn(() => false),
   call: {
     get: (...args: unknown[]) => callGetMock(...args),

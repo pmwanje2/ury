@@ -15,6 +15,8 @@ export interface POSOpeningResponse {
 }
 
 export interface POSCloseValidationResponse {
+  overdue_opening?: string;
+  business_day_end_ms?: number;
   message: string;
 }
 
@@ -63,9 +65,14 @@ export interface POSOpeningContext {
   rooms?: string[];
   session_start?: string;
   daily_close_pending: boolean;
+  daily_close_opening_entry?: string | null;
   multi_cashier: POSOpeningMultiCashierFlags;
   permissions: POSOpeningPermissions;
   occupied_entry?: POSOpeningOccupiedEntry | null;
+}
+
+export function dailyCloseOpeningId(context?: POSOpeningContext | null) {
+  return context?.daily_close_opening_entry?.trim() || undefined;
 }
 
 export interface POSOpeningContextResponse {
@@ -149,14 +156,16 @@ export const checkPOSOpening = async (user?: string): Promise<POSOpeningResponse
 
 export const validatePOSClose = async (posProfile: string): Promise<POSCloseValidationResponse> => {
   try {
-    const response = await call.get<POSCloseValidationResponse>(
+    const response = await call.get<{ message: string | { status: string; business_day_end_ms?: number; overdue_opening?: string } }>(
       'ury.ury_pos.api.validate_pos_close',
       {
-        pos_profile: posProfile
+        pos_profile: posProfile, include_business_day_end: 1
       }
     );
 
-    return response;
+    const result = response.message;
+    return typeof result === 'string' ? { message: result } :
+      { message: result.status, business_day_end_ms: result.business_day_end_ms, overdue_opening: result.overdue_opening };
   } catch (error) {
     console.error('Error validating POS close status:', error);
     throw error;

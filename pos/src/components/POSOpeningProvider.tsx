@@ -1,14 +1,18 @@
+import { storageClose, admissionOvertaken, reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
 import { offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { useLocation } from 'react-router-dom';
 import {
   checkPOSOpening,
+  dailyCloseOpeningId,
+  getPOSOpeningContext,
   parseFrappeError,
   validatePOSClose,
   POSOpeningEntryRef,
 } from '../lib/pos-opening-api';
+import { isFloorPadActive } from '../lib/floor-session';
 import { getChecklist } from '../lib/checklist-api';
 import { usePOSStore } from '../store/pos-store';
 import { useRootStore } from '../store/root-store';
@@ -68,21 +72,20 @@ function getHttpStatus(error: unknown): number | undefined {
   return undefined;
 }
 
-function readConfirmedOpening(key: string | null): POSOpeningEntryRef | null {
-  if (!key) return null;
-  try {
-    const entry = JSON.parse(sessionStorage.getItem(key) || 'null');
-    return entry && typeof entry === 'object' && 'name' in entry ? entry as POSOpeningEntryRef : null;
-  } catch {
-    return null;
-  }
-}
-
 const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
+  // Include notifications that arrive before a pending server lookup identifies its opening.
+  const pendingCloses = useRef<Set<string> | null>(null);
+  const closeSequence = useRef(0);
+  const overdueOpening = useRef<string>(undefined);
+  const pendingOutletContinue = useRef<{ user: string | undefined; entry: POSOpeningEntryRef } | null>(null);
+  const checkSeqRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [blockingState, setBlockingState] = useState<OpeningBlockingState | null>(null);
   const [blockingMessage, setBlockingMessage] = useState<string>('');
   const [existingEntry, setExistingEntry] = useState<POSOpeningEntryRef | null>(null);
+  const [activeCutoff, setActiveCutoff] = useState<{ deadline: number; offline: boolean }>();
+  const existingEntryRef = useRef(existingEntry);
+  useLayoutEffect(() => { existingEntryRef.current = existingEntry; }, [existingEntry]);
   // Set once checkPOSOpening() confirms the POS is open but today's Opening
   // checklist log isn't status="Complete" yet. Takes priority over the
   // daily-close check below -- the cashier must clear the checklist before
@@ -96,6 +99,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const {
     posProfile,
     requiresOutletSelection,
+    switchOutlet,
     showVoluntaryClosing,
     setShowVoluntaryClosing,
     fetchPosProfile,
@@ -106,47 +110,120 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const settled = isSettledRoute(location.pathname);
   const isGated = isOpeningGatedRoute(location.pathname);
 
+  const userName = user?.name;
+  const posProfileRef = useRef(posProfile);
+  useLayoutEffect(() => { posProfileRef.current = posProfile; }, [posProfile]);
+
+  const contextGenRef = useRef(0);
+  const [generation, setGeneration] = useState(0);
+  const currentContext = useCallback(() => generation === contextGenRef.current, [generation]);
+
   const canAccessDesk = user?.name === 'Administrator';
 
   const clearBlockingState = useCallback(() => {
+    overdueOpening.current = undefined;
     setBlockingState(null);
     setBlockingMessage('');
     setShowClosingDialog(false);
   }, []);
 
   const handleScreenError = useCallback(
-    (state: OpeningBlockingState, message?: string) => {
+    (state: OpeningBlockingState, message?: string, openingName?: string) => {
+      if (!currentContext()) return;
+      overdueOpening.current = openingName;
       setBlockingState(state);
       setBlockingMessage(message || '');
     },
-    []
+    [currentContext]
   );
 
   // resumeEntry: continue on another operator's joinable open till. It takes
   // the same company/profile, checklist and daily-close path as an own entry.
-  const checkPOSStatus = useCallback(async (resumeEntry?: POSOpeningEntryRef) => {
-    if (!posProfile) return;
+  const checkPOSStatus = useCallback(async (resumeEntry?: POSOpeningEntryRef, verifyContinue = false) => {
+    const posProfile = posProfileRef.current;
+    const seq = ++checkSeqRef.current;
+    const isCurrent = () => seq === checkSeqRef.current;
+    if (!posProfile || !isGated) return;
 
-    const key = getUserSessionStorageKey('ury_offline_opening', user?.name);
+    const closed = new Set<string>();
+    pendingCloses.current = closed;
+    const wasClosed = (name: string) => closed.has(name) || isOpeningRevoked(name);
+    const key = getUserSessionStorageKey('ury_offline_opening', userName);
+    let snapshot: ReturnType<typeof openingRevocationSnapshot> = null;
     const invalidate = () => { if (key) sessionStorage.removeItem(key); };
+    setActiveCutoff(undefined);
     setIsLoading(true);
     clearBlockingState();
     setExistingEntry(null);
     setNeedsOpeningChecklist(false);
 
+    const blockDailyClose = (openingId?: string) => {
+      const name = openingId?.trim() || undefined;
+      if (name ? closed.has(name) : closed.size > 0) {
+        void checkPOSStatus();
+        return;
+      }
+      overdueOpening.current = name;
+      setBlockingState('dailyClosePending');
+      setIsLoading(false);
+    };
+    let contextOpening: string | undefined;
+    let dailyClosePending = false;
     try {
-      const response = resumeEntry
-        ? { message: [resumeEntry] }
-        : await checkPOSOpening(user?.name);
-      const entries = normalizeOpenEntries(response.message);
+      if (verifyContinue && resumeEntry) {
+        snapshot = openingRevocationSnapshot();
+        const context = await getPOSOpeningContext(resumeEntry.pos_profile || posProfile.name);
+        if (!isCurrent()) return;
+        dailyClosePending = context.daily_close_pending === true;
+        contextOpening = dailyCloseOpeningId(context);
+        if (dailyClosePending) invalidate();
+        const occupied = context.occupied_entry;
+        if (occupied?.joinable !== true || occupied.name !== resumeEntry.name ||
+            context.selected_profile !== resumeEntry.pos_profile || context.company !== resumeEntry.company ||
+            context.multi_cashier?.enabled) resumeEntry = undefined;
+      }
+      let entries: POSOpeningEntryRef[] | null = resumeEntry ? [resumeEntry] : null;
+      if (!resumeEntry && !dailyClosePending) {
+        snapshot = openingRevocationSnapshot();
+        const response = await checkPOSOpening(userName);
+        if (!isCurrent()) return;
+        entries = normalizeOpenEntries(response.message);
+      }
+      if (!dailyClosePending && !resumeEntry && !entries?.length && isFloorPadActive()) {
+        snapshot = openingRevocationSnapshot();
+        const context = await getPOSOpeningContext(posProfile.name).catch(error => {
+          if (isLinkDown(error)) throw error;
+          return null;
+        });
+        if (!isCurrent()) return;
+        dailyClosePending ||= context?.daily_close_pending === true;
+        if (dailyClosePending) invalidate();
+        const occupied = context?.occupied_entry;
+        contextOpening = dailyCloseOpeningId(context);
+        if (
+          context && occupied?.joinable === true && occupied.name &&
+          context.selected_profile === posProfile.name &&
+          context.company === posProfile.company && !context.multi_cashier?.enabled
+        ) {
+          entries = [{
+            name: occupied.name,
+            company: context.company,
+            pos_profile: context.selected_profile,
+            period_start_date: occupied.period_start_date,
+          }];
+        }
+      }
 
-      // No open entry for this user -> show the native opening screen.
-      // ERPNext v16's check_opening_entry returns an empty list here; older
-      // versions returned 1. Either shape means "not opened" -- without the
-      // empty-list arm the opening-checklist gate below is skipped entirely
-      // and the cashier hits the server-side Dependent Checklist validation
-      // as a hard error with no UI path to clear it.
-      if (response.message === 1 || !entries || entries.length === 0) {
+      for (const entry of entries ?? []) {
+        const current = () => isCurrent() && !closed.has(entry.name);
+        const accepted = await reconcileOnlineOpening(entry.name, snapshot, current);
+        if (!isCurrent()) return;
+        if (!accepted || closed.has(entry.name)) {
+          void checkPOSStatus();
+          return;
+        }
+      }
+      if (!entries?.length) {
         invalidate();
         // Gate on the Opening checklist BEFORE the opening screen: the
         // role-based Dependent Checklist validations (grillax port) block
@@ -157,12 +234,14 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         if (posProfile.name) {
           try {
             const { logStatus } = await getChecklist(posProfile.name, 'Opening');
+            if (!isCurrent()) return;
             if (logStatus !== 'Complete') {
               setNeedsOpeningChecklist(true);
               setIsLoading(false);
               return;
             }
           } catch (error) {
+            if (!isCurrent()) return;
             console.error('Failed to check opening checklist status:', error);
             // On error, block on the checklist for safety.
             setNeedsOpeningChecklist(true);
@@ -170,15 +249,17 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
             return;
           }
         }
-        if (posProfile.custom_daily_pos_close === 1) {
-          const closeResponse = await validatePOSClose(posProfile.name);
-          if (closeResponse.message === 'Failed') {
-            setBlockingState('dailyClosePending');
-            setIsLoading(false);
-            return;
-          }
+        if (dailyClosePending) {
+          blockDailyClose(contextOpening);
+          return;
         }
-        setIsLoading(false);
+        const closeResponse = await validatePOSClose(posProfile.name);
+        if (!isCurrent()) return;
+        if (closeResponse.message === 'Failed') {
+          blockDailyClose(closeResponse.overdue_opening);
+        } else {
+          setIsLoading(false);
+        }
         return;
       }
 
@@ -200,7 +281,6 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         ) || entries[0];
 
       if (readConfirmedOpening(key)?.name !== matchingEntry.name) invalidate();
-      setExistingEntry(matchingEntry);
 
       const isSameContext =
         matchingEntry.company === posProfile.company &&
@@ -208,10 +288,21 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
       if (!isSameContext) {
         invalidate();
-        setBlockingState('crossCompanyOpen');
+        const selectedContext = matchingEntry.pos_profile !== posProfile.name
+          ? await getPOSOpeningContext(posProfile.name) : null;
+        if (!isCurrent()) return;
+        if (selectedContext?.daily_close_pending) {
+          blockDailyClose(dailyCloseOpeningId(selectedContext));
+          return;
+        } else if (!wasClosed(matchingEntry.name)) {
+          setExistingEntry(matchingEntry);
+          setBlockingState('crossCompanyOpen');
+        }
         setIsLoading(false);
         return;
       }
+
+      setExistingEntry(matchingEntry);
 
       // Gate on the Opening checklist before the daily-close check below --
       // the cashier must clear it before we look at whether a previous
@@ -219,6 +310,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       if (posProfile.name) {
         try {
           const { logStatus } = await getChecklist(posProfile.name, 'Opening');
+          if (!isCurrent()) return;
           if (logStatus !== 'Complete') {
             invalidate();
             setNeedsOpeningChecklist(true);
@@ -226,6 +318,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
             return;
           }
         } catch (error) {
+          if (!isCurrent()) return;
           if (isLinkDown(error)) throw error;
           invalidate();
           console.error('Failed to check opening checklist status:', error);
@@ -236,21 +329,53 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         }
       }
 
-      if (posProfile.custom_daily_pos_close === 1) {
-        const closeResponse = await validatePOSClose(posProfile.name);
-        if (closeResponse.message === 'Failed') {
+      if (dailyClosePending) {
+        blockDailyClose(contextOpening);
+        return;
+      }
+      const closeResponse = await validatePOSClose(posProfile.name);
+      if (!isCurrent()) return;
+      const businessDayEnd = closeResponse.business_day_end_ms;
+      if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
+        invalidate();
+        blockDailyClose(closeResponse.message === 'Failed' ? closeResponse.overdue_opening : undefined);
+        return;
+      }
+
+      if (key && offlineCaptureEnabled(posProfile)) {
+        const valid = await writeConfirmedOpening(key, {
+          ...matchingEntry,
+          business_day_end_ms: businessDayEnd,
+          daily_pos_close: businessDayEnd !== undefined,
+        }, () => isCurrent() && !closed.has(matchingEntry.name), snapshot).catch(() => { if (isCurrent()) invalidate(); });
+        if (!isCurrent()) return;
+        if (valid === false) {
           invalidate();
-          setBlockingState('dailyClosePending');
-          setIsLoading(false);
+          void checkPOSStatus();
           return;
         }
       }
-
-      if (key && offlineCaptureEnabled(posProfile)) sessionStorage.setItem(key, JSON.stringify(matchingEntry));
+      if (admissionOvertaken(matchingEntry.name, snapshot)) {
+        invalidate();
+        void checkPOSStatus();
+        return;
+      }
+      if (wasClosed(matchingEntry.name)) {
+        invalidate();
+        setExistingEntry(null);
+        setIsLoading(false);
+        return;
+      }
+      if (businessDayEnd !== undefined) setActiveCutoff({ deadline: businessDayEnd, offline: false });
       setIsLoading(false);
     } catch (error) {
-      const confirmed = isLinkDown(error) && offlineCaptureEnabled(posProfile) ? readConfirmedOpening(key) : null;
-      if (confirmed && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company) {
+      if (!isCurrent()) return;
+      const confirmed = !verifyContinue && isLinkDown(error) && offlineCaptureEnabled(posProfile) ? readConfirmedOpening(key) : null;
+      if (confirmed && !closed.has(confirmed.name) && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company &&
+          (posProfile.custom_daily_pos_close !== 1 || confirmed.daily_pos_close === true)) {
+        if (confirmed.daily_pos_close && confirmed.business_day_end_ms !== undefined) {
+          setActiveCutoff({ deadline: confirmed.business_day_end_ms, offline: true });
+        }
         setExistingEntry(confirmed);
         setIsLoading(false);
         return;
@@ -275,8 +400,10 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
 
       setIsLoading(false);
+    } finally {
+      if (pendingCloses.current === closed) pendingCloses.current = null;
     }
-  }, [posProfile, user?.name, clearBlockingState]);
+  }, [userName, isGated, clearBlockingState]);
 
   const refreshOutletShiftMeta = useCallback(() => {
     void fetchPosProfile?.();
@@ -284,22 +411,122 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   }, [fetchPosProfile, fetchAvailableOutlets]);
 
   const handleOpeningSuccess = useCallback(() => {
+    if (!currentContext()) return;
     clearBlockingState();
     checkPOSStatus();
     refreshOutletShiftMeta();
-  }, [clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
+  }, [currentContext, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
   const handleClosingSuccess = useCallback(() => {
+    if (!currentContext()) return;
+    setShowVoluntaryClosing(false);
     clearBlockingState();
     checkPOSStatus();
     refreshOutletShiftMeta();
-  }, [clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
+  }, [currentContext, setShowVoluntaryClosing, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
-  useEffect(() => {
-    if (posProfile && !settled) {
-      checkPOSStatus();
+  useLayoutEffect(() => {
+    const dailyClosePending = blockingState === 'dailyClosePending';
+    const revoke = (name?: string, recheck = blockingState === 'crossCompanyOpen' || dailyClosePending) => {
+      ++closeSequence.current;
+      if (name) pendingCloses.current?.add(name);
+      const cleared = clearConfirmedOpening(userName, name);
+      const existingEntry = existingEntryRef.current;
+      if (name && dailyClosePending && overdueOpening.current && name !== overdueOpening.current) return;
+      if (name && !dailyClosePending && existingEntry?.name !== name && (existingEntry || !cleared)) return;
+      ++checkSeqRef.current;
+      setExistingEntry(null);
+      if (recheck || pendingCloses.current) {
+        void checkPOSStatus();
+      } else {
+        setIsLoading(false);
+      }
+    };
+    const onShiftClosed = (event: Event) => {
+      const { user, openingEntryName } = (event as CustomEvent).detail;
+      if (openingEntryName || user === userName) revoke(openingEntryName);
+    };
+    let channel: BroadcastChannel | undefined;
+    if (typeof BroadcastChannel === 'function') {
+      try {
+        channel = new BroadcastChannel(REVOCATIONS);
+        channel.addEventListener('message', ({ data }) => {
+          if (data?.type === 'revoked' && (data.openingEntryName || data.user === userName)) {
+            revoke(data.openingEntryName);
+          }
+        });
+      } catch {
+        // Storage events remain available when channels are restricted.
+      }
     }
-  }, [posProfile, checkPOSStatus, settled]);
+    const onStorage = (event: StorageEvent) => {
+      if ((event.key === REVOCATIONS || event.key === null) && event.newValue === null) {
+        if (event.storageArea && event.storageArea !== localStorage) return;
+        revoke(undefined, true);
+        return;
+      }
+      if (event.key === REVOCATIONS && event.newValue) {
+        const closedId = storageClose(event.oldValue, event.newValue);
+        if (closedId) revoke(closedId);
+        else if (closedId === undefined && (dailyClosePending || pendingCloses.current || existingEntryRef.current)) {
+          revoke(undefined, true);
+        }
+        const active = existingEntryRef.current;
+        const key = getUserSessionStorageKey('ury_offline_opening', userName);
+        if (active && key && sessionStorage.getItem(key) && !readConfirmedOpening(key)) {
+          revoke(active.name);
+        }
+      }
+      if (event.newValue !== null && event.key?.startsWith(REVOKED_OPENING_PREFIX)) {
+        revoke(event.key.slice(REVOKED_OPENING_PREFIX.length));
+      }
+    };
+    window.addEventListener(POS_SHIFT_CLOSED, onShiftClosed);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      channel?.close();
+      window.removeEventListener(POS_SHIFT_CLOSED, onShiftClosed);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [userName, checkPOSStatus, blockingState]);
+
+  useLayoutEffect(() => {
+    if (!existingEntry || !activeCutoff || !isGated) return;
+    const key = getUserSessionStorageKey('ury_offline_opening', userName);
+    let timer: number | undefined;
+    const revalidate = () => {
+      window.clearTimeout(timer);
+      if ((activeCutoff.offline && readConfirmedOpening(key)?.name !== existingEntry.name) || Date.now() >= activeCutoff.deadline) {
+        clearConfirmedOpening(userName, existingEntry.name);
+        setExistingEntry(null);
+        if (!activeCutoff.offline) void checkPOSStatus();
+        return;
+      }
+      timer = window.setTimeout(revalidate, Math.min(activeCutoff.deadline - Date.now(), 0x7fffffff));
+    };
+    revalidate();
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', revalidate);
+    };
+  }, [existingEntry, activeCutoff, userName, isGated, checkPOSStatus]);
+
+  const captureEnabled = offlineCaptureEnabled(posProfile);
+  useLayoutEffect(() => {
+    setGeneration(++contextGenRef.current);
+    const pending = pendingOutletContinue.current;
+    pendingOutletContinue.current = null;
+    const resume = pending && pending.user === userName && pending.entry.pos_profile === posProfile?.name
+      ? pending.entry : undefined;
+    void checkPOSStatus(resume, !!resume);
+    return () => {
+      ++contextGenRef.current;
+      ++checkSeqRef.current;
+    };
+  }, [checkPOSStatus, userName, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, captureEnabled, settled]);
 
   if (settled) return <>{children}</>;
 
@@ -313,7 +540,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     );
   }
 
-  if (isLoading) {
+  if (isGated && isLoading) {
     return (
       <div className="fixed inset-0 bg-white flex items-center justify-center z-50">
         <div className="text-center">
@@ -325,10 +552,13 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     );
   }
 
-  if (showClosingDialog && posProfile) {
+  if (isGated && showClosingDialog && posProfile) {
     return (
       <POSClosingDialog
         open={showClosingDialog}
+        mandatory
+        requiredOpeningId={overdueOpening.current}
+        onRequiredOpeningMissing={handleOpeningSuccess}
         onOpenChange={(open) => {
           if (!open) setShowClosingDialog(false);
         }}
@@ -340,7 +570,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   // Opening requirements (blocking state, checklist, or opening entry creation)
   // only block transactional routes (/register, /tables, /orders).
   // Cashiers can freely view non-gated routes like /dashboard.
-  if (!isGated && (!existingEntry || blockingState || needsOpeningChecklist)) {
+  if (!isGated) {
     return (
       <>
         {children}
@@ -350,11 +580,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
             onOpenChange={(open) => {
               if (!open) setShowVoluntaryClosing(false);
             }}
-            onClosingSubmitted={() => {
-              setShowVoluntaryClosing(false);
-              checkPOSStatus();
-              refreshOutletShiftMeta();
-            }}
+            onClosingSubmitted={handleClosingSuccess}
           />
         )}
       </>
@@ -369,9 +595,15 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         existingEntry={existingEntry}
         canAccessDesk={canAccessDesk}
         onRetry={() => checkPOSStatus()}
-        onContinue={() => setBlockingState(null)}
+        onContinue={() => {
+          if (!currentContext() || blockingState !== 'crossCompanyOpen' || !existingEntry) return;
+          // Admission runs again when the selected profile changes.
+          void switchOutlet(existingEntry.pos_profile).catch(error =>
+            handleScreenError('genericError', parseFrappeError(error) || t('outlets.switch_failed'))
+          );
+        }}
         onCloseNow={
-          blockingState === 'dailyClosePending'
+          blockingState === 'dailyClosePending' && overdueOpening.current
             ? () => setShowClosingDialog(true)
             : undefined
         }
@@ -386,20 +618,47 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         posProfile={posProfile.name}
         checklistType="Opening"
         onComplete={() => {
+          if (!currentContext()) return;
           setNeedsOpeningChecklist(false);
-          checkPOSStatus(existingEntry || undefined);
+          checkPOSStatus(existingEntry || undefined, true);
         }}
       />
     );
   }
 
-  if (!existingEntry) {
+  if (!existingEntry && !showVoluntaryClosing) {
     return (
       <POSOpeningScreen
+        closeSequence={closeSequence}
+        activeProfile={posProfile?.name}
+        onSelectOverdueProfile={(profile) => {
+          if (!currentContext()) return;
+          void switchOutlet(profile).catch(error =>
+            handleScreenError('genericError', parseFrappeError(error) || t('outlets.switch_failed'))
+          );
+        }}
         onSuccess={handleOpeningSuccess}
         onError={handleScreenError}
         onContinue={(entry) => {
-          checkPOSStatus(entry);
+          if (!currentContext()) return;
+          if (entry.pos_profile && entry.pos_profile !== posProfile?.name) {
+            pendingOutletContinue.current = { user: userName, entry };
+            setIsLoading(true);
+            void switchOutlet(entry.pos_profile).then(() => {
+              // A completed switch normally triggers admission via the profile effect.
+              if (currentContext() && usePOSStore.getState().posProfile?.name !== entry.pos_profile) {
+                pendingOutletContinue.current = null;
+                setIsLoading(false);
+              }
+            }).catch(error => {
+              if (!currentContext()) return;
+              pendingOutletContinue.current = null;
+              setIsLoading(false);
+              handleScreenError('genericError', parseFrappeError(error) || t('outlets.switch_failed'));
+            });
+            return;
+          }
+          checkPOSStatus(entry, true);
           refreshOutletShiftMeta();
         }}
       />
@@ -408,7 +667,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
   return (
     <>
-      {children}
+      {existingEntry && children}
       {/*
         Voluntary close (Header menu "Close Shift"), distinct from the
         dailyClosePending forced path above. Rendered as an overlay
@@ -423,11 +682,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           onOpenChange={(open) => {
             if (!open) setShowVoluntaryClosing(false);
           }}
-          onClosingSubmitted={() => {
-            setShowVoluntaryClosing(false);
-            checkPOSStatus();
-            refreshOutletShiftMeta();
-          }}
+          onClosingSubmitted={handleClosingSuccess}
         />
       )}
     </>
