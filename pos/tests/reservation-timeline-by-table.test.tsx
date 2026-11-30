@@ -45,3 +45,12 @@ it('lays bookings out one row per table and opens the one that is clicked', () =
   expect(view.container.textContent).toMatch(/Grace/);
   expect(view.container.textContent).toMatch(/Ada/);
 });
+
+it('sorts floor tables naturally before reservation-only tables', () => {
+  const view = render(
+    <TableReservationTimeline tables={['T-10', 'T-2', 'T-1'].map(table)}
+      reservations={[booking('TR-extra', 'A-1', 'Ada')]} selectedDate={new Date(2026, 10, 23)} />,
+  );
+  expect(view.getAllByRole('row').map(row => row.getAttribute('aria-label')))
+    .toEqual(['T-1', 'T-2', 'T-10', 'A-1']);
+});

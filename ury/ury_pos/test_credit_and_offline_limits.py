@@ -16,7 +16,7 @@ import frappe
 from ury import hooks
 from ury.ury.doctype.ury_order import ury_order as order
 from ury.ury.hooks import ury_pos_invoice
-from ury.ury_pos import api
+from ury.ury_pos import api, credit
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -441,23 +441,33 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         self.profile.custom_order_type_customers = [frappe._dict(customer="House")]
         self.f.get_all.return_value = [
             frappe._dict(parent=name, credit_limit=limit) for name, limit in
-            [("Walk-in", 100), ("House", 200), ("AC-1", 500), ("Hidden", 800), ("AC-1", 300)]
+            [("Walk-in", 100), ("House", 200), ("AC-1", 300), ("Hidden", 800), ("AC-1", 500)]
         ]
         self.f.get_list.return_value = [frappe._dict(name="AC-1", customer_name="Acme")]
         with patch.object(api, "frappe", self.f):
             rows = api.credit_accounts("Till A", "Acme")
+        self.limit = self.f.get_all.return_value[2].credit_limit
+        checkout_limit = credit.credit_limit("AC-1", "Hotel")
+        self.assertEqual(rows[0]["limit"], checkout_limit)
+        self.assertEqual(checkout_limit, 300)
+        self.f.db.get_value.assert_called_with(
+            "Customer Credit Limit",
+            {"parenttype": "Customer", "parentfield": "credit_limits", "parent": "AC-1",
+             "company": "Hotel", "credit_limit": [">", 0]},
+            "credit_limit", order_by="idx asc, name asc", for_update=True,
+        )
         self.f.get_all.assert_called_once_with(
             "Customer Credit Limit",
             filters={"parenttype": "Customer", "parentfield": "credit_limits",
                      "company": "Hotel", "credit_limit": [">", 0]},
-            fields=["parent", "credit_limit"], limit_page_length=0,
+            fields=["parent", "credit_limit"], order_by="idx asc, name asc", limit_page_length=0,
         )
         self.f.get_list.assert_called_once_with(
             "Customer", filters={"disabled": 0, "name": ["in", ["AC-1", "Hidden"]]},
             or_filters={"name": ["like", "%Acme%"], "customer_name": ["like", "%Acme%"]},
             fields=["name", "customer_name"], order_by="customer_name asc, name asc", page_length=20,
         )
-        self.assertEqual([(row["name"], row["limit"]) for row in rows], [("AC-1", 500)])
+        self.assertEqual([(row["name"], row["limit"]) for row in rows], [("AC-1", 300)])
         self.gl.assert_called_once()
 
     def test_credit_search_requires_till_access_and_customer_read(self):
