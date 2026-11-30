@@ -14,6 +14,7 @@ import { REVOCATIONS, readConfirmedOpening, revokeConfirmedOpening, writeConfirm
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
+  switchOutlet: vi.fn(),
   fetchPosProfile: vi.fn(),
   closing: false,
   profile: { name: 'POS-1', company: 'Test Co', custom_daily_pos_close: 1, ury_offline_capture: 1 as number | string | boolean },
@@ -21,12 +22,18 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('../store/root-store', () => ({ useRootStore: () => ({ user: state.user }) }));
 vi.mock('../store/pos-store', () => ({ usePOSStore: () => ({
-  posProfile: state.profile, fetchPosProfile: state.fetchPosProfile, showVoluntaryClosing: state.closing, setShowVoluntaryClosing: vi.fn(),
+  posProfile: state.profile, switchOutlet: state.switchOutlet, fetchPosProfile: state.fetchPosProfile, showVoluntaryClosing: state.closing, setShowVoluntaryClosing: vi.fn(),
 }) }));
 vi.mock('../lib/pos-opening-api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/pos-opening-api')>(),
   checkPOSOpening: vi.fn(), getPOSOpeningContext: vi.fn(),
   createPOSOpening: vi.fn(), validatePOSClose: vi.fn(),
+}));
+vi.mock('@ury/ui', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@ury/ui')>(),
+  Select: ({ children, value, onValueChange }: { children: React.ReactNode, value: string, onValueChange: (value: string) => void }) =>
+    <select value={value} onChange={event => onValueChange(event.target.value)}>{children}</select>,
+  SelectItem: ({ children, value }: { children: React.ReactNode, value: string }) => <option value={value}>{children}</option>,
 }));
 vi.mock('../lib/checklist-api', () => ({ getChecklist: vi.fn() }));
 let completeChecklist: () => void;
@@ -783,5 +790,60 @@ describe('bounded cross-tab revocation', () => {
     expect.soft(container.textContent).not.toContain('POS workspace');
     await offlineRemount();
     expect(container.textContent).not.toContain('POS workspace');
+  });
+});
+
+describe('cross-profile admission', () => {
+  const elsewhere = { ...opening, name: 'OPEN-2', pos_profile: 'POS-2' };
+
+  it('checks the selected profile for daily close before offering the other session on load', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [elsewhere] });
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, daily_close_pending: true }));
+    await render('/register');
+    expect(container.textContent).toContain("Yesterday's session was never closed");
+    expect(container.textContent).not.toMatch(/Open Session Elsewhere|Continue to POS|POS workspace/i);
+    expect(getPOSOpeningContext).toHaveBeenCalledWith(opening.pos_profile);
+  });
+
+  it('continues on the shared till chosen in the desktop profile dropdown', async () => {
+    const profiles = [{ name: opening.pos_profile }, { name: elsewhere.pos_profile }];
+    vi.mocked(getPOSOpeningContext).mockImplementation(async profile => asContext({
+      ...context, allowed_profiles: profiles, selected_profile: profile || opening.pos_profile,
+      occupied_entry: profile === elsewhere.pos_profile ? { ...context.occupied_entry, name: elsewhere.name } : null,
+    }));
+    const original = state.profile;
+    state.switchOutlet.mockImplementation(async name => { state.profile = { ...original, name }; });
+    try {
+      await render('/register');
+      const select = container.querySelector('select')!;
+      await act(async () => {
+        select.value = elsewhere.pos_profile;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      vi.mocked(getPOSOpeningContext).mockClear();
+      await act(async () => continueButton().click());
+      await render('/register');
+      expect(getPOSOpeningContext).toHaveBeenCalledWith(elsewhere.pos_profile);
+      expect(state.profile.name).toBe(elsewhere.pos_profile);
+      expect(validatePOSClose).toHaveBeenLastCalledWith(elsewhere.pos_profile);
+      expect(container.textContent).toContain('POS workspace');
+    } finally {
+      state.profile = original;
+      state.switchOutlet.mockReset();
+    }
+  });
+
+  it('rechecks the selected till after the other session closes in another tab', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [elsewhere] });
+    await render('/register');
+    expect(container.textContent).toMatch(/Open Session Elsewhere/i);
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: REVOCATIONS, newValue: JSON.stringify({ entries: [{ id: elsewhere.name }] }),
+      }));
+    });
+    expect(container.textContent).not.toMatch(/Open Session Elsewhere/i);
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    continueButton();
   });
 });
