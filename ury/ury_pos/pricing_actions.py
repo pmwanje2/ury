@@ -1527,12 +1527,13 @@ def _normalize_tax_indices(doc) -> None:
         _set_row_attr(row, "idx", idx)
 
 
-def sync_service_charge(doc, profile=None) -> None:
+def sync_service_charge(doc, profile=None, *, incremental=False) -> None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
     Always normalizes `doc.taxes` order to:
         `[base_item_taxes..., Service Charge (idx S), Service Charge Tax (idx S+1, row_id=S)?, Charged Tip...]`
     so `row_id` never shifts across tip updates, discounts, order-type switches, splits, or merges.
+    Incremental rounds already carry the original fixed charge or minimum on their retained balance.
     """
     if not doc or cint(doc.get("is_return")) == 1:
         return
@@ -1611,7 +1612,7 @@ def sync_service_charge(doc, profile=None) -> None:
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": flt(override_amount, prec),
+            "tax_amount": 0 if incremental else flt(override_amount, prec),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1622,7 +1623,7 @@ def sync_service_charge(doc, profile=None) -> None:
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": flt(effective_rule["fixed_amount"], prec),
+            "tax_amount": 0 if incremental else flt(effective_rule["fixed_amount"], prec),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1630,7 +1631,7 @@ def sync_service_charge(doc, profile=None) -> None:
     else:
         eff_rate = flt(override_rate) if has_override_rate else flt(effective_rule["rate"])
         calc_basis = effective_rule.get("calculation_basis") or "Post-Discount Subtotal"
-        floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"), prec)
+        floor_amt = 0.0 if has_override or incremental else flt(effective_rule.get("min_amount_floor"), prec)
 
         if calc_basis == "Pre-Discount Subtotal":
             computed_amt = flt(pre_disc_net * eff_rate / 100.0, prec)

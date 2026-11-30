@@ -137,6 +137,7 @@ const Header = () => {
     setShowUserMenu(!showUserMenu);
   };
 
+  const [switchingWaiter, setSwitchingWaiter] = useState(false);
   const { loggingOut, handleLogout } = useTillLogout();
 
   const handleClearCache = async () => {
@@ -223,7 +224,12 @@ const Header = () => {
 
           {/* G36: POS employee clock-in/out pill (hidden when HR attendance absent) */}
           {user && posProfile && isFloorPadActive() && !isStaySignedIn(user, posProfile) && (
-            <Button type="button" variant="outline" onClick={() => void floorSignOut()}>
+            <Button type="button" variant="outline" disabled={outbox.offline || outbox.replaying || loggingOut || switchingWaiter}
+              onClick={async () => {
+                setSwitchingWaiter(true);
+                try { await floorSignOut(); }
+                finally { setSwitchingWaiter(false); }
+              }}>
               {t('header.switch_waiter')}
             </Button>
           )}

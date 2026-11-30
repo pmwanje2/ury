@@ -810,9 +810,12 @@ def _guest_label(value):
     return label or None
 
 
-def _seat_names(value):
+def _seat_names(value, *, include_blank=False):
     if isinstance(value, str):
-        value = json.loads(value)
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            frappe.throw(_("Expected guest names indexed by seat number."), frappe.ValidationError)
     if not isinstance(value, dict) or len(value) > 99:
         frappe.throw(_("Expected guest names indexed by seat number."), frappe.ValidationError)
     result = {}
@@ -820,9 +823,17 @@ def _seat_names(value):
     for seat, name in value.items():
         if str(seat) not in valid_seats or not isinstance(name, str):
             frappe.throw(_("Invalid seat number or guest name."), frappe.ValidationError)
-        if label := _guest_label(name):
+        label = _guest_label(name)
+        if label or include_blank:
             result[str(seat)] = label
     return result
+
+
+def _stored_seat_names(doc):
+    try:
+        return _seat_names(doc.get("custom_seat_names") or {})
+    except frappe.ValidationError:
+        return {}
 
 
 def _split_kots_to_move(source, move_map, reservations_enabled, *, anchored=None):
@@ -1171,7 +1182,7 @@ def _apply_check_split(
     new_invoice.custom_bill_print_count = 0
     new_invoice.custom_kot_reprint_count = 0
     # the new check is named for who it is for, else keeps the source label
-    seat_names = _seat_names(source.get("custom_seat_names") or {})
+    seat_names = _stored_seat_names(source)
     moved_seats = {str(cint(row.get("custom_seat_no"))) for row in source.items
                    if move_map.get(row.name) and not row.get("custom_parent_line_key")}
     moved_names = {seat: name for seat, name in seat_names.items() if seat in moved_seats}
@@ -5096,12 +5107,9 @@ def sync_order(
     if comments is not None:
         invoice.custom_comments = comments
     if seat_names is not None:
-        updates = json.loads(seat_names) if isinstance(seat_names, str) else seat_names
-        names = _seat_names(updates)
-        existing = _seat_names(invoice.get("custom_seat_names") or {})
-        for seat in updates:
-            existing.pop(str(seat), None)
-        invoice.custom_seat_names = json.dumps({**existing, **names})
+        names = _stored_seat_names(invoice)
+        names.update(_seat_names(seat_names, include_blank=True))
+        invoice.custom_seat_names = json.dumps({seat: name for seat, name in names.items() if name})
     if clear_guest_label:
         invoice.custom_guest_label = ""
     elif guest_label:
@@ -5438,7 +5446,9 @@ def sync_order(
         from ury.ury_pos.split_balances import refresh_order_balance
 
         invoice.set_missing_item_details(for_validate=True)
-        refresh_order_balance(invoice, previous_rows.values(), *_split_balance_precisions(invoice, invoice.company))
+        refresh_order_balance(
+            invoice, previous_rows.values(), *_split_balance_precisions(invoice, invoice.company), profile=posprofile,
+        )
 
     if expected_total is not None:
         # Compare the server-priced, tax-inclusive total without reapplying profile defaults.

@@ -68,6 +68,7 @@ export function resolveOfflineModeConfig(
 }
 export interface OfflineUser { name: string; roles: string[] }
 export interface OfflineRound {
+  seat_names?: Record<number, string>;
   round_id: string;
   items: Array<{ item: string; item_name: string; qty: number; rate: number; comment?: string; ury_held?: number; reservation_line_key?: string }>;
   captured_at: string;
@@ -81,6 +82,7 @@ export function roundItems<T extends { reservation_line_key?: string }>(items: T
     ? { ...item, reservation_line_key: `${roundId}:${index}` } : item);
 }
 export interface OfflineOrder {
+  seat_names?: Record<number, string>;
   pos_profile: string; customer?: string; cashier?: string; owner?: string; waiter?: string;
   items: OfflineRound['items']; no_of_pax: number; invoice: string | null; last_invoice: string | null;
   mode_of_payment?: string; order_type: string; table?: string; room?: string; comments?: string | null;
@@ -383,8 +385,8 @@ export class OfflineOutbox {
     if (await this.tryPrint(entry, 'kot')) { round.offline_printed = 1; await save(entry); }
     return entry;
   }
-  private round(items: OfflineRound['items'], expected: number, roundId = uuid()): OfflineRound {
-    return { items: roundItems(structuredClone(items), roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
+  private round(order: OfflineOrder, expected: number, roundId = uuid()): OfflineRound {
+    return { seat_names: order.seat_names, items: roundItems(structuredClone(order.items), roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
   }
   // One open check per table, same as the server. A caller-supplied client id
   // keeps the total it was given (already cumulative). Auto-bind adds the new
@@ -395,7 +397,7 @@ export class OfflineOutbox {
     if (local) {
       await this.rememberPersistence();
       const last = local.rounds[local.rounds.length - 1]?.expected_total ?? 0;
-      return this.storeRound(local, this.round(order.items, last + total, roundId));
+      return this.storeRound(local, this.round(order, last + total, roundId));
     }
     const known = readOpenTableCheck(this.options.user.name, order.table);
     if (!known || rows.some((row) => row.client_order_id === known.clientOrderId)) return undefined;
@@ -411,7 +413,7 @@ export class OfflineOutbox {
       outage_id: outage, order: adopted, rounds: [], state: 'pending', next_round: 0, phase: 'order',
       ...(known.invoice ? { server_invoice: known.invoice } : {}),
     };
-    return this.storeRound(entry, this.round(order.items, (known.grandTotal ?? 0) + total, roundId));
+    return this.storeRound(entry, this.round(order, (known.grandTotal ?? 0) + total, roundId));
   }
   async capture(order: OfflineOrder, total: number, clientId?: string,
     reserved?: { clientOrderId: string; roundId: string }): Promise<OfflineEntry> {
@@ -447,7 +449,7 @@ export class OfflineOutbox {
       }
       if (previous?.settlement) throw new Error('This order already has a settlement.');
       await this.rememberPersistence();
-      const round = this.round(order.items, total, !previous ? reserved?.roundId : undefined);
+      const round = this.round(order, total, !previous ? reserved?.roundId : undefined);
       const entry: OfflineEntry = previous || { owner: this.options.user.name, profile: this.options.profile.name,
         client_order_id: reserved?.clientOrderId || uuid(), outage_id: outage, order: structuredClone(order), rounds: [], state: 'pending', next_round: 0, phase: 'order' };
       return this.storeRound(entry, round);
@@ -592,6 +594,7 @@ export class OfflineOutbox {
             while (entry.next_round < entry.rounds.length) {
               const round = entry.rounds[entry.next_round];
               const reply = await this.call('ury.ury.doctype.ury_order.ury_order.sync_order', { ...entry.order,
+                seat_names: round.seat_names ?? (entry.next_round === 0 ? entry.order.seat_names : undefined),
                 items: round.items, invoice: entry.server_invoice || null, last_invoice: entry.server_invoice || null,
                 client_order_id: entry.client_order_id, round_id: round.round_id, captured_at: round.captured_at,
                 expected_total: round.expected_total, offline_printed: 1, append: 1 });

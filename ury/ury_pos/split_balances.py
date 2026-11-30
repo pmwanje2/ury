@@ -809,7 +809,7 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
     return combined, line_keys
 
 
-def refresh_order_balance(check, previous_rows, currency_places, base_places):
+def refresh_order_balance(check, previous_rows, currency_places, base_places, *, profile=None):
     """Keep the retained historical shares and price only accepted additional units."""
     previous = {row.name: row for row in previous_rows}
     current = {}
@@ -825,7 +825,9 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places):
             frappe.throw(coded_message("SPLIT-ALLOCATION-LOCKED", _("A split item cannot change identity.")))
         extra = _decimal(row.qty) - (_decimal(old.qty) if old else 0)
         if extra > 0:
-            additions.append(dict(row.as_dict(), qty=float(extra)))
+            additions.append(dict(row.as_dict(), qty=float(extra), net_amount=0))
+        elif old:
+            row.rate, row.price_list_rate = old.rate, old.price_list_rate
 
     removed = {}
     for name, row in previous.items():
@@ -870,20 +872,34 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places):
             delta.set("taxes", taxes)
         from ury.ury_pos.pricing_actions import sync_service_charge
 
-        sync_service_charge(delta)
+        sync_service_charge(delta, profile, incremental=True)
         for tax in delta.taxes:
-            if tax.charge_type == "Actual":
+            if tax.charge_type == "Actual" and tax.get("custom_pos_charge_kind") != "Service Charge":
                 tax.tax_amount = 0
             tax.dont_recompute_tax = 0
         delta.set_qty_as_per_stock_uom()
         delta.calculate_taxes_and_totals()
         delta.flags.ury_split_discount_reprice = _DISCOUNT_REPRICE
         increment, _ = allocate_split_balances(delta, {}, *places)
+        # A round on this check continues its original ordered tax chain.
+        for index, (prior, added) in enumerate(zip(remainder["taxes"], increment["taxes"])):
+            if (not _matching_tax_account(prior, added) or _tax_pricing_rule(prior) != _tax_pricing_rule(added)
+                    or prior.get("previous_charge", index) != index):
+                break
+            if "rounding_source" in prior:
+                added["rounding_source"] = prior["rounding_source"]
         set_split_balance(delta, increment, [row.name for row in delta.items])
         # A quantity increase has the same child name in both fragments.
         balance, _ = combine_split_balances([retained, delta], *places, line_keys={name: name for name in current})
     else:
         balance = remainder
+    for row in check.items:
+        old = previous.get(row.name)
+        if old and row.qty > old.qty:
+            original_list_amount = old.qty * (old.price_list_rate or old.rate)
+            added_list_amount = (row.qty - old.qty) * (row.price_list_rate or row.rate)
+            row.price_list_rate = (original_list_amount + added_list_amount) / row.qty
+            row.rate = balance["items"][row.name]["amount"] / row.qty
     set_split_balance(check, balance, [row.name for row in check.items])
 
 

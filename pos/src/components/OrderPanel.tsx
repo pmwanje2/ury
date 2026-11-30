@@ -332,7 +332,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
       const submission = await submitOrderOfflineAware({
         profile: posProfile,
         user,
-        order: target ? { ...target.order, items: orderData.items } : orderData,
+        order: target ? { ...target.order, seat_names: seatNames, items: orderData.items } : orderData,
         total: total + (target ? target.rounds[target.rounds.length - 1].expected_total : 0),
         clientOrderId: target?.client_order_id,
         onlineSubmit: (ids) =>
@@ -637,7 +637,13 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     <div data-testid="order-panel" className="min-h-0 w-full flex-1 overflow-y-auto border-t border-border bg-background text-foreground lg:flex lg:h-full lg:w-96 lg:flex-none lg:flex-col lg:overflow-hidden lg:border-s lg:border-t-0">
       <div className="min-h-0 overflow-y-auto border-b border-border p-4">
         {outbox.queue && outbox.offline && <label className="block text-sm mb-2">{t('offline.round_target')}
-          <select data-testid="offline-round-target" className="block w-full border p-1" value={offlineTarget} disabled={isInteractionDisabled || outbox.replaying} onChange={(event) => setOfflineTarget(event.target.value)}>
+          <select data-testid="offline-round-target" className="block w-full border p-1" value={offlineTarget} disabled={isInteractionDisabled || outbox.replaying} onChange={(event) => {
+            const id = event.target.value;
+            const entry = outbox.rows.find((row) => row.client_order_id === id);
+            const names = Object.assign({}, entry?.order.seat_names, ...(entry?.rounds.map((r) => r.seat_names) ?? []));
+            usePOSStore.setState({ seatNames: names });
+            setOfflineTarget(id);
+          }}>
             <option value="">{t('offline.new_order')}</option>
             {outbox.rows.filter((row) => row.state === 'pending' && !row.settlement && row.next_round === 0).map((row) => <option key={row.client_order_id} value={row.client_order_id}>{row.order.customer} · {row.client_order_id.slice(0, 8)}</option>)}
           </select>
