@@ -1082,3 +1082,75 @@ class TestSplitCheckUpdates(unittest.TestCase):
         root = frappe.get_doc("POS Invoice", root.name)
         with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
             self.fx.split(root, [root.items[0]])
+
+    def adjust_reloaded(self, check, action, limit=None, **options):
+        from ury.ury_pos import pricing_actions
+
+        doc = frappe.get_doc("POS Invoice", check.name)
+        profile = frappe.get_doc("POS Profile", doc.pos_profile)
+        doc.set_paid_amount = doc.set_outstanding_amount = Mock()
+        doc.save = lambda: self.fx.fx.persist(doc)
+
+        def authorize(**kw):
+            if limit is not None:
+                self.assertLessEqual(kw["amount"], limit)
+                self.assertEqual(kw["amount"], 6)
+            return dict(reason="Guest", reason_note="", approver="Manager", via_pin=False)
+
+        with patch.multiple(pricing_actions, _load_invoice_and_profile=lambda *a, **kw: (doc, profile),
+                            authorize_or_perform=authorize):
+            return pricing_actions.adjust_service_charge(doc.name, action=action, **options)
+
+    def test_waiver_recalculates_cash_rounding(self):
+        docs = self.split(service_mode="Fixed Amount", fixed_amount=20.01)
+        check = next(doc for doc in docs if self.service_fee(doc) == 10.01)
+        frappe.db.set_value("Currency", check.currency, "smallest_currency_fraction_value", .05)
+        snap = json.loads(check.custom_split_balance)
+        fields = {}
+        for prefix in ("", "base_"):
+            self.assertEqual(snap["header"][prefix + "grand_total"], 129.81)
+            fields.update({prefix + "rounded_total": 129.80, prefix + "rounding_adjustment": -.01})
+        snap["header"].update(fields)
+        check.db_set(dict(fields, custom_split_balance=json.dumps(snap)))
+        self.adjust_reloaded(check, "waive")
+        check.reload()
+        for prefix in ("", "base_"):
+            self.assertEqual(tuple(check.get(prefix + key) for key in
+                                   ("grand_total", "rounded_total", "rounding_adjustment")), (118, 118, 0))
+
+    def test_restore_legacy_odd_cent_after_waiver(self):
+        docs = self.split(service_mode="Fixed Amount", fixed_amount=20.01)
+        check = next(doc for doc in docs if self.service_fee(doc) == 10.01)
+        self.omit_snapshot_fields(check, "service_ranges")
+        snap = json.loads(check.custom_split_balance)
+        self.assertEqual(snap["service_share"], .5)
+        self.assertEqual(snap["service_allocation"], dict(total=20.01, amount=10.01))
+        self.adjust_reloaded(check, "waive")
+        self.assertEqual(self.service_fee(check), 0)
+        self.adjust_reloaded(check, "restore")
+        self.assertEqual(self.service_fee(check), 10.01)
+
+    def test_residual_requires_proven_exhaustion(self):
+        from ury.ury_pos.pricing_actions import recover_legacy_service_share
+
+        root, sibling = self.split(two_items_each=True)
+        third = self.fx.split(sibling, [sibling.items[0]])
+        self.omit_snapshot_fields(root, "service_share", "service_ranges", "service_allocation")
+        for shares in ((1 / 3, 2 / 3), (0, 1), (.5, .5000000005)):
+            for doc, share in zip((sibling, third), shares, strict=True):
+                snapshot = json.loads(doc.reload().custom_split_balance)
+                snapshot.pop("service_ranges", None)
+                snapshot["service_share"] = share
+                doc.db_set("custom_split_balance", json.dumps(snapshot))
+            if sum(shares) == 1:
+                self.assertEqual(recover_legacy_service_share(root, json.loads(root.custom_split_balance)), 0)
+            else:
+                self.assertIsNone(recover_legacy_service_share(root, json.loads(root.custom_split_balance)))
+                with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+                    self.fx.split(root, [root.items[0]])
+
+    def test_fixed_override_uses_allocated_approval_amount(self):
+        check, _ = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        self.assertEqual(self.service_fee(check), 10)
+        self.adjust_reloaded(check, "change", limit=8, new_amount=12)
+        self.assertEqual(self.service_fee(check), 6)
