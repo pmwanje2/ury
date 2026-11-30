@@ -14,16 +14,33 @@ interface Revocations {
   entries: { id: string; seq: number }[];
 }
 
-function readStore(): Revocations | null {
-  const raw = localStorage.getItem(REVOCATIONS);
+function parseStore(raw: string | null): Revocations | null {
   if (raw === null) return null;
   const store = JSON.parse(raw);
   // Older compact records dropped every ID, including the latest close.
   if (Array.isArray(store)) {
     const [epoch, seq, id, watermark] = store;
-    return { epoch, seq, prunedThroughSeq: watermark ?? seq, entries: id ? [{ id, seq }] : [] };
+    return { epoch, seq, prunedThroughSeq: watermark ?? seq,
+      reopenedThroughSeq: id === 0 ? seq : undefined, entries: id ? [{ id, seq }] : [] };
   }
   return store;
+}
+
+function readStore() {
+  return parseStore(localStorage.getItem(REVOCATIONS));
+}
+
+// null means no close, undefined means an unidentified close.
+export function storageClose(oldValue: string | null, newValue: string): string | null | undefined {
+  const store = parseStore(newValue)!;
+  const previous = parseStore(oldValue);
+  if (previous && previous.epoch !== store.epoch) return undefined;
+  if (previous && store.seq !== undefined && previous.seq === store.seq) return null;
+  const latest = store.entries.at(-1);
+  if (latest && latest.seq === store.seq) return latest.id;
+  if (store.seq > 0 && (store.retired?.some(entry => entry.seq === store.seq) ||
+      store.reopenedThroughSeq === store.seq)) return null;
+  return store.seq > 0 || store.prunedThroughSeq > 0 ? undefined : null;
 }
 
 function emptyStore(): Revocations {
@@ -53,6 +70,14 @@ function withStoreLock<T>(operation: () => T): Promise<T> {
 }
 
 const maxRevocations = 50;
+
+function retire(store: Revocations, name: string, seq: number) {
+  store.retired = (store.retired ?? []).filter(entry => entry.id !== name);
+  store.retired.push({ id: name, seq });
+  if (store.retired.length > maxRevocations) {
+    store.prunedThroughSeq = Math.max(store.prunedThroughSeq, store.retired.shift()!.seq);
+  }
+}
 
 function cachedOpening(key: string | null): Confirmation | null {
   if (!key) return null;
@@ -87,9 +112,10 @@ type Snapshot = ReturnType<typeof openingRevocationSnapshot>;
 
 function overtaken(name: string, snapshot: Snapshot, store: Revocations | null) {
   if (!snapshot) return false;
+  const seq = snapshot.reconciled.get(name) ?? snapshot.seq;
   return (snapshot.epoch !== undefined && snapshot.epoch !== store?.epoch) ||
-    snapshot.seq < watermark(name, store) ||
-    !!store?.entries.some(entry => entry.id === name && entry.seq > snapshot.seq);
+    seq < watermark(name, store) ||
+    !!store?.entries.some(entry => entry.id === name && entry.seq > seq);
 }
 
 export function admissionOvertaken(name: string, snapshot: Snapshot) {
@@ -125,7 +151,7 @@ export function openingRevocationSnapshot() {
       const key = localStorage.key(i);
       if (key?.startsWith(REVOKED_OPENING_PREFIX)) legacy.set(key, localStorage.getItem(key));
     }
-    return { epoch: store?.epoch, seq: store?.seq ?? 0, legacy };
+    return { epoch: store?.epoch, seq: store?.seq ?? 0, legacy, reconciled: new Map<string, number>() };
   } catch {
     return null;
   }
@@ -147,7 +173,24 @@ export async function reconcileOnlineOpening(name: string, snapshot: ReturnType<
     if (overtaken(name, snapshot, store) || legacy !== (priorLegacy.get(legacyKey) ?? null)) return false;
     if (legacy === null && !records.length) return true;
     if (!remove) return undefined;
-    if (store && records.length) {
+    if (!records.length) {
+      // A legacy marker has no sequence to retire. Allocate one before deleting
+      // it, and advance only this lookup for this till past the new watermark.
+      const next = store ?? emptyStore();
+      const seq = ++next.seq;
+      retire(next, name, seq);
+      try {
+        localStorage.setItem(REVOCATIONS, JSON.stringify(next));
+      } catch (error) {
+        if (next.entries.length) throw error; // Preserve other active tombstones.
+        // Tag the sequence advance so observers can distinguish it from an
+        // older anonymous close. Then shrink to the standard two-field record.
+        localStorage.setItem(REVOCATIONS, JSON.stringify([next.epoch, seq, 0]));
+        localStorage.setItem(REVOCATIONS, JSON.stringify([next.epoch, seq]));
+      }
+      snapshot!.epoch = next.epoch;
+      snapshot!.reconciled.set(name, seq);
+    } else if (store) {
       store.entries = store.entries.filter(entry => entry.id !== name);
       if (localStorage.getItem(REVOCATIONS)?.startsWith('[')) {
         // A compact store only retains this ID. Its two-field successor is
@@ -155,16 +198,12 @@ export async function reconcileOnlineOpening(name: string, snapshot: ReturnType<
         localStorage.setItem(REVOCATIONS, JSON.stringify([store.epoch, store.seq]));
       } else {
         const retiredSeq = Math.max(...records.map(entry => entry.seq));
-        store.retired = (store.retired ?? []).filter(entry => entry.id !== name);
-        store.retired.push({ id: name, seq: retiredSeq });
-        if (store.retired.length > maxRevocations) {
-          store.prunedThroughSeq = Math.max(store.prunedThroughSeq, store.retired.shift()!.seq);
-        }
+        retire(store, name, retiredSeq);
         try {
           localStorage.setItem(REVOCATIONS, JSON.stringify(store));
         } catch {
           // Keep outstanding closes when the per-till retirement history fills storage.
-          store.prunedThroughSeq = Math.max(store.prunedThroughSeq, ...store.retired.map(entry => entry.seq));
+          store.prunedThroughSeq = Math.max(store.prunedThroughSeq, ...(store.retired ?? []).map(entry => entry.seq));
           delete store.retired;
           localStorage.setItem(REVOCATIONS, JSON.stringify(store));
         }

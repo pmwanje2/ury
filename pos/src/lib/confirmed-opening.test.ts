@@ -83,6 +83,9 @@ it.each(['normal', 'compact', 'full'])('retires a legacy close durably with %s s
   }
   expect(await reconcile).toBe(true);
   expect(localStorage.getItem(marker)).toBeNull();
+  if (mode === 'compact') {
+    expect(JSON.parse(localStorage.getItem(REVOCATIONS)!)).toEqual([live?.epoch, 1]);
+  }
   expect(readConfirmedOpening(key)).toBeNull();
   expect(await writeConfirmedOpening('stale', opening, () => true, stale)).toBe(false);
   await writeConfirmedOpening('fresh', opening, () => true, live);

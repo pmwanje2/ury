@@ -1,4 +1,4 @@
-import { admissionOvertaken, reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
+import { storageClose, admissionOvertaken, reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
@@ -466,16 +466,9 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         return;
       }
       if (event.key === REVOCATIONS && event.newValue) {
-        const store = JSON.parse(event.newValue);
-        // Retiring an obsolete record preserves seq and announces no new close.
-        const previous = event.oldValue && JSON.parse(event.oldValue);
-        if (previous && !Array.isArray(store) && store.seq !== undefined &&
-            store.seq === (Array.isArray(previous) ? previous[1] : previous.seq) &&
-            store.epoch === (Array.isArray(previous) ? previous[0] : previous.epoch)) return;
-        const closedId = Array.isArray(store) ? store[2] : store.entries.at(-1)?.id;
+        const closedId = storageClose(event.oldValue, event.newValue);
         if (closedId) revoke(closedId);
-        else if ((dailyClosePending || pendingCloses.current) &&
-                 (Array.isArray(store) ? store[1] : store.prunedThroughSeq) > 0) {
+        else if (closedId === undefined && (dailyClosePending || pendingCloses.current)) {
           revoke(undefined, true);
         }
         const active = existingEntryRef.current;
