@@ -9,7 +9,8 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  base: command === 'build' ? '/assets/ury/pos/' : '/',
   plugins: [
     react(),
     VitePWA({
@@ -49,4 +50,4 @@ export default defineConfig({
     setupFiles: './src/test/setup.ts',
     testTimeout: 8000,
   },
-})
+}))

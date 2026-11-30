@@ -28,7 +28,7 @@ async function signedIn(expectedUser: string | undefined, recovery: boolean, gen
     throw new Error(t('floor_pin.login_failed'));
   }
   await confirmVerifiedLogin(user, recovery, generation);
-  window.location.reload();
+  window.location.replace('/pos');
 }
 
 export default function FloorPinPad({ offline = false, usernameOnly = false, recoveryOwner }: { offline?: boolean; usernameOnly?: boolean; recoveryOwner?: string }) {

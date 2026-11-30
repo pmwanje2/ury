@@ -25,6 +25,7 @@ vi.mock('../src/pages/Dashboard', () => ({ default: () => createElement('div', {
 vi.mock('../src/pages/POS', () => ({ default: () => null }));
 vi.mock('../src/pages/Table', () => ({ default: () => null }));
 vi.mock('../src/pages/Settings', () => ({ default: () => null }));
+vi.mock('../src/captain/components/CaptainRouteGuard', () => ({ default: ({ children }: any) => children }));
 vi.mock('../src/captain/pages/CaptainTables', () => ({ default: () => null }));
 vi.mock('../src/captain/pages/CaptainOrder', () => ({ default: () => null }));
 
@@ -72,4 +73,14 @@ describe.each([
     expect(window.location.pathname).toBe(`/pos${path}`);
     expect(container.textContent).toContain(path === '/orders' ? 'Settlement page' : 'Analytics page');
   });
+});
+
+it.each([
+  { roles: ['URY Captain', 'URY Cashier'], path: '/pos/orders' },
+  { roles: ['URY Captain'], path: '/pos/order' },
+])('routes $roles from /pos to $path', async ({ roles, path }) => {
+  state.user = { name: 'waiter', roles };
+  window.history.replaceState({}, '', '/pos');
+  await act(async () => root.render(createElement(App)));
+  expect(window.location.pathname).toBe(path);
 });
