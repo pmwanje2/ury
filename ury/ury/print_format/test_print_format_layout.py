@@ -154,6 +154,7 @@ def render_format(
 	e_invoices=None,
 	format_bill_money=None,
 	resolve_bill_logo_src=None,
+	profile_config=None,
 ):
 	users = {
 		"samuel.otieno@grandterrace.test": "Samuel Otieno",
@@ -224,6 +225,8 @@ def render_format(
 			),
 		),
 	)
+	if profile_config is not None:
+		env.globals["resolve_thermal_print_config"] = lambda **kwargs: profile_config
 	if efris is not None:
 		env.globals["efris_receipt_data"] = lambda target: efris[target.name]
 	if format_bill_money is not None:
@@ -239,6 +242,31 @@ def render_format(
 
 
 class TestGuestCheckLayoutStructure(unittest.TestCase):
+	def test_merged_partner_inclusive_prices(self):
+		snapshot = Doc(item_code="TEA", item_name="Partner tea", qty=2, rate=118, amount=236)
+		source = Doc(**vars(snapshot), net_rate=100, net_amount=200)
+		partner = make_bill(items=[source])
+		doc = make_bill(custom_merged_pos_invoice=partner.name, ury_print_partner=partner,
+			custom_merged_pos_invoice_details=[snapshot])
+		for mode, rate, amount in (("Net of tax", 100, 200), ("As priced", 118, 236)):
+			with self.subTest(mode=mode):
+				html = render_format(MERGED, doc, profile_config={"receipt_amounts": mode},
+					format_bill_money=lambda value, currency: f"{currency} {value}")
+				self.assertIn(f"Partner tea @ UGX {rate} UGX {amount}", flat_text(html))
+		doc.ury_print_partner = None
+		html = render_format(MERGED, doc, profile_config={"receipt_amounts": "Net of tax"},
+			format_bill_money=lambda value, currency: f"{currency} {value}")
+		self.assertIn("Partner tea @ UGX 118 UGX 236", flat_text(html))
+
+	def test_profile_branding(self):
+		config = dict(show_logo=False, receipt_header="<b>Outlet</b>", receipt_footer_note="<i>Wi-Fi</i>")
+		for name in (MERGED, COPY, WAITER_SLIP):
+			with self.subTest(name=name):
+				html = render_format(name, make_bill(kot_items=[]), profile_config=config)
+				self.assertNotIn('<img class="logo"', html)
+				self.assertIn("&lt;b&gt;Outlet&lt;/b&gt;", html)
+				self.assertIn("&lt;i&gt;Wi-Fi&lt;/i&gt;", html)
+
 	def test_reuses_siteops_sr_guest_check_structure_and_zero_margins(self):
 		data = spec(MERGED)
 		html = data["html"]

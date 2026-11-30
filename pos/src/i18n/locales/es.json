@@ -1,5 +1,16 @@
 {
   "receipt": {
+    "density": "Densidad del diseño",
+    "compact": "Compacta",
+    "standard": "Estándar",
+    "logo": "Mostrar logotipo",
+    "on": "Activado",
+    "off": "Desactivado",
+    "header": "Encabezado del recibo",
+    "footer": "Nota al pie del recibo",
+    "amounts": "Visualización de importes",
+    "priced": "Según precio",
+    "net": "Sin impuestos",
     "rollHint": "Selecciona el rollo de recibos de {{paper}} al imprimir · Márgenes: ninguno · Escala: 100%",
     "a4Hint": "Selecciona A4 al imprimir · Márgenes: predeterminados · Escala: 100%",
     "title": "Impresora de recibos y alineación",

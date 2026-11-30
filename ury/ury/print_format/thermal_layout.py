@@ -45,12 +45,50 @@ def _config(paper, width, offset, strict):
     }
 
 
-def validate_calibration(paper_width, printable_width_mm=None, horizontal_offset_mm=None):
-    return _config(paper_width, printable_width_mm, horizontal_offset_mm, strict=True)
+UNSET = object()
+CONTROL_FIELDS = {
+    "density": "custom_receipt_density",
+    "show_logo": "custom_receipt_show_logo",
+    "receipt_header": "custom_receipt_header",
+    "receipt_footer_note": "custom_receipt_footer_note",
+    "receipt_amounts": "custom_receipt_amounts",
+}
+
+
+def _control(key, value, paper, strict):
+    if key in ("receipt_header", "receipt_footer_note"):
+        limit = 120 if key == "receipt_header" else 240
+        if isinstance(value, str) and len(value) <= limit:
+            return value.strip()
+        default = ""
+    elif key == "show_logo":
+        if type(value) in (bool, int) and value in (0, 1):
+            return bool(value)
+        if not strict and value in ("0", "1"):
+            return value == "1"
+        default = True
+    else:
+        choices = ("Compact", "Standard") if key == "density" else ("As priced", "Net of tax")
+        if value in choices:
+            return value
+        default = "Standard" if key == "density" and paper == "A4" else choices[0]
+    if strict:
+        raise frappe.ValidationError(f"Invalid receipt setting: {key}")
+    return default
+
+
+def validate_calibration(paper_width, printable_width_mm=None, horizontal_offset_mm=None, **controls):
+    config = _config(paper_width, printable_width_mm, horizontal_offset_mm, strict=True)
+    for key in CONTROL_FIELDS:
+        if controls.get(key, UNSET) is not UNSET:
+            config[key] = _control(key, controls[key], paper_width, strict=True)
+    return config
 
 
 def profile_fields(config):
-    return {"custom_receipt_" + field: config[field] for field in FIELDS}
+    fields = {"custom_receipt_" + field: config[field] for field in FIELDS}
+    fields.update({field: config[key] for key, field in CONTROL_FIELDS.items() if key in config})
+    return fields
 
 
 def resolve_thermal_print_config(pos_profile=None, doc=None, paper_width=None, printable_width_mm=None,
@@ -65,9 +103,12 @@ def resolve_thermal_print_config(pos_profile=None, doc=None, paper_width=None, p
     paper, width, offset = (profile.get("custom_receipt_" + key) for key in FIELDS)
     if paper_width is not None and paper_width != paper:
         width = None
-    return _config(paper if paper_width is None else paper_width,
+    config = _config(paper if paper_width is None else paper_width,
                    width if printable_width_mm is None else printable_width_mm,
                    offset if horizontal_offset_mm is None else horizontal_offset_mm, strict=False)
+    for key, field in CONTROL_FIELDS.items():
+        config[key] = _control(key, profile.get(field), config["paper_width"], strict=False)
+    return config
 
 
 def thermal_receipt_css(pos_profile=None, doc=None, root_class="sr", paper_width=None,
@@ -80,7 +121,9 @@ def thermal_receipt_css(pos_profile=None, doc=None, root_class="sr", paper_width
     offset = config["horizontal_offset_mm"]
     page = "size: A4; margin: 10mm;" if paper == "A4" else "margin: 0;"
     if density is None:
-        density = "standard" if paper == "A4" else "compact"
+        density = config["density"]
+    if isinstance(density, str):
+        density = density.lower()
     if density not in ("standard", "compact"):
         raise ValueError("Invalid receipt density")
     compact = density == "compact"
@@ -124,8 +167,9 @@ def thermal_fmt_money(amount, currency=None, doc=None) -> str:
 
 def build_alignment_test_slip_html(config, pos_profile=None, company_name=None) -> str:
     fields = {field: config.get(field) for field in FIELDS}
-    config = resolve_thermal_print_config(**fields)
-    css = thermal_receipt_css(**fields)
+    profile = {field: config.get(key) for key, field in CONTROL_FIELDS.items()}
+    config = resolve_thermal_print_config(profile, **fields)
+    css = thermal_receipt_css(profile, **fields)
     paper = config["paper_width"]
     media = "A4" if paper == "A4" else f"{paper} Receipt roll"
     margins = "Default" if paper == "A4" else "None"
@@ -136,7 +180,9 @@ def build_alignment_test_slip_html(config, pos_profile=None, company_name=None) 
 .right {{ text-align: right; }} table {{ width: 100%; }}</style></head>
 <body class="print-format"><main class="sr">
 <header><strong>{escape(str(company_name or ""))}</strong><br>{escape(str(pos_profile or ""))}</header>
+<p>{escape(config["receipt_header"])}</p>
 <h3>Receipt alignment</h3>
+Density: {config["density"]} · Logo: {"On" if config["show_logo"] else "Off"}<br>
 <p>Select {media} in the print dialog · Margins: {margins} · Scale: 100%</p>
 Paper width: {config["paper_width"]}<br>Printable safe width: {width:g} mm<br>
 Horizontal offset: {config["horizontal_offset_mm"]:+.1f} mm
@@ -146,4 +192,5 @@ Horizontal offset: {config["horizontal_offset_mm"]:+.1f} mm
 <tr><td>VAT 18%</td><td class="right">18.00</td></tr>
 <tr><td>Net of tax</td><td class="right">100.00</td></tr></table>
 <hr>If [L] is clipped: Nudge Right +1mm.<br>If [R] is clipped: Nudge Left -1mm.
+<footer>{escape(config["receipt_footer_note"])}</footer>
 </main></body></html>"""

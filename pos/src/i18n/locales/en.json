@@ -1,5 +1,16 @@
 {
   "receipt": {
+    "density": "Layout Density",
+    "compact": "Compact",
+    "standard": "Standard",
+    "logo": "Show Logo",
+    "on": "On",
+    "off": "Off",
+    "header": "Receipt Header",
+    "footer": "Receipt Footer Note",
+    "amounts": "Amount Display",
+    "priced": "As priced",
+    "net": "Net of tax",
     "rollHint": "Select {{paper}} Receipt roll in the print dialog · Margins: None · Scale: 100%",
     "a4Hint": "Select A4 in the print dialog · Margins: Default · Scale: 100%",
     "title": "Receipt Printer & Alignment",

@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from ury.ury_pos.outlet_context import assert_outlet_access
 from ury.ury.print_format.thermal_layout import (
-    OFFSET_LIMIT, PAPER_WIDTHS, build_alignment_test_slip_html, profile_fields,
+    UNSET, OFFSET_LIMIT, PAPER_WIDTHS, build_alignment_test_slip_html, profile_fields,
     resolve_thermal_print_config, validate_calibration,
 )
 from ury.brand import coded_message
@@ -98,20 +98,22 @@ def get_receipt_calibration(pos_profile: str):
     return _calibration_response(frappe.get_doc("POS Profile", pos_profile))
 
 
-_UNSET = object()
-
-
 @frappe.whitelist(methods=["POST"])
-def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width_mm=_UNSET,
-                             horizontal_offset_mm=0.0):
+def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width_mm=UNSET,
+                             horizontal_offset_mm=0.0, density=UNSET, show_logo=UNSET, receipt_header=UNSET,
+                             receipt_footer_note=UNSET, receipt_amounts=UNSET):
     assert_outlet_access(pos_profile)
     _require_calibration_manager()
     if printable_width_mm is None or horizontal_offset_mm is None:
         raise frappe.ValidationError(_("Printable width and horizontal offset must be numbers."))
     config = validate_calibration(
-        paper_width, None if printable_width_mm is _UNSET else printable_width_mm, horizontal_offset_mm
+        paper_width, None if printable_width_mm is UNSET else printable_width_mm, horizontal_offset_mm,
+        density=density, show_logo=show_logo, receipt_header=receipt_header,
+        receipt_footer_note=receipt_footer_note, receipt_amounts=receipt_amounts
     )
     profile = frappe.get_doc("POS Profile", pos_profile)
+    if not frappe.has_permission("POS Profile", ptype="write", doc=profile):
+        raise frappe.PermissionError(_("Write permission on this POS Profile is required."))
     fields = profile_fields(config)
     if not all(profile.meta.has_field(field) for field in fields):
         raise frappe.ValidationError(_("Migrate the site before saving receipt calibration."))
@@ -122,15 +124,23 @@ def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width
 
 @frappe.whitelist()
 def get_alignment_test_slip_html(pos_profile: str, paper_width: str | None = None,
-                                 printable_width_mm=None, horizontal_offset_mm=None):
+                                 printable_width_mm=None, horizontal_offset_mm=None, density=UNSET,
+                                 show_logo=UNSET, receipt_header=UNSET, receipt_footer_note=UNSET,
+                                 receipt_amounts=UNSET):
     assert_outlet_access(pos_profile)
     profile = frappe.get_doc("POS Profile", pos_profile)
     config = resolve_thermal_print_config(pos_profile=profile)
-    if any(value is not None for value in (paper_width, printable_width_mm, horizontal_offset_mm)):
+    controls = dict(
+        density=density, show_logo=show_logo, receipt_header=receipt_header,
+        receipt_footer_note=receipt_footer_note, receipt_amounts=receipt_amounts,
+    )
+    geometry = (paper_width, printable_width_mm, horizontal_offset_mm)
+    if any(v is not UNSET for v in controls.values()) or any(v is not None for v in geometry):
         _require_calibration_manager()
         if printable_width_mm is None and (paper_width is None or paper_width == config["paper_width"]):
             printable_width_mm = config["printable_width_mm"]
-        config = validate_calibration(config["paper_width"] if paper_width is None else paper_width,
-                                      printable_width_mm, config["horizontal_offset_mm"] if horizontal_offset_mm is None
-                                      else horizontal_offset_mm)
+        config.update(validate_calibration(
+            config["paper_width"] if paper_width is None else paper_width, printable_width_mm,
+            config["horizontal_offset_mm"] if horizontal_offset_mm is None else horizontal_offset_mm, **controls,
+        ))
     return build_alignment_test_slip_html(config, pos_profile, profile.company)

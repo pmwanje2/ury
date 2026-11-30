@@ -99,3 +99,27 @@ class CalibrationAPI(unittest.TestCase):
                 for width, offset in (("68", 0), (68, True), (68, float("inf")), (73, 0)):
                     with self.subTest(method=method.__name__, width=width, offset=offset), self.assertRaises(frappe.ValidationError):
                         method(pos_profile="Till", paper_width="80mm", printable_width_mm=width, horizontal_offset_mm=offset)
+
+    def test_legacy_save_preserves_controls_and_slip_escapes_text(self):
+        config = api.save_receipt_calibration("Till", "80mm", density="Standard", show_logo=0,
+            receipt_header=" <script> ", receipt_footer_note=" <b>Wi-Fi</b> ", receipt_amounts="As priced")
+        self.assertEqual(config["receipt_header"], "<script>")
+        self.assertFalse(config["show_logo"])
+        result = api.save_receipt_calibration("Till", "58mm", 44, 1)
+        for key in ("density", "show_logo", "receipt_header", "receipt_footer_note", "receipt_amounts"):
+            self.assertEqual(result[key], config[key])
+        html = api.get_alignment_test_slip_html("Till")
+        for value in ("Standard", "Off", "&lt;script&gt;", "&lt;b&gt;Wi-Fi&lt;/b&gt;"):
+            self.assertIn(value, html)
+        self.assertNotIn("<script>", html)
+
+    def test_a4_density_settings_round_trip(self):
+        self.values.update(custom_receipt_paper_width="A4", custom_receipt_density="")
+        self.assertEqual(api.get_receipt_calibration("Till")["density"], "Standard")
+        api.save_receipt_calibration("Till", "A4", 180, 0)
+        self.assertEqual(self.values["custom_receipt_density"], "")
+        for density in ("Compact", "Standard"):
+            saved = api.save_receipt_calibration("Till", "A4", 180, 0, density=density)
+            self.assertEqual(saved["density"], density)
+            self.assertEqual(self.values["custom_receipt_density"], density)
+            self.assertEqual(api.get_receipt_calibration("Till")["density"], density)

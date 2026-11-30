@@ -1,5 +1,16 @@
 {
   "receipt": {
+    "density": "Densité de mise en page",
+    "compact": "Compacte",
+    "standard": "Standard",
+    "logo": "Afficher le logo",
+    "on": "Activé",
+    "off": "Désactivé",
+    "header": "En-tête du reçu",
+    "footer": "Note de bas de reçu",
+    "amounts": "Affichage des montants",
+    "priced": "Prix affiché",
+    "net": "Hors taxes",
     "rollHint": "Sélectionnez le rouleau de {{paper}} dans la fenêtre d’impression · Marges : aucune · Échelle : 100 %",
     "a4Hint": "Sélectionnez A4 dans la fenêtre d’impression · Marges : par défaut · Échelle : 100 %",
     "title": "Imprimante de tickets et alignement",
