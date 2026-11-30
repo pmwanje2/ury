@@ -338,7 +338,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       const businessDayEnd = closeResponse.business_day_end_ms;
       if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
         invalidate();
-        blockDailyClose(closeResponse.message === 'Failed' ? closeResponse.overdue_opening : matchingEntry.name);
+        blockDailyClose(closeResponse.message === 'Failed' ? closeResponse.overdue_opening : undefined);
         return;
       }
 

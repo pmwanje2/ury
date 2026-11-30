@@ -1486,16 +1486,25 @@ def list_open_tills(pos_profile: str, opening_entry: str | None = None) -> list[
 	"""List all open shifts for ``pos_profile`` (no financial totals exposed; safe for blind mode)."""
 	profile = frappe.get_doc("POS Profile", pos_profile)
 	_check_profile_access(profile)
-	filters = {"pos_profile": profile.name, "docstatus": 1, "status": "Open"}
-	if opening_entry is not None:
+	filters = {"pos_profile": profile.name}
+	fields = ["name", "pos_profile", "user", "period_start_date", "posting_date"]
+	if opening_entry is None:
+		filters.update(docstatus=1, status="Open")
+	else:
 		filters["name"] = opening_entry
+		fields.extend(["docstatus", "status"])
 	rows = frappe.get_all(
 		"POS Opening Entry",
 		filters=filters,
-		fields=["name", "pos_profile", "user", "period_start_date", "posting_date"],
+		fields=fields,
 		order_by="period_start_date desc",
 		limit_page_length=50,
 	)
+	if opening_entry is not None:
+		if not rows or not frappe.has_permission("POS Opening Entry", "read", doc=opening_entry):
+			frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
+		if rows[0].docstatus != 1 or rows[0].status != "Open":
+			return []
 	current = (frappe.session.user or "").casefold()
 	return [
 		{
@@ -1508,7 +1517,6 @@ def list_open_tills(pos_profile: str, opening_entry: str | None = None) -> list[
 			"is_own": (r.user or "").casefold() == current,
 		}
 		for r in rows
-		if opening_entry is None or frappe.has_permission("POS Opening Entry", "read", doc=r.name)
 	]
 
 
