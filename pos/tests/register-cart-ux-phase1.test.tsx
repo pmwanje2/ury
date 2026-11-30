@@ -432,4 +432,40 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     );
     expect(captainGuardSrc).toContain('AgplAttribution');
   });
+
+  it('clamps the compact header status popover inside 320px phone viewports', () => {
+    posState.activeServingPeriod = { period_name: 'Happy Hour', start_time: '16:00', end_time: '19:00' };
+    posState.activeTaxSummary = { label: 'VAT 18% Inclusive - THI' };
+    render(
+      <MemoryRouter initialEntries={['/register']}>
+        <Header />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId('header-status-toggle'));
+    const popover = screen.getByTestId('header-status-popover');
+    expect(popover.className).toMatch(/\bfixed\b/);
+    expect(popover.className).toMatch(/\binset-x-2\b/);
+    expect(popover.className).toMatch(/max-w-\[calc\(100vw-1rem\)\]/);
+  });
+
+  it('constrains the portaled PLU keypad maxHeight from its computed top on short landscape phones and closes it when checkDetail opens', () => {
+    const origHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 375 });
+    try {
+      const { rerender } = render(<POS />);
+      fireEvent.click(screen.getByRole('button', { name: /^PLU/i }));
+      const pluInput = screen.getByRole('textbox', { name: /Item code/i });
+      const popover = pluInput.parentElement as HTMLElement;
+      const topPx = Number.parseFloat(popover.style.top || '0');
+      const maxH = Number.parseFloat(popover.style.maxHeight || '0');
+      expect(maxH).toBeGreaterThan(0);
+      expect(topPx + maxH).toBeLessThanOrEqual(375);
+
+      // Opening cashier checkDetail must close/unmount the portaled PLU keypad
+      rerender(<POS checkDetail={<div>Check Detail</div>} />);
+      expect(screen.queryByRole('textbox', { name: /Item code/i })).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origHeight });
+    }
+  });
 });
