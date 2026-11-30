@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import { parsePLU } from '../lib/workstation';
 
@@ -11,6 +12,31 @@ export function PLUKeypad({ onLookup, onQuantity, multiplier, disabled }: {
   const [entry, setEntry] = useState('');
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 56, left: 12 });
+
+  useEffect(() => {
+    if (!open || disabled) return;
+    const updatePosition = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const panelWidth = 208;
+      const maxLeft = Math.max(8, window.innerWidth - panelWidth - 8);
+      const maxTop = Math.max(8, window.innerHeight - 280);
+      setCoords({
+        top: Math.min(rect.bottom + 4, maxTop),
+        left: Math.min(Math.max(8, rect.left), maxLeft),
+      });
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open, disabled]);
+
   const submit = () => {
     const plu = parsePLU(entry);
     if (!plu || !onLookup(plu.code, plu.quantity * multiplier)) { setError(true); return; }
@@ -18,9 +44,12 @@ export function PLUKeypad({ onLookup, onQuantity, multiplier, disabled }: {
     setEntry('');
     setError(false);
   };
-  return <div className="relative">
-    <button type="button" className="min-h-11 rounded border px-2" disabled={disabled} aria-expanded={open && !disabled} onClick={() => setOpen(!open)}>PLU {multiplier > 1 && multiplier + '×'}</button>
-    {open && !disabled && <div className="absolute start-0 top-full z-30 grid w-52 grid-cols-3 gap-1 rounded border bg-background p-2 text-foreground shadow">
+
+  const popover = open && !disabled ? (
+    <div
+      style={{ top: coords.top, left: coords.left }}
+      className="fixed z-50 grid w-52 max-h-[calc(100vh-5rem)] overflow-y-auto grid-cols-3 gap-1 rounded border bg-background p-2 text-foreground shadow-lg"
+    >
       <input className="col-span-3 min-h-11 border bg-background px-2" dir="ltr" inputMode="numeric"
         aria-label={t('workstation.plu')} value={entry} onChange={e => setEntry(e.target.value)}
         onKeyDown={e => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') setOpen(false); }} />
@@ -29,8 +58,13 @@ export function PLUKeypad({ onLookup, onQuantity, multiplier, disabled }: {
         onQuantity(Number(entry)); setEntry(''); setOpen(false);
       }}>N×</button>}
       <button type="button" className="min-h-11 rounded border px-2" onClick={() => setEntry(entry.slice(0, -1))}>⌫</button>
-      <button type="button" className="col-span-3" onClick={submit}>↵</button>
-      {error && <span role="alert" className="col-span-3">{t('menu.unavailable')}</span>}
-    </div>}
+      <button type="button" className="col-span-3 min-h-11 rounded border bg-primary text-primary-foreground font-medium" onClick={submit}>↵</button>
+      {error && <span role="alert" className="col-span-3 text-xs text-red-600">{t('menu.unavailable')}</span>}
+    </div>
+  ) : null;
+
+  return <div className="relative">
+    <button ref={triggerRef} type="button" className="min-h-11 rounded border px-2" disabled={disabled} aria-expanded={open && !disabled} onClick={() => setOpen(!open)}>PLU {multiplier > 1 && multiplier + '×'}</button>
+    {popover && (typeof document !== 'undefined' ? createPortal(popover, document.body) : popover)}
   </div>;
 }

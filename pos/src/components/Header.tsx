@@ -38,7 +38,9 @@ import ShiftReportDialog from './ShiftReportDialog';
 const Header = () => {
   const brand = resolveBrand({ name: 'Maximus POS', logo: '/assets/ury/Images/maximus-mark.svg' });
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showStatusPopover, setShowStatusPopover] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const statusPopoverRef = useRef<HTMLDivElement>(null);
   const user = useRootStore((state: RootState) => state.user);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const location = useLocation();
@@ -108,6 +110,9 @@ const Header = () => {
     const handleClickOutside = (event: MouseEvent) => {
       if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
         setShowUserMenu(false);
+      }
+      if (statusPopoverRef.current && !statusPopoverRef.current.contains(event.target as Node)) {
+        setShowStatusPopover(false);
       }
     };
 
@@ -188,14 +193,14 @@ const Header = () => {
           {/* G43: Session-scoped multi-outlet switcher (hidden when <=1 outlet) */}
           <OutletSwitcher disabled={outbox.offline || outbox.replaying} />
 
-          {/* Compact inline daypart & tax indicators (no second status bar row) */}
+          {/* Compact inline daypart & tax indicators (1024px+ inline, <1024px 1-tap status control) */}
           {activeServingPeriod?.period_name && (
             <span
               data-testid="status-serving-period"
-              className="hidden xl:inline-flex items-center gap-1 h-7 rounded-md bg-amber-100/90 px-2 text-xs font-medium text-amber-900 shrink-0"
+              className="hidden lg:inline-flex items-center gap-1 h-7 rounded-md bg-amber-100/90 px-2 text-xs font-medium text-amber-900 shrink-0"
             >
               <Clock className="h-3 w-3 shrink-0" aria-hidden />
-              <span className="max-w-[14rem] truncate">
+              <span className="max-w-[10rem] xl:max-w-[14rem] truncate">
                 {activeServingPeriod.period_name}
                 {activeServingPeriod.start_time && activeServingPeriod.end_time
                   ? ` (${activeServingPeriod.start_time}–${activeServingPeriod.end_time})`
@@ -207,11 +212,49 @@ const Header = () => {
             <span
               data-testid="status-tax-badge"
               title={taxBadgeText}
-              className="hidden 2xl:inline-flex items-center gap-1 h-7 rounded-md bg-emerald-100/90 px-2 text-xs font-medium text-emerald-900 shrink-0"
+              className="hidden lg:inline-flex items-center gap-1 h-7 rounded-md bg-emerald-100/90 px-2 text-xs font-medium text-emerald-900 shrink-0"
             >
               <Receipt className="h-3 w-3 shrink-0" aria-hidden />
-              <span className="max-w-[12rem] truncate">{taxBadgeText}</span>
+              <span className="max-w-[8rem] xl:max-w-[12rem] truncate">{taxBadgeText}</span>
             </span>
+          )}
+          {(activeServingPeriod?.period_name || taxBadgeText) && (
+            <div className="relative lg:hidden" ref={statusPopoverRef}>
+              <button
+                type="button"
+                data-testid="header-status-toggle"
+                aria-expanded={showStatusPopover}
+                aria-label={taxBadgeText || activeServingPeriod?.period_name || t('cart.tax')}
+                onClick={() => setShowStatusPopover((prev) => !prev)}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-xs font-medium text-emerald-900 shrink-0"
+              >
+                <Receipt className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              </button>
+              {showStatusPopover && (
+                <div
+                  data-testid="header-status-popover"
+                  className="absolute end-0 mt-1.5 w-60 rounded-md border border-border bg-white p-2.5 text-xs shadow-lg z-50 space-y-1.5"
+                >
+                  {activeServingPeriod?.period_name && (
+                    <div className="flex items-center gap-1.5 font-medium text-amber-900">
+                      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                      <span>
+                        {activeServingPeriod.period_name}
+                        {activeServingPeriod.start_time && activeServingPeriod.end_time
+                          ? ` (${activeServingPeriod.start_time}–${activeServingPeriod.end_time})`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+                  {taxBadgeText && (
+                    <div className="flex items-center gap-1.5 font-medium text-emerald-900">
+                      <Receipt className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                      <span>{taxBadgeText}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           )}
 
           {/* G44: Operational Business Date badge (hidden when siteops#8609 absent) */}

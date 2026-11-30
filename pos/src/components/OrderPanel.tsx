@@ -247,7 +247,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     ? (orderPreview.rounded_total || orderPreview.grand_total)
     : estimatedTotal;
   const effectiveItemLineTotal = (item: typeof activeOrders[0], idx: number) => {
-    const baseTotal = calculateItemTotal(item);
+    const baseTotal = roundCurrency(calculateItemTotal(item), activeCurrency);
     const previewRow = !outbox.offline ? orderPreview?.item_taxes?.[idx] : undefined;
     if (previewRow && previewRow.item_code === item.id) {
       // Use authoritative server selling rate (`rate`) so VAT-inclusive items display their
@@ -257,12 +257,12 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         return roundCurrency((previewRow.rate + addonsTotal) * item.quantity, activeCurrency);
       }
       if (previewRow.net_amount != null && Number.isFinite(previewRow.net_amount)) {
-        return previewRow.net_amount;
+        return roundCurrency(previewRow.net_amount, activeCurrency);
       }
     }
     if (!item.selectedVariant && item.promo_rate != null && Number.isFinite(item.promo_rate) && item.promo_rate < item.price) {
       const addonsTotal = item.selectedAddons?.reduce((sum, addon) => sum + addon.price, 0) || 0;
-      return (item.promo_rate + addonsTotal) * item.quantity;
+      return roundCurrency((item.promo_rate + addonsTotal) * item.quantity, activeCurrency);
     }
     return baseTotal;
   };
@@ -656,6 +656,10 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
 
   const isInteractionDisabled = isOrderInteractionDisabled() || isSubmitting;
 
+  const nonZeroServerServiceChargeRows = useMemo(
+    () => serverServiceChargeRows.filter((row) => Math.abs(Number(row.tax_amount || 0)) > 0),
+    [serverServiceChargeRows],
+  );
   const nonServiceChargeTaxRows = useMemo(
     () => (hasServerPreview && orderPreview ? orderPreview.tax_rows.filter((row) => !isServiceChargePreviewRow(row)) : []),
     [hasServerPreview, orderPreview],
@@ -668,7 +672,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     : (selectedCustomer?.name || '');
 
   return (
-    <div data-testid="order-panel" className="min-h-0 w-full flex-1 overflow-y-auto border-t border-border bg-background text-foreground lg:flex lg:h-full lg:w-96 lg:flex-none lg:flex-col lg:overflow-hidden lg:border-s lg:border-t-0">
+    <div data-testid="order-panel" className="min-h-0 w-full flex-1 overflow-y-auto border-t border-border bg-background text-foreground lg:flex lg:h-full lg:w-96 lg:flex-none lg:flex-col lg:overflow-y-auto lg:border-s lg:border-t-0">
       <div className="shrink-0 border-b border-border px-3 py-2.5">
         {outbox.queue && outbox.offline && <label className="block text-xs mb-2">{t('offline.round_target')}
           <select data-testid="offline-round-target" className="block w-full rounded border p-1 text-xs" value={offlineTarget} disabled={isInteractionDisabled || outbox.replaying} onChange={(event) => {
@@ -688,7 +692,13 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
           type="button"
           data-testid="order-details-toggle"
           aria-expanded={detailsOpen}
-          onClick={() => setDetailsOpen((prev) => !prev)}
+          onClick={() => {
+            setDetailsOpen((prev) => {
+              const next = !prev;
+              if (next) setMobileSummaryOpen(false);
+              return next;
+            });
+          }}
           className="w-full rounded-md border border-border/80 bg-gray-50/70 px-2.5 py-2 text-start transition-colors hover:bg-gray-100/80"
         >
           <div className="flex items-center justify-between gap-2">
@@ -735,7 +745,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         {detailsOpen && (
           <div
             data-testid="order-details-drawer"
-            className="mt-2 max-h-[42vh] overflow-y-auto rounded-md border border-border bg-white p-3 space-y-2.5"
+            className="mt-2 max-h-[38vh] overflow-y-auto rounded-md border border-border bg-white p-3 space-y-2.5"
           >
             <OrderTypeSelect disabled={isInteractionDisabled} />
             <div><CustomerSelect disabled={isInteractionDisabled} /></div>
@@ -828,8 +838,8 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
           <div data-testid="order-items-list" className="min-h-[220px] flex-1 overflow-y-auto px-4">
             <HoldFireControls disabled={isInteractionDisabled || isSubmitting} />
             {activeOrders.map((item, idx) => {
-              const baseLineTotal = calculateItemTotal(item);
-              const lineTotal = effectiveItemLineTotal(item, idx);
+              const baseLineTotal = roundCurrency(calculateItemTotal(item), activeCurrency);
+              const lineTotal = roundCurrency(effectiveItemLineTotal(item, idx), activeCurrency);
               const canEditPlacement = Boolean(
                 !item.invoiceItemName &&
                 setLinePlacement &&
@@ -1102,7 +1112,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                 </span>
               </div>
             )}
-            {hasServerPreview && orderPreview && serverServiceChargeRows.map((scRow, idx) => {
+            {hasServerPreview && orderPreview && nonZeroServerServiceChargeRows.map((scRow, idx) => {
               const rowLabel = formatPreviewTaxLabel(scRow, orderPreview.net_total, t('privileged_actions.service_charge'));
               return (
                 <div
@@ -1133,7 +1143,13 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                   type="button"
                   data-testid="mobile-summary-toggle"
                   aria-expanded={mobileSummaryOpen}
-                  onClick={() => setMobileSummaryOpen((prev) => !prev)}
+                  onClick={() => {
+                    setMobileSummaryOpen((prev) => {
+                      const next = !prev;
+                      if (next) setDetailsOpen(false);
+                      return next;
+                    });
+                  }}
                   className="min-h-11 w-full flex items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50/80 px-2.5 py-1.5 text-start text-xs hover:bg-gray-100/80"
                 >
                   <div className="min-w-0 flex-1 truncate text-gray-600 tabular-nums">
@@ -1157,7 +1173,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                   </span>
                 </button>
                 {mobileSummaryOpen && (
-                  <div className="mt-1.5 rounded-md border border-gray-200 bg-white p-2.5 space-y-1 text-xs">
+                  <div className="mt-1.5 max-h-[24vh] overflow-y-auto rounded-md border border-gray-200 bg-white p-2.5 space-y-1 text-xs">
                     <div className="flex items-center justify-between text-gray-600">
                       <span>{t(hasServerPreview ? 'payment.subtotal' : 'privileged_actions.sc_summary_net')}</span>
                       <span className="tabular-nums">{checkMoney(summarySubtotal)}</span>
@@ -1191,17 +1207,31 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                         <span>{checkMoney(0)}</span>
                       </div>
                     )}
-                    {hasServerPreview && orderPreview && orderPreview.tax_rows.map((taxRow, idx) => (
-                      <div
-                        key={`${taxRow.description}-${idx}`}
-                        className="flex items-center justify-between gap-2 text-gray-600 tabular-nums"
-                      >
-                        <span className="min-w-0 truncate">
-                          {formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'))}
-                        </span>
-                        <span className="shrink-0">{checkMoney(taxRow.tax_amount)}</span>
-                      </div>
-                    ))}
+                    {hasServerPreview && orderPreview && orderPreview.tax_rows.map((taxRow, idx) => {
+                      const isScRow = isServiceChargePreviewRow(taxRow);
+                      const isZeroScRow = isScRow && Math.abs(Number(taxRow.tax_amount || 0)) === 0;
+                      const rowLabel = formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'));
+                      return (
+                        <div
+                          key={`${taxRow.description}-${idx}`}
+                          data-testid={isZeroScRow ? 'order-panel-sc-row' : undefined}
+                          className="flex items-center justify-between gap-2 text-gray-600 tabular-nums"
+                        >
+                          {isScRow && orderId ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowServiceChargeDialog(true)}
+                              className="min-w-0 truncate text-start text-blue-700 hover:underline"
+                            >
+                              {rowLabel}
+                            </button>
+                          ) : (
+                            <span className="min-w-0 truncate">{rowLabel}</span>
+                          )}
+                          <span className="shrink-0">{checkMoney(taxRow.tax_amount)}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

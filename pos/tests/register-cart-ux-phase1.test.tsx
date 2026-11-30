@@ -334,7 +334,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
       </div>,
     );
     fireEvent.click(screen.getByRole('button', { name: /^PLU/i }));
-    const pluInput = screen.getByRole('textbox', { name: /PLU/i });
+    const pluInput = screen.getByRole('textbox', { name: /Item code/i });
     const popover = pluInput.parentElement!;
     expect(container.contains(popover)).toBe(false);
     expect(document.body.contains(popover)).toBe(true);

@@ -10,8 +10,8 @@ import {
   Settings,
 } from 'lucide-react';
 import { cn } from '@ury/ui';
-import { resolveBrand } from '@ury/core';
 import { t } from '../i18n';
+import { AgplAttribution } from './AgplAttribution';
 import { usePOSStore } from '../store/pos-store';
 import { getBranchReservationSettings } from '../lib/table-api';
 
@@ -67,12 +67,6 @@ const Footer = () => {
     { icon: Settings, label: t('footer.settings'), path: '/settings' },
   ];
 
-  const brand = resolveBrand({ name: 'Maximus POS', logo: '/assets/ury/Images/maximus-mark.svg' });
-  const brandSourceUrl =
-    typeof window !== 'undefined' && typeof (window as { brand_source_url?: unknown }).brand_source_url === 'string'
-      ? (window as { brand_source_url?: string }).brand_source_url?.trim() || ''
-      : '';
-
   return (
     <div className="bg-white border-t border-border py-1 relative shrink-0">
       <nav className="max-w-screen-xl mx-auto px-1 sm:px-4 overflow-x-auto">
@@ -110,14 +104,7 @@ const Footer = () => {
           ))}
         </div>
       </nav>
-      {brandSourceUrl && (
-        <div className="border-t border-border/40 pt-0.5 text-center text-[10px] leading-tight text-muted-foreground">
-          {brand.name} · AGPL-3.0 ·{' '}
-          <a href={brandSourceUrl} className="underline">
-            Source
-          </a>
-        </div>
-      )}
+      <AgplAttribution />
     </div>
   );
 };
