@@ -9,7 +9,8 @@ from ury.ury.doctype.ury_order import test_pos_pr9_r18 as r18, ury_order as orde
 
 
 class TestSplitCheckUpdates(unittest.TestCase):
-    def split(self, rate=100, names='{"2":"Grace"}', service_mode=None):
+    def split(self, rate=100, names='{"2":"Grace"}', service_mode=None, service_rate=10, minimum=0,
+              basis="Pre-Discount Subtotal"):
         fx = r18.TestIssuedOwnership()
         fx.setUp()
         self.addCleanup(fx.doCleanups)
@@ -18,8 +19,8 @@ class TestSplitCheckUpdates(unittest.TestCase):
         root.taxes[-1].db_insert()
         if service_mode:
             from ury.ury_pos import pricing_actions
-            rule = dict(charge_mode=service_mode, rate=10, fixed_amount=10, min_amount_floor=0,
-                        taxable=1, calculation_basis="Pre-Discount Subtotal",
+            rule = dict(charge_mode=service_mode, rate=service_rate, fixed_amount=10, min_amount_floor=minimum,
+                        taxable=1, calculation_basis=basis,
                         account_head="Service", description="Service")
             self.enterContext(patch.object(pricing_actions, "match_service_charge_rule", return_value=rule))
             for idx, tax in enumerate((
@@ -139,7 +140,41 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.discounted_round("Grand Total", 0, 10, 125.70)
 
     def test_complimentary_round(self):
-        self.discounted_round("Grand Total", 100, 0, 0)
+        check, _ = self.split()
+        self.assertEqual(check.grand_total, 118)
+        with order._split_discount_pricing(check, None):
+            check.apply_discount_on = "Grand Total"
+            check.additional_discount_percentage = 100
+            check.custom_is_complimentary = 1
+        self.fx.fx.persist(check)
+        with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
+            self.sync(check, self.payload(check))
+        check.reload()
+        check.calculate_taxes_and_totals()
+        self.assertEqual((check.grand_total, len(check.items)), (0, 1))
+
+    def minimum_service_round(self, tea_rate, fee, vat, *, merge=True, basis="Pre-Discount Subtotal"):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20, basis=basis)
+        check = self.fx.fx.merge(root, child) if merge else child
+        payload = [dict(name=row.name, item=row.item_code, qty=row.qty) for row in check.items]
+        self.sync(check, [*payload, dict(item="Tea", qty=1)], tea_rate=tea_rate)
+        check.reload()
+        check.calculate_taxes_and_totals()
+        def charge(kind):
+            return round(sum(row.tax_amount for row in check.taxes if row.custom_pos_charge_kind == kind), 2)
+        self.assertEqual((charge("Service Charge"), charge("Service Charge Tax")), (fee, vat))
+
+    def test_service_below_minimum(self):
+        self.minimum_service_round(100, 20, 3.60)
+
+    def test_service_crosses_minimum(self):
+        self.minimum_service_round(300, 25, 4.50)
+
+    def test_sibling_allocated_minimum(self):
+        self.minimum_service_round(50, 10, 1.80, merge=False)
+
+    def test_post_discount_service_below_minimum(self):
+        self.minimum_service_round(100, 20, 3.60, basis="Post-Discount Subtotal")
 
     def service_round(self, mode, increment):
         check, _ = self.split(service_mode=mode)
