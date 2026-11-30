@@ -1501,6 +1501,7 @@ def list_open_tills(pos_profile: str, opening_entry: str | None = None) -> list[
 		limit_page_length=50,
 	)
 	if opening_entry is not None:
+		rows = [row for row in rows if row.docstatus == 1 and row.status in ("Open", "Closed")]
 		if not rows or not frappe.has_permission("POS Opening Entry", "read", doc=opening_entry):
 			frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
 		if rows[0].docstatus != 1 or rows[0].status != "Open":
