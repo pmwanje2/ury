@@ -446,6 +446,12 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     expect(popover.className).toMatch(/\bfixed\b/);
     expect(popover.className).toMatch(/\binset-x-2\b/);
     expect(popover.className).toMatch(/max-w-\[calc\(100vw-1rem\)\]/);
+    const spans = popover.querySelectorAll('span');
+    expect(spans.length).toBe(2);
+    for (const span of spans) {
+      expect(span.className).toContain('min-w-0');
+      expect(span.className).toContain('[overflow-wrap:anywhere]');
+    }
   });
 
   it('constrains the portaled PLU keypad maxHeight from its computed top on short landscape phones and closes it when checkDetail opens', () => {
