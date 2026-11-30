@@ -98,12 +98,19 @@ def get_receipt_calibration(pos_profile: str):
     return _calibration_response(frappe.get_doc("POS Profile", pos_profile))
 
 
+_UNSET = object()
+
+
 @frappe.whitelist(methods=["POST"])
-def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width_mm=None,
+def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width_mm=_UNSET,
                              horizontal_offset_mm=0.0):
     assert_outlet_access(pos_profile)
     _require_calibration_manager()
-    config = validate_calibration(paper_width, printable_width_mm, horizontal_offset_mm)
+    if printable_width_mm is None or horizontal_offset_mm is None:
+        raise frappe.ValidationError(_("Printable width and horizontal offset must be numbers."))
+    config = validate_calibration(
+        paper_width, None if printable_width_mm is _UNSET else printable_width_mm, horizontal_offset_mm
+    )
     profile = frappe.get_doc("POS Profile", pos_profile)
     fields = profile_fields(config)
     if not all(profile.meta.has_field(field) for field in fields):
