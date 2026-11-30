@@ -311,6 +311,22 @@ class TestSplitBillAndPrintRelease(unittest.TestCase):
         self.order.getRoom.return_value = [{"name": "Main Hall"}]
         self.framework.get_roles.return_value = ["URY Captain"]
 
+    def test_free_table_uses_enabled_profile(self):
+        self._wire_context(None)
+        self.framework.db.exists.side_effect = lambda doctype, filters: (
+            "Active" if filters.get("disabled") == 0 else "Disabled"
+        )
+        result = self.order.get_table_order_context("T1")
+        self.framework.get_doc.assert_any_call("POS Profile", "Active")
+        self.assertTrue(result["permissions"]["view"])
+
+    def test_free_table_with_only_disabled_profile_denies_view(self):
+        self._wire_context(None)
+        self.framework.db.exists.side_effect = lambda doctype, filters: (
+            None if filters.get("disabled") == 0 else "Disabled"
+        )
+        self.assertFalse(self.order.get_table_order_context("T1")["permissions"]["view"])
+
     def test_context_split_bill_flag(self):
         cases = (
             ("owner with two lines", self._invoice(items=[Row(name="a", qty=1), Row(name="b", qty=1)]), "captain_a@example.com", True),

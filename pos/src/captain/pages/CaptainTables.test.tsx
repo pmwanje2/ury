@@ -110,7 +110,7 @@ describe('CaptainTables', () => {
     render(<CaptainTables />);
     
     await waitFor(() => {
-      expect(mockGetRooms).toHaveBeenCalled();
+      expect(mockGetTables).toHaveBeenCalledWith('Hall A', 'Mumbai');
     });
   });
 

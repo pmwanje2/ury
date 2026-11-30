@@ -35,14 +35,15 @@ let container: HTMLDivElement;
 let root: Root;
 let reloadOrder: (() => Promise<void>) | undefined;
 
-function Probe() {
-  const result = useTableOrderContext('T-05');
+function Probe({ table = "T-05" }: { table?: string }) {
+  const result = useTableOrderContext(table);
   const activeOrders = usePOSStore((state) => state.activeOrders);
   reloadOrder = result.reloadOrder;
   return (
     <output data-testid="reload-state">
       {JSON.stringify({
         ready: result.isOrderReady,
+        loading: result.isContextLoading,
         quantity: activeOrders[0]?.quantity ?? null,
         reductions: result.reductionPendingLines.map((line) => line.delta),
       })}
@@ -58,6 +59,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   document.cookie = 'user_id=waiter%40example.com';
   usePOSStore.setState({
+    selectedOrderType: "Take Away",
     activeOrders: [],
     orderLoading: false,
     selectedTable: null,
@@ -97,11 +99,18 @@ describe('useTableOrderContext reloadOrder', () => {
     await act(async () => root.render(<Probe />));
     await vi.waitFor(() => expect(state()).toMatchObject({ ready: true, quantity: 2 }));
 
+    expect(usePOSStore.getState().selectedOrderType).toBe("Dine In");
+
     await act(async () => {
       await reloadOrder!();
     });
 
     await vi.waitFor(() => expect(state()).toMatchObject({ ready: true, quantity: 1, reductions: [] }));
     expect(get.mock.calls.filter(([method]) => method === 'ury.ury.doctype.ury_order.ury_order.get_order_invoice')).toHaveLength(2);
+  });
+
+  it('finishes context loading for a missing table', async () => {
+    await act(async () => root.render(<Probe table="" />));
+    expect(state().loading).toBe(false);
   });
 });
