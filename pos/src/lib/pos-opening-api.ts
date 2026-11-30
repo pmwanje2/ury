@@ -72,9 +72,7 @@ export interface POSOpeningContext {
 }
 
 export function dailyCloseOpeningId(context?: POSOpeningContext | null) {
-  // Older servers identified the overdue single-cashier till via occupied_entry.
-  return context?.daily_close_opening_entry === undefined
-    ? context?.occupied_entry?.name : context.daily_close_opening_entry ?? undefined;
+  return context?.daily_close_opening_entry?.trim() || undefined;
 }
 
 export interface POSOpeningContextResponse {

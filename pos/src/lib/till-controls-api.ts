@@ -265,11 +265,11 @@ export async function getShiftXReport(
   }
 }
 
-export async function listOpenTills(posProfile: string): Promise<OpenTillRow[] | null> {
+export async function listOpenTills(posProfile: string, openingEntry?: string): Promise<OpenTillRow[] | null> {
   try {
     const res = await call.get<{ message?: OpenTillRow[] }>(
       'ury.ury_pos.till_controls.list_open_tills',
-      { pos_profile: posProfile },
+      { pos_profile: posProfile, opening_entry: openingEntry },
     );
     return Array.isArray(res?.message) ? res.message : null;
   } catch {

@@ -1482,13 +1482,16 @@ def _company_over_short_amount(closing, profile, variances):
 
 
 @frappe.whitelist(methods=["GET"])
-def list_open_tills(pos_profile: str) -> list[dict[str, Any]]:
+def list_open_tills(pos_profile: str, opening_entry: str | None = None) -> list[dict[str, Any]]:
 	"""List all open shifts for ``pos_profile`` (no financial totals exposed; safe for blind mode)."""
 	profile = frappe.get_doc("POS Profile", pos_profile)
 	_check_profile_access(profile)
+	filters = {"pos_profile": profile.name, "docstatus": 1, "status": "Open"}
+	if opening_entry is not None:
+		filters["name"] = opening_entry
 	rows = frappe.get_all(
 		"POS Opening Entry",
-		filters={"pos_profile": profile.name, "docstatus": 1, "status": "Open"},
+		filters=filters,
 		fields=["name", "pos_profile", "user", "period_start_date", "posting_date"],
 		order_by="period_start_date desc",
 		limit_page_length=50,
@@ -1505,6 +1508,7 @@ def list_open_tills(pos_profile: str) -> list[dict[str, Any]]:
 			"is_own": (r.user or "").casefold() == current,
 		}
 		for r in rows
+		if opening_entry is None or frappe.has_permission("POS Opening Entry", "read", doc=r.name)
 	]
 
 

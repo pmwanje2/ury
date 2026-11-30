@@ -556,6 +556,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     return (
       <POSClosingDialog
         open={showClosingDialog}
+        mandatory
         requiredOpeningId={overdueOpening.current}
         onRequiredOpeningMissing={handleOpeningSuccess}
         onOpenChange={(open) => {
@@ -602,7 +603,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           );
         }}
         onCloseNow={
-          blockingState === 'dailyClosePending'
+          blockingState === 'dailyClosePending' && overdueOpening.current
             ? () => setShowClosingDialog(true)
             : undefined
         }

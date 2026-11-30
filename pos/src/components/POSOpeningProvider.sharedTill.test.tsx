@@ -156,7 +156,7 @@ describe('shared till continuation', () => {
   it('prioritizes selected-profile daily close over a shift elsewhere on Continue', async () => {
     await render();
     vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({
-      ...context, daily_close_pending: true, occupied_entry: { ...context.occupied_entry, joinable: false },
+      ...context, daily_close_pending: true, daily_close_opening_entry: opening.name, occupied_entry: { ...context.occupied_entry, joinable: false },
     }));
     vi.mocked(checkPOSOpening).mockResolvedValue({ message: [{ ...opening, name: 'OPEN-2', pos_profile: 'POS-2' }] });
     await act(async () => continueButton().click());
@@ -183,9 +183,9 @@ describe('shared till continuation', () => {
 
   it.each(['Failed', 'Success'])('offers Close Previous Session on a fresh desktop with stale daily-close settings (validation %s)', async message => {
     state.profile.custom_daily_pos_close = 0;
-    vi.mocked(validatePOSClose).mockResolvedValue({ message });
+    vi.mocked(validatePOSClose).mockResolvedValue({ message, overdue_opening: opening.name });
     vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({
-      ...context, daily_close_pending: true, occupied_entry: { ...context.occupied_entry, joinable: false },
+      ...context, daily_close_pending: true, daily_close_opening_entry: opening.name, occupied_entry: { ...context.occupied_entry, joinable: false },
     }));
     await render('/register');
     expect(getChecklist).toHaveBeenCalledWith('POS-1', 'Opening');
@@ -273,7 +273,7 @@ describe('shared till continuation', () => {
 
   it('preserves overdue cash counts when another till closes', async () => {
     vi.mocked(getPOSOpeningContext).mockResolvedValueOnce(asContext({
-      ...context, daily_close_pending: true,
+      ...context, daily_close_pending: true, daily_close_opening_entry: opening.name,
     }));
     await render('/register');
     const close = [...container.querySelectorAll('button')].find(button => button.textContent === 'Close Previous Session');

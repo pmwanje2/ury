@@ -76,6 +76,7 @@ export function roundToCurrencyPrecision(amount: number, code?: string | null): 
 }
 
 interface POSClosingDialogProps {
+  mandatory?: boolean;
   requiredOpeningId?: string;
   onRequiredOpeningMissing?: () => void;
   open: boolean;
@@ -415,7 +416,7 @@ function buildRows(
   };
 }
 
-const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
+const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
   const { posProfile, currency, paymentModes = NO_PAYMENT_MODES, paymentModeDetails = {} } = usePOSStore();
   const tillCurrency = posProfile?.currency || currency;
   const { user } = useRootStore();
@@ -606,16 +607,27 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, requiredOpen
     setSubmitError(null);
 
     try {
-      const listedTills = await listOpenTills(posProfile.name);
-      const openEntries: OpenTillRow[] =
-        listedTills && listedTills.length > 0
-          ? listedTills
-          : (await getOpenPosOpeningEntries(posProfile.name)).map((e) => ({
-              ...e,
-              is_own: e.user === user.name,
-            }));
-
-      const eligibleEntries = requiredOpeningId ? openEntries.filter(entry => entry.name === requiredOpeningId) : openEntries;
+      if (mandatory && !requiredOpeningId?.trim()) {
+        setOpeningEntry(null);
+        setLoadError(t('pos.opening.contact_manager'));
+        return;
+      }
+      const listedTills = await listOpenTills(posProfile.name, requiredOpeningId);
+      let eligibleEntries: OpenTillRow[];
+      if (requiredOpeningId) {
+        if (!listedTills || listedTills.some(entry => entry.name !== requiredOpeningId)) {
+          setLoadError(t('pos_closing.load_failed'));
+          return;
+        }
+        eligibleEntries = listedTills;
+      } else if (listedTills?.length) {
+        eligibleEntries = listedTills;
+      } else {
+        eligibleEntries = (await getOpenPosOpeningEntries(posProfile.name)).map(entry => ({
+          ...entry,
+          is_own: entry.user === user.name,
+        }));
+      }
       setAvailableOpenTills(eligibleEntries);
       const ownEntry = eligibleEntries.find((entry) => entry.user === user.name) ?? null;
       const chosenEntry = ownEntry ?? eligibleEntries[0] ?? null;
@@ -635,7 +647,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, requiredOpen
     } finally {
       setIsLoading(false);
     }
-  }, [posProfile, user, loadEntryDetails, requiredOpeningId, onRequiredOpeningMissing]);
+  }, [posProfile, user, loadEntryDetails, mandatory, requiredOpeningId, onRequiredOpeningMissing]);
 
   useEffect(() => {
     if (!open) return;
