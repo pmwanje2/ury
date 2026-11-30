@@ -1497,9 +1497,11 @@ def getPosProfileFull(pos_profile):
     from ury.ury_pos.offline_tenders import offline_tender_limit, profile_offline_payment_modes
 
     from ury.ury_pos.covers import covers_config
+    from ury.ury.print_format.thermal_layout import profile_fields, resolve_thermal_print_config
 
     return {
         "name": profile.name,
+        **profile_fields(resolve_thermal_print_config(pos_profile=profile)),
         **covers_config(profile),
         "owner": profile.owner,
         "creation": profile.creation,

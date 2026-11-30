@@ -4,6 +4,11 @@
 import os
 import frappe
 from frappe import _
+from ury.ury_pos.outlet_context import assert_outlet_access
+from ury.ury.print_format.thermal_layout import (
+    OFFSET_LIMIT, PAPER_WIDTHS, build_alignment_test_slip_html, profile_fields,
+    resolve_thermal_print_config, validate_calibration,
+)
 from ury.brand import coded_message
 from ury.ury.printing.file_store import get_job, save_job
 
@@ -64,3 +69,68 @@ def retry_print_job(print_job_id: str, target_printer: str = None) -> dict:
         save_job(print_job_id, job)
 
     return result
+
+
+def _can_calibrate():
+    return bool({"URY Manager", "System Manager"}.intersection(frappe.get_roles()))
+
+
+def _require_calibration_manager():
+    if not _can_calibrate():
+        raise frappe.PermissionError(_("Only managers may change receipt calibration."))
+
+
+def _calibration_response(profile):
+    return {
+        **resolve_thermal_print_config(pos_profile=profile),
+        "bounds": {
+            paper: {"default": default, "min": low, "max": high}
+            for paper, (default, low, high) in PAPER_WIDTHS.items()
+        },
+        "offset_limit": OFFSET_LIMIT,
+        "can_edit": _can_calibrate() and frappe.has_permission("POS Profile", ptype="write", doc=profile),
+    }
+
+
+@frappe.whitelist()
+def get_receipt_calibration(pos_profile: str):
+    assert_outlet_access(pos_profile)
+    return _calibration_response(frappe.get_doc("POS Profile", pos_profile))
+
+
+_UNSET = object()
+
+
+@frappe.whitelist(methods=["POST"])
+def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width_mm=_UNSET,
+                             horizontal_offset_mm=0.0):
+    assert_outlet_access(pos_profile)
+    _require_calibration_manager()
+    if printable_width_mm is None or horizontal_offset_mm is None:
+        raise frappe.ValidationError(_("Printable width and horizontal offset must be numbers."))
+    config = validate_calibration(
+        paper_width, None if printable_width_mm is _UNSET else printable_width_mm, horizontal_offset_mm
+    )
+    profile = frappe.get_doc("POS Profile", pos_profile)
+    fields = profile_fields(config)
+    if not all(profile.meta.has_field(field) for field in fields):
+        raise frappe.ValidationError(_("Migrate the site before saving receipt calibration."))
+    profile.update(fields)
+    profile.save()
+    return _calibration_response(profile)
+
+
+@frappe.whitelist()
+def get_alignment_test_slip_html(pos_profile: str, paper_width: str | None = None,
+                                 printable_width_mm=None, horizontal_offset_mm=None):
+    assert_outlet_access(pos_profile)
+    profile = frappe.get_doc("POS Profile", pos_profile)
+    config = resolve_thermal_print_config(pos_profile=profile)
+    if any(value is not None for value in (paper_width, printable_width_mm, horizontal_offset_mm)):
+        _require_calibration_manager()
+        if printable_width_mm is None and (paper_width is None or paper_width == config["paper_width"]):
+            printable_width_mm = config["printable_width_mm"]
+        config = validate_calibration(config["paper_width"] if paper_width is None else paper_width,
+                                      printable_width_mm, config["horizontal_offset_mm"] if horizontal_offset_mm is None
+                                      else horizontal_offset_mm)
+    return build_alignment_test_slip_html(config, pos_profile, profile.company)

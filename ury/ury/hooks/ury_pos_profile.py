@@ -29,6 +29,13 @@ def validate(doc, method):
     validate_offline_peer_relay_url(doc.get("custom_offline_peer_relay_url"))
     validate_service_charge_rules(doc, method)
     validate_cover_limits(doc)
+    if doc.get("custom_receipt_paper_width") is not None:
+        from ury.ury.print_format.thermal_layout import profile_fields, validate_calibration
+
+        config = validate_calibration(doc.get("custom_receipt_paper_width"),
+                                      doc.get("custom_receipt_printable_width_mm"),
+                                      doc.get("custom_receipt_horizontal_offset_mm"))
+        doc.update(profile_fields(config))
 
 
 def validate_cover_limits(doc):

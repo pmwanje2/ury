@@ -1,0 +1,65 @@
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+class ThermalLayoutTest(unittest.TestCase):
+    def test_centered_page(self):
+        from .thermal_layout import thermal_receipt_css
+        css = thermal_receipt_css()
+        for token in ("width: 100%", "max-width: 68mm", ".print-format-gutter", "box-sizing: border-box", "margin: 0 auto"):
+            self.assertIn(token, css)
+        self.assertNotRegex(css, r"html, body\s*\{\s*width: 72mm")
+
+    def test_narrow_roll_and_offsets(self):
+        from .thermal_layout import thermal_receipt_css
+        for offset in (2, -1.5):
+            css = thermal_receipt_css(paper_width="58mm", horizontal_offset_mm=offset)
+            self.assertIn("max-width: 44mm", css)
+            self.assertIn(f"translateX({offset:g}mm)", css)
+
+    def test_render_clamps(self):
+        from .thermal_layout import resolve_thermal_print_config
+        for bad, expected in ((8, 6), (-8, -6), (float("nan"), 0), (float("inf"), 0)):
+            config = resolve_thermal_print_config(horizontal_offset_mm=bad, printable_width_mm=90)
+            self.assertEqual(config["horizontal_offset_mm"], expected)
+            self.assertEqual(config["printable_width_mm"], 72)
+
+    def test_class_validation(self):
+        from .thermal_layout import thermal_receipt_css
+        with self.assertRaises(ValueError):
+            thermal_receipt_css(root_class="r}</style>")
+
+    def test_money(self):
+        from .thermal_layout import thermal_fmt_money
+        import frappe
+        if getattr(frappe.local, "site", None):
+            from frappe.utils import fmt_money
+            expected = fmt_money(1.234, precision=3, currency="KWD", format="#,###.###")
+            self.assertEqual(thermal_fmt_money(1.234, doc={"currency": "KWD"}), expected)
+            self.assertIn("1.234", expected)
+            return
+        with patch("frappe.utils.fmt_money", return_value="1.234") as fmt:
+            self.assertEqual(thermal_fmt_money(1.234, doc={"currency": "KWD"}), "1.234")
+            fmt.assert_called_once_with(1.234, currency="KWD")
+
+    def test_shipped_thermal_formats(self):
+        for path in Path(__file__).parent.glob("*/*.json"):
+            html = json.loads(path.read_text()).get("html") or ""
+            if "80mm" in html or "thermal_receipt_css" in html:
+                with self.subTest(path=path.name):
+                    self.assertNotRegex(html, r"html, body\s*\{\s*width: 72mm")
+                    for token in ("thermal_receipt_css", ".print-format", "box-sizing: border-box"):
+                        self.assertIn(token, html)
+
+
+    def test_resolve_profile_and_missing_profile(self):
+        import frappe
+        from .thermal_layout import resolve_thermal_print_config
+        doc = {"pos_profile": "Front desk"}
+        with patch.object(frappe, "get_cached_doc", return_value={"custom_receipt_paper_width": "A4"}) as get:
+            self.assertEqual(resolve_thermal_print_config(doc=doc)["printable_width_mm"], 190)
+            get.assert_called_once_with("POS Profile", "Front desk")
+            get.side_effect = frappe.DoesNotExistError
+            self.assertEqual(resolve_thermal_print_config(doc=doc)["printable_width_mm"], 68)

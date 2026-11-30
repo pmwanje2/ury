@@ -4536,6 +4536,45 @@
   "width": null
  },
  {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_paper_width",
+  "fieldname": "custom_receipt_paper_width",
+  "module": "URY",
+  "insert_after": "custom_qz_receipt_queue",
+  "label": "Receipt Paper Width",
+  "fieldtype": "Select",
+  "default": "80mm",
+  "description": "Receipt paper size.",
+  "options": "80mm\n58mm\nA4"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_printable_width_mm",
+  "fieldname": "custom_receipt_printable_width_mm",
+  "module": "URY",
+  "insert_after": "custom_receipt_paper_width",
+  "label": "Receipt Printable Width (mm)",
+  "fieldtype": "Float",
+  "default": "68",
+  "description": "Safe centered printable width in millimetres.",
+  "precision": "1"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_horizontal_offset_mm",
+  "fieldname": "custom_receipt_horizontal_offset_mm",
+  "module": "URY",
+  "insert_after": "custom_receipt_printable_width_mm",
+  "label": "Receipt Horizontal Offset (mm)",
+  "fieldtype": "Float",
+  "default": "0",
+  "description": "Horizontal calibration from -6 to +6 mm. Positive values move right.",
+  "precision": "1"
+ },
+ {
   "alignment": null,
   "allow_bulk_edit": 0,
   "allow_in_quick_entry": 0,
