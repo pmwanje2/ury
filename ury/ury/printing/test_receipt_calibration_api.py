@@ -112,3 +112,14 @@ class CalibrationAPI(unittest.TestCase):
         for value in ("Standard", "Off", "&lt;script&gt;", "&lt;b&gt;Wi-Fi&lt;/b&gt;"):
             self.assertIn(value, html)
         self.assertNotIn("<script>", html)
+
+    def test_a4_density_settings_round_trip(self):
+        self.values.update(custom_receipt_paper_width="A4", custom_receipt_density="")
+        self.assertEqual(api.get_receipt_calibration("Till")["density"], "Standard")
+        api.save_receipt_calibration("Till", "A4", 180, 0)
+        self.assertEqual(self.values["custom_receipt_density"], "")
+        for density in ("Compact", "Standard"):
+            saved = api.save_receipt_calibration("Till", "A4", 180, 0, density=density)
+            self.assertEqual(saved["density"], density)
+            self.assertEqual(self.values["custom_receipt_density"], density)
+            self.assertEqual(api.get_receipt_calibration("Till")["density"], density)

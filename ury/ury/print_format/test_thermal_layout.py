@@ -78,7 +78,7 @@ class ThermalLayoutTest(unittest.TestCase):
         from .thermal_layout import validate_calibration, resolve_thermal_print_config, thermal_receipt_css
         for key, values in {
             "density": [None, "Dense"], "show_logo": [None, "false", 2, 1.0],
-            "receipt_header": [123, "x" * 121], "receipt_footer_note": [[], "x" * 241],
+            "receipt_header": [123, "x" * 121, "x" * 120 + " "], "receipt_footer_note": [[], "x" * 241, "x" * 240 + " "],
             "receipt_amounts": [None, "Gross"],
         }.items():
             for value in values:
@@ -96,3 +96,20 @@ class ThermalLayoutTest(unittest.TestCase):
                             ("header", "Data"), ("amounts", "Select")):
             matches = [(f["dt"], f["fieldtype"]) for f in fields if f["fieldname"] == "custom_receipt_" + field]
             self.assertEqual(matches, [("POS Profile", kind)])
+
+    def test_receipt_select_defaults(self):
+        from .thermal_layout import resolve_thermal_print_config
+        fields = json.loads((Path(__file__).resolve().parents[2] / "fixtures/custom_field.json").read_text())
+        profile = {f["fieldname"]: f for f in fields if f["dt"] == "POS Profile"}
+        for field, options, default in (
+            ("density", "\nCompact\nStandard", ""),
+            ("amounts", "Net of tax\nAs priced", "Net of tax"),
+        ):
+            with self.subTest(field=field):
+                spec = profile["custom_receipt_" + field]
+                self.assertEqual((spec["options"], spec["default"]), (options, default))
+        for paper, expected in (("A4", "Standard"), ("80mm", "Compact"), ("58mm", "Compact")):
+            config = resolve_thermal_print_config({
+                "custom_receipt_paper_width": paper, "custom_receipt_density": profile["custom_receipt_density"]["default"],
+            })
+            self.assertEqual(config["density"], expected)
