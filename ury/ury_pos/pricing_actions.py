@@ -1598,7 +1598,9 @@ def recover_legacy_service_share(doc, snapshot):
             if not 0 <= share <= 1:
                 return None
             remaining -= Decimal(str(share))
-    if remaining <= 0:
+    if abs(remaining) <= Decimal("1e-9"):
+        return 0.0 if siblings and not unknown else None
+    if remaining < 0:
         return None
 
     own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot, monetary=True)
@@ -1671,7 +1673,7 @@ _DEFAULT_SERVICE_SHARE = object()
 
 
 def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=_DEFAULT_SERVICE_SHARE,
-                        service_allocation=None, service_ranges=None) -> None:
+                        service_allocation=None, service_ranges=None) -> dict | None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
     Always normalizes `doc.taxes` order to:
@@ -1776,12 +1778,14 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         if row.get("custom_pos_charge_kind") == "Service Charge"
     ) if incremental else 0
 
+    allocation = None
     if (has_override_amount and not has_override_rate) or (
         not has_override and effective_rule["charge_mode"] == "Fixed Amount"
     ):
         fixed = flt(override_amount if has_override_amount else effective_rule["fixed_amount"])
         # Older checks can retain their paid fixed fee without a recoverable fraction.
         amount = retained_fee if service_share is None and retained_fee else allocated_amount(fixed)
+        allocation = dict(total=fixed, amount=amount)
         sc_row = {
             "charge_type": "Actual",
             "account_head": account,
@@ -1798,6 +1802,8 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"))
 
         def apply_floor(percentage):
+            nonlocal allocation
+
             if not floor_amt:
                 return percentage
             known_amount = service_allocation and service_allocation["total"] == floor_amt
@@ -1809,7 +1815,9 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
                     )
                 if Decimal(str(percentage)) >= upper:
                     return percentage
-            return max(percentage, allocated_amount(floor_amt))
+            floor_share = allocated_amount(floor_amt)
+            allocation = dict(total=floor_amt, amount=floor_share)
+            return max(percentage, floor_share)
 
         computed_amt = None
         if incremental and floor_amt:
@@ -1898,6 +1906,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
 
     doc.set("taxes", base_rows + appended + tip_rows)
     _normalize_tax_indices(doc)
+    return allocation
 
 
 def _sc_signature(inv_doc) -> list[tuple[str, str, float, float]]:
@@ -2180,6 +2189,23 @@ def _recalculate_service_charge(doc, profile, action, *, new_rate=None, new_amou
     doc.custom_service_charge_waived = int(waived)
     doc.custom_service_charge_override_rate = flt(new_rate) if action == "change" and not waived else 0.0
     doc.custom_service_charge_override_amount = flt(new_amount) if action == "change" and not waived else 0.0
+    if isinstance(doc.get("custom_split_balance"), str) and doc.get("custom_split_balance"):
+        from ury.ury.doctype.ury_order.ury_order import _split_balance_precisions
+        from ury.ury_pos.split_balances import (
+            get_saved_split_balance, refresh_split_service_balance, reprice_split_discount, restore_split_balance,
+        )
+
+        prior = get_saved_split_balance(doc)
+        if prior:
+            with reprice_split_discount([doc]):
+                allocation = sync_service_charge(
+                    doc, profile, service_share=prior.get("service_share"),
+                    service_ranges=prior.get("service_ranges"), service_allocation=prior.get("service_allocation"),
+                )
+                doc.calculate_taxes_and_totals()
+                balance = refresh_split_service_balance(doc, prior, allocation, _split_balance_precisions(doc, doc.company))
+            restore_split_balance(doc, balance)
+            return
     sync_service_charge(doc, profile)
     doc.calculate_taxes_and_totals()
 

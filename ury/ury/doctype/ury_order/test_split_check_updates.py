@@ -1022,6 +1022,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         root, sibling = self.split(service_mode="Fixed Amount", fixed_amount=20)
         self.assertEqual([self.service_fee(doc) for doc in (root, sibling)], [10, 10])
         check = frappe.get_doc("POS Invoice", root.name)
+        original = json.loads(check.custom_split_balance)
         check.set_paid_amount = check.set_outstanding_amount = Mock()
         check.save = lambda: self.fx.fx.persist(check)
         profile = frappe.get_doc("POS Profile", check.pos_profile)
@@ -1046,6 +1047,13 @@ class TestSplitCheckUpdates(unittest.TestCase):
             self.assertEqual(doc.grand_total, round((net + charge) * 1.18, 2))
 
         check = frappe.get_doc("POS Invoice", check.name)
+        adjusted = json.loads(check.custom_split_balance)
+        self.assertEqual(adjusted["items"], original["items"])
+        self.assertEqual(adjusted["taxes"][0], original["taxes"][0])
+        self.assertEqual([d for d in adjusted["details"] if d["tax"] == 0],
+                         [d for d in original["details"] if d["tax"] == 0])
+        self.assertEqual(adjusted.get("service_allocation"),
+                         {"total": 2 * fee, "amount": fee} if action == "restore" or "new_amount" in options else None)
         assert_balance(check, 100, fee)
         self.sync(check, self.payload(check), native_service=True)
         assert_balance(check.reload(), 115, edited_fee)

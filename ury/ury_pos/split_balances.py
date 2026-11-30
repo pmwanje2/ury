@@ -699,6 +699,45 @@ def reprice_split_discount(checks, *, precisions=None):
             doc.flags.ury_split_comp_nets = None
 
 
+def refresh_split_service_balance(doc, prior, allocation, places):
+    """Replace the service rows while retaining historical item and tax rounding."""
+    priced, _ = allocate_split_balances(doc, {}, *places)
+    set_split_balance(doc, priced, [row.name for row in doc.items])
+
+    kinds = {"Service Charge", "Service Charge Tax"}
+    old_rows = prior["taxes"]
+    base = [i for i, row in enumerate(old_rows) if row.get("custom_pos_charge_kind") not in kinds | {"Charged Tip"}]
+    tips = [i for i, row in enumerate(old_rows) if row.get("custom_pos_charge_kind") == "Charged Tip"]
+    service = [i for i, row in enumerate(priced["taxes"]) if row.get("custom_pos_charge_kind") in kinds]
+    rows = [old_rows[i] for i in base] + [priced["taxes"][i] for i in service] + [old_rows[i] for i in tips]
+    retained = {old: new for new, old in enumerate(base)}
+    retained.update({old: len(base) + len(service) + n for n, old in enumerate(tips)})
+    for old, new in retained.items():
+        row = rows[new]
+        for field in ("previous_charge", "row_id"):
+            if ref := row.get(field):
+                row[field] = retained.get(int(ref) - 1, new - 1) + 1
+    details = [dict(detail, tax=retained[detail["tax"]]) for detail in prior["details"] if detail["tax"] in retained]
+    service_index = {old: len(base) + n for n, old in enumerate(service)}
+    details.extend(dict(detail, tax=service_index[detail["tax"]]) for detail in priced["details"]
+                   if detail["tax"] in service_index)
+    for prefix in ("", "base_"):
+        field = prefix + "tax_amount_after_discount_amount"
+        delta = sum(_decimal(priced["taxes"][i].get(field)) for i in service) - sum(
+            _decimal(row.get(field)) for row in old_rows if row.get("custom_pos_charge_kind") in kinds
+        )
+        for name in ("grand_total", "total_taxes_and_charges", "taxes_and_charges_added", "rounded_total"):
+            key = prefix + name
+            if key in prior["header"] and (name != "rounded_total" or prior["header"][key]):
+                prior["header"][key] = float(_decimal(prior["header"][key]) + delta)
+    prior.update(taxes=rows, details=details)
+    prior.pop("service_allocation", None)
+    if allocation is not None:
+        prior["service_allocation"] = allocation
+    doc.flags.ury_split_balance = prior
+    return prior
+
+
 def _item_rates_by_tax(snapshot):
     rates = {}
     for detail in snapshot["details"]:
