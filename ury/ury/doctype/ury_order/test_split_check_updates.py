@@ -465,6 +465,70 @@ class TestSplitCheckUpdates(unittest.TestCase):
                 self.keep_line(check, 1)
             self.assertEqual(sorted(self.service_fee(check) for check in checks), [10, 10.01])
 
+    def omit_snapshot_fields(self, check, *fields):
+        snapshot = json.loads(check.custom_split_balance)
+        for field in fields:
+            snapshot.pop(field, None)
+        check.db_set("custom_split_balance", json.dumps(snapshot))
+
+    def legacy_minimum_partition(self):
+        settings = frappe.get_system_settings
+        self.enterContext(patch.object(frappe, "get_system_settings", side_effect=lambda key: (
+            "Commercial Rounding" if key == "rounding_method" else settings(key)
+        )))
+        checks = self.split(service_mode="Percentage", minimum=20.01, initial_fee=40,
+                            two_items_each=True, item_rates=(150, 150, 50, 50))
+        for check in checks:
+            self.assertEqual(self.service_fee(check), 20)
+            self.omit_snapshot_fields(check, "service_ranges", "service_allocation")
+        return sorted(checks, key=lambda check: check.name)
+
+    def test_legacy_fractional_minimum(self):
+        checks = self.legacy_minimum_partition()
+        for check in reversed(checks):
+            self.keep_line(check, 1)
+        self.assertEqual([self.service_fee(check) for check in checks], [10.01, 10])
+
+    def test_legacy_fractional_minimum_missing_partition(self):
+        check, sibling = self.legacy_minimum_partition()
+        self.omit_snapshot_fields(sibling, "service_share")
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            self.keep_line(check, 1)
+
+    def unknown_ownership_after_free_line(self, mode):
+        checks = self.split(service_mode=mode, minimum=20, fixed_amount=20,
+                            two_items_each=True, item_rates=(100, 100, 0, 0))
+        for check in checks:
+            self.omit_snapshot_fields(check, "service_share", "service_ranges", "service_allocation")
+        self.service_rule.update(fixed_amount=40, min_amount_floor=40)
+        self.keep_line(check, 1)
+        self.assertEqual(self.service_fee(check), 0)
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            self.sync(check, self.payload(check), tea_rate=50, native_service=True)
+
+    def test_legacy_free_line_unknown_fixed(self):
+        self.unknown_ownership_after_free_line("Fixed Amount")
+
+    def test_legacy_free_line_unknown_minimum(self):
+        self.unknown_ownership_after_free_line("Percentage")
+
+    def test_legacy_comp_label_with_client_key(self):
+        check, _ = self.split()
+        with order._split_discount_pricing(check, None):
+            check.apply_discount_on = "Grand Total"
+            check.additional_discount_percentage = 100
+            check.custom_is_complimentary = 1
+        row = check.items[0]
+        row.reservation_line_key = None
+        self.fx.fx.persist(check)
+        item = dict(item=row.item_code, qty=row.qty, reservation_line_key="client-key")
+        for payload in ([dict(item, qty=row.qty + 1)], [item, dict(item="Tea", qty=1)]):
+            with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
+                self.sync(check.reload(), payload)
+        self.sync(check.reload(), [item], guest_label="Pat")
+        check.reload()
+        self.assertEqual((check.custom_guest_label, check.grand_total), ("Pat", 0))
+
     def restore_service_after_free_line(self, mode):
         checks = self.split(service_mode=mode, minimum=20.01, fixed_amount=20.01,
                             two_items_each=True, item_rates=(100, 100, 0, 0))
