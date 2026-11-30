@@ -7,6 +7,7 @@ import { syncOrder } from "../../lib/order-api";
 // M03): the waiter's pad has the same 40-character guest label box as the
 // cashier cart, and clearing it on an existing order clears it on the server.
 
+const round = vi.hoisted(() => ({ changed: true, reload: vi.fn(), refresh: vi.fn(), navigate: vi.fn() }));
 const state = vi.hoisted(() => ({
   activeOrders: [{ id: "TEA", item: "TEA", uniqueId: "ROW-1", name: "Tea", price: 100, quantity: 1 }],
   posProfile: { name: "Till A", cashier: "Cashier", owner: "Owner" },
@@ -30,10 +31,11 @@ vi.mock("../hooks/useTableOrderContext", () => ({
     permissions: { view: true, modify: true, reduce_items: false, remove_items: false, reprint_kot: false,
       transfer_table: false, transfer_captain: false, print_bill: false, split_bill: false },
     isContextLoading: false, contextError: null, isOrderReady: true,
-    alreadyOrderedLines: [], newOrChangedLines: [], reductionPendingLines: [],
+    alreadyOrderedLines: [], newOrChangedLines: round.changed ? [{ ...state.activeOrders[0], baseQty: 0, curQty: 1, delta: 1 }] : [],
+    reloadOrder: round.reload, refetchContext: round.refresh, reductionPendingLines: [],
   }),
 }));
-vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn(), useParams: () => ({ table: "T-1" }) }));
+vi.mock("react-router-dom", () => ({ useNavigate: () => round.navigate, useParams: () => ({ table: "T-1" }) }));
 vi.mock("../../lib/order-api", () => ({
   syncOrder: vi.fn(), reprintKot: vi.fn(), tableTransfer: vi.fn(), captainTransfer: vi.fn(),
   reduceOrderItemQty: vi.fn(), isOrderTypeNotAllowedError: () => false, isLastItemCannotBeRemovedError: () => false,
@@ -62,6 +64,7 @@ vi.mock("../../components/CustomerSelect", () => ({ CustomerSelect: () => null }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  round.changed = true;
   Object.assign(state, { guestLabel: "", isUpdatingOrder: false, orderId: null });
   vi.mocked(syncOrder).mockResolvedValue({ message: { name: "INV-1" } } as never);
 });
@@ -70,7 +73,7 @@ const box = () => document.querySelector<HTMLInputElement>('input[name="guest_la
 
 async function send() {
   render(<CaptainOrder />);
-  const button = screen.getAllByRole("button").find((b) => /Send Order|Update Order/.test(b.textContent || ""));
+  const button = screen.getAllByRole("button").find((b) => /Send|Update Order/i.test(b.textContent || ""));
   expect(button).toBeDefined();
   fireEvent.click(button!);
   await waitFor(() => expect(syncOrder).toHaveBeenCalled());
@@ -98,5 +101,20 @@ describe("Captain order pad guest label", () => {
 
   it("a new order without a label sends none", async () => {
     expect(await send()).not.toHaveProperty("guest_label");
+  });
+
+  it("refreshes the same check after sending", async () => {
+    await send();
+    await waitFor(() => expect(round.reload).toHaveBeenCalled());
+    expect(round.refresh).toHaveBeenCalled();
+    expect(round.navigate).not.toHaveBeenCalled();
+  });
+
+  it("disables sending an unchanged check", () => {
+    round.changed = false;
+    render(<CaptainOrder />);
+    for (const button of screen.getAllByRole("button", { name: /send|update order/i })) {
+      expect(button).toBeDisabled();
+    }
   });
 });

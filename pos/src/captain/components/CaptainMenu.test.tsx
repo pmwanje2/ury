@@ -42,9 +42,9 @@ describe("CaptainMenu", () => {
     expect(screen.getByText(/Loading menu/)).toBeInTheDocument();
   });
 
-  it("calls fetchMenuItems on mount", () => {
+  it("fetches when the restaurant becomes available", () => {
     const fetchMenuItems = vi.fn();
-    mockUsePOSStore.mockReturnValueOnce({
+    const menuState = {
       menuItems: [],
       menuLoading: false,
       selectedCategory: "",
@@ -55,10 +55,14 @@ describe("CaptainMenu", () => {
       fetchMenuItems,
       addToOrder: vi.fn(),
       isOrderInteractionDisabled: () => false,
-    });
+    };
+    mockUsePOSStore.mockReturnValue(menuState);
 
-    render(<CaptainMenu canAddItems={true} />);
-    expect(fetchMenuItems).toHaveBeenCalled();
+    const { rerender } = render(<CaptainMenu canAddItems={true} />);
+    fetchMenuItems.mockClear();
+    mockUsePOSStore.mockReturnValue({ ...menuState, posProfile: { restaurant: "Dining" } });
+    rerender(<CaptainMenu canAddItems />);
+    expect(fetchMenuItems).toHaveBeenCalledTimes(1);
   });
 
   it("shows no items message when empty", () => {

@@ -1,4 +1,8 @@
 {
+  "captain": {
+    "send_new": "Enviar nuevos ({{count}})",
+    "send_kitchen": "Enviar a cocina"
+  },
   "receipt": {
     "density": "Densidad del diseño",
     "compact": "Compacta",

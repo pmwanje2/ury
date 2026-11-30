@@ -364,6 +364,12 @@ describe('captain split bill actions', () => {
 });
 
 describe('captain floor-session parity', () => {
+  beforeEach(() => {
+    boundary.context!.newOrChangedLines = [{
+      uniqueId: 'u1', id: 'ITEM-1', name: 'Soup', price: 100, baseQty: 0, curQty: 1, delta: 1, confirmedQty: 0,
+    }];
+  });
+
   it('signs out after a successful send when the profile enables it', async () => {
     boundary.posStore!.posProfile = {
       ...boundary.posStore!.posProfile,
@@ -373,7 +379,7 @@ describe('captain floor-session parity', () => {
     vi.mocked(syncOrder).mockResolvedValue({ message: { name: 'POS-INV-1' } } as never);
     await renderOrder();
 
-    await act(async () => button('Send Order')!.click());
+    await act(async () => button('Send 1 new')!.click());
 
     await vi.waitFor(() => expect(boundary.floorSignOut).toHaveBeenCalledExactlyOnceWith());
     expect(container.textContent).not.toContain('tables');
@@ -382,18 +388,19 @@ describe('captain floor-session parity', () => {
   it.each([
     ['the setting is off', { floor_signout_after_send: 0, custom_floor_stay_signed_in_roles: [] }],
     ['the user is stay-signed-in', { floor_signout_after_send: 1, custom_floor_stay_signed_in_roles: [{ role: 'URY Captain' }] }],
-  ])('returns to the tables when %s', async (_case, profile) => {
+  ])('stays on the check when %s', async (_case, profile) => {
     boundary.posStore!.posProfile = { ...boundary.posStore!.posProfile, ...profile };
     vi.mocked(syncOrder).mockResolvedValue({ message: { name: 'POS-INV-1' } } as never);
     await renderOrder();
 
-    await act(async () => button('Send Order')!.click());
+    await act(async () => button('Send 1 new')!.click());
 
-    await vi.waitFor(() => expect(container.textContent).toContain('tables'));
+    await vi.waitFor(() => expect(boundary.context!.reloadOrder).toHaveBeenCalledOnce());
+    expect(container.textContent).not.toContain('tables');
     expect(boundary.floorSignOut).not.toHaveBeenCalled();
   });
 
-  it('returns to the tables on a device that is not a paired floor tablet', async () => {
+  it('stays on the check on a device that is not a paired floor tablet', async () => {
     boundary.isFloorPadActive.mockReturnValue(false);
     boundary.posStore!.posProfile = {
       ...boundary.posStore!.posProfile,
@@ -404,9 +411,10 @@ describe('captain floor-session parity', () => {
     try {
       await renderOrder();
 
-      await act(async () => button('Send Order')!.click());
+      await act(async () => button('Send 1 new')!.click());
 
-      await vi.waitFor(() => expect(container.textContent).toContain('tables'));
+      await vi.waitFor(() => expect(boundary.context!.reloadOrder).toHaveBeenCalledOnce());
+      expect(container.textContent).not.toContain('tables');
       expect(boundary.floorSignOut).not.toHaveBeenCalled();
     } finally {
       boundary.isFloorPadActive.mockReturnValue(true);
@@ -433,7 +441,7 @@ describe('captain floor-session parity', () => {
     vi.mocked(syncOrder).mockResolvedValue({ message: { status: 'Failure' } } as never);
     await renderOrder();
 
-    await act(async () => button('Send Order')!.click());
+    await act(async () => button('Send 1 new')!.click());
 
     await vi.waitFor(() => expect(boundary.floorSignOut).not.toHaveBeenCalled());
     expect(container.textContent).not.toContain('tables');
@@ -456,6 +464,7 @@ describe('captain floor-session parity', () => {
   });
 
   it('leaves directly when there are no unsent lines', async () => {
+    boundary.context!.newOrChangedLines = [];
     await renderOrder();
 
     await act(async () => button('Back to Tables')!.click());

@@ -295,7 +295,7 @@ interface POSStore extends POSState {
   validateQuantity: (quantity: number) => boolean;
   getItemPrice: (item: OrderItem) => number;
   getItemQuantityFromCart: (item: MenuItem) => number;
-  loadTableOrder: (table: string) => Promise<void>;
+  loadTableOrder: (table: string, throwOnError?: boolean) => Promise<void>;
   clearTableOrder: () => void;
   isMenuInteractionDisabled: () => boolean;
   isOrderInteractionDisabled: () => boolean;
@@ -1186,7 +1186,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     return cartItem?.quantity || 0;
   },
 
-  loadTableOrder: async (table: string) => {
+  loadTableOrder: async (table: string, throwOnError = false) => {
     const requestId = ++tableLoadRequestId;
     const read = beginOpenTableRead(getSessionUser());
     const stale = () => requestId !== tableLoadRequestId || (read ? !openTableReadCurrent(read, getSessionUser()) : !!getSessionUser());
@@ -1330,6 +1330,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         dirtySeatNames: {},
         guestLabel: '',
       });
+      if (throwOnError && !down) throw error;
     } finally {
       if (requestId === tableLoadRequestId) set({ orderLoading: false });
     }

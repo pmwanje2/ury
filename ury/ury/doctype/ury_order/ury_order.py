@@ -3438,6 +3438,15 @@ def _has_eligible_captain_transfer_target(pos_invoice_doc, pos_profile_doc):
     return bool(_get_captain_transfer_candidates(pos_invoice_doc, pos_profile_doc))
 
 
+def _active_captain_profile(branch):
+    from ury.ury_pos.outlet_context import resolve_active_pos_profile
+
+    outlet = resolve_active_pos_profile(allow_ambiguous=True) if branch else None
+    if outlet and outlet["branch"] == branch:
+        return outlet["pos_profile"]
+    return None
+
+
 @frappe.whitelist()
 def get_table_order_context(table):
     """Return table + active order + assignment + a computed permission map for `table`.
@@ -3523,7 +3532,7 @@ def get_table_order_context(table):
 
     pos_profile_name = invoice.pos_profile if invoice else None
     if not pos_profile_name:
-        pos_profile_name = frappe.db.exists("POS Profile", {"branch": table_doc.branch})
+        pos_profile_name = _active_captain_profile(table_doc.branch)
 
     if not pos_profile_name:
         # No POS Profile resolvable for this table's branch: fail closed.
@@ -3681,7 +3690,7 @@ def get_captain_context():
         except frappe.ValidationError:
             rooms = []
 
-    pos_profile_name = frappe.db.exists("POS Profile", {"branch": branch}) if branch else None
+    pos_profile_name = _active_captain_profile(branch)
 
     pos_profile_context = None
     role_restricted_for_table_order = False

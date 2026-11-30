@@ -2,12 +2,14 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import CaptainOrder from "./CaptainOrder";
 
+const status = vi.hoisted(() => ({ loading: true, error: null as string | null }));
+
 vi.mock("../hooks/useTableOrderContext", () => ({
   useTableOrderContext: () => ({
     context: null,
     permissions: null,
-    isContextLoading: true,
-    contextError: null,
+    isContextLoading: status.loading,
+    contextError: status.error,
     isOrderReady: false,
     alreadyOrderedLines: [],
     newOrChangedLines: [],
@@ -80,4 +82,12 @@ describe("CaptainOrder", () => {
     render(<CaptainOrder />);
     expect(screen.getByText(/Loading table/)).toBeInTheDocument();
   });
+
+  it.each([[null, /not permitted/i], ["table unavailable", /table unavailable/i]] as const)(
+    "shows a terminal context result with no baseline (%s)", (error, message) => {
+      Object.assign(status, { loading: false, error });
+      render(<CaptainOrder />);
+      expect(screen.getByText(message)).toBeInTheDocument();
+    }
+  );
 });

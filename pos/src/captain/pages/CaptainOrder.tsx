@@ -69,6 +69,7 @@ export default function CaptainOrder() {
     isContextLoading,
     contextError,
     isOrderReady,
+    hasEditedDetails,
     alreadyOrderedLines,
     newOrChangedLines,
     reductionPendingLines,
@@ -97,30 +98,10 @@ export default function CaptainOrder() {
     selectedCustomer,
     clearTableOrder,
     isOrderInteractionDisabled,
-    selectedOrderType,
-    setSelectedOrderType,
-    loadTableOrder,
   } = usePOSStore();
   const tillCurrency = posProfile?.currency || storeCurrency;
 
-  // Every captain table order used to be assumed Dine In, but takeaway
-  // tables (`URY Table.is_take_away`, surfaced via `context.table` from
-  // `get_table_order_context()`) exist and are listed in CaptainTables like
-  // any other table. Forcing Dine In on all of them applied the wrong
-  // menu/pax rules and reported the wrong order_type for those tables. The
-  // shared pos-store's `selectedOrderType` otherwise defaults to "Take Away"
-  // (see DEFAULT_ORDER_TYPE in data/order-types.ts) and is normally only set
-  // by the Cashier's OrderTypeSelect control, which this screen doesn't
-  // render — so still force a value on mount, just the correct one per table.
   const tableOrderType = context?.table?.is_take_away ? TAKE_AWAY : DINE_IN;
-
-  useEffect(() => {
-    if (!context?.table) return;
-    if (selectedOrderType !== tableOrderType) {
-      setSelectedOrderType(tableOrderType);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [context?.table, tableOrderType]);
 
   const [mode, setMode] = useState<Mode>('order');
   const [hasSetInitialMode, setHasSetInitialMode] = useState(false);
@@ -232,6 +213,9 @@ export default function CaptainOrder() {
     }
     setNoteEditingLine(null);
   };
+
+  const newCount = newOrChangedLines.reduce((sum, line) => sum + (line.isModifier ? 0 : line.delta), 0);
+  const sendLabel = newCount ? t('captain.send_new', { count: newCount }) : t('captain.send_kitchen');
 
   const handleSend = async () => {
     if (!table) return;
@@ -370,13 +354,15 @@ export default function CaptainOrder() {
         return;
       }
 
-      clearTableOrder();
       showToast.success(isUpdatingOrder ? 'Order updated.' : 'Order sent to kitchen.');
       if (posProfile.floor_signout_after_send === 1 && isFloorPadActive() && !isStaySignedIn(user, posProfile)) {
+        clearTableOrder();
         await floorSignOut();
         return;
       }
-      navigate('/order');
+      await refetchContext();
+      await reloadOrder();
+      setMode('order');
     } catch (error) {
       console.error('Failed to sync order:', error);
       const serverMessages =
@@ -407,9 +393,9 @@ export default function CaptainOrder() {
   // the source of truth, matching what `handleSend`'s `last_invoice` uses.
   const invoiceId = orderId ?? context?.order?.name ?? null;
 
-  const hasUnsentLines = newOrChangedLines.length > 0 || reductionPendingLines.length > 0;
+  const hasUnsentChanges = hasEditedDetails || newOrChangedLines.length > 0 || reductionPendingLines.length > 0;
   const handleBack = () => {
-    if (hasUnsentLines) {
+    if (hasUnsentChanges) {
       setIsLeaveDialogOpen(true);
       return;
     }
@@ -442,7 +428,7 @@ export default function CaptainOrder() {
       const newQty = line.baseQty - 1;
       const result = await reduceOrderItemQty(invoiceId, line.invoiceItemName, newQty);
       showToast.success(qtyReductionMessage(line.name, newQty, result.cancel_kot_names));
-      if (table) await loadTableOrder(table);
+      await reloadOrder();
     } catch (error) {
       const parsedMessage = parseFrappeError(error) || (error instanceof Error ? error.message : null);
       if (isOrderTypeNotAllowedError(parsedMessage)) {
@@ -739,6 +725,58 @@ export default function CaptainOrder() {
         </div>
       ) : (
         <>
+          {newOrChangedLines.length > 0 && (() => {
+            const { parents, childrenByParentKey, standaloneChildren } = groupSectionLines(newOrChangedLines);
+            return (
+              <section>
+                <h2 className="text-xs font-semibold text-blue-600 uppercase tracking-wide mb-2 px-1">
+                  {t('captain.new_changed')}
+                </h2>
+                <div className="space-y-2">
+                  {parents.map((line) => {
+                    const children =
+                      (line.reservationLineKey ? childrenByParentKey.get(line.reservationLineKey) : undefined) ||
+                      childrenByParentKey.get(line.uniqueId) ||
+                      [];
+                    return (
+                      <div key={`delta-${line.uniqueId}`} className="space-y-1">
+                        <CaptainOrderLine
+                          currency={tillCurrency}
+                          line={line}
+                          variant="delta"
+                          disabled={isInteractionDisabled}
+                          onIncrement={() => handleDeltaIncrement(line)}
+                          onDecrement={() => handleDeltaDecrement(line)}
+                          onEditNote={() => handleEditNewOrChanged(line)}
+                        />
+                        {canModify && line.baseQty === 0 && <HoldFireControls lineId={line.uniqueId}
+                          disabled={isInteractionDisabled || isSubmitting} />}
+                        {children.map((child) => (
+                          <CaptainOrderLine
+                            key={`delta-child-${child.uniqueId}`}
+                            currency={tillCurrency}
+                            line={child}
+                            variant="delta"
+                            disabled={isInteractionDisabled}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
+                  {standaloneChildren.map((child) => (
+                    <CaptainOrderLine
+                      key={`delta-child-${child.uniqueId}`}
+                      currency={tillCurrency}
+                      line={child}
+                      variant="delta"
+                      disabled={isInteractionDisabled}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
+
           {alreadyOrderedLines.length > 0 && (() => {
             const { parents, childrenByParentKey, standaloneChildren } = groupSectionLines(alreadyOrderedLines);
             return (
@@ -803,58 +841,6 @@ export default function CaptainOrder() {
             );
           })()}
 
-          {newOrChangedLines.length > 0 && (() => {
-            const { parents, childrenByParentKey, standaloneChildren } = groupSectionLines(newOrChangedLines);
-            return (
-              <section>
-                <h2 className="text-xs font-semibold text-blue-600 uppercase tracking-wide mb-2 px-1">
-                  {t('captain.new_changed')}
-                </h2>
-                <div className="space-y-2">
-                  {parents.map((line) => {
-                    const children =
-                      (line.reservationLineKey ? childrenByParentKey.get(line.reservationLineKey) : undefined) ||
-                      childrenByParentKey.get(line.uniqueId) ||
-                      [];
-                    return (
-                      <div key={`delta-${line.uniqueId}`} className="space-y-1">
-                        <CaptainOrderLine
-                          currency={tillCurrency}
-                          line={line}
-                          variant="delta"
-                          disabled={isInteractionDisabled}
-                          onIncrement={() => handleDeltaIncrement(line)}
-                          onDecrement={() => handleDeltaDecrement(line)}
-                          onEditNote={() => handleEditNewOrChanged(line)}
-                        />
-                        {canModify && line.baseQty === 0 && <HoldFireControls lineId={line.uniqueId}
-                          disabled={isInteractionDisabled || isSubmitting} />}
-                        {children.map((child) => (
-                          <CaptainOrderLine
-                            key={`delta-child-${child.uniqueId}`}
-                            currency={tillCurrency}
-                            line={child}
-                            variant="delta"
-                            disabled={isInteractionDisabled}
-                          />
-                        ))}
-                      </div>
-                    );
-                  })}
-                  {standaloneChildren.map((child) => (
-                    <CaptainOrderLine
-                      key={`delta-child-${child.uniqueId}`}
-                      currency={tillCurrency}
-                      line={child}
-                      variant="delta"
-                      disabled={isInteractionDisabled}
-                    />
-                  ))}
-                </div>
-              </section>
-            );
-          })()}
-
           {reductionPendingLines.length > 0 && (() => {
             const { parents, childrenByParentKey, standaloneChildren } = groupSectionLines(reductionPendingLines);
             return (
@@ -907,7 +893,7 @@ export default function CaptainOrder() {
     </div>
   );
 
-  if (isContextLoading || !isOrderReady) {
+  if (isContextLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <Spinner message={t('captain.loading_table')} />
@@ -941,6 +927,14 @@ export default function CaptainOrder() {
             {t('captain.back_to_tables')}
           </Button>
         </div>
+      </div>
+    );
+  }
+
+  if (!isOrderReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <Spinner message={t('captain.loading_table')} />
       </div>
     );
   }
@@ -1075,18 +1069,14 @@ export default function CaptainOrder() {
               variant="default"
               size="lg"
               className="w-full h-12 text-base"
-              disabled={isInteractionDisabled || activeOrders.length === 0}
+              disabled={isInteractionDisabled || !hasUnsentChanges || activeOrders.length === 0}
             >
               {isSubmitting ? (
                 <div className="flex items-center gap-2">
                   <Loader2 className="w-4 h-4 animate-spin" />
                   {isUpdatingOrder ? t('captain.updating') : t('captain.sending')}
                 </div>
-              ) : isUpdatingOrder ? (
-                'Update Order'
-              ) : (
-                t('pos_ui.send_order')
-              )}
+              ) : sendLabel}
             </Button>
           </div>
         )}
@@ -1104,18 +1094,14 @@ export default function CaptainOrder() {
             variant="default"
             size="lg"
             className="w-full h-12 text-base"
-            disabled={isInteractionDisabled || activeOrders.length === 0}
+            disabled={isInteractionDisabled || !hasUnsentChanges || activeOrders.length === 0}
           >
             {isSubmitting ? (
               <div className="flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 {isUpdatingOrder ? t('captain.updating') : t('captain.sending')}
               </div>
-            ) : isUpdatingOrder ? (
-              'Update Order'
-            ) : (
-              t('pos_ui.send_order')
-            )}
+            ) : sendLabel}
           </Button>
         </div>
       )}
