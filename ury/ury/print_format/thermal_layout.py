@@ -58,7 +58,7 @@ CONTROL_FIELDS = {
 def _control(key, value, paper, strict):
     if key in ("receipt_header", "receipt_footer_note"):
         limit = 120 if key == "receipt_header" else 240
-        if isinstance(value, str) and len(value.strip()) <= limit:
+        if isinstance(value, str) and len(value) <= limit:
             return value.strip()
         default = ""
     elif key == "show_logo":

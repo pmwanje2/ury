@@ -4583,8 +4583,9 @@
   "insert_after": "custom_receipt_horizontal_offset_mm",
   "label": "Receipt Layout Density",
   "fieldtype": "Select",
-  "default": "Compact",
-  "options": "Compact\nStandard"
+  "modified": "2026-11-30 20:00:00.000000",
+  "default": "",
+  "options": "\nCompact\nStandard"
  },
  {
   "doctype": "Custom Field",
@@ -4627,8 +4628,9 @@
   "insert_after": "custom_receipt_footer_note",
   "label": "Amount Display",
   "fieldtype": "Select",
-  "default": "As priced",
-  "options": "As priced\nNet of tax"
+  "modified": "2026-11-30 20:00:00.000000",
+  "default": "Net of tax",
+  "options": "Net of tax\nAs priced"
  },
  {
   "alignment": null,
