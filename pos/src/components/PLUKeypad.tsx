@@ -13,7 +13,15 @@ export function PLUKeypad({ onLookup, onQuantity, multiplier, disabled }: {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 56, left: 12 });
+  const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number }>({
+    top: 56,
+    left: 12,
+    maxHeight: 280,
+  });
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   useEffect(() => {
     if (!open || disabled) return;
@@ -21,11 +29,15 @@ export function PLUKeypad({ onLookup, onQuantity, multiplier, disabled }: {
       const rect = triggerRef.current?.getBoundingClientRect();
       if (!rect) return;
       const panelWidth = 208;
-      const maxLeft = Math.max(8, window.innerWidth - panelWidth - 8);
-      const maxTop = Math.max(8, window.innerHeight - 280);
+      const viewportW = window.innerWidth || 320;
+      const viewportH = window.innerHeight || 600;
+      const maxLeft = Math.max(8, viewportW - panelWidth - 8);
+      const top = Math.min(Math.max(8, rect.bottom + 4), Math.max(8, viewportH - 168));
+      const maxHeight = Math.max(160, viewportH - top - 8);
       setCoords({
-        top: Math.min(rect.bottom + 4, maxTop),
+        top,
         left: Math.min(Math.max(8, rect.left), maxLeft),
+        maxHeight,
       });
     };
     updatePosition();
@@ -47,8 +59,8 @@ export function PLUKeypad({ onLookup, onQuantity, multiplier, disabled }: {
 
   const popover = open && !disabled ? (
     <div
-      style={{ top: coords.top, left: coords.left }}
-      className="fixed z-50 grid w-52 max-h-[calc(100vh-5rem)] overflow-y-auto grid-cols-3 gap-1 rounded border bg-background p-2 text-foreground shadow-lg"
+      style={{ top: coords.top, left: coords.left, maxHeight: coords.maxHeight }}
+      className="fixed z-50 grid w-52 overflow-y-auto grid-cols-3 gap-1 rounded border bg-background p-2 text-foreground shadow-lg"
     >
       <input className="col-span-3 min-h-11 border bg-background px-2" dir="ltr" inputMode="numeric"
         aria-label={t('workstation.plu')} value={entry} onChange={e => setEntry(e.target.value)}

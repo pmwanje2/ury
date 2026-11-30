@@ -233,7 +233,7 @@ const Header = () => {
               {showStatusPopover && (
                 <div
                   data-testid="header-status-popover"
-                  className="absolute end-0 mt-1.5 w-60 rounded-md border border-border bg-white p-2.5 text-xs shadow-lg z-50 space-y-1.5"
+                  className="fixed inset-x-2 top-14 max-w-[calc(100vw-1rem)] sm:absolute sm:inset-x-auto sm:end-0 sm:top-auto sm:mt-1.5 sm:w-60 rounded-md border border-border bg-white p-2.5 text-xs shadow-lg z-50 space-y-1.5"
                 >
                   {activeServingPeriod?.period_name && (
                     <div className="flex items-center gap-1.5 font-medium text-amber-900">

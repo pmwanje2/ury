@@ -339,7 +339,7 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
           <div className="max-w-screen-xl mx-auto flex items-center gap-2">
             {/* Keep PLUKeypad outside overflow-x-auto/overflow-y-hidden so its numeric popover never clips. */}
             <div className="shrink-0">
-              <PLUKeypad disabled={isMenuInteractionDisabled() || isOrderInteractionDisabled?.()} multiplier={quantity} onQuantity={layout.keys.includes('quantity') ? setQuantity : undefined}
+              <PLUKeypad disabled={Boolean(checkDetail) || isMenuInteractionDisabled() || isOrderInteractionDisabled?.()} multiplier={quantity} onQuantity={layout.keys.includes('quantity') ? setQuantity : undefined}
                 onLookup={(code, count) => {
                   const item = menuItems?.find(row => row.item === code);
                   if (!item || count > 99 || isMenuInteractionDisabled() || isOrderInteractionDisabled?.() ||
