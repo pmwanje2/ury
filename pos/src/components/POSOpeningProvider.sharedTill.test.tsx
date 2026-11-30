@@ -21,9 +21,9 @@ const state = vi.hoisted(() => ({
   user: { name: 'operator@example.com', roles: ['URY Cashier'] },
 }));
 vi.mock('../store/root-store', () => ({ useRootStore: () => ({ user: state.user }) }));
-vi.mock('../store/pos-store', () => ({ usePOSStore: () => ({
+vi.mock('../store/pos-store', () => ({ usePOSStore: Object.assign(() => ({
   posProfile: state.profile, switchOutlet: state.switchOutlet, fetchPosProfile: state.fetchPosProfile, showVoluntaryClosing: state.closing, setShowVoluntaryClosing: vi.fn(),
-}) }));
+}), { getState: () => ({ posProfile: state.profile }) }) }));
 vi.mock('../lib/pos-opening-api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/pos-opening-api')>(),
   checkPOSOpening: vi.fn(), getPOSOpeningContext: vi.fn(),

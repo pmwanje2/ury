@@ -74,6 +74,7 @@ function getHttpStatus(error: unknown): number | undefined {
 const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   // Include notifications that arrive before a pending server lookup identifies its opening.
   const pendingCloses = useRef<Set<string> | null>(null);
+  const pendingOutletContinue = useRef<{ user: string | undefined; entry: POSOpeningEntryRef } | null>(null);
   const checkSeqRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [blockingState, setBlockingState] = useState<OpeningBlockingState | null>(null);
@@ -155,7 +156,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     try {
       if (resumeEntry && wasClosed(resumeEntry.name)) resumeEntry = undefined;
       if (verifyContinue && resumeEntry) {
-        const context = await getPOSOpeningContext(posProfile.name);
+        const context = await getPOSOpeningContext(resumeEntry.pos_profile || posProfile.name);
         if (!isCurrent()) return;
         dailyClosePending = context.daily_close_pending === true;
         if (dailyClosePending) invalidate();
@@ -256,7 +257,6 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         ) || entries[0];
 
       if (readConfirmedOpening(key)?.name !== matchingEntry.name) invalidate();
-      setExistingEntry(matchingEntry);
 
       const isSameContext =
         matchingEntry.company === posProfile.company &&
@@ -264,10 +264,20 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
       if (!isSameContext) {
         invalidate();
-        setBlockingState('crossCompanyOpen');
+        const selectedContext = matchingEntry.pos_profile !== posProfile.name
+          ? await getPOSOpeningContext(posProfile.name) : null;
+        if (!isCurrent()) return;
+        if (selectedContext?.daily_close_pending) {
+          setBlockingState('dailyClosePending');
+        } else if (!wasClosed(matchingEntry.name)) {
+          setExistingEntry(matchingEntry);
+          setBlockingState('crossCompanyOpen');
+        }
         setIsLoading(false);
         return;
       }
+
+      setExistingEntry(matchingEntry);
 
       // Gate on the Opening checklist before the daily-close check below --
       // the cashier must clear it before we look at whether a previous
@@ -384,14 +394,18 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   }, [currentContext, setShowVoluntaryClosing, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
   useLayoutEffect(() => {
-    const revoke = (name?: string) => {
+    const revoke = (name?: string, recheck = blockingState === 'crossCompanyOpen') => {
       if (name) pendingCloses.current?.add(name);
       const cleared = clearConfirmedOpening(userName, name);
       const existingEntry = existingEntryRef.current;
       if (name && existingEntry?.name !== name && (existingEntry || !cleared)) return;
       ++checkSeqRef.current;
       setExistingEntry(null);
-      setIsLoading(false);
+      if (recheck) {
+        void checkPOSStatus();
+      } else {
+        setIsLoading(false);
+      }
     };
     const onShiftClosed = (event: Event) => {
       const { user, openingEntryName } = (event as CustomEvent).detail;
@@ -413,8 +427,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     const onStorage = (event: StorageEvent) => {
       if ((event.key === REVOCATIONS || event.key === null) && event.newValue === null) {
         if (event.storageArea && event.storageArea !== localStorage) return;
-        revoke();
-        void checkPOSStatus();
+        revoke(undefined, true);
         return;
       }
       if (event.key === REVOCATIONS && event.newValue) {
@@ -438,7 +451,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       window.removeEventListener(POS_SHIFT_CLOSED, onShiftClosed);
       window.removeEventListener('storage', onStorage);
     };
-  }, [userName, checkPOSStatus]);
+  }, [userName, checkPOSStatus, blockingState]);
 
   useLayoutEffect(() => {
     if (!existingEntry || !activeCutoff || !isGated) return;
@@ -467,12 +480,16 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const captureEnabled = offlineCaptureEnabled(posProfile);
   useLayoutEffect(() => {
     setGeneration(++contextGenRef.current);
-    void checkPOSStatus();
+    const pending = pendingOutletContinue.current;
+    pendingOutletContinue.current = null;
+    const resume = pending && pending.user === userName && pending.entry.pos_profile === posProfile?.name
+      ? pending.entry : undefined;
+    void checkPOSStatus(resume, !!resume);
     return () => {
       ++contextGenRef.current;
       ++checkSeqRef.current;
     };
-  }, [checkPOSStatus, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, captureEnabled, settled]);
+  }, [checkPOSStatus, userName, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, captureEnabled, settled]);
 
   if (settled) return <>{children}</>;
 
@@ -576,6 +593,23 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         onError={handleScreenError}
         onContinue={(entry) => {
           if (!currentContext()) return;
+          if (entry.pos_profile && entry.pos_profile !== posProfile?.name) {
+            pendingOutletContinue.current = { user: userName, entry };
+            setIsLoading(true);
+            void switchOutlet(entry.pos_profile).then(() => {
+              // A completed switch normally triggers admission via the profile effect.
+              if (currentContext() && usePOSStore.getState().posProfile?.name !== entry.pos_profile) {
+                pendingOutletContinue.current = null;
+                setIsLoading(false);
+              }
+            }).catch(error => {
+              if (!currentContext()) return;
+              pendingOutletContinue.current = null;
+              setIsLoading(false);
+              handleScreenError('genericError', parseFrappeError(error) || t('outlets.switch_failed'));
+            });
+            return;
+          }
           checkPOSStatus(entry, true);
           refreshOutletShiftMeta();
         }}
