@@ -447,6 +447,81 @@ describe('bounded cross-tab revocation', () => {
     await render();
   }
 
+  it.each([REVOCATIONS, null])('rechecks a mounted offline tab after storage removal (%s)', async eventKey => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    const closer = 'other-cashier';
+    await writeConfirmedOpening('ury_offline_opening:' + closer, opening, () => true);
+    vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
+    const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    try {
+      await revokeConfirmedOpening(closer, opening.name);
+      expect(set).toHaveBeenCalledTimes(2);
+    } finally {
+      dispatch.mockRestore();
+      set.mockRestore();
+    }
+    expect(localStorage.getItem(REVOCATIONS)).toBeNull();
+    vi.mocked(checkPOSOpening).mockClear();
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: eventKey, newValue: null })); });
+    expect.soft(checkPOSOpening).toHaveBeenCalled();
+    expect.soft(sessionStorage.getItem(key)).toBeNull();
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+
+  it.each([
+    ['04:59', '05:00', '05:01', false],
+    ['05:01', '05:00', '05:30', true],
+  ] as const)('checks the business-day end on offline reload at %s', async (live, cutoff, offline, admitted) => {
+    const time = (day: number, clock: string) => Date.parse(`2026-11-${day}T${clock}:00Z`);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(time(20, live));
+      vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+      const response = { message: 'Success', business_day_end_ms: time(admitted ? 21 : 20, cutoff) };
+      vi.mocked(validatePOSClose).mockResolvedValue(response);
+      await render();
+      expect(container.textContent).toContain('POS workspace');
+      vi.setSystemTime(time(20, offline));
+      await offlineRemount();
+      expect(container.textContent.includes('POS workspace')).toBe(admitted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a confirmation made exactly at the discarded close sequence', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    await writeConfirmedOpening('earlier', { ...opening, name: 'C' }, () => true);
+    await revokeConfirmedOpening('closer', 'X');
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    const original = Storage.prototype.setItem;
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, v) {
+      if (this === localStorage && k === REVOCATIONS && v.startsWith('{')) throw new DOMException('Full', 'QuotaExceededError');
+      original.call(this, k, v);
+    });
+    try {
+      for (const [id, watermark] of [['B', 1], ['Y', 2]] as const) {
+        await act(async () => revokeConfirmedOpening('closer', id));
+        const newValue = localStorage.getItem(REVOCATIONS)!;
+        expect(JSON.parse(newValue).slice(1)).toEqual([watermark + 1, id, watermark]);
+        await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: REVOCATIONS, newValue })); });
+        expect(readConfirmedOpening('earlier')).toBeNull();
+        expect.soft(readConfirmedOpening(key)?.name).toBe(id === 'B' ? opening.name : undefined);
+        expect.soft(container.textContent.includes('POS workspace')).toBe(id === 'B');
+      }
+    } finally {
+      set.mockRestore();
+    }
+  });
+
   it('checks the paired opening again when the operator finishes the checklist', async () => {
     vi.stubGlobal('floor_pad', { paired: true, till_open: true });
     vi.mocked(getChecklist).mockResolvedValueOnce({ items: [], logName: 'LOG-1', logStatus: 'Pending', blockedBy: null });
