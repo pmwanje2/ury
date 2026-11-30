@@ -575,7 +575,27 @@ class TestSplitCheckUpdates(unittest.TestCase):
             self.keep_line(check, 0)
             self.assertEqual([self.service_fee(doc) for doc in (child, root)], [10, 20])
 
-    def test_offline_collision_preserves_independent_fixed_fees(self):
+    def test_legacy_fixed_fees_without_saved_shares(self):
+        root, child = self.split(service_mode="Fixed Amount", fixed_amount=30, two_items_each=True,
+                                 item_rates=(100, 50, 100, 50))
+        for check in (root, child):
+            self.omit_snapshot_fields(check, "service_share", "service_ranges", "service_allocation")
+        self.assertEqual([self.service_fee(doc) for doc in (child, root)], [10, 20])
+        self.keep_line(child, 0)
+        self.assertEqual([self.service_fee(doc) for doc in (child, root)], [10, 20])
+
+    def test_resplit_saved_check_without_resolvable_fee(self):
+        from ury.ury_pos.split_balances import allocate_split_balances
+
+        check, sibling = self.split(service_mode="Fixed Amount", fixed_amount=60)
+        row = check.items[0]
+        self.sync(check, [dict(name=row.name, item=row.item_code, qty=2)], native_service=True)
+        self.omit_snapshot_fields(check.reload(), "service_share", "service_ranges", "service_allocation")
+        sibling.db_set("custom_split_balance", None)
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            allocate_split_balances(frappe.get_doc("POS Invoice", check.name), {row.name: 1}, 2, 2)
+
+    def offline_collision(self):
         from ury.ury_pos import pricing_actions
 
         self.fx = r18.TestIssuedOwnership()
@@ -603,6 +623,21 @@ class TestSplitCheckUpdates(unittest.TestCase):
                       client_order_id="f9c2dead-beef-4444-8888-111122223333", captured_at=captured)
         self.assertEqual(replay.reload().custom_split_from, online.name)
         self.assertEqual(self.service_fee(replay), 20)
+        return online, replay
+
+    def test_pre_upgrade_collision_allows_independent_rounds(self):
+        online, replay = self.offline_collision()
+        replay.db_set("custom_offline_fee_family", None)
+        self.assertTrue(replay.ury_client_order_id and replay.custom_offline_conflict and replay.custom_split_group)
+        for check in (online, replay):
+            with self.subTest(check=check.name):
+                rows = [dict(name=row.name, item=row.item_code, qty=row.qty) for row in check.items]
+                self.sync(check, [*rows, dict(item="Juice", qty=1)], native_service=True)
+                self.assertEqual(self.service_fee(check), 20)
+                self.assertEqual(check.reload().items[-1].item_code, "Juice")
+
+    def test_offline_collision_preserves_independent_fixed_fees(self):
+        online, _ = self.offline_collision()
         self.sync(online, [dict(name=row.name, item=row.item_code, qty=row.qty + 1) for row in online.items],
                   native_service=True)
         self.assertEqual(self.service_fee(online), 20)
