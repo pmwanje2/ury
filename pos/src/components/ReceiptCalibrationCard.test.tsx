@@ -89,7 +89,7 @@ it.each([
   const nudge = screen.getByRole('button', { name: offset < 0 ? /left/i : /right/i });
   for (let i = 0; i < 12; i++) fireEvent.click(nudge);
   const label = screen.getByText(effective + ' mm');
-  expect(label.parentElement).toHaveStyle({ width: effective + 'mm' });
+  expect(label.parentElement?.style.width).toBe(effective + 'mm');
   expect(Boolean(screen.queryByText(/enters the shaded printer margin/i))).toBe(warning);
   if (paper === '80mm') expect(screen.getByText(/Select 80mm Receipt roll/)).toBeVisible();
 });

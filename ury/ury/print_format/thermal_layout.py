@@ -15,6 +15,8 @@ FIELDS = ("paper_width", "printable_width_mm", "horizontal_offset_mm")
 def _number(value, default, low, high, strict, label):
     if value is None:
         return float(default)
+    if strict and (isinstance(value, bool) or not isinstance(value, (int, float))):
+        raise frappe.ValidationError(f"{label} must be a number.")
     try:
         number = float(value)
     except (ValueError, TypeError, OverflowError):
@@ -32,10 +34,14 @@ def _config(paper, width, offset, strict):
             raise frappe.ValidationError("Select 80mm, 58mm or A4.")
         paper = "80mm"
     default, low, high = PAPER_WIDTHS[paper]
+    width = _number(width, default, low, high, strict, "Printable width")
+    offset = _number(offset, 0, -OFFSET_LIMIT, OFFSET_LIMIT, strict, "Horizontal offset")
+    content_width = 190 if paper == "A4" else int(paper[:-2])
     return {
         "paper_width": paper,
-        "printable_width_mm": _number(width, default, low, high, strict, "Printable width"),
-        "horizontal_offset_mm": _number(offset, 0, -OFFSET_LIMIT, OFFSET_LIMIT, strict, "Horizontal offset"),
+        "printable_width_mm": width,
+        "effective_printable_width_mm": min(width, content_width - 2 * abs(offset)),
+        "horizontal_offset_mm": offset,
     }
 
 
@@ -70,9 +76,9 @@ def thermal_receipt_css(pos_profile=None, doc=None, root_class="sr", paper_width
         raise ValueError("Invalid receipt root class")
     config = resolve_thermal_print_config(pos_profile, doc, paper_width, printable_width_mm, horizontal_offset_mm)
     paper = config["paper_width"]
-    width = config["printable_width_mm"]
+    width = config["effective_printable_width_mm"]
     offset = config["horizontal_offset_mm"]
-    page = "size: A4; margin: 10mm;" if paper == "A4" else f"size: {paper} auto; margin: 0;"
+    page = "size: A4; margin: 10mm;" if paper == "A4" else "margin: 0;"
     screen_width = "210mm" if paper == "A4" else paper
     # Reserve room for the translation when the driver reports a narrower roll.
     shift = f"width: calc(100% - {2 * abs(offset):g}mm); transform: translateX({offset:g}mm);" if offset else ""
@@ -91,7 +97,7 @@ def thermal_receipt_css(pos_profile=None, doc=None, root_class="sr", paper_width
 {root} {{ width: 100%; max-width: {width:g}mm; box-sizing: border-box; margin: 0 auto; padding: 2mm 2mm; {shift} }}
 {root} td, {root} th {{ overflow-wrap: anywhere; word-break: break-word; }}
 {root} .q {{ width: 11%; white-space: nowrap; }}
-{root} .a {{ width: 42%; text-align: right; white-space: nowrap; }}
+{root} .a {{ width: 42%; text-align: right; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }}
 {root} .mv {{ width: 58%; text-align: right; overflow-wrap: anywhere; word-break: break-word; }}
 </style>"""
 
@@ -103,9 +109,13 @@ def thermal_fmt_money(amount, currency=None, doc=None) -> str:
 
 
 def build_alignment_test_slip_html(config, pos_profile=None, company_name=None) -> str:
-    config = resolve_thermal_print_config(**{field: config.get(field) for field in FIELDS})
-    css = thermal_receipt_css(**config)
-    width = config["printable_width_mm"]
+    fields = {field: config.get(field) for field in FIELDS}
+    config = resolve_thermal_print_config(**fields)
+    css = thermal_receipt_css(**fields)
+    paper = config["paper_width"]
+    media = "A4" if paper == "A4" else f"{paper} Receipt roll"
+    margins = "Default" if paper == "A4" else "None"
+    width = config["effective_printable_width_mm"]
     return f"""<!doctype html><html><head><meta charset="utf-8"><title>Receipt alignment</title>{css}
 <style>.sr {{ font: 10pt monospace; overflow-wrap: anywhere; }}
 .ruler {{ margin: 0 -2mm; display: flex; justify-content: space-between; font-size: 8pt; }}
@@ -113,6 +123,7 @@ def build_alignment_test_slip_html(config, pos_profile=None, company_name=None) 
 <body class="print-format"><main class="sr">
 <header><strong>{escape(str(company_name or ""))}</strong><br>{escape(str(pos_profile or ""))}</header>
 <h3>Receipt alignment</h3>
+<p>Select {media} in the print dialog · Margins: {margins} · Scale: 100%</p>
 Paper width: {config["paper_width"]}<br>Printable safe width: {width:g} mm<br>
 Horizontal offset: {config["horizontal_offset_mm"]:+.1f} mm
 <hr><div class="ruler"><b>[L]|</b><span>&lt;--- {width:g}mm SAFE ZONE ---&gt;</span><b>|[R]</b></div>

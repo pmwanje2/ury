@@ -10,6 +10,7 @@ type Calibration = {
   paper_width: Paper;
   printable_width_mm: number;
   horizontal_offset_mm: number;
+  effective_printable_width_mm: number;
   can_edit: boolean;
   bounds: Record<Paper, { default: number; min: number; max: number }>;
   offset_limit: number;
@@ -55,6 +56,12 @@ export default function ReceiptCalibrationCard({ posProfile }: { posProfile: str
     return () => { active = false; };
   }, [posProfile]);
 
+  function updateGeometry(config: Calibration, paper: Paper, width: number, offset: number) {
+    const contentWidth = paper === 'A4' ? 190 : paperSizes[paper];
+    setConfig({ ...config, paper_width: paper, printable_width_mm: width, horizontal_offset_mm: offset,
+      effective_printable_width_mm: Math.min(width, contentWidth - 2 * Math.abs(offset)) });
+  }
+
   async function submit(save: boolean) {
     if (!config) return;
     setBusy(true);
@@ -82,8 +89,9 @@ export default function ReceiptCalibrationCard({ posProfile }: { posProfile: str
   const zone = paper === '58mm' ? 5 : paper === '80mm' ? 4 : 10;
   const offset = config?.horizontal_offset_mm ?? 0;
   const width = config?.printable_width_mm ?? 0;
+  const effective = config?.effective_printable_width_mm ?? width;
   const bounds = config?.bounds[paper];
-  const valid = bounds && width >= bounds.min && width <= bounds.max;
+  const valid = bounds && Number.isInteger(width * 10) && width >= bounds.min && width <= bounds.max;
   const disabled = busy || !config?.can_edit;
   return <Card><CardContent className="space-y-3 p-4">
     <h3 className="font-semibold">{t('receipt.title')}</h3>
@@ -92,7 +100,7 @@ export default function ReceiptCalibrationCard({ posProfile }: { posProfile: str
         <label className="flex items-center justify-between">{t('receipt.paper')}
           <select className="rounded border p-1" value={paper} onChange={e => {
             const next = e.target.value as Paper;
-            setConfig({ ...config, paper_width: next, printable_width_mm: config.bounds[next].default });
+            updateGeometry(config, next, config.bounds[next].default, offset);
           }}>
             {Object.keys(paperSizes).map(p => <option key={p} value={p}>{p === 'A4' ? p : p + ' ' + t('receipt.thermal')}</option>)}
           </select>
@@ -100,29 +108,30 @@ export default function ReceiptCalibrationCard({ posProfile }: { posProfile: str
         <label className="flex items-center justify-between">{t('receipt.width')}
           <input type="number" className="w-20 rounded border p-1" min={bounds.min} max={bounds.max}
             step="0.1" value={Number.isFinite(width) ? width : ''} onChange={e =>
-              setConfig({ ...config, printable_width_mm: e.target.valueAsNumber })} />
+              updateGeometry(config, paper, e.target.valueAsNumber, offset)} />
         </label>
         <div>{t('receipt.offset')} <output dir="ltr">{offset > 0 ? '+' : ''}{offset.toFixed(1)} mm</output></div>
         <div className="flex flex-wrap gap-2" dir="ltr">
           {([-1, 0, 1] as const).map(direction => <Button key={direction} variant="outline"
             disabled={direction !== 0 && direction * offset >= config.offset_limit}
-            onClick={() => setConfig({ ...config, horizontal_offset_mm: direction === 0 ? 0 :
-              Math.max(-config.offset_limit, Math.min(config.offset_limit, offset + direction * 0.5)) })}>
+            onClick={() => updateGeometry(config, paper, width, direction === 0 ? 0 :
+              Math.max(-config.offset_limit, Math.min(config.offset_limit, offset + direction * 0.5)))}>
             {t(direction === 0 ? 'receipt.center' : direction < 0 ? 'receipt.left' : 'receipt.right')}
           </Button>)}
         </div>
       </fieldset>
+      <p className="text-sm">{t(paper === 'A4' ? 'receipt.a4Hint' : 'receipt.rollHint', { paper })}</p>
       <div className="text-sm font-medium">{t('receipt.preview')}</div>
       <div className="overflow-x-auto"><div dir="ltr" className="relative mx-auto overflow-hidden border bg-white py-2 text-black"
         style={{ width: roll + 'mm', boxSizing: 'content-box' }}>
         {[ 'left', 'right' ].map(side => <span aria-hidden="true" key={side}
           className="absolute inset-y-0 bg-slate-300" style={{ [side]: 0, width: zone + 'mm' }} />)}
         {valid && <div className="relative mx-auto flex justify-between border border-dashed border-black p-[2mm] font-mono text-xs"
-          style={{ width: Math.min(width, roll - 2 * Math.abs(offset)) + 'mm', transform: 'translateX(' + offset + 'mm)' }}>
-          <span>[L]</span><span>{width} mm</span><span>[R]</span>
+          style={{ width: effective + 'mm', transform: 'translateX(' + offset + 'mm)' }}>
+          <span>[L]</span><span>{effective} mm</span><span>[R]</span>
         </div>}
       </div></div>
-      {valid && width / 2 + Math.abs(offset) > roll / 2 - zone &&
+      {valid && effective / 2 + Math.abs(offset) > roll / 2 - zone &&
         <p role="status" className="text-sm text-amber-700">{t('receipt.warning')}</p>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={busy || !valid} onClick={() => submit(false)}>{t('receipt.print')}</Button>

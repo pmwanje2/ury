@@ -88,7 +88,7 @@ def _calibration_response(profile):
             for paper, (default, low, high) in PAPER_WIDTHS.items()
         },
         "offset_limit": OFFSET_LIMIT,
-        "can_edit": _can_calibrate(),
+        "can_edit": _can_calibrate() and frappe.has_permission("POS Profile", ptype="write", doc=profile),
     }
 
 
@@ -99,8 +99,8 @@ def get_receipt_calibration(pos_profile: str):
 
 
 @frappe.whitelist(methods=["POST"])
-def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width_mm: float | None = None,
-                             horizontal_offset_mm: float = 0.0):
+def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width_mm=None,
+                             horizontal_offset_mm=0.0):
     assert_outlet_access(pos_profile)
     _require_calibration_manager()
     config = validate_calibration(paper_width, printable_width_mm, horizontal_offset_mm)
@@ -109,14 +109,13 @@ def save_receipt_calibration(pos_profile: str, paper_width: str, printable_width
     if not all(profile.meta.has_field(field) for field in fields):
         raise frappe.ValidationError(_("Migrate the site before saving receipt calibration."))
     profile.update(fields)
-    # Outlet access and the calibration-specific manager permission were checked above.
-    profile.save(ignore_permissions=True)
+    profile.save()
     return _calibration_response(profile)
 
 
 @frappe.whitelist()
 def get_alignment_test_slip_html(pos_profile: str, paper_width: str | None = None,
-                                 printable_width_mm: float | None = None, horizontal_offset_mm: float | None = None):
+                                 printable_width_mm=None, horizontal_offset_mm=None):
     assert_outlet_access(pos_profile)
     profile = frappe.get_doc("POS Profile", pos_profile)
     config = resolve_thermal_print_config(pos_profile=profile)

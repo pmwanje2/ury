@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "rollHint": "Sélectionnez le rouleau de {{paper}} dans la fenêtre d’impression · Marges : aucune · Échelle : 100 %",
+    "a4Hint": "Sélectionnez A4 dans la fenêtre d’impression · Marges : par défaut · Échelle : 100 %",
     "title": "Imprimante de tickets et alignement",
     "paper": "Largeur du papier",
     "thermal": "Thermique",

@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "rollHint": "Select {{paper}} Receipt roll in the print dialog · Margins: None · Scale: 100%",
+    "a4Hint": "Select A4 in the print dialog · Margins: Default · Scale: 100%",
     "title": "Receipt Printer & Alignment",
     "paper": "Paper width",
     "thermal": "Thermal",
