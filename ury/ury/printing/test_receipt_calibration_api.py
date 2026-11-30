@@ -25,6 +25,25 @@ class CalibrationAPI(unittest.TestCase):
         self.access.assert_called_with("Till")
         self.profile.save.assert_called_once()
 
+    def test_rpc_rejects_null_dimensions(self):
+        for dimensions in (
+            {"printable_width_mm": None},
+            {"horizontal_offset_mm": None},
+            {"printable_width_mm": None, "horizontal_offset_mm": None},
+        ):
+            payload = {"pos_profile": "Till", "paper_width": "58mm", **dimensions}
+            with self.subTest(dimensions=dimensions), patch.object(frappe, "in_test", True):
+                with self.assertRaises(frappe.ValidationError):
+                    frappe.call(api.save_receipt_calibration, **payload)
+        self.profile.save.assert_not_called()
+
+    def test_rpc_omitted_dimensions_use_paper_defaults(self):
+        with patch.object(frappe, "in_test", True):
+            result = frappe.call(api.save_receipt_calibration, pos_profile="Till", paper_width="58mm")
+        self.assertEqual(result["printable_width_mm"], 44)
+        self.assertEqual(result["horizontal_offset_mm"], 0)
+        self.profile.save.assert_called_once()
+
     def test_cashier_cannot_save(self):
         self.roles.return_value = ["Cashier"]
         with self.assertRaises(frappe.PermissionError):

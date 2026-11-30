@@ -33,6 +33,13 @@ class ThermalLayoutTest(unittest.TestCase):
 
     def test_money(self):
         from .thermal_layout import thermal_fmt_money
+        import frappe
+        if getattr(frappe.local, "site", None):
+            from frappe.utils import fmt_money
+            expected = fmt_money(1.234, precision=3, currency="KWD", format="#,###.###")
+            self.assertEqual(thermal_fmt_money(1.234, doc={"currency": "KWD"}), expected)
+            self.assertIn("1.234", expected)
+            return
         with patch("frappe.utils.fmt_money", return_value="1.234") as fmt:
             self.assertEqual(thermal_fmt_money(1.234, doc={"currency": "KWD"}), "1.234")
             fmt.assert_called_once_with(1.234, currency="KWD")
