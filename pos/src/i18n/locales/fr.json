@@ -108,6 +108,8 @@
     "shift_report": "Rapport de poste X / Z"
   },
   "menu": {
+    "search_result": "{{count}} résultat pour « {{query}} »",
+    "search_results": "{{count}} résultats pour « {{query}} »",
     "special_items": "Plats spéciaux",
     "manage_availability": "Gérer la disponibilité",
     "mark_sold_out": "Marquer comme épuisé",

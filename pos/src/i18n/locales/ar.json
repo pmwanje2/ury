@@ -115,6 +115,8 @@
     "shift_report": "تقرير الوردية X / Z"
   },
   "menu": {
+    "search_result": "{{count}} نتيجة للبحث عن «{{query}}»",
+    "search_results": "عدد نتائج البحث عن «{{query}}»: {{count}}",
     "manage_availability": "إدارة التوفر",
     "mark_sold_out": "وضع علامة نفاد الكمية",
     "mark_available": "متاح مجددًا",

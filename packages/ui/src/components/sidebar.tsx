@@ -4,7 +4,7 @@ import { cn } from "../lib/cn";
 
 export const sidebarItemVariants = cva(
   [
-    "w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium",
+    "h-auto min-w-0 overflow-hidden w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium",
     "transition-all duration-200 group relative rounded-md text-start",
     "select-none touch-manipulation",
     "[&_svg]:pointer-events-none [&_svg]:shrink-0",
@@ -31,7 +31,7 @@ export const SidebarContainer = React.forwardRef<HTMLDivElement, SidebarContaine
     <div
       ref={ref}
       className={cn(
-        "w-64 bg-white border-e border-gray-200 h-full flex flex-col shrink-0 font-inter",
+        "overflow-x-hidden w-64 bg-white border-e border-gray-200 h-full flex flex-col shrink-0 font-inter",
         disabled && "opacity-50 pointer-events-none",
         className
       )}
@@ -47,7 +47,7 @@ export const SidebarCard = React.forwardRef<HTMLDivElement, React.HTMLAttributes
   ({ className, children, ...props }, ref) => (
     <div
       ref={ref}
-      className={cn("bg-gray-50 border border-gray-200 rounded-lg p-4", className)}
+      className={cn("min-w-0 overflow-hidden bg-gray-50 border border-gray-200 rounded-lg p-4", className)}
       {...props}
     >
       {children}

@@ -103,6 +103,8 @@
     "shift_report": "Informe de turno X / Z"
   },
   "menu": {
+    "search_result": "{{count}} resultado para «{{query}}»",
+    "search_results": "{{count}} resultados para «{{query}}»",
     "special_items": "Artículos especiales",
     "manage_availability": "Gestionar disponibilidad",
     "mark_sold_out": "Marcar como agotado",

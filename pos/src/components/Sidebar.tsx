@@ -32,8 +32,8 @@ const Sidebar = ({ disabled }: SidebarProps) => {
   return (
     <SidebarContainer disabled={disabled}>
       {/* Categories List */}
-      <nav className="flex-1 p-6 overflow-y-auto">
-        <SidebarCard>
+      <nav className="flex-1 p-3 overflow-y-auto">
+        <SidebarCard className="p-3">
           {/* Section Title */}
           <h2 className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-3 px-1">
             {t('pos_sidebar.categories')}
@@ -49,12 +49,12 @@ const Sidebar = ({ disabled }: SidebarProps) => {
             {/* Active indicator bar */}
             {selectedCategory === '' && <SidebarActiveIndicator />}
             
-            <div className="flex items-center gap-3 ms-1">
+            <div className="flex min-w-0 flex-1 items-center gap-3 ms-1">
               <Grid3X3 className="w-4 h-4 text-gray-500" />
-              <span>{t('pos_sidebar.all_items')}</span>
+              <span className="truncate" title={t('pos_sidebar.all_items')}>{t('pos_sidebar.all_items')}</span>
             </div>
             
-            <Badge variant="secondary" size="sm" className="text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
+            <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
               {getAllItemsCount()}
             </Badge>
           </Button>
@@ -67,6 +67,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
             {categories.map((category) => {
               const count = getCategoryCount(category.name);
               const isActive = selectedCategory === category.name;
+              if (count === 0 && !isActive) return null;
               return (
                 <Button
                   key={category.name}
@@ -77,15 +78,15 @@ const Sidebar = ({ disabled }: SidebarProps) => {
                 >
                   {/* Active indicator bar */}
                   {isActive && <SidebarActiveIndicator />}
-                  <div className="flex items-center gap-3 ms-1">
+                  <div className="flex min-w-0 flex-1 items-center gap-3 ms-1">
                     <CategoryIcon
                       name={category.icon}
                       courseName={category.name}
                       className="w-4 h-4 text-gray-500 flex-shrink-0"
                     />
-                    <span className="text-start">{tData(category.label)}</span>
+                    <span className="truncate text-start" title={tData(category.label)}>{tData(category.label)}</span>
                   </div>
-                  <Badge variant="secondary" size="sm" className="text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
+                  <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
                     {count}
                   </Badge>
                 </Button>
