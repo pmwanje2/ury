@@ -161,6 +161,8 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
             }.get)
         )
         self.f = self.enterContext(patch.object(order, "frappe"))
+        self.f.qb.DocType = frappe.qb.DocType
+        self.f.qb.from_ = frappe.qb.from_
         self.enterContext(patch("ury.ury_pos.credit.frappe", self.f))
         self.enterContext(patch.object(api, "getBranch", return_value="West"))
         self.f.PermissionError = PermissionError
@@ -416,7 +418,7 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
 
     def test_credit_accounts_exposes_conversion_rate_for_fx_pos_profile(self):
         self.profile.currency = "USD"
-        self.f.get_list.return_value = [
+        self.f.qb.get_query.return_value.where.return_value.run.return_value = [
             frappe._dict(name="AC-1", customer_name="Acme FX")
         ]
         self.f.utils.flt.side_effect = lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)
@@ -425,31 +427,30 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         with patch.object(api, "frappe", self.f), \
                 patch("erpnext.setup.utils.get_exchange_rate", return_value=3700.0):
             rows = api.credit_accounts("Till A", "Acme")
-        kwargs = self.f.get_list.call_args.kwargs
+        kwargs = self.f.qb.get_query.call_args.kwargs
         self.assertFalse(any("credit_limits" in key for key in [*kwargs["filters"], *kwargs["fields"]]))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["limit"], 50000)
         self.assertEqual(rows[0]["currency"], "UGX")
         self.assertEqual(rows[0]["conversion_rate"], 3700.0)
 
-    def test_credit_search_without_limits_skips_customer_query(self):
-        self.f.get_all.return_value = []
-        self.f.get_list.return_value = []
+    def test_credit_search_without_matches_skips_limit_query(self):
+        self.f.qb.get_query.return_value.where.return_value.run.return_value = []
         with patch.object(api, "frappe", self.f):
             self.assertEqual(api.credit_accounts("Till A", "Acme"), [])
-        self.f.get_list.assert_not_called()
-        self.f.get_all.assert_called_once()
+        self.f.qb.get_query.assert_called_once()
+        self.f.get_all.assert_not_called()
 
-    def test_credit_search_queries_limits_then_readable_customers_once(self):
+    def test_credit_search_fetches_limits_only_for_readable_matches(self):
         self.profile.custom_order_type_customers = [frappe._dict(customer="House")]
         self.f.get_all.return_value = [
             frappe._dict(parent=name, credit_limit=limit) for name, limit in
-            [("Walk-in", 100), ("House", 200), ("AC-1", 300), ("Hidden", 800), ("AC-1", 500)]
+            [("AC-1", 300), ("AC-1", 500)]
         ]
-        self.f.get_list.return_value = [frappe._dict(name="AC-1", customer_name="Acme")]
+        self.f.qb.get_query.return_value.where.return_value.run.return_value = [frappe._dict(name="AC-1", customer_name="Acme")]
         with patch.object(api, "frappe", self.f):
             rows = api.credit_accounts("Till A", "Acme")
-        self.limit = self.f.get_all.return_value[2].credit_limit
+        self.limit = self.f.get_all.return_value[0].credit_limit
         checkout_limit = credit.credit_limit("AC-1", "Hotel")
         self.assertEqual(rows[0]["limit"], checkout_limit)
         self.assertEqual(checkout_limit, 300)
@@ -462,13 +463,13 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         self.f.get_all.assert_called_once_with(
             "Customer Credit Limit",
             filters={"parenttype": "Customer", "parentfield": "credit_limits",
-                     "company": "Hotel", "credit_limit": [">", 0]},
+                     "parent": ["in", ["AC-1"]], "company": "Hotel", "credit_limit": [">", 0]},
             fields=["parent", "credit_limit"], order_by="idx asc, name asc", limit_page_length=0,
         )
-        self.f.get_list.assert_called_once_with(
-            "Customer", filters={"disabled": 0, "name": ["in", ["AC-1", "Hidden"]]},
+        self.f.qb.get_query.assert_called_once_with(
+            "Customer", filters={"disabled": 0, "name": ["not in", ["House", "Walk-in"]]},
             or_filters={"name": ["like", "%Acme%"], "customer_name": ["like", "%Acme%"]},
-            fields=["name", "customer_name"], order_by="customer_name asc, name asc", page_length=20,
+            fields=["name", "customer_name"], order_by="customer_name asc, name asc", limit=20, ignore_permissions=False,
         )
         self.assertEqual([(row["name"], row["limit"]) for row in rows], [("AC-1", 300)])
         self.gl.assert_called_once()
@@ -481,7 +482,7 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
                     self.f.has_permission.return_value = can_read
                     with self.assertRaises(PermissionError):
                         api.credit_accounts("Till A", "Acme")
-                    self.f.get_list.assert_not_called()
+                    self.f.qb.get_query.assert_not_called()
                     self.f.get_all.assert_not_called()
 
 
