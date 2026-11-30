@@ -79,6 +79,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const [blockingState, setBlockingState] = useState<OpeningBlockingState | null>(null);
   const [blockingMessage, setBlockingMessage] = useState<string>('');
   const [existingEntry, setExistingEntry] = useState<POSOpeningEntryRef | null>(null);
+  const [offlineCutoff, setOfflineCutoff] = useState<number>();
   const existingEntryRef = useRef(existingEntry);
   useLayoutEffect(() => { existingEntryRef.current = existingEntry; }, [existingEntry]);
   // Set once checkPOSOpening() confirms the POS is open but today's Opening
@@ -143,6 +144,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     const key = getUserSessionStorageKey('ury_offline_opening', userName);
     const snapshot = key && offlineCaptureEnabled(posProfile) ? openingRevocationSnapshot() : null;
     const invalidate = () => { if (key) sessionStorage.removeItem(key); };
+    setOfflineCutoff(undefined);
     setIsLoading(true);
     clearBlockingState();
     setExistingEntry(null);
@@ -312,6 +314,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       const confirmed = !verifyContinue && isLinkDown(error) && offlineCaptureEnabled(posProfile) ? readConfirmedOpening(key) : null;
       if (confirmed && !closed.has(confirmed.name) && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company &&
           (posProfile.custom_daily_pos_close !== 1 || confirmed.daily_pos_close === true)) {
+        setOfflineCutoff(confirmed.daily_pos_close ? confirmed.business_day_end_ms : undefined);
         setExistingEntry(confirmed);
         setIsLoading(false);
         return;
@@ -397,17 +400,12 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
       if (event.key === REVOCATIONS && event.newValue) {
         const store = JSON.parse(event.newValue);
-        if (Array.isArray(store)) {
-          const closedId = store[2];
-          if (closedId) revoke(closedId);
-          const active = existingEntryRef.current;
-          const key = getUserSessionStorageKey('ury_offline_opening', userName);
-          if (active && key && sessionStorage.getItem(key) && !readConfirmedOpening(key)) {
-            revoke(active.name);
-          }
-        } else {
-          const last = store.entries.at(-1);
-          if (last) revoke(last.id);
+        const closedId = Array.isArray(store) ? store[2] : store.entries.at(-1)?.id;
+        if (closedId) revoke(closedId);
+        const active = existingEntryRef.current;
+        const key = getUserSessionStorageKey('ury_offline_opening', userName);
+        if (active && key && sessionStorage.getItem(key) && !readConfirmedOpening(key)) {
+          revoke(active.name);
         }
       }
       if (event.newValue !== null && event.key?.startsWith(REVOKED_OPENING_PREFIX)) {
@@ -424,13 +422,37 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   }, [userName, checkPOSStatus]);
 
   useLayoutEffect(() => {
+    if (!existingEntry || offlineCutoff === undefined || !isGated) return;
+    const key = getUserSessionStorageKey('ury_offline_opening', userName);
+    let timer: number | undefined;
+    const revalidate = () => {
+      window.clearTimeout(timer);
+      if (readConfirmedOpening(key)?.name !== existingEntry.name || Date.now() >= offlineCutoff) {
+        clearConfirmedOpening(userName, existingEntry.name);
+        setExistingEntry(null);
+        return;
+      }
+      timer = window.setTimeout(revalidate, Math.min(offlineCutoff - Date.now(), 0x7fffffff));
+    };
+    revalidate();
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', revalidate);
+    };
+  }, [existingEntry, offlineCutoff, userName, isGated]);
+
+  const captureEnabled = offlineCaptureEnabled(posProfile);
+  useLayoutEffect(() => {
     setGeneration(++contextGenRef.current);
     void checkPOSStatus();
     return () => {
       ++contextGenRef.current;
       ++checkSeqRef.current;
     };
-  }, [checkPOSStatus, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, posProfile?.ury_offline_capture, settled]);
+  }, [checkPOSStatus, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, captureEnabled, settled]);
 
   if (settled) return <>{children}</>;
 
