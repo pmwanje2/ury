@@ -2366,10 +2366,11 @@ def consolidate_checks(destination, sources):
     for source in sources:
         source_names = _stored_seat_names(source)
         for seat, name in source_names.items():
-            seat_names.setdefault(seat, name)
+            if seat not in occupied_seats:
+                seat_names.setdefault(seat, name)
         for row in source.items:
             seat = str(cint(row.get("custom_seat_no")))
-            if seat != "0" and (seat not in occupied_seats or seat in source_names):
+            if seat != "0" and seat not in occupied_seats:
                 contributed_names[seat] = source_names.get(seat)
             occupied_seats.add(seat)
             origin = row.get("custom_origin_invoice_item") or row.name

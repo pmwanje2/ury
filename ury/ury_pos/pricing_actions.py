@@ -1528,43 +1528,49 @@ def _normalize_tax_indices(doc) -> None:
 
 
 def _legacy_floor_evidence(doc, snapshot):
-    """Return the local share and whether the charge supports inference under the current rule."""
+    """Return share (or paid amount for fixed fees), consistency, and the fixed fee basis."""
     profile = frappe.get_cached_doc("POS Profile", doc.pos_profile) if doc.get("pos_profile") else None
     rule = match_service_charge_rule(doc, profile) if profile else None
     if not rule or flt(doc.get("custom_service_charge_override_rate")) > 0:
-        return None, False
+        return None, False, None
     charges = [row for row in snapshot["taxes"] if row.get("custom_pos_charge_kind") == "Service Charge"]
     fee = sum(flt(row.get("tax_amount")) for row in charges)
     fixed = flt(doc.get("custom_service_charge_override_amount"))
     if not fixed and rule["charge_mode"] == "Fixed Amount":
         fixed = flt(rule.get("fixed_amount"))
-    if not fixed:
-        net = flt(snapshot["header"].get("net_total"))
-        if rule.get("calculation_basis") == "Pre-Discount Subtotal":
-            net += sum(flt(row.get("distributed_discount_amount")) for row in snapshot["items"].values())
-        saved_rate = max((flt(row.get("rate")) for row in charges), default=0)
-        precision = _doc_precision(doc)
-        current_rate = flt(rule.get("rate"))
-        if fee <= flt(net * current_rate / 100, precision):
-            return None, not saved_rate or saved_rate == current_rate
-        if fee <= flt(net * saved_rate / 100, precision):
-            return None, False
-        if not saved_rate:
-            # An Actual row has no historical percentage. A later profile
-            # revision or multiple paid components can hide an above-floor round.
-            if profile.get("modified") and doc.get("creation"):
-                from frappe.utils import get_datetime
 
-                if get_datetime(profile.modified) > get_datetime(doc.creation):
-                    return None, False
-            indices = {i for i, row in enumerate(snapshot["taxes"])
-                       if row.get("custom_pos_charge_kind") == "Service Charge"}
-            paid_details = [row for row in snapshot.get("details", ())
-                            if row.get("tax") in indices and flt(row.get("amount")) > 0]
-            if len(paid_details) > 1 or sum(flt(row.get("tax_amount")) > 0 for row in charges) > 1:
-                return None, False
-        fixed = flt(rule.get("min_amount_floor"))
-    return (fee / fixed, True) if 0 < fee <= fixed else (None, False)
+    def profile_revised():
+        if not (profile.get("modified") and doc.get("creation")):
+            return False
+        from frappe.utils import get_datetime
+
+        return get_datetime(profile.modified) > get_datetime(doc.creation)
+
+    if fixed:
+        return Decimal(str(fee)), 0 < fee <= fixed and not profile_revised(), Decimal(str(fixed))
+    net = flt(snapshot["header"].get("net_total"))
+    if rule.get("calculation_basis") == "Pre-Discount Subtotal":
+        net += sum(flt(row.get("distributed_discount_amount")) for row in snapshot["items"].values())
+    saved_rate = max((flt(row.get("rate")) for row in charges), default=0)
+    precision = _doc_precision(doc)
+    current_rate = flt(rule.get("rate"))
+    if fee <= flt(net * current_rate / 100, precision):
+        return None, not saved_rate or saved_rate == current_rate, None
+    if fee <= flt(net * saved_rate / 100, precision):
+        return None, False, None
+    if not saved_rate:
+        # An Actual row has no historical percentage. A later profile
+        # revision or multiple paid components can hide an above-floor round.
+        if profile_revised():
+            return None, False, None
+        indices = {i for i, row in enumerate(snapshot["taxes"])
+                   if row.get("custom_pos_charge_kind") == "Service Charge"}
+        paid_details = [row for row in snapshot.get("details", ())
+                        if row.get("tax") in indices and flt(row.get("amount")) > 0]
+        if len(paid_details) > 1 or sum(flt(row.get("tax_amount")) > 0 for row in charges) > 1:
+            return None, False, None
+    floor = flt(rule.get("min_amount_floor"))
+    return (fee / floor, True, None) if 0 < fee <= floor else (None, False, None)
 
 
 def recover_legacy_service_share(doc, snapshot):
@@ -1593,19 +1599,24 @@ def recover_legacy_service_share(doc, snapshot):
     if siblings and not unknown:
         return float(remaining)
 
-    own, rule_consistent = _legacy_floor_evidence(doc, snapshot)
-    if own is not None and Decimal(str(own)) <= remaining:
+    own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot)
+    if fixed is None and own is not None and Decimal(str(own)) <= remaining:
         return own
     # A discarded sibling may have transferred its allocation during a merge.
     if not siblings or not rule_consistent:
         return None
+    if fixed is not None:
+        # Reconcile in currency, so a repeating fee fraction cannot lose precision.
+        remaining *= fixed
     for sibling, balance in unknown:
         if sibling.docstatus == 2 or not balance:
             return None
-        share, _ = _legacy_floor_evidence(frappe.get_doc("POS Invoice", sibling.name), balance)
-        if share is None:
+        share, consistent, sibling_fixed = _legacy_floor_evidence(frappe.get_doc("POS Invoice", sibling.name), balance)
+        if not consistent or share is None or sibling_fixed != fixed:
             return None
         remaining -= Decimal(str(share))
+    if fixed is not None:
+        return float(own / fixed) if remaining == own else None
     return float(remaining) if 0 < remaining <= 1 else None
 
 
@@ -1617,7 +1628,7 @@ def _require_service_share(share):
     return share
 
 
-def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1) -> None:
+def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1, service_allocation=None) -> None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
     Always normalizes `doc.taxes` order to:
@@ -1680,7 +1691,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         return
 
     billable = _billable_items(doc)
-    if not billable and not has_override_amount:
+    if not billable and (not has_override_amount or doc.get("custom_split_group")):
         doc.set("taxes", base_rows + tip_rows)
         _normalize_tax_indices(doc)
         return
@@ -1697,13 +1708,19 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
     incremental = retained_balance is not None
     pre_disc_net = _compute_pre_discount_net(doc, base_rows, prec)
 
+    def allocated_amount(total):
+        share = _require_service_share(service_share)
+        if service_allocation and service_allocation["total"] == total:
+            return service_allocation["amount"]
+        return flt(total * share, prec)
+
     if has_override_amount and not has_override_rate:
         sc_row = {
             "charge_type": "Actual",
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": 0 if incremental else flt(flt(override_amount) * _require_service_share(service_share), prec),
+            "tax_amount": 0 if incremental else allocated_amount(flt(override_amount)),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1714,7 +1731,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": 0 if incremental else flt(flt(effective_rule["fixed_amount"]) * _require_service_share(service_share), prec),
+            "tax_amount": 0 if incremental else allocated_amount(flt(effective_rule["fixed_amount"])),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1724,7 +1741,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         calc_basis = effective_rule.get("calculation_basis") or "Post-Discount Subtotal"
         floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"))
         if service_share is not None:
-            floor_amt = flt(floor_amt * service_share, prec)
+            floor_amt = allocated_amount(floor_amt)
 
         computed_amt = None
         if incremental and floor_amt:
