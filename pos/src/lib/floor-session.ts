@@ -11,7 +11,7 @@ import { disconnectQzPrinter, getSessionUser, logout, watchIdle } from '@ury/cor
 const LEGACY_FLOOR_SESSION_MARKER = 'userAuth';
 // Origin-wide because all tabs share the server session cookie.
 const FLOOR_LOGOUT_FAILED_MARKER = 'ury_floor_logout_failed';
-const FLOOR_HOME = '/pos/order';
+const FLOOR_HOME = '/pos';
 // Cleared on sign-out: the previous user's cached profile and lookups.
 const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customerGroups', 'territories'];
 

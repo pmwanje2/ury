@@ -15,7 +15,7 @@ export function useTillLogout() {
     setLoggingOut(true);
     try {
       await clearCashierStorage(true, user?.name);
-      window.location.href = '/pos/order';
+      window.location.href = '/pos';
     } catch (error) {
       showToast.error(error instanceof Error && /outbox/i.test(error.message) ? error.message : t('errors.failed_logout'));
       logoutPending.current = false;
