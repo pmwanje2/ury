@@ -1182,7 +1182,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
     def test_merge_legacy_missing_original_allocation(self):
         half, quarter = self.adjusted_merge_parts()
         self.omit_snapshot_fields(quarter, "original_service_allocation")
-        merged = self.fx.fx.merge(half, quarter.reload())
+        merged = self.fx.fx.merge(half, frappe.get_doc("POS Invoice", quarter.name))
         self.assertNotIn("original_service_allocation", json.loads(merged.custom_split_balance))
 
     def test_merge_legacy_incompatible_original_allocation(self):
@@ -1190,7 +1190,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         snapshot = json.loads(quarter.custom_split_balance)
         snapshot["original_service_allocation"]["basis"]["rate"] += 1
         quarter.db_set("custom_split_balance", json.dumps(snapshot))
-        merged = self.fx.fx.merge(half, quarter.reload())
+        merged = self.fx.fx.merge(half, frappe.get_doc("POS Invoice", quarter.name))
         self.assertNotIn("original_service_allocation", json.loads(merged.custom_split_balance))
 
     def test_residual_requires_proven_exhaustion(self):

@@ -531,6 +531,15 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
             moved = right if left + right == owned else _prorate_minor(owned, local_ratio)
             source["service_allocation"] = dict(total=total, amount=_amount(owned - moved, currency_places))
             child["service_allocation"] = dict(total=total, amount=_amount(moved, currency_places))
+    original = (saved or {}).get("original_service_allocation")
+    if original:
+        allocation = original["allocation"]
+        owned = _units(allocation["amount"], currency_places)
+        moved = _prorate_minor(owned, local_ratio)
+        for snapshot, amount in ((source, owned - moved), (child, moved)):
+            snapshot["original_service_allocation"] = dict(
+                basis=original["basis"], allocation=dict(total=allocation["total"], amount=_amount(amount, currency_places)),
+            )
     return source, child
 
 
@@ -886,6 +895,7 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
 
     ranges = []
     allocations = []
+    originals = []
     complete_share = True
     for doc, snapshot in zip(checks, saved, strict=True):
         if (doc.get("currency"), _decimal(doc.get("conversion_rate")) or Decimal(1)) != (
@@ -902,6 +912,7 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
             snapshot, _ = allocate_split_balances(doc, {}, currency_places, base_places)
             rows = ((row.name, row, snapshot["items"][row.name])
                     for row in doc.items if row.name in snapshot["items"])
+        originals.append(snapshot.get("original_service_allocation"))
         if snapshot.get("service_share") != 0:
             ranges.append(snapshot.get("service_ranges"))
             allocations.append(snapshot.get("service_allocation"))
@@ -974,6 +985,15 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
     if allocations and all(allocations) and len({part["total"] for part in allocations}) == 1:
         combined["service_allocation"] = dict(total=allocations[0]["total"], amount=_amount(
             sum(_units(part["amount"], currency_places) for part in allocations), currency_places))
+    first = originals[0]
+    if first and first.get("basis") and all(
+        part and part.get("basis") == first["basis"] and part["allocation"]["total"] == first["allocation"]["total"]
+        for part in originals
+    ):
+        owned = sum(_units(part["allocation"]["amount"], currency_places) for part in originals)
+        combined["original_service_allocation"] = dict(
+            basis=first["basis"], allocation=dict(total=first["allocation"]["total"], amount=_amount(owned, currency_places)),
+        )
     if not complete_share:
         combined.pop("service_share", None)
     return combined, line_keys
