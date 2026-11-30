@@ -10,7 +10,7 @@ import {
   checkPOSOpening, createPOSOpening, getPOSOpeningContext, validatePOSClose, type POSOpeningContext,
 } from '../lib/pos-opening-api';
 import { getChecklist } from '../lib/checklist-api';
-import { REVOCATIONS, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from '../lib/confirmed-opening';
+import { REVOCATIONS, isOpeningRevoked, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from '../lib/confirmed-opening';
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
@@ -221,6 +221,38 @@ describe('shared till continuation', () => {
     expect(checkPOSOpening).toHaveBeenCalledTimes(2);
     expect(container.textContent).not.toContain('Close Previous Session');
     expect(container.querySelector('input')).not.toBeNull();
+  });
+
+  it.each(['during validation', 'after dialog'])('rechecks an unknown overdue sibling %s', async timing => {
+    vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({
+      ...context, multi_cashier: { ...context.multi_cashier, enabled: true },
+    }));
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    let finish!: (response: { message: string }) => void;
+    vi.mocked(validatePOSClose).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await render();
+    if (timing === 'during validation') await notifyClose('OVERDUE-B');
+    await act(async () => finish({ message: 'Failed' }));
+    if (timing === 'after dialog') {
+      expect(container.textContent).toContain('Close Previous Session');
+      await notifyClose('OVERDUE-B');
+    }
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('POS workspace');
+  });
+
+  it('preserves a close form for the explicitly identified sibling', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed', overdue_opening: 'OVERDUE-B' });
+    await render();
+    const close = [...container.querySelectorAll('button')].find(button => button.textContent === 'Close Previous Session');
+    await act(async () => close!.click());
+    const count = container.querySelector<HTMLInputElement>('[aria-label="Cash count"]')!;
+    count.value = '75';
+    await notifyClose(opening.name);
+    expect(container.querySelector('[aria-label="Cash count"]')).toBe(count);
+    expect(count.value).toBe('75');
   });
 
   it('discards a desktop opening context delayed past a cross-tab close', async () => {
@@ -595,6 +627,52 @@ describe('bounded cross-tab revocation', () => {
     vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
     await render();
   }
+
+  it.each(['own', 'paired'])('accepts a Desk-reopened %s till and honors its second close in the same millisecond', async source => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await revokeConfirmedOpening('closer', 'OTHER');
+      await revokeConfirmedOpening('closer', opening.name);
+      if (source === 'own') vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+      else vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+      await render();
+      expect(container.textContent).toContain('POS workspace');
+      expect(isOpeningRevoked(opening.name)).toBe(false);
+      expect(isOpeningRevoked('OTHER')).toBe(true);
+      expect(readConfirmedOpening(key)?.name).toBe(opening.name);
+      await act(async () => revokeConfirmedOpening('closer', opening.name));
+      expect(container.textContent).not.toContain('POS workspace');
+      expect(isOpeningRevoked(opening.name)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['own', 'paired'])('retries a %s lookup overtaken by another close of the same ID', async source => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    await revokeConfirmedOpening('closer', opening.name);
+    let finish!: () => void;
+    if (source === 'own') {
+      vi.mocked(checkPOSOpening).mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ message: [opening] });
+      }));
+    } else {
+      vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+      vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }))
+        .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(asContext(context)); }));
+    }
+    await render();
+    const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
+    try {
+      await revokeConfirmedOpening('closer', opening.name);
+    } finally {
+      dispatch.mockRestore();
+    }
+    await act(async () => finish());
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(isOpeningRevoked(opening.name)).toBe(true);
+  });
 
   it('keeps desktop Continue admission across equivalent offline capture values', async () => {
     await render();
