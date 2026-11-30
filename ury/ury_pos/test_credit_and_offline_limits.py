@@ -429,6 +429,23 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         self.assertEqual(rows[0]["currency"], "UGX")
         self.assertEqual(rows[0]["conversion_rate"], 3700.0)
 
+    def test_credit_search_continues_past_noncredit_customers(self):
+        first_page = [frappe._dict(name=str(i), customer_name=str(i)) for i in range(20)]
+        second_page = [frappe._dict(name="AC-1", customer_name="Acme")]
+        self.f.get_list.side_effect = [first_page, second_page]
+        self.f.get_all.side_effect = [[], [frappe._dict(parent="AC-1", credit_limit=50000)]]
+        self.f.get_roles.return_value = ["URY Manager"]
+        with patch.object(api, "frappe", self.f):
+            rows = api.credit_accounts("Till A", "A")
+        self.assertEqual([row["name"] for row in rows], ["AC-1"])
+        for call, page in zip(self.f.get_all.call_args_list, [first_page, second_page], strict=True):
+            self.assertEqual(call.args, ("Customer Credit Limit",))
+            self.assertEqual(call.kwargs["filters"], {
+                "parenttype": "Customer", "parentfield": "credit_limits", "company": "Hotel",
+                "credit_limit": [">", 0], "parent": ["in", [row.name for row in page]],
+            })
+        self.assertEqual([call.kwargs["start"] for call in self.f.get_list.call_args_list], [0, 20])
+
     def test_credit_search_requires_till_access_and_customer_read(self):
         with patch.object(api, "frappe", self.f):
             for roles, can_read in ((["URY Manager"], False), (["Guest"], True)):

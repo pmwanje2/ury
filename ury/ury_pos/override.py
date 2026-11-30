@@ -2402,6 +2402,19 @@ def _floor_script(method):
     return frappe.get_doc("Server Script", name) if name else None
 
 
+def _is_floor_pin_policy_error(error):
+    if not isinstance(error, frappe.ValidationError):
+        return False
+    message = str(error)
+    if "[SITEOPS-DOA-PIN]" in message or "POS-AUTH-PIN-WEAK" in message:
+        return True
+    return bool(re.search(
+        r"\b(?:weak PIN|PIN is too weak|PIN contains a predictable pattern|"
+        r"PIN must (?:contain|be) \d+(?: to \d+)? digits)\b",
+        message, re.IGNORECASE,
+    ))
+
+
 def _floor_rpc(script, credentials=None):
     outer = frappe.local.form_dict
     child = frappe._dict()
@@ -2421,6 +2434,8 @@ def _floor_rpc(script, credentials=None):
         result = frappe.response.get("message")
     except Exception as error:
         code = _pin_provider_exception_code(error)
+        if credentials is not None and _is_floor_pin_policy_error(error):
+            code = "POS-AUTH-PIN-WEAK"
     else:
         if isinstance(result, dict):
             return result
@@ -2431,6 +2446,8 @@ def _floor_rpc(script, credentials=None):
         frappe.response.pop("message", None)
         if previous_message is not absent:
             frappe.response["message"] = previous_message
+    if code == "POS-AUTH-PIN-WEAK":
+        _refuse(code, "Choose a PIN of 4 to 8 digits. Avoid repeated digits and predictable patterns.", frappe.ValidationError)
     if code == "POS-AUTH-REAUTH":
         _refuse(code, "Confirm your identity and try again.", frappe.ValidationError)
     _refuse_pin_provider_unavailable()

@@ -1208,6 +1208,8 @@ class TestOverrideContract(unittest.TestCase):
         for error, message in (
             (Invalid("[SITEOPS-DOA-PIN] rejected 1234"), "pattern.*POS-AUTH-PIN-WEAK"),
             (Invalid("POS-AUTH-PIN-WEAK rejected 1234"), "pattern.*POS-AUTH-PIN-WEAK"),
+            (Invalid("PIN is too weak: 1234"), "pattern.*POS-AUTH-PIN-WEAK"),
+            (Invalid("PIN provider offline"), "POS-AUTH-UNAVAILABLE"),
             (RuntimeError("unexpected 1234"), "POS-AUTH-UNAVAILABLE"),
         ):
             setter.side_effect = error

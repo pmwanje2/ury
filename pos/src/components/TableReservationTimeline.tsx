@@ -1,3 +1,4 @@
+import { compareTableNames } from '../lib/table-utils';
 import { useMemo, useRef, useEffect, useState } from 'react';
 import { User, Phone, BookLock } from 'lucide-react';
 import { Badge } from '@ury/ui';
@@ -159,7 +160,7 @@ export default function TableReservationTimeline({
       if (res.reserved_table && !known.has(res.reserved_table)) extra.add(res.reserved_table);
     }
     const parsed = parseReservations(reservations);
-    return [...names, ...[...extra].sort((a, b) => a.localeCompare(b))].map((name) => {
+    return [...names, ...[...extra].sort(compareTableNames)].map((name) => {
       const { items, totalLanes } = packLanes(parsed.filter((item) => item.reservation.reserved_table === name), ROW_PADDING);
       return { name, items, height: ROW_PADDING * 2 + Math.max(1, totalLanes) * (CARD_HEIGHT + LANE_GAP) - LANE_GAP };
     });

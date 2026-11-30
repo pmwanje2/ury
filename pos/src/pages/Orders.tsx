@@ -52,7 +52,7 @@ import ReturnCheckDialog from '../components/ReturnCheckDialog';
 import ReopenAdjustCheckDialog from '../components/ReopenAdjustCheckDialog';
 import { formatMoneyAmount } from '../lib/void-return-api';
 import { parseFrappeError } from '@ury/core';
-import { formatMergedTableLabel } from '../lib/table-utils';
+import { compareTableNames, formatMergedTableLabel } from '../lib/table-utils';
 import { t } from '../i18n';
 import {
   getPrintWarningState,
@@ -889,7 +889,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
       if (!approval?.token && isAuthRequiredError(err)) {
         const challenge = extractAuthChallenge(err);
         const sortedMoves = [...payload.itemsToMove]
-          .sort((a, b) => a.name.localeCompare(b.name))
+          .sort((a, b) => compareTableNames(a.name, b.name))
           .map((row) => [row.name, Math.round(row.qty * 10000) / 10000]);
         setPendingOrderApproval({
           privilege: 'split_check',
