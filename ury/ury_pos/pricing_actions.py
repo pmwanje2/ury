@@ -1579,7 +1579,7 @@ def recover_legacy_service_share(doc, snapshot):
         return snapshot["service_share"]
     group = doc.get("custom_split_group")
     if not group:
-        return 1
+        return None
     siblings = frappe.get_all("POS Invoice", filters={
         "custom_split_group": group, "name": ["!=", doc.name],
     }, fields=["name", "docstatus", "custom_split_balance"])
@@ -1628,7 +1628,20 @@ def _require_service_share(share):
     return share
 
 
-def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1,
+def _legacy_split_without_balance(doc):
+    if doc.get("custom_split_balance"):
+        return False
+    if doc.get("custom_split_group") or doc.get("custom_split_from"):
+        return True
+    # Early split children could reference a root invoice lacking its own group.
+    return (doc.get("doctype") == "POS Invoice" and doc.get("name") and not doc.is_new()
+            and frappe.db.exists("POS Invoice", {"custom_split_from": doc.name}))
+
+
+_DEFAULT_SERVICE_SHARE = object()
+
+
+def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=_DEFAULT_SERVICE_SHARE,
                         service_allocation=None, service_ranges=None) -> None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
@@ -1691,8 +1704,13 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         _normalize_tax_indices(doc)
         return
 
+    if service_share is _DEFAULT_SERVICE_SHARE:
+        ownership_matters = (has_override_amount or effective_rule.get("charge_mode") == "Fixed Amount"
+                             or flt(effective_rule.get("min_amount_floor")) > 0)
+        service_share = None if ownership_matters and _legacy_split_without_balance(doc) else 1
+
     billable = _billable_items(doc)
-    if not billable and (not has_override_amount or doc.get("custom_split_group") or retained_balance is not None):
+    if not billable and (not has_override_amount or service_share is None or doc.get("custom_split_group") or retained_balance is not None):
         doc.set("taxes", base_rows + tip_rows)
         _normalize_tax_indices(doc)
         return
@@ -1716,6 +1734,11 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
         if service_ranges is not None:
             from ury.ury_pos.split_balances import service_amount_for_ranges
             return service_amount_for_ranges(total, service_ranges, prec)
+        units = Decimal(str(total)) * Decimal(str(share)) * 10**prec
+        if 0 < share < 1 and units != units.to_integral_value():
+            frappe.throw(coded_message(
+                "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
+            ))
         return flt(total * share, prec)
 
     retained_fee = sum(

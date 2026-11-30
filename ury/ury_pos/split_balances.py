@@ -880,6 +880,23 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
     return combined, line_keys
 
 
+def _legacy_service_ranges(balances, owner):
+    # A sibling may already have persisted its boundaries on an earlier edit.
+    start = Fraction(0)
+    own_ranges = None
+    for name in sorted(balances):
+        part = balances[name]
+        end = start + Fraction(str(part["service_share"]))
+        spans = [[start, end]] if end > start else []
+        saved = part.get("service_ranges")
+        if saved is not None and [[Fraction(a), Fraction(b)] for a, b in saved] != spans:
+            return None
+        if name == owner:
+            own_ranges = [[str(a), str(b)] for a, b in spans]
+        start = end
+    return own_ranges
+
+
 def refresh_order_balance(check, previous_rows, currency_places, base_places, *, profile=None):
     """Keep the retained historical shares and price only accepted additional units."""
     previous = {row.name: row for row in previous_rows}
@@ -917,20 +934,25 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
     has_service = any(tax.get("custom_pos_charge_kind") == "Service Charge" for tax in saved["taxes"])
     service_share = saved.get("service_share")
     service_allocation = saved.get("service_allocation")
-    if has_service and service_allocation is None and service_share is not None and retained.custom_split_group:
-        # Older snapshots stored the paid fees and fractions separately. Recover
-        # their monetary basis only when the entire active split is accounted for.
-        balances = [json.loads(raw or "{}") for raw in frappe.get_all("POS Invoice", filters={
-            "custom_split_group": retained.custom_split_group, "docstatus": ["!=", 2],
-        }, pluck="custom_split_balance")]
-        if all("service_share" in part for part in balances) and sum(
-            _decimal(part["service_share"]) for part in balances
-        ) == 1:
-            total = sum(_service_fee_units(part, currency_places) for part in balances)
-            owned = _service_fee_units(saved, currency_places)
-            if abs(_decimal(service_share) * total - owned) < 1:
-                service_allocation = dict(total=_amount(total, currency_places), amount=_amount(owned, currency_places))
     service_ranges = saved.get("service_ranges")
+    if service_share is not None and retained.custom_split_group and (
+        service_ranges is None or (has_service and service_allocation is None)
+    ):
+        members = frappe.get_all("POS Invoice", filters={
+            "custom_split_group": retained.custom_split_group, "docstatus": ["!=", 2],
+        }, fields=["name", "custom_split_balance"])
+        balances = {member.name: json.loads(member.custom_split_balance or "{}") for member in members}
+        if (balances.get(retained.name, {}).get("service_share") == service_share
+                and all(part.get("service_share") is not None and 0 <= part["service_share"] <= 1
+                        for part in balances.values())
+                and sum(_decimal(part["service_share"]) for part in balances.values()) == 1):
+            if service_ranges is None:
+                service_ranges = _legacy_service_ranges(balances, retained.name)
+            if has_service and service_allocation is None:
+                total = sum(_service_fee_units(part, currency_places) for part in balances.values())
+                owned = _service_fee_units(saved, currency_places)
+                if abs(_decimal(service_share) * total - owned) < 1:
+                    service_allocation = dict(total=_amount(total, currency_places), amount=_amount(owned, currency_places))
     places = currency_places, base_places
     remainder, _ = allocate_split_balances(retained, removed, *places)
     surviving = [row for row in retained.items if row.name in remainder["items"]]
@@ -960,7 +982,7 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
             delta.set("taxes", taxes)
         sync_service_charge(
             delta, profile, retained_balance=remainder, service_allocation=service_allocation, service_ranges=service_ranges,
-            service_share=service_share if has_service or service_share is not None else 1,
+            service_share=service_share,
         )
         for tax in delta.taxes:
             if tax.charge_type == "Actual" and tax.get("custom_pos_charge_kind") != "Service Charge":

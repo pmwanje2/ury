@@ -4770,6 +4770,12 @@ def sync_order(
     _normalize_current_line_keys(items)
     if not append and past_item:
         items = _restore_grouped_line_keys(items, invoice.items)
+    if not append:
+        requested_keys = {item["name"]: item.get("reservation_line_key") for item in items if item.get("name")}
+        for old_row, snapshot in zip(invoice.items, past_item, strict=True):
+            if not snapshot.get("reservation_line_key") and requested_keys.get(old_row.get("name")):
+                snapshot["reservation_line_key"] = requested_keys[old_row.get("name")]
+        _backfill_previous_line_keys(past_item, items)
     previous_by_key = {
         snapshot["reservation_line_key"]: row
         for row, snapshot in zip(invoice.items, past_item, strict=True)
@@ -4781,10 +4787,13 @@ def sync_order(
         or persisted_full_discount(invoice)
     ))
     if full_comp:
+        matched_names = set()
         for item in items:
             prior = previous_rows.get(item.get("name")) or previous_by_key.get(item.get("reservation_line_key"))
-            if append or not prior or item.get("item") != prior.item_code or flt(item.get("qty")) > flt(prior.qty):
+            if (append or not prior or prior.name in matched_names or item.get("item") != prior.item_code
+                    or flt(item.get("qty")) > flt(prior.qty)):
                 _refuse_comp_addition()
+            matched_names.add(prior.name)
 
     parent_holds = {
         row.get("reservation_line_key"): cint(row.get("ury_held"))
@@ -4829,12 +4838,6 @@ def sync_order(
             frappe.throw(_("URY_ALREADY_SENT: Sent lines cannot be held again."))
         if old and cint(old.get("ury_held")) and not cint(item.get("ury_held")):
             frappe.throw(_("URY_HOLD_REQUIRES_FIRE: Use Fire to send held lines."))
-    if not append:
-        requested_keys = {item["name"]: item.get("reservation_line_key") for item in items if item.get("name")}
-        for old_row, snapshot in zip(invoice.items, past_item, strict=True):
-            if not snapshot.get("reservation_line_key") and requested_keys.get(old_row.get("name")):
-                snapshot["reservation_line_key"] = requested_keys[old_row.get("name")]
-        _backfill_previous_line_keys(past_item, items)
     held_names = {name for name, row in previous_rows.items() if cint(row.get("ury_held"))}
     requested_names = {item.get("name") for item in items}
     if not append and held_names - requested_names and any(not item.get("name") for item in items):
