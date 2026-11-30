@@ -161,6 +161,32 @@ describe("POSClosingDialog", () => {
     expect(db.getDoc).not.toHaveBeenCalledWith('POS Opening Entry', own.name);
   });
 
+  it.each([
+    ['compact', ['epoch', 1, 'A', 0], ['epoch', 1]],
+    ['legacy', { epoch: 'epoch', seq: 1, entries: [], prunedThroughSeq: 1 },
+      { epoch: 'epoch', seq: 2, entries: [], prunedThroughSeq: 1, retired: [{ id: 'A', seq: 2 }] }],
+  ])('preserves overdue B cash count through %s retirement', async (_, previous, retired) => {
+    const own = { ...mockOpeningEntry, company: mockPosProfile.company, pos_profile: mockPosProfile.name };
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [own] });
+    vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed', overdue_opening: 'B' })
+      .mockResolvedValue({ message: 'Success' });
+    getOpenPosOpeningEntriesMock.mockResolvedValue([own, { ...own, name: 'B', user: 'other' }]);
+    render(<MemoryRouter initialEntries={['/orders']}><POSOpeningProvider>Workspace</POSOpeningProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByText('pos.opening.close_now'));
+    const cash = await screen.findByTestId('Cash');
+    fireEvent.change(cash, { target: { value: '123' } });
+    const notify = (oldStore: unknown, newStore: unknown) => fireEvent(window, new StorageEvent('storage', {
+      key: REVOCATIONS, oldValue: JSON.stringify(oldStore), newValue: JSON.stringify(newStore),
+    }));
+    notify(previous, retired);
+    expect(screen.queryByTestId('Cash')).toBe(cash);
+    expect(cash).toHaveValue(123);
+    expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+    notify(retired, ['epoch', 3, 'B', 1]);
+    expect(await screen.findByText('Workspace')).toBeInTheDocument();
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps on-account balances outside drawer reconciliation", async () => {
     getMainCashierPosInvoicesMock.mockResolvedValue([{...mockInvoices[0], outstanding_amount: 600,
       payments: [{mode_of_payment: "Cash", amount: 400, account:"Cash Account"}]}]);

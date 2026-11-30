@@ -59,3 +59,32 @@ it('refuses a confirmation write overtaken by a retired close', async () => {
   expect(await writeConfirmedOpening(key, opening, () => true, before)).toBe(false);
   expect(sessionStorage.getItem(key)).toBeNull();
 });
+
+it.each(['normal', 'compact', 'full'])('retires a legacy close durably with %s storage', async mode => {
+  await writeConfirmedOpening(key, opening, () => true);
+  expect(readConfirmedOpening(key)?.revocation_seq).toBe(0);
+  const stale = openingRevocationSnapshot();
+  const marker = 'ury_revoked_opening:A';
+  localStorage.setItem(marker, 'closed');
+  expect(readConfirmedOpening(key)).toBeNull();
+  const live = openingRevocationSnapshot();
+  const original = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, value) {
+    if (k === REVOCATIONS && (mode === 'full' || (mode === 'compact' && value.startsWith('{')))) {
+      throw new DOMException('Full', 'QuotaExceededError');
+    }
+    original.call(this, k, value);
+  });
+  const reconcile = reconcileOnlineOpening('A', live, () => true);
+  if (mode === 'full') {
+    expect(await reconcile.catch(() => false)).toBe(false);
+    expect(localStorage.getItem(marker)).toBe('closed');
+    return;
+  }
+  expect(await reconcile).toBe(true);
+  expect(localStorage.getItem(marker)).toBeNull();
+  expect(readConfirmedOpening(key)).toBeNull();
+  expect(await writeConfirmedOpening('stale', opening, () => true, stale)).toBe(false);
+  await writeConfirmedOpening('fresh', opening, () => true, live);
+  expect(readConfirmedOpening('fresh')?.revocation_seq).toBe(2);
+});
