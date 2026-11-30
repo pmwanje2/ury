@@ -50,16 +50,24 @@ describe("Sidebar", () => {
     });
   });
 
-  it("hides empty groups except for the active category", () => {
-    mockUsePOSStore.mockReturnValue({
-      ...mockUsePOSStore(), menuItems: [], selectedCategory: "Desserts",
-    });
-    render(<Sidebar />);
-    expect(screen.queryByRole("button", { name: /Main Course/ })).toBeNull();
-    expect(screen.getByTestId("sidebar")).toHaveClass("w-48");
+  it("returns to All Items when the selected course loses its last item", () => {
+    const state = { ...mockUsePOSStore(), selectedCategory: "Desserts", menuLoading: false };
+    mockUsePOSStore.mockReturnValue(state);
+    const { rerender } = render(<Sidebar />);
     expect(screen.getByTitle("Desserts")).toHaveClass("min-w-0", "flex-1", "truncate");
-    const active = screen.getByRole("button", { name: /Desserts/ });
-    expect(within(active).getByText("0")).toHaveClass("shrink-0");
+    expect(state.setSelectedCategory).not.toHaveBeenCalled();
+
+    const menuItems = state.menuItems.slice(0, 2);
+    mockUsePOSStore.mockReturnValue({ ...state, menuItems, menuLoading: true });
+    rerender(<Sidebar />);
+    expect(state.setSelectedCategory).not.toHaveBeenCalled();
+
+    mockUsePOSStore.mockReturnValue({ ...state, menuItems });
+    rerender(<Sidebar />);
+    expect(state.setSelectedCategory).toHaveBeenCalledExactlyOnceWith("");
+    expect(screen.queryByTitle("Desserts")).toBeNull();
+    expect(screen.getByTestId("sidebar")).toHaveClass("w-48");
+    expect(within(screen.getByRole("button", { name: /Main Course/ })).getByText("2")).toHaveClass("shrink-0");
     expect(screen.getByTitle("pos_sidebar.all_items")).toBeInTheDocument();
   });
 

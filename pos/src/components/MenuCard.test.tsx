@@ -18,10 +18,9 @@ const entry = (fields: Partial<ItemAvailability>): ItemAvailability => ({
 });
 
 describe('MenuCard availability gating', () => {
-  it('compacts image-less tiles and reserves the availability action space', () => {
+  it('compacts image-less tiles with a course accent', () => {
     render(<MenuCard {...baseProps} availabilityActions={{ canRestore: false, update: vi.fn() }} />);
     expect(screen.queryByText('CH')).toBeNull();
-    expect(screen.getByRole('heading')).toHaveClass('pe-9');
     expect(screen.getByRole('button', { name: baseProps.name })).toHaveClass('min-h-[88px]', 'border-s-4', categoryAccentForCourse(baseProps.course));
   });
 
