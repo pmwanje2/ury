@@ -50,6 +50,15 @@ describe("Sidebar", () => {
     });
   });
 
+  it("hides empty groups except for the active category", () => {
+    mockUsePOSStore.mockReturnValue({
+      ...mockUsePOSStore(), menuItems: [], selectedCategory: "Desserts",
+    });
+    render(<Sidebar />);
+    expect(screen.queryByRole("button", { name: /Main Course/ })).toBeNull();
+    expect(screen.getByTitle("Desserts")).toHaveClass("truncate");
+  });
+
   it("renders sidebar container", () => {
     render(<Sidebar />);
     

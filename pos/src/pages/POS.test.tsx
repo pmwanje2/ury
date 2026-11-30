@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("../i18n", () => ({
@@ -80,7 +80,7 @@ describe("POS", () => {
   it("renders main POS layout", () => {
     render(<POS />);
 
-    expect(screen.getByText("Sidebar")).toBeInTheDocument();
+    expect(screen.queryByText("Sidebar")).toBeNull();
     expect(screen.getByText("OrderPanel")).toBeInTheDocument();
     expect(screen.getByText("MenuList")).toBeInTheDocument();
   });
@@ -92,10 +92,17 @@ describe("POS", () => {
     expect(screen.getByText("menu.special_items")).toBeInTheDocument();
   });
 
-  it("renders all components", () => {
-    render(<POS />);
+  it("opens Categories and collapses the rail when a search starts", () => {
+    const { rerender } = render(<POS />);
+    const toggle = screen.getByRole("button", { name: "pos_sidebar.categories" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
 
     expect(screen.getByText("Sidebar")).toBeInTheDocument();
+    vi.mocked(posStore.usePOSStore).mockReturnValue({ ...posStore.usePOSStore(), searchQuery: "tea" });
+    rerender(<POS />);
+    expect(screen.queryByText("Sidebar")).toBeNull();
     expect(screen.getByText("OrderPanel")).toBeInTheDocument();
     expect(screen.getByText("MenuList")).toBeInTheDocument();
   });

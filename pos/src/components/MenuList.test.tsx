@@ -3,19 +3,6 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MenuList from "./MenuList";
 
-// Mock the i18n module
-vi.mock("../i18n", () => ({
-  t: (key: string) => {
-    const translations: Record<string, string> = {
-      "common.loading_menu_items": "Loading menu items...",
-      "common.error_loading_menu_items": "Error loading menu items",
-      "common.no_items_found": "No items found",
-      "common.try_adjusting_filters": "Try adjusting your filters",
-    };
-    return translations[key] || key;
-  },
-}));
-
 // Mock UI components
 vi.mock("@ury/ui", () => ({
   Spinner: ({ message }: { message: string }) => (
@@ -183,7 +170,7 @@ describe("MenuList", () => {
     render(<MenuList onItemClick={() => {}} />);
 
     expect(screen.getByText("No items found")).toBeInTheDocument();
-    expect(screen.getByText("Try adjusting your filters")).toBeInTheDocument();
+    expect(screen.getByText("Try adjusting your filters or search term")).toBeInTheDocument();
   });
 
   it("calls onItemClick when menu card is clicked", async () => {
@@ -200,6 +187,18 @@ describe("MenuList", () => {
     await user.click(cards[0]);
 
     expect(onItemClick).toHaveBeenCalled();
+  });
+
+  it("searches across categories and clears the trimmed query", async () => {
+    const setSearchQuery = vi.fn();
+    usePOSStoreMock.mockReturnValue({
+      ...usePOSStoreMock(), selectedCategory: "Appetizer", searchQuery: " Biryani ", setSearchQuery,
+    });
+    render(<MenuList onItemClick={() => {}} />);
+    expect(screen.getByTestId("menu-card")).toHaveTextContent("Chicken Biryani");
+    expect(screen.getByRole("status")).toHaveTextContent('1 result for "Biryani"');
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(setSearchQuery).toHaveBeenCalledWith("");
   });
 
   it("filters items by search query", () => {
