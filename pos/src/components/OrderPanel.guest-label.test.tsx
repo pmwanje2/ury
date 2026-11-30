@@ -108,3 +108,19 @@ it("shows the check guest field before adding items and names the selected seat"
       seatNames: {}, setSeatName: undefined, setActiveSeat: undefined });
   }
 });
+
+it("shows an unoccupied named seat immediately when reopening a dine-in check", () => {
+  const previous = { ...state };
+  Object.assign(state, {
+    selectedOrderType: "Dine In", isUpdatingOrder: true, orderId: "INV-1", noOfPax: 2,
+    seatNames: { 5: "Ada" }, setActiveSeat: vi.fn(),
+    activeOrders: [1, 2].map((seatNo) => ({ ...previous.activeOrders[0], uniqueId: `ROW-${seatNo}`, seatNo })),
+  });
+  try {
+    render(<OrderPanel />);
+    expect(screen.getByRole("button", { name: "S4" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "S5 · Ada" })).toBeVisible();
+  } finally {
+    Object.assign(state, { seatNames: {}, setActiveSeat: undefined, ...previous });
+  }
+});

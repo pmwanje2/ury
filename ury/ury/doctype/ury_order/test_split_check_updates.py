@@ -687,8 +687,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
             with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
                 self.fx.split(root, [root.items[0]])
 
-    def independent_check_merge(self, grouped_destination):
-        root, half = self.split(service_mode="Fixed Amount", fixed_amount=20)
+    def independent_fixed_fee_check(self, root, fee):
         independent = self.other_check
         independent.db_set("custom_split_balance", None)
         independent = frappe.get_doc("POS Invoice", independent.name)
@@ -699,10 +698,15 @@ class TestSplitCheckUpdates(unittest.TestCase):
                 "charge_type", "row_id", "account_head", "rate", "custom_pos_charge_kind")})
         independent.items[0].price_list_rate = independent.items[0].rate = 100
         service = next(t for t in independent.taxes if t.custom_pos_charge_kind == "Service Charge")
-        service.tax_amount = 20
+        service.tax_amount = fee
         independent.calculate_taxes_and_totals()
         self.fx.fx.persist(independent)
-        self.assertEqual(self.service_fee(independent), 20)
+        self.assertEqual(self.service_fee(independent), fee)
+        return independent
+
+    def independent_check_merge(self, grouped_destination):
+        root, half = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        independent = self.independent_fixed_fee_check(root, 20)
         target, source = (half, independent) if grouped_destination else (independent, half)
         merged = self.fx.fx.merge(target, source)
         self.assertEqual(merged.custom_split_group, root.custom_split_group)
@@ -1165,6 +1169,22 @@ class TestSplitCheckUpdates(unittest.TestCase):
         for doc in (half, quarter):
             self.adjust_reloaded(doc, action, **options)
         return frappe.get_doc("POS Invoice", half.name), frappe.get_doc("POS Invoice", quarter.name)
+
+    def test_restore_legacy_half_merged_with_whole_check(self):
+        half, _ = self.legacy_half_checks()
+        whole = self.independent_fixed_fee_check(half, 20.01)
+        merged = self.fx.fx.merge(half, whole)
+        snapshot = json.loads(merged.custom_split_balance)
+        self.assertEqual(snapshot["service_share"], 1.5)
+        self.assertIsNone(snapshot.get("service_ranges"))
+        self.adjust_reloaded(merged, "waive")
+        self.assertEqual(self.service_fee(merged), 0)
+        self.service_rule["fixed_amount"] = 20.03
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            self.adjust_reloaded(merged, "restore")
+        self.service_rule["fixed_amount"] = 20.01
+        self.adjust_reloaded(merged, "restore")
+        self.assertEqual(self.service_fee(merged), 30.02)
 
     def test_merge_legacy_waived_allocations(self):
         half, quarter = self.adjusted_merge_parts()
