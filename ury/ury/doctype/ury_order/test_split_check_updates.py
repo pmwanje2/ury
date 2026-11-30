@@ -1130,6 +1130,69 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.adjust_reloaded(check, "restore")
         self.assertEqual(self.service_fee(check), 10.01)
 
+    def legacy_half_checks(self):
+        checks = self.split(service_mode="Fixed Amount", fixed_amount=20.01, two_items_each=True)
+        smaller, larger = sorted(checks, key=self.service_fee)
+        self.assertEqual([self.service_fee(check) for check in (smaller, larger)], [10, 10.01])
+        for check in checks:
+            self.omit_snapshot_fields(check, "service_ranges")
+        return frappe.get_doc("POS Invoice", larger.name), frappe.get_doc("POS Invoice", smaller.name)
+
+    def resplit_adjusted_half(self, action, **options):
+        half, _ = self.legacy_half_checks()
+        self.adjust_reloaded(half, action, **options)
+        half = frappe.get_doc("POS Invoice", half.name)
+        child = self.fx.split(half, [half.items[0]])
+        self.service_rule["fixed_amount"] = 20.03
+        for check in (half, child):
+            with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+                self.adjust_reloaded(check, "restore")
+        self.service_rule["fixed_amount"] = 20.01
+        for check in (half, child):
+            self.adjust_reloaded(check, "restore")
+        self.assertEqual(sorted(map(self.service_fee, (half, child))), [5, 5.01])
+
+    def test_resplit_legacy_waived_allocation(self):
+        self.resplit_adjusted_half("waive")
+
+    def test_resplit_legacy_overridden_allocation(self):
+        self.resplit_adjusted_half("change", new_amount=12)
+
+    def adjusted_merge_parts(self, action="waive", **options):
+        half, smaller = self.legacy_half_checks()
+        quarter = self.fx.split(smaller, [smaller.items[0]])
+        self.assertEqual(self.service_fee(quarter), 5)
+        for doc in (half, quarter):
+            self.adjust_reloaded(doc, action, **options)
+        return frappe.get_doc("POS Invoice", half.name), frappe.get_doc("POS Invoice", quarter.name)
+
+    def test_merge_legacy_waived_allocations(self):
+        half, quarter = self.adjusted_merge_parts()
+        merged = self.fx.fx.merge(half, quarter)
+        self.adjust_reloaded(merged, "restore")
+        self.assertEqual(self.service_fee(merged), 15.01)
+
+    def test_merge_legacy_identical_overrides(self):
+        half, quarter = self.adjusted_merge_parts("change", new_amount=12)
+        merged = self.fx.fx.merge(half, quarter)
+        self.assertEqual(self.service_fee(merged), 9)
+        self.adjust_reloaded(merged, "restore")
+        self.assertEqual(self.service_fee(merged), 15.01)
+
+    def test_merge_legacy_missing_original_allocation(self):
+        half, quarter = self.adjusted_merge_parts()
+        self.omit_snapshot_fields(quarter, "original_service_allocation")
+        merged = self.fx.fx.merge(half, quarter.reload())
+        self.assertNotIn("original_service_allocation", json.loads(merged.custom_split_balance))
+
+    def test_merge_legacy_incompatible_original_allocation(self):
+        half, quarter = self.adjusted_merge_parts()
+        snapshot = json.loads(quarter.custom_split_balance)
+        snapshot["original_service_allocation"]["basis"]["rate"] += 1
+        quarter.db_set("custom_split_balance", json.dumps(snapshot))
+        merged = self.fx.fx.merge(half, quarter.reload())
+        self.assertNotIn("original_service_allocation", json.loads(merged.custom_split_balance))
+
     def test_residual_requires_proven_exhaustion(self):
         from ury.ury_pos.pricing_actions import recover_legacy_service_share
 
