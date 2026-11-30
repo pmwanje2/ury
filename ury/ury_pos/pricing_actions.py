@@ -1527,8 +1527,8 @@ def _normalize_tax_indices(doc) -> None:
         _set_row_attr(row, "idx", idx)
 
 
-def _legacy_floor_evidence(doc, snapshot):
-    """Return share (or paid amount for fixed fees), consistency, and the fixed fee basis."""
+def _legacy_floor_evidence(doc, snapshot, *, monetary=False):
+    """Return ownership evidence, consistency, and the fee basis for monetary evidence."""
     profile = frappe.get_cached_doc("POS Profile", doc.pos_profile) if doc.get("pos_profile") else None
     rule = match_service_charge_rule(doc, profile) if profile else None
     if not rule or flt(doc.get("custom_service_charge_override_rate")) > 0:
@@ -1570,6 +1570,8 @@ def _legacy_floor_evidence(doc, snapshot):
         if len(paid_details) > 1 or sum(flt(row.get("tax_amount")) > 0 for row in charges) > 1:
             return None, False, None
     floor = flt(rule.get("min_amount_floor"))
+    if monetary and 0 < fee <= floor:
+        return Decimal(str(fee)), True, Decimal(str(floor))
     return (fee / floor, True, None) if 0 < fee <= floor else (None, False, None)
 
 
@@ -1599,7 +1601,7 @@ def recover_legacy_service_share(doc, snapshot):
     if remaining <= 0:
         return None
 
-    own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot)
+    own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot, monetary=True)
     if fixed and rule_consistent and siblings and all(
         sibling.docstatus != 2 and sibling.custom_split_balance for sibling in siblings
     ):
@@ -1615,7 +1617,9 @@ def recover_legacy_service_share(doc, snapshot):
                     break
                 amount = Decimal(str(allocation["amount"]))
             else:
-                amount, consistent, basis = _legacy_floor_evidence(frappe.get_doc("POS Invoice", sibling.name), part)
+                amount, consistent, basis = _legacy_floor_evidence(
+                    frappe.get_doc("POS Invoice", sibling.name), part, monetary=True,
+                )
                 if not consistent or basis != fixed or amount is None:
                     break
             share = part.get("service_share")
@@ -1628,6 +1632,7 @@ def recover_legacy_service_share(doc, snapshot):
                 return float(own / fixed)
     if siblings and not unknown:
         return float(remaining)
+    own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot)
     if fixed is None and own is not None and Decimal(str(own)) <= remaining:
         return own
     # A discarded sibling may have transferred its allocation during a merge.

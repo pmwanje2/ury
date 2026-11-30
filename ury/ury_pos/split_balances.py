@@ -326,6 +326,29 @@ def is_split_fee_member(check):
 
 def allocate_split_balances(check, move_map, currency_places, base_places, *, splitting=True):
     """Allocate in integer minor units and leave the exact residual on Check 1."""
+    repricing = _repricing_split_discount(check)
+    saved = get_saved_split_balance(check) if check.get("custom_split_balance") and not repricing else None
+    legacy_parent = saved is None and is_split_fee_member(check)
+    if splitting and move_map and saved and saved.get("service_share") is None and saved.get("service_ranges") is not None:
+        saved["service_share"] = float(sum(Fraction(end) - Fraction(start) for start, end in saved["service_ranges"]))
+    unresolved = saved is not None and saved.get("service_share") is None
+    if splitting and move_map and unresolved and is_split_fee_member(check):
+        from ury.ury_pos.pricing_actions import match_service_charge_rule
+
+        profile = frappe.get_cached_doc("POS Profile", check.pos_profile) if check.get("pos_profile") else None
+        rule = (match_service_charge_rule(check, profile) or {}) if profile else {}
+        saved_fee = any(tax.get("custom_pos_charge_kind") == "Service Charge" and flt(tax.get("tax_amount"))
+                        for tax in saved["taxes"])
+        rule_requires_share = not flt(check.get("custom_service_charge_override_rate")) and (
+            flt(check.get("custom_service_charge_override_amount")) > 0
+            or rule.get("charge_mode") == "Fixed Amount" or flt(rule.get("min_amount_floor")) > 0
+        )
+        legacy_parent = saved_fee or rule_requires_share
+    if legacy_parent and move_map:
+        frappe.throw(coded_message(
+            "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
+        ))
+
     source = {"items": {}, "taxes": [], "details": [], "header": {}}
     child = {"items": {}, "taxes": [], "details": [], "header": {}}
     ratios_by_name = {}
@@ -359,7 +382,6 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
         field: base_ratio if field.startswith("base_") else local_ratio
         for field in (*HEADER_AMOUNTS, *TAX_AMOUNTS)
     }
-    repricing = _repricing_split_discount(check)
     pending_details = check.get("_item_wise_tax_details") if repricing else None
     details_by_tax = {}
     if pending_details:
@@ -373,7 +395,6 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
                 details_by_tax.setdefault(detail.get("tax_row"), []).append(detail)
     taxes = check.get("taxes") or ()
     rows_by_name = {row.name: row for row in check.get("items") or ()}
-    saved = get_saved_split_balance(check) if check.get("custom_split_balance") and not repricing else None
     saved_details = _allocated_tax_details(saved, taxes, rows_by_name)
     saved_rules = iter(
         (tax, rule) for tax, rule in zip(saved["taxes"], _saved_tax_pricing_rules(check, saved), strict=True)
@@ -485,23 +506,6 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
             header = snapshot["header"]
             if adjustment in header and rounded in header and header.get(grand) is not None and check.get(rounded):
                 header[rounded] = _amount(_units(header[grand], places) + _units(header[adjustment], places), places)
-    legacy_parent = saved is None and is_split_fee_member(check)
-    if splitting and move_map and saved and saved.get("service_share") is None and saved.get("service_ranges") is not None:
-        saved["service_share"] = float(sum(Fraction(end) - Fraction(start) for start, end in saved["service_ranges"]))
-    unresolved = saved is not None and saved.get("service_share") is None
-    if splitting and move_map and unresolved and is_split_fee_member(check):
-        from ury.ury_pos.pricing_actions import match_service_charge_rule
-
-        profile = frappe.get_cached_doc("POS Profile", check.pos_profile) if check.get("pos_profile") else None
-        rule = (match_service_charge_rule(check, profile) or {}) if profile else {}
-        legacy_parent = not flt(check.get("custom_service_charge_override_rate")) and (
-            flt(check.get("custom_service_charge_override_amount")) > 0
-            or rule.get("charge_mode") == "Fixed Amount" or flt(rule.get("min_amount_floor")) > 0
-        )
-    if legacy_parent and move_map:
-        frappe.throw(coded_message(
-            "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
-        ))
     if not legacy_parent and (saved is None or "service_share" in saved):
         share = _decimal((saved or {}).get("service_share", 1))
         child_share = share * Decimal(local_ratio.numerator) / Decimal(local_ratio.denominator)
@@ -531,9 +535,11 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
     return source, child
 
 
-def set_split_balance(doc, snapshot, row_names):
+def set_split_balance(doc, snapshot, row_names=None):
     """Register allocations for a document that was produced by the split server."""
     # A kitchen origin may now represent several separately priced lines.
+    if row_names is None:
+        row_names = [_billing_key(snapshot, row) for row in doc.items]
     origin_counts = Counter(row.get("custom_origin_invoice_item") or row.name for row in doc.items)
     bindings = []
     origins = {}
@@ -1019,11 +1025,11 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
                                               amount=_amount(fees[retained.name], currency_places))
     places = currency_places, base_places
     remainder, _ = allocate_split_balances(retained, removed, *places, splitting=False)
-    surviving = [row for row in retained.items if row.name in remainder["items"]]
-    retained.set("items", surviving)
-    for row in surviving:
-        row.qty = float(_decimal(row.qty) - _decimal(removed.get(row.name)))
     if additions:
+        surviving = [row for row in retained.items if row.name in remainder["items"]]
+        retained.set("items", surviving)
+        for row in surviving:
+            row.qty = float(_decimal(row.qty) - _decimal(removed.get(row.name)))
         set_split_balance(retained, remainder, [row.name for row in surviving])
         # Price the new order fragment with native taxes, without charging the
         # original fixed discount, fixed fees or tender tip a second time.
