@@ -57,7 +57,6 @@ class TestSplitCheckUpdates(unittest.TestCase):
                 return frappe._dict(customer_name="Walk-in", mobile_number="")
             return native_get_doc(doctype, *args, **kwargs)
 
-        self.assertTrue(check.custom_split_balance)
         check.set_paid_amount = check.set_outstanding_amount = Mock()
 
         def save(**kwargs):
@@ -85,6 +84,26 @@ class TestSplitCheckUpdates(unittest.TestCase):
                              last_modified_time=check.modified, waiter="Administrator", pos_profile=check.pos_profile,
                              order_type="Dine In", invoice=check.name, expected_total=expected, **options)
 
+    def native_total(self, check):
+        """Run the invoice controller on a fresh DB read with the fixture's missing POS masters."""
+        doc = frappe.get_doc("POS Invoice", check.name)
+        doc.customer, doc.is_pos = "Walk-in", 1
+        if not frappe.db.exists("Customer", "Walk-in"):
+            frappe.get_doc(dict(doctype="Customer", name="Walk-in", customer_name="Walk-in")).db_insert()
+        for item in doc.items:
+            if not frappe.db.exists("Item", item.item_code):
+                frappe.get_doc(dict(doctype="Item", name=item.item_code, item_code=item.item_code)).db_insert()
+            frappe.db.set_value("Item", item.item_code, "is_sales_item", 1)
+        if not frappe.db.exists("Mode of Payment", "Cash"):
+            frappe.get_doc(dict(doctype="Mode of Payment", name="Cash", enabled=1)).db_insert()
+        doc.append("payments", dict(mode_of_payment="Cash", amount=doc.grand_total, account="Cash"))
+        doc.validate_pos_opening_entry = doc.validate_item_cost_centers = doc.validate_warehouse = Mock()
+        doc.validate_tax_account_company = doc.validate_debit_to_acc = Mock()
+        doc.validate_party = doc.validate_currency = Mock()
+        doc.validate()
+        self.assertEqual(doc.grand_total, check.grand_total)
+        return doc
+
     def payload(self, check):
         row = check.items[0]
         return [dict(name=row.name, item=row.item_code, qty=1), dict(item="Tea", qty=1)]
@@ -97,6 +116,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
             for quantity in (1, 2):
                 payload[-1]["qty"] = quantity
                 self.sync(check, payload, seat_names={"1": " Jo ", "3": " "})
+                self.native_total(check)
                 payload[-1]["name"] = check.items[-1].name
                 self.assertEqual(check.grand_total, 135.70 if quantity == 1 else 153.40)
             self.assertEqual(json.loads(check.custom_seat_names), {"1": "Jo", "2": "Grace"})
@@ -115,6 +135,8 @@ class TestSplitCheckUpdates(unittest.TestCase):
                 check.apply_discount_on = "Net Total"
                 check.additional_discount_percentage = percent
                 check.discount_amount = 0
+            self.fx.fx.persist(check)
+            self.native_total(check)
             self.assertEqual((check.total_taxes_and_charges, check.grand_total), (tax, total))
 
     def discounted_round(self, basis, percent, fixed, expected):
@@ -128,7 +150,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
                 check.calculate_taxes_and_totals()
                 self.fx.fx.persist(check)
                 self.sync(check, self.payload(check), expected=expected if replay else None)
-                self.assertEqual(check.grand_total, expected)
+                self.assertEqual(self.native_total(check).grand_total, expected)
 
     def test_net_discount_round(self):
         self.discounted_round("Net Total", 10, 0, 122.13)
@@ -139,29 +161,43 @@ class TestSplitCheckUpdates(unittest.TestCase):
     def test_fixed_discount_round(self):
         self.discounted_round("Grand Total", 0, 10, 125.70)
 
-    def test_complimentary_round(self):
+    def comp_round(self, split):
         check, _ = self.split()
         self.assertEqual(check.grand_total, 118)
         with order._split_discount_pricing(check, None):
             check.apply_discount_on = "Grand Total"
             check.additional_discount_percentage = 100
             check.custom_is_complimentary = 1
+        if not split:
+            check.custom_split_balance = check.custom_split_group = None
         self.fx.fx.persist(check)
         with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
             self.sync(check, self.payload(check))
-        check.reload()
-        check.calculate_taxes_and_totals()
+        check = self.native_total(check.reload())
         self.assertEqual((check.grand_total, len(check.items)), (0, 1))
 
-    def minimum_service_round(self, tea_rate, fee, vat, *, merge=True, basis="Pre-Discount Subtotal"):
+    def test_complimentary_round(self):
+        self.comp_round(split=True)
+
+    def test_unsplit_complimentary_round(self):
+        self.comp_round(split=False)
+
+    def minimum_service_round(self, tea_rate, fee, vat, *, merge=True, basis="Pre-Discount Subtotal", percent=0):
         root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20, basis=basis)
         check = self.fx.fx.merge(root, child) if merge else child
+        if percent:
+            with order._split_discount_pricing(check, None):
+                check.apply_discount_on = "Net Total"
+                check.additional_discount_percentage = percent
+            self.fx.fx.persist(check)
         payload = [dict(name=row.name, item=row.item_code, qty=row.qty) for row in check.items]
-        self.sync(check, [*payload, dict(item="Tea", qty=1)], tea_rate=tea_rate)
-        check.reload()
-        check.calculate_taxes_and_totals()
+        expected = round(((200 if merge else 100) + tea_rate) * (1 - percent / 100) * 1.18 + fee + vat, 2)
+        self.sync(check, [*payload, dict(item="Tea", qty=1)], tea_rate=tea_rate, expected=expected)
+        check = self.native_total(check.reload())
+
         def charge(kind):
             return round(sum(row.tax_amount for row in check.taxes if row.custom_pos_charge_kind == kind), 2)
+
         self.assertEqual((charge("Service Charge"), charge("Service Charge Tax")), (fee, vat))
 
     def test_service_below_minimum(self):
@@ -176,11 +212,14 @@ class TestSplitCheckUpdates(unittest.TestCase):
     def test_post_discount_service_below_minimum(self):
         self.minimum_service_round(100, 20, 3.60, basis="Post-Discount Subtotal")
 
+    def test_post_discount_service_crosses_minimum(self):
+        self.minimum_service_round(300, 22.50, 4.05, basis="Post-Discount Subtotal", percent=10)
+
     def service_round(self, mode, increment):
         check, _ = self.split(service_mode=mode)
         before = check.grand_total
         self.sync(check, self.payload(check), tea_rate=100)
-        self.assertAlmostEqual(check.grand_total - before, increment)
+        self.assertAlmostEqual(self.native_total(check).grand_total - before, increment)
 
     def test_pre_discount_percentage_service(self):
         self.service_round("Percentage", 129.80)
@@ -193,6 +232,11 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.sync(check, self.payload(check))
         row = check.items[0]
         self.assertEqual((row.rate, row.amount), (80, 80))
+        payload = [dict(name=item.name, item=item.item_code, qty=item.qty) for item in check.items]
+        payload[0]["qty"] = 2
+        self.sync(check, payload)
+        row = self.native_total(check).items[0]
+        self.assertEqual((row.qty, row.rate, row.amount), (2, 90, 180))
 
     def test_invalid_seat_request(self):
         check, _ = self.split()
@@ -202,5 +246,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
     def test_invalid_stored_seats(self):
         check, child = self.split(names="{")
         self.assertNotEqual(child.custom_guest_label, "Grace")
-        self.sync(check, self.payload(check), seat_names={"1": "Grace"})
-        self.assertEqual(json.loads(check.custom_seat_names), {"1": "Grace"})
+        frappe.db.set_value("POS Profile", check.pos_profile, "ury_offline_capture", 1)
+        self.sync(check, [dict(item="Tea", qty=1)], append=1, seat_names='{"1":"Grace"}', expected=135.70)
+        doc = self.native_total(check)
+        self.assertEqual(json.loads(doc.custom_seat_names), {"1": "Grace"})

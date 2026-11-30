@@ -872,7 +872,7 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
             delta.set("taxes", taxes)
         from ury.ury_pos.pricing_actions import sync_service_charge
 
-        sync_service_charge(delta, profile, incremental=True)
+        sync_service_charge(delta, profile, retained_balance=remainder)
         for tax in delta.taxes:
             if tax.charge_type == "Actual" and tax.get("custom_pos_charge_kind") != "Service Charge":
                 tax.tax_amount = 0
@@ -980,6 +980,8 @@ def restore_split_balance(doc, snapshot):
         live_tip.total = float(running + _decimal(live_tip.get("tax_amount_after_discount_amount")))
         live_tip.base_total = float(base_running + _decimal(live_tip.get("base_tax_amount_after_discount_amount")))
         tax_rows.append(live_tip)
+    for idx, tax in enumerate(tax_rows, start=1):
+        tax.idx = idx
     doc.set("taxes", tax_rows)
     if doc.meta.has_field("item_wise_tax_details"):
         doc.set("item_wise_tax_details", [])

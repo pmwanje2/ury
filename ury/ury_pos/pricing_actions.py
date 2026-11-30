@@ -1527,7 +1527,7 @@ def _normalize_tax_indices(doc) -> None:
         _set_row_attr(row, "idx", idx)
 
 
-def sync_service_charge(doc, profile=None, *, incremental=False) -> None:
+def sync_service_charge(doc, profile=None, *, retained_balance=None) -> None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
     Always normalizes `doc.taxes` order to:
@@ -1604,6 +1604,7 @@ def sync_service_charge(doc, profile=None, *, incremental=False) -> None:
         or doc.get("cost_center")
     )
 
+    incremental = retained_balance is not None
     pre_disc_net = _compute_pre_discount_net(doc, base_rows, prec)
 
     if has_override_amount and not has_override_rate:
@@ -1631,12 +1632,34 @@ def sync_service_charge(doc, profile=None, *, incremental=False) -> None:
     else:
         eff_rate = flt(override_rate) if has_override_rate else flt(effective_rule["rate"])
         calc_basis = effective_rule.get("calculation_basis") or "Post-Discount Subtotal"
-        floor_amt = 0.0 if has_override or incremental else flt(effective_rule.get("min_amount_floor"), prec)
+        floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"), prec)
 
-        if calc_basis == "Pre-Discount Subtotal":
+        computed_amt = None
+        if incremental and floor_amt:
+            # Each sibling already owns its allocated share of the minimum.
+            # Only charge the excess above that retained fee on this check.
+            retained_fee = sum(
+                flt(row.get("tax_amount_after_discount_amount", row.get("tax_amount")))
+                for row in retained_balance["taxes"]
+                if row.get("custom_pos_charge_kind") == "Service Charge"
+            )
+            if calc_basis == "Pre-Discount Subtotal":
+                retained_net = sum(
+                    flt(row.get("net_amount")) + flt(row.get("distributed_discount_amount"))
+                    for row in retained_balance["items"].values()
+                )
+                added_net = pre_disc_net
+            else:
+                retained_net = flt(retained_balance["header"].get("net_total"))
+                added_net = flt(pre_disc_net * (1 - flt(doc.get("additional_discount_percentage")) / 100), prec)
+            whole_fee = flt((retained_net + added_net) * eff_rate / 100, prec)
+            computed_amt = max(0, flt(whole_fee - retained_fee, prec))
+        elif calc_basis == "Pre-Discount Subtotal":
             computed_amt = flt(pre_disc_net * eff_rate / 100.0, prec)
             if floor_amt > 0 and computed_amt < floor_amt:
                 computed_amt = floor_amt
+
+        if computed_amt is not None:
             sc_row = {
                 "charge_type": "Actual",
                 "account_head": account,
@@ -1832,7 +1855,7 @@ def calculate_taxes_and_totals_for_service_charge(doc, calculate_fn):
         tips = [r for r in current_taxes if _clean_str(r.get("custom_pos_charge_kind")) == "Charged Tip"]
         sc_idx = len(non_tip) + 1
         for r in sc_rows:
-            if _clean_str(r.get("custom_pos_charge_kind")) == "Service Charge Tax" or r.get("charge_type") == "On Previous Row Amount":
+            if r.get("charge_type") == "On Previous Row Amount":
                 _set_row_attr(r, "row_id", str(sc_idx))
         combined = non_tip + sc_rows + tips
         doc.set("taxes", combined)

@@ -4674,6 +4674,12 @@ def sync_order(
                 frappe.PermissionError,
             )
 
+    if invoice.get("custom_is_complimentary") in (1, "1"):
+        frappe.throw(coded_message(
+            "COMP-CHECK-LOCKED",
+            _("This check has an approved comp. Start a new check for additional items."),
+        ), frappe.ValidationError)
+
     if table:
         # Enforce server-side reservation lock check ONLY for NEW table orders or table changes
         is_new_order = not bool(getattr(invoice, "name", None)) or (
