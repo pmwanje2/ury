@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import POSOpeningProvider from './POSOpeningProvider';
 import POSCloseFlow from './POSCloseFlow';

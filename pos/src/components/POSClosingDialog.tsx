@@ -963,7 +963,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         period_end_date: formatDateTime(periodEndDate),
         tip_declarations: tipDeclarationsPayload,
       });
-      revokeConfirmedOpening(user?.name, openingEntry.name);
+      await revokeConfirmedOpening(user?.name, openingEntry.name);
       setPendingCloseDoc(null);
       setCloseOtherToken(null);
       setCloseOtherReason(null);
@@ -1133,7 +1133,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         await submitPosClosingEntry(docName);
       }
 
-      revokeConfirmedOpening(user?.name, pendingCloseDoc?.openingEntryName ?? openingEntry.name);
+      await revokeConfirmedOpening(user?.name, pendingCloseDoc?.openingEntryName ?? openingEntry.name);
       // Final success -- stop tracking the draft.
       setPendingCloseDoc(null);
 
@@ -1250,7 +1250,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
                 }))
               : undefined,
         });
-        revokeConfirmedOpening(user?.name, openingEntry.name);
+        await revokeConfirmedOpening(user?.name, openingEntry.name);
         setShowForceClose(false);
         await onClosingSubmitted?.();
         onOpenChange(false);

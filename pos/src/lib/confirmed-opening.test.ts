@@ -1,0 +1,42 @@
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { REVOCATIONS, isOpeningRevoked, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from './confirmed-opening';
+
+const key = 'ury_offline_opening:operator';
+const opening = { name: 'A', company: 'Company', pos_profile: 'Profile', period_start_date: '2026-11-30' };
+
+beforeEach(() => {
+  sessionStorage.clear();
+  localStorage.clear();
+});
+afterEach(() => vi.restoreAllMocks());
+
+it('serializes concurrent closes and retains exactly the most recent 50 IDs', async () => {
+  await writeConfirmedOpening(key, opening, () => true);
+  await Promise.all(Array.from({ length: 60 }, (_, i) => revokeConfirmedOpening('cashier', String(i))));
+  const store = JSON.parse(localStorage.getItem(REVOCATIONS)!);
+  expect(store.seq).toBe(60);
+  expect(store.prunedThroughSeq).toBe(10);
+  expect(store.entries.map((entry: { seq: number }) => entry.seq)).toEqual(
+    Array.from({ length: 50 }, (_, i) => i + 11),
+  );
+  expect(isOpeningRevoked(store.entries[0].id)).toBe(true);
+  expect(readConfirmedOpening(key)).toBeNull();
+  await writeConfirmedOpening(key, opening, () => true);
+  expect(readConfirmedOpening(key)?.name).toBe('A');
+});
+
+it('persists a compact watermark under quota and accepts a later live confirmation', async () => {
+  await writeConfirmedOpening(key, opening, () => true);
+  const original = Storage.prototype.setItem;
+  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, value) {
+    if (this === localStorage && value.length > 60) throw new DOMException('Full', 'QuotaExceededError');
+    original.call(this, k, value);
+  });
+  await revokeConfirmedOpening('other-cashier', opening.name);
+  expect(localStorage.getItem(REVOCATIONS)).toBeTruthy();
+  expect(readConfirmedOpening(key)).toBeNull();
+  set.mockRestore();
+  await writeConfirmedOpening(key, { ...opening, name: 'B' }, () => true);
+  expect(readConfirmedOpening(key)?.name).toBe('B');
+});

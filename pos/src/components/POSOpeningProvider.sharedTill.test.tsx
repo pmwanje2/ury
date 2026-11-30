@@ -59,6 +59,9 @@ const context = {
 const asContext = (value: unknown) => value as POSOpeningContext;
 
 beforeEach(async () => {
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    request: (_name: string, run: () => unknown) => Promise.resolve(run()),
+  } });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.clearAllMocks();
   state.fetchPosProfile.mockReset();
@@ -412,7 +415,7 @@ describe('offline admission after a policy change or close', () => {
     // The closing tab has its own window and session, but shares localStorage.
     const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
     try {
-      revokeConfirmedOpening('other-cashier', opening.name);
+      await revokeConfirmedOpening('other-cashier', opening.name);
     } finally {
       dispatch.mockRestore();
     }
@@ -453,13 +456,21 @@ describe('bounded cross-tab revocation', () => {
     expect(container.textContent).toContain('Open POS Session');
   });
 
+  it('rechecks the live desktop opening even when no close notification arrived', async () => {
+    await render();
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }));
+    await act(async () => continueButton().click());
+    expect(container.textContent).toContain('Open POS Session');
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+
   it('refuses an offline confirmation after its close has been pruned', async () => {
     vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
     await render();
     expect(sessionStorage.getItem(key)).toBeTruthy();
     await act(async () => root.unmount());
     root = createRoot(container);
-    const now = vi.spyOn(Date, 'now').mockReturnValueOnce(100).mockReturnValue(200);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100);
     try {
       await revokeConfirmedOpening('other-cashier', opening.name);
     } finally {
