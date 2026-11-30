@@ -1580,8 +1580,10 @@ def recover_legacy_service_share(doc, snapshot):
     group = doc.get("custom_split_group")
     if not group:
         return None
+    from ury.ury_pos.split_balances import service_fee_family_filter
+
     siblings = frappe.get_all("POS Invoice", filters={
-        "custom_split_group": group, "name": ["!=", doc.name],
+        **service_fee_family_filter(doc), "custom_split_group": group, "name": ["!=", doc.name],
     }, fields=["name", "docstatus", "custom_split_balance"])
     remaining = Decimal(1)
     unknown = []
@@ -1629,13 +1631,9 @@ def _require_service_share(share):
 
 
 def _legacy_split_without_balance(doc):
-    if doc.get("custom_split_balance"):
-        return False
-    if doc.get("custom_split_group") or doc.get("custom_split_from"):
-        return True
-    # Early split children could reference a root invoice lacking its own group.
-    return (doc.get("doctype") == "POS Invoice" and doc.get("name") and not doc.is_new()
-            and frappe.db.exists("POS Invoice", {"custom_split_from": doc.name}))
+    from ury.ury_pos.split_balances import is_split_fee_member
+
+    return not doc.get("custom_split_balance") and is_split_fee_member(doc)
 
 
 _DEFAULT_SERVICE_SHARE = object()

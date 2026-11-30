@@ -951,6 +951,7 @@ fixtures = [
                     "POS Closing Entry Detail-custom_foreign_difference",
                     "POS Closing Entry-custom_fx_vault_journal_entry",
                     "POS Invoice-custom_offline_conflict",
+                    "POS Invoice-custom_offline_fee_family",
                     "POS Profile-custom_unreferenced_return_roles",
                     "POS Invoice-custom_reopened_from",
                     "POS Invoice-custom_return_approver",

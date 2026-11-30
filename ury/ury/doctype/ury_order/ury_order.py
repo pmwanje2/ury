@@ -1122,9 +1122,9 @@ def _apply_check_split(
             item.custom_kitchen_anchor = item.get("custom_kitchen_anchor") or source.name
         if origin in anchored_origins or 0 < moved < item.qty:
             item.custom_origin_invoice_item = origin
-    split_root = source.get("custom_split_from") or source.name
+    from ury.ury_pos.split_balances import allocate_split_balances, is_independent_fee_root, set_split_balance
 
-    from ury.ury_pos.split_balances import allocate_split_balances, set_split_balance
+    split_root = source.name if is_independent_fee_root(source) else source.get("custom_split_from") or source.name
 
     # Freeze balances only on priced documents. Older unpriced drafts still
     # use native pricing when no previous calculation is available.
@@ -1175,6 +1175,7 @@ def _apply_check_split(
     split_group = source.get("custom_split_group") or frappe.generate_hash(length=10)
     source.custom_split_group = split_group
 
+    new_invoice.custom_offline_fee_family = source.get("custom_offline_fee_family")
     new_invoice.custom_split_from = split_root
     new_invoice.custom_split_group = split_group
     new_invoice.invoice_printed = 0
@@ -4606,6 +4607,8 @@ def sync_order(
                     invoice_doc.selling_price_list = existing_meta.get("selling_price_list")
                 if existing_meta.get("taxes_and_charges"):
                     invoice_doc.taxes_and_charges = existing_meta.get("taxes_and_charges")
+                invoice_doc.ury_client_order_id = client_order_id
+                invoice_doc.custom_offline_fee_family = client_order_id
                 invoice_doc.custom_split_from = collision_plan["custom_split_from"]
                 invoice_doc.custom_split_group = collision_plan["custom_split_group"]
                 invoice_doc.custom_offline_conflict = 1

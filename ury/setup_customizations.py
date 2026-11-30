@@ -328,6 +328,18 @@ def get_custom_fields():
 					"read_only": 1,
 				},
 				{
+					"fieldname": "custom_offline_fee_family",
+					"set_only_once": 1,
+					"length": 64,
+					"fieldtype": "Data",
+					"label": "Offline Service Fee Family",
+					"insert_after": "custom_offline_conflict",
+					"read_only": 1,
+					"hidden": 1,
+					"no_copy": 1,
+					"print_hide": 1,
+				},
+				{
 					"fieldname": "custom_offline_conflict",
 					"fieldtype": "Check",
 					"label": "Offline Collision Reconciled",

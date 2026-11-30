@@ -295,6 +295,25 @@ def _service_fee_units(snapshot, places):
                if row.get("custom_pos_charge_kind") == "Service Charge")
 
 
+def service_fee_family_filter(check):
+    # A table collision shares the seating group but starts a separate fixed fee.
+    return {"custom_offline_fee_family": check.get("custom_offline_fee_family") or ["is", "not set"]}
+
+
+def is_independent_fee_root(check):
+    family = check.get("custom_offline_fee_family")
+    return bool(family and family == check.get("ury_client_order_id"))
+
+
+def is_split_fee_member(check):
+    if not is_independent_fee_root(check) and (check.get("custom_split_group") or check.get("custom_split_from")):
+        return True
+    # Early splits could leave the parent unmarked. Only its own fee family counts.
+    if check.get("doctype") != "POS Invoice" or not check.get("name") or check.is_new():
+        return False
+    return bool(frappe.db.exists("POS Invoice", {"custom_split_from": check.name, **service_fee_family_filter(check)}))
+
+
 def allocate_split_balances(check, move_map, currency_places, base_places):
     """Allocate in integer minor units and leave the exact residual on Check 1."""
     source = {"items": {}, "taxes": [], "details": [], "header": {}}
@@ -456,7 +475,7 @@ def allocate_split_balances(check, move_map, currency_places, base_places):
             header = snapshot["header"]
             if adjustment in header and rounded in header and header.get(grand) is not None and check.get(rounded):
                 header[rounded] = _amount(_units(header[grand], places) + _units(header[adjustment], places), places)
-    legacy_parent = saved is None and check.get("custom_split_group")
+    legacy_parent = saved is None and is_split_fee_member(check)
     if legacy_parent and move_map:
         frappe.throw(coded_message(
             "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
@@ -946,13 +965,14 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
         service_ranges is None or (has_service and service_allocation is None)
     ):
         members = frappe.get_all("POS Invoice", filters={
+            **service_fee_family_filter(retained),
             "custom_split_group": retained.custom_split_group, "docstatus": ["!=", 2],
         }, fields=["name", "custom_split_balance"])
         balances = {member.name: json.loads(member.custom_split_balance or "{}") for member in members}
         if (balances.get(retained.name, {}).get("service_share") == service_share
                 and all(part.get("service_share") is not None and 0 <= part["service_share"] <= 1
                         for part in balances.values())
-                and sum(_decimal(part["service_share"]) for part in balances.values()) == 1):
+                and abs(sum(_decimal(part["service_share"]) for part in balances.values()) - 1) <= Decimal("1e-9")):
             fees = {}
             remembered_totals = set()
             for name, part in balances.items():
