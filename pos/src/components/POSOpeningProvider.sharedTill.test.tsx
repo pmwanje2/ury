@@ -208,7 +208,10 @@ describe('paired shared till', () => {
   });
   afterEach(() => sessionStorage.removeItem(cacheKey));
 
-  it.each([[], 1])('admits the operator and caches the verified opening for empty response %j', async message => {
+  it.each([
+    { label: 'empty array', message: [] },
+    { label: 'legacy 1', message: 1 },
+  ])('admits the operator and caches the verified opening for $label', async ({ message }) => {
     vi.mocked(checkPOSOpening).mockResolvedValue({ message });
     await render('/pos/orders');
     expect(container.textContent).toContain('POS workspace');
@@ -216,6 +219,49 @@ describe('paired shared till', () => {
     expect(getPOSOpeningContext).toHaveBeenCalledWith(state.profile.name);
     expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toEqual(opening);
     expect(createPOSOpening).not.toHaveBeenCalled();
+  });
+
+  it('ignores a paired shift lookup that finishes after the operator changes', async () => {
+    let finishLookup!: (value: POSOpeningContext) => void;
+    const pending = new Promise<POSOpeningContext>(resolve => { finishLookup = resolve; });
+    vi.mocked(getPOSOpeningContext)
+      .mockResolvedValue(asContext({ ...context, occupied_entry: null }))
+      .mockReturnValueOnce(pending);
+    await render();
+    expect(getPOSOpeningContext).toHaveBeenCalledTimes(1);
+
+    const firstUser = state.user;
+    try {
+      state.user = { ...firstUser, name: 'second@example.com' };
+      await render();
+      expect(container.textContent).toContain('Open POS Session');
+      await act(async () => finishLookup(asContext(context)));
+      expect.soft(container.textContent).toContain('Open POS Session');
+      expect.soft(container.textContent).not.toContain('POS workspace');
+      expect(sessionStorage.getItem(cacheKey)).toBeNull();
+    } finally {
+      state.user = firstUser;
+    }
+  });
+
+  it('uses the confirmed opening when the paired shift lookup loses connectivity', async () => {
+    const confirmed = JSON.stringify(opening);
+    sessionStorage.setItem(cacheKey, confirmed);
+    vi.mocked(getPOSOpeningContext).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await render();
+    expect.soft(sessionStorage.getItem(cacheKey)).toBe(confirmed);
+    expect.soft(getChecklist).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('POS workspace');
+  });
+
+  it('defers paired shift lookup until navigation from the dashboard to orders', async () => {
+    await render('/dashboard');
+    expect(container.textContent).toContain('POS workspace');
+    expect(getPOSOpeningContext).not.toHaveBeenCalled();
+    await act(async () => container.querySelector('button')!.click());
+    expect(getPOSOpeningContext).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('POS workspace');
+    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toEqual(opening);
   });
 
   it('keeps the checklist ahead of daily close and cache confirmation', async () => {
