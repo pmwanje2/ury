@@ -82,3 +82,14 @@ it('restores seat names when opening a table and clears them on the next table',
   await usePOSStore.getState().loadTableOrder('T2');
   expect(usePOSStore.getState().seatNames).toEqual({});
 });
+
+it('keeps only operator edits and explicit clears in the round seat patch', async () => {
+  const order = orderWithItems('Susan');
+  getTableOrderMock.mockResolvedValue({ message: { ...order.message, custom_seat_names: '{"2":"Grace","3":"Jo"}' } });
+  await usePOSStore.getState().loadTableOrder('T1');
+  usePOSStore.getState().setSeatName(1, 'Ada');
+  usePOSStore.getState().setSeatName(3, '');
+  expect(usePOSStore.getState().dirtySeatNames).toEqual({ 1: 'Ada', 3: '' });
+  await usePOSStore.getState().loadTableOrder('T1');
+  expect(usePOSStore.getState().dirtySeatNames).toEqual({});
+});

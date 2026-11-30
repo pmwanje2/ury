@@ -46,7 +46,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.fx = fx
         return root.reload(), child.reload()
 
-    def sync(self, check, payload, expected=None, tea_rate=15, **options):
+    def sync(self, check, payload, expected=None, tea_rate=15, native_service=False, **options):
 
         dayparts = Mock()
         dayparts.stamp_invoice_outlet_time.return_value = {"local_dt": None}
@@ -76,7 +76,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
                             price_items_for_invoice=price, _require_open_cashier_session=Mock(),
                             _validate_sync_items_against_menu=Mock(), kot_execute=Mock(),
                             _dayparts_mod=Mock(return_value=dayparts), _tax_mod=Mock(return_value=Mock()),
-                            _sync_service_charge=Mock()), patch.object(
+                            _sync_service_charge=order._sync_service_charge if native_service else Mock()), patch.object(
             frappe, "get_doc", get_doc
         ):
             order.sync_order(items=payload, cashier=None, owner=None, mode_of_payment="Cash",
@@ -161,13 +161,14 @@ class TestSplitCheckUpdates(unittest.TestCase):
     def test_fixed_discount_round(self):
         self.discounted_round("Grand Total", 0, 10, 125.70)
 
-    def comp_round(self, split):
+    def comp_round(self, split, basis="Grand Total", percent=100, fixed=0, marked=True):
         check, _ = self.split()
         self.assertEqual(check.grand_total, 118)
         with order._split_discount_pricing(check, None):
-            check.apply_discount_on = "Grand Total"
-            check.additional_discount_percentage = 100
-            check.custom_is_complimentary = 1
+            check.apply_discount_on = basis
+            check.additional_discount_percentage = percent
+            check.discount_amount = fixed
+            check.custom_is_complimentary = int(marked)
         if not split:
             check.custom_split_balance = check.custom_split_group = None
         self.fx.fx.persist(check)
@@ -250,3 +251,47 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.sync(check, [dict(item="Tea", qty=1)], append=1, seat_names='{"1":"Grace"}', expected=135.70)
         doc = self.native_total(check)
         self.assertEqual(json.loads(doc.custom_seat_names), {"1": "Grace"})
+
+    def test_split_net_full_discount(self):
+        self.comp_round(True, basis="Net Total", marked=False)
+
+    def test_unsplit_grand_full_discount(self):
+        self.comp_round(False, marked=False)
+
+    def test_split_fixed_full_discount(self):
+        self.comp_round(True, percent=0, fixed=118, marked=False)
+
+    def test_comped_check_labels(self):
+        check, _ = self.split()
+        with order._split_discount_pricing(check, None):
+            check.apply_discount_on = "Grand Total"
+            check.additional_discount_percentage = 100
+            check.custom_is_complimentary = 1
+        self.fx.fx.persist(check)
+        self.sync(check, self.payload(check)[:1], guest_label="Pat", seat_names={"2": "Jo"})
+        check.reload()
+        self.assertEqual((check.custom_guest_label, json.loads(check.custom_seat_names)), ("Pat", {"2": "Jo"}))
+        self.assertEqual(check.grand_total, 0)
+
+    def removal_round(self, index, remaining):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        check = self.fx.fx.merge(root, child)
+        def rows():
+            return [dict(name=r.name, item=r.item_code, qty=r.qty) for r in check.items]
+        self.sync(check, [*rows(), dict(item="Tea", qty=1)], tea_rate=300, expected=619.50)
+        payload = rows()
+        payload.pop(index)
+        with patch.object(order._void_ops, "resolve_pos_reason", return_value=dict(code="Guest", note="", is_waste=0)), patch.object(
+            order._void_ops, "require_pos_override", return_value="Administrator"
+        ):
+            self.sync(check, payload, tea_rate=300, expected=round(remaining * 1.18 + 23.60, 2),
+                      native_service=True, approval_token="token", void_reason="Guest")
+        check = self.native_total(check.reload())
+        for kind, amount in (("Service Charge", 20), ("Service Charge Tax", 3.60)):
+            self.assertAlmostEqual(sum(t.tax_amount for t in check.taxes if t.custom_pos_charge_kind == kind), amount)
+
+    def test_remove_original_item(self):
+        self.removal_round(0, 400)
+
+    def test_remove_later_item(self):
+        self.removal_round(-1, 200)
