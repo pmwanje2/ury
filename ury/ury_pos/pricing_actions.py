@@ -1574,16 +1574,16 @@ def _legacy_floor_evidence(doc, snapshot):
 
 
 def recover_legacy_service_share(doc, snapshot):
-    """Recover a legacy allocation from the persisted members of the split group."""
+    """Recover the share and retain any exact fixed allocation proven by the split group."""
     if snapshot.get("service_share") is not None:
         return snapshot["service_share"]
     group = doc.get("custom_split_group")
     if not group:
         return None
-    from ury.ury_pos.split_balances import service_fee_family_filter
+    from ury.ury_pos.split_balances import service_fee_family_members
 
-    siblings = frappe.get_all("POS Invoice", filters={
-        **service_fee_family_filter(doc), "custom_split_group": group, "name": ["!=", doc.name],
+    siblings = service_fee_family_members(doc, {
+        "custom_split_group": group, "name": ["!=", doc.name],
     }, fields=["name", "docstatus", "custom_split_balance"])
     remaining = Decimal(1)
     unknown = []
@@ -1598,10 +1598,36 @@ def recover_legacy_service_share(doc, snapshot):
             remaining -= Decimal(str(share))
     if remaining <= 0:
         return None
-    if siblings and not unknown:
-        return float(remaining)
 
     own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot)
+    if fixed and rule_consistent and siblings and all(
+        sibling.docstatus != 2 and sibling.custom_split_balance for sibling in siblings
+    ):
+        # Recover monetary ownership before converting to a repeating share.
+        # A previously recovered sibling can already carry its exact allocation.
+        paid = own
+        minor_unit = Decimal(1).scaleb(-_doc_precision(doc))
+        for sibling in siblings:
+            part = json.loads(sibling.custom_split_balance)
+            allocation = part.get("service_allocation")
+            if allocation:
+                if Decimal(str(allocation["total"])) != fixed:
+                    break
+                amount = Decimal(str(allocation["amount"]))
+            else:
+                amount, consistent, basis = _legacy_floor_evidence(frappe.get_doc("POS Invoice", sibling.name), part)
+                if not consistent or basis != fixed or amount is None:
+                    break
+            share = part.get("service_share")
+            if share is not None and abs(Decimal(str(share)) * fixed - amount) >= minor_unit:
+                break
+            paid += amount
+        else:
+            if paid == fixed:
+                snapshot.setdefault("service_allocation", dict(total=float(fixed), amount=float(own)))
+                return float(own / fixed)
+    if siblings and not unknown:
+        return float(remaining)
     if fixed is None and own is not None and Decimal(str(own)) <= remaining:
         return own
     # A discarded sibling may have transferred its allocation during a merge.

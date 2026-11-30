@@ -264,7 +264,7 @@ def reduce_order_item_qty(
 		removed = {item_row.name: -delta}
 		removed.update({child.name: before - after for child, before, after in child_updates})
 		remaining_balance = allocate_split_balances(
-			pos_invoice, removed, *_split_balance_precisions(pos_invoice, pos_invoice.company)
+			pos_invoice, removed, *_split_balance_precisions(pos_invoice, pos_invoice.company), splitting=False
 		)[0]
 		header = remaining_balance["header"]
 		projected_total = header["rounded_total"] if pos_invoice.get("rounded_total") else header["grand_total"]
