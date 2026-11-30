@@ -529,6 +529,53 @@ class TestSplitCheckUpdates(unittest.TestCase):
         check.reload()
         self.assertEqual((check.custom_guest_label, check.grand_total), ("Pat", 0))
 
+    def test_resplit_legacy_half_without_snapshot(self):
+        from ury.ury_pos.split_balances import allocate_split_balances
+
+        check, sibling = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        self.assertEqual(self.service_fee(sibling), 10)
+        check.db_set("custom_split_balance", None)
+        try:
+            parts = allocate_split_balances(check, {check.items[0].name: 0.5}, 2, 2)
+        except frappe.ValidationError as error:
+            self.assertIn("POS-SPLIT-ALLOCATION-LOCKED", str(error))
+        else:
+            self.assertEqual([part["service_share"] for part in parts], [0.25, 0.25])
+
+    def test_legacy_penny_after_sibling_goes_to_zero(self):
+        a, b = self.split(service_mode="Fixed Amount", fixed_amount=20.01, two_items_each=True,
+                          item_rates=(200, 100, 0, 100))
+        self.assertLess(a.name, b.name)
+        self.assertEqual([self.service_fee(doc) for doc in (a, b)], [10, 10.01])
+        for doc in (a, b):
+            self.omit_snapshot_fields(doc, "service_allocation", "service_ranges")
+        self.keep_line(a, 1)
+        self.assertEqual(self.service_fee(a), 0)
+        self.keep_line(b, 0)
+        self.sync(a, self.payload(a), tea_rate=50, native_service=True)
+        self.assertEqual([self.service_fee(doc) for doc in (a, b)], [10, 10.01])
+
+    def test_legacy_nonbinding_fractional_minimum(self):
+        check, sibling = self.split(service_mode="Percentage", minimum=20.01)
+        self.omit_snapshot_fields(check, "service_allocation", "service_ranges")
+        self.omit_snapshot_fields(sibling, "service_share")
+        self.sync(check, self.payload(check), tea_rate=900, native_service=True)
+        self.assertEqual(check.net_total, 1000)
+        self.assertEqual(self.service_fee(check), 100)
+
+    def test_legacy_line_comp_label_with_client_key(self):
+        check, _ = self.split(rate=0)
+        row = check.items[0]
+        row.update(dict(reservation_line_key=None, custom_is_complimentary=1, price_list_rate=100))
+        self.fx.fx.persist(check)
+        item = dict(item=row.item_code, qty=row.qty, reservation_line_key="client-key")
+        for payload in ([dict(item, qty=row.qty + 1)], [item, dict(item="Tea", qty=1)]):
+            with self.assertRaisesRegex(frappe.ValidationError, "COMP-CHECK-LOCKED"):
+                self.sync(check.reload(), payload)
+        self.sync(check.reload(), [item], guest_label="Pat")
+        check.reload()
+        self.assertEqual((check.custom_guest_label, check.items[0].rate), ("Pat", 0))
+
     def restore_service_after_free_line(self, mode):
         checks = self.split(service_mode=mode, minimum=20.01, fixed_amount=20.01,
                             two_items_each=True, item_rates=(100, 100, 0, 0))
