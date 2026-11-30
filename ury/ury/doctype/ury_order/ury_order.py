@@ -2081,12 +2081,58 @@ def _validate_and_collect_source_tenders(destination, sources):
     return movable, carried_room
 
 
+def _validate_merge_service_terms(checks):
+    terms = {
+        (
+            cint(doc.get("custom_service_charge_waived")) == 1,
+            max(0, flt(doc.get("custom_service_charge_override_rate"))),
+            max(0, flt(doc.get("custom_service_charge_override_amount"))),
+        )
+        for doc in checks
+    }
+    if len(terms) > 1:
+        frappe.throw(coded_message(
+            "MERGE-SERVICE-TERMS",
+            _("Cannot add checks with different service charge waivers or overrides."),
+        ))
+
+
+def _preserve_legacy_sibling_shares(checks):
+    from ury.ury_pos.pricing_actions import recover_legacy_service_share
+    from ury.ury_pos.split_balances import service_fee_family_members
+
+    participants = [doc.name for doc in checks]
+    siblings = {}
+    for check in checks:
+        if group := check.get("custom_split_group"):
+            for row in service_fee_family_members(check, {
+                "custom_split_group": group, "name": ["not in", participants], "docstatus": ["!=", 2],
+            }, fields=["name", "custom_split_balance"]):
+                siblings[row.name] = row.custom_split_balance
+
+    # Determine every share against the same evidence before writing any of them.
+    recovered = {}
+    for name in sorted(siblings):
+        if not siblings[name] or json.loads(siblings[name]).get("service_share") is not None:
+            continue
+        sibling = frappe.get_doc("POS Invoice", name, for_update=True)
+        snapshot = json.loads(sibling.custom_split_balance or "{}")
+        if snapshot and snapshot.get("service_share") is None:
+            share = recover_legacy_service_share(sibling, snapshot)
+            if share is not None:
+                snapshot["service_share"] = share
+                recovered[name] = json.dumps(snapshot, separators=(",", ":"))
+    for name, raw in recovered.items():
+        frappe.db.set_value("POS Invoice", name, "custom_split_balance", raw)
+
+
 def _prepare_split_consolidation(destination, sources, company):
     from ury.ury_pos.split_balances import combine_split_balances
 
     checks = [destination, *sources]
     if not any(doc.get("custom_split_group") or doc.get("custom_split_balance") for doc in checks):
         return None, None, {}
+    _preserve_legacy_sibling_shares(checks)
     dependants = _shared_kitchen_dependants([doc.name for doc in checks])
     balance, line_keys = combine_split_balances(checks, *_split_balance_precisions(destination, company))
     if not destination.get("custom_split_group"):
@@ -2340,6 +2386,7 @@ def consolidate_checks(destination, sources):
     """
     source_tenders, carried_room = _validate_and_collect_source_tenders(destination, sources)
     checks = [destination, *sources]
+    _validate_merge_service_terms(checks)
     if any(check.get("custom_split_group") or check.get("custom_split_balance") for check in checks):
         for check in checks:
             _scope_whole_check_comp_for_merge(check)
