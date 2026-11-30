@@ -40,3 +40,14 @@ it('persists a compact watermark under quota and accepts a later live confirmati
   await writeConfirmedOpening(key, { ...opening, name: 'B' }, () => true);
   expect(readConfirmedOpening(key)?.name).toBe('B');
 });
+
+it('rejects an epochless legacy confirmation after a close exhausts both storage writes', async () => {
+  sessionStorage.setItem(key, JSON.stringify({ ...opening, daily_pos_close: false }));
+  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('Full', 'QuotaExceededError');
+  });
+  await revokeConfirmedOpening('other-cashier', opening.name);
+  expect(set).toHaveBeenCalledTimes(2);
+  expect(localStorage.getItem(REVOCATIONS)).toBeNull();
+  expect(readConfirmedOpening(key)).toBeNull();
+});

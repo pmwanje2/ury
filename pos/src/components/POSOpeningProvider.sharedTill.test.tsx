@@ -10,7 +10,7 @@ import {
   checkPOSOpening, createPOSOpening, getPOSOpeningContext, validatePOSClose, type POSOpeningContext,
 } from '../lib/pos-opening-api';
 import { getChecklist } from '../lib/checklist-api';
-import { revokeConfirmedOpening } from '../lib/confirmed-opening';
+import { REVOCATIONS, readConfirmedOpening, revokeConfirmedOpening } from '../lib/confirmed-opening';
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
@@ -69,6 +69,7 @@ beforeEach(async () => {
   state.user = { ...state.user, name: context.user };
   sessionStorage.clear();
   localStorage.clear();
+  state.profile.ury_offline_capture = 1;
   state.profile.custom_daily_pos_close = 1;
   await initI18n('en');
   vi.mocked(checkPOSOpening).mockResolvedValue({ message: [] });
@@ -445,6 +446,56 @@ describe('bounded cross-tab revocation', () => {
     vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
     await render();
   }
+
+  it('checks the paired opening again when the operator finishes the checklist', async () => {
+    vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+    vi.mocked(getChecklist).mockResolvedValueOnce({ items: [], logName: 'LOG-1', logStatus: 'Pending', blockedBy: null });
+    await render();
+    expect(container.textContent).toContain('Finish opening checklist');
+    expect(getPOSOpeningContext).toHaveBeenCalledWith(opening.pos_profile);
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }));
+    await act(async () => completeChecklist());
+    expect.soft(container.textContent).toContain('Open POS Session');
+    expect.soft(container.textContent).not.toContain('POS workspace');
+    expect.soft(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it('rechecks offline admission when capture is disabled on the refreshed profile', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    await offlineRemount();
+    expect(container.textContent).toContain('POS workspace');
+    vi.mocked(checkPOSOpening).mockClear();
+    state.profile = { ...state.profile, ury_offline_capture: 0 };
+    await render();
+    expect(checkPOSOpening).toHaveBeenCalled();
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+
+  it.each(['other-opening', opening.name])('applies a compact storage event selectively for close of %s', async closed => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    const original = Storage.prototype.setItem;
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, v) {
+      if (this === localStorage && k === REVOCATIONS && v.startsWith('{')) throw new DOMException('Full', 'QuotaExceededError');
+      original.call(this, k, v);
+    });
+    const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
+    try {
+      await revokeConfirmedOpening('other-cashier', closed);
+    } finally {
+      dispatch.mockRestore();
+      set.mockRestore();
+    }
+    const newValue = localStorage.getItem(REVOCATIONS);
+    expect(newValue).toBeTruthy();
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: REVOCATIONS, newValue })); });
+    const retained = closed !== opening.name;
+    expect.soft(container.textContent.includes('POS workspace')).toBe(retained);
+    expect.soft(readConfirmedOpening(key)?.name).toBe(retained ? opening.name : undefined);
+  });
 
   it('rejects a stale desktop Continue after another cashier closes the opening', async () => {
     await render();
