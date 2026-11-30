@@ -367,7 +367,7 @@ class LoadedSlice2(unittest.TestCase):
 
 class TestExactOpenTill(LoadedSlice2):
     def test_exact_open_till(self):
-        old = Row(self.store.openings["OPEN-MAIN-1"], name="POS-OPE-OLD")
+        old = Row(self.store.openings["OPEN-MAIN-1"], name="POS-OPE-OLD", docstatus=1, status="Open")
         newer = [Row(old, name=f"NEW-{i}") for i in range(51)]
 
         def page(doctype, filters, limit_page_length, **kwargs):
@@ -395,11 +395,15 @@ class TestExactOpenTill(LoadedSlice2):
                 with self.assertRaises(self.frappe.PermissionError) as denied:
                     lookup()
                 errors.append(str(denied.exception))
+        old.update(name="POS-OPE-OLD", pos_profile="Main Till", docstatus=1, status="Closed")
+        self.assertEqual(lookup(), [])
+        for docstatus, status in [(0, "Draft"), (2, "Cancelled"), (2, "Open"), (1, "Draft")]:
+            with self.subTest(docstatus=docstatus, status=status):
+                old.update(docstatus=docstatus, status=status)
+                with self.assertRaises(self.frappe.PermissionError) as denied:
+                    lookup()
+                errors.append(str(denied.exception))
         self.assertEqual(len(set(errors)), 1)
-        old.update(name="POS-OPE-OLD", pos_profile="Main Till", status="Closed")
-        self.assertEqual(lookup(), [])
-        old.update(status="Open", docstatus=2)
-        self.assertEqual(lookup(), [])
 
 
 class TestOverShortToleranceAndBlindClose(LoadedSlice2):
