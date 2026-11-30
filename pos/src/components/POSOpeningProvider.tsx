@@ -74,6 +74,7 @@ function getHttpStatus(error: unknown): number | undefined {
 const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   // Include notifications that arrive before a pending server lookup identifies its opening.
   const pendingCloses = useRef<Set<string> | null>(null);
+  const overdueOpening = useRef<string>(undefined);
   const pendingOutletContinue = useRef<{ user: string | undefined; entry: POSOpeningEntryRef } | null>(null);
   const checkSeqRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
@@ -118,14 +119,16 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const canAccessDesk = user?.name === 'Administrator';
 
   const clearBlockingState = useCallback(() => {
+    overdueOpening.current = undefined;
     setBlockingState(null);
     setBlockingMessage('');
     setShowClosingDialog(false);
   }, []);
 
   const handleScreenError = useCallback(
-    (state: OpeningBlockingState, message?: string) => {
+    (state: OpeningBlockingState, message?: string, openingName?: string) => {
       if (!currentContext()) return;
+      overdueOpening.current = openingName;
       setBlockingState(state);
       setBlockingMessage(message || '');
     },
@@ -152,6 +155,16 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     setExistingEntry(null);
     setNeedsOpeningChecklist(false);
 
+    const blockDailyClose = (name?: string) => {
+      if (name ? closed.has(name) : closed.size > 0) {
+        void checkPOSStatus();
+        return;
+      }
+      overdueOpening.current = name;
+      setBlockingState('dailyClosePending');
+      setIsLoading(false);
+    };
+    let contextOpening: string | undefined;
     let dailyClosePending = false;
     try {
       if (resumeEntry && wasClosed(resumeEntry.name)) resumeEntry = undefined;
@@ -159,6 +172,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         const context = await getPOSOpeningContext(resumeEntry.pos_profile || posProfile.name);
         if (!isCurrent()) return;
         dailyClosePending = context.daily_close_pending === true;
+        contextOpening = context.occupied_entry?.name;
         if (dailyClosePending) invalidate();
         const occupied = context.occupied_entry;
         if (occupied?.joinable !== true || occupied.name !== resumeEntry.name ||
@@ -180,6 +194,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         dailyClosePending ||= context?.daily_close_pending === true;
         if (dailyClosePending) invalidate();
         const occupied = context?.occupied_entry;
+        contextOpening = occupied?.name;
         if (
           context && occupied?.joinable === true && occupied.name &&
           context.selected_profile === posProfile.name &&
@@ -222,16 +237,16 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           }
         }
         if (dailyClosePending) {
-          setBlockingState('dailyClosePending');
-          setIsLoading(false);
+          blockDailyClose(contextOpening);
           return;
         }
         const closeResponse = await validatePOSClose(posProfile.name);
         if (!isCurrent()) return;
         if (closeResponse.message === 'Failed') {
-          setBlockingState('dailyClosePending');
+          blockDailyClose(closeResponse.overdue_opening);
+        } else {
+          setIsLoading(false);
         }
-        setIsLoading(false);
         return;
       }
 
@@ -264,7 +279,8 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
           ? await getPOSOpeningContext(posProfile.name) : null;
         if (!isCurrent()) return;
         if (selectedContext?.daily_close_pending) {
-          setBlockingState('dailyClosePending');
+          blockDailyClose(selectedContext.occupied_entry?.name);
+          return;
         } else if (!wasClosed(matchingEntry.name)) {
           setExistingEntry(matchingEntry);
           setBlockingState('crossCompanyOpen');
@@ -301,8 +317,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
 
       if (dailyClosePending) {
-        setBlockingState('dailyClosePending');
-        setIsLoading(false);
+        blockDailyClose(contextOpening ?? matchingEntry.name);
         return;
       }
       const closeResponse = await validatePOSClose(posProfile.name);
@@ -310,8 +325,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       const businessDayEnd = closeResponse.business_day_end_ms;
       if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
         invalidate();
-        setBlockingState('dailyClosePending');
-        setIsLoading(false);
+        blockDailyClose(closeResponse.overdue_opening ?? matchingEntry.name);
         return;
       }
 
@@ -395,10 +409,11 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       if (name) pendingCloses.current?.add(name);
       const cleared = clearConfirmedOpening(userName, name);
       const existingEntry = existingEntryRef.current;
-      if (name && existingEntry?.name !== name && (existingEntry || (!cleared && !dailyClosePending))) return;
+      if (name && dailyClosePending && name !== overdueOpening.current) return;
+      if (name && !dailyClosePending && existingEntry?.name !== name && (existingEntry || !cleared)) return;
       ++checkSeqRef.current;
       setExistingEntry(null);
-      if (recheck) {
+      if (recheck || pendingCloses.current) {
         void checkPOSStatus();
       } else {
         setIsLoading(false);
@@ -431,6 +446,10 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         const store = JSON.parse(event.newValue);
         const closedId = Array.isArray(store) ? store[2] : store.entries.at(-1)?.id;
         if (closedId) revoke(closedId);
+        else if ((dailyClosePending || pendingCloses.current) &&
+                 (Array.isArray(store) ? store[1] : store.prunedThroughSeq) > 0) {
+          revoke(undefined, true);
+        }
         const active = existingEntryRef.current;
         const key = getUserSessionStorageKey('ury_offline_opening', userName);
         if (active && key && sessionStorage.getItem(key) && !readConfirmedOpening(key)) {

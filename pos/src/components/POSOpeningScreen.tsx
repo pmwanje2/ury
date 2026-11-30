@@ -27,7 +27,7 @@ interface POSOpeningScreenProps {
   activeProfile?: string;
   onSelectOverdueProfile?: (profile: string) => void;
   onSuccess?: () => void;
-  onError?: (state: OpeningBlockingState, message?: string) => void;
+  onError?: (state: OpeningBlockingState, message?: string, overdueOpening?: string) => void;
   /** Continue on another operator's joinable open till (no new opening is created). */
   onContinue?: (entry: POSOpeningEntryRef) => void;
 }
@@ -82,7 +82,7 @@ const POSOpeningScreen = ({ activeProfile, onSelectOverdueProfile, onSuccess, on
       if (request !== requestRef.current) return;
       setContext(data);
       if (data.daily_close_pending && data.selected_profile === activeProfile) {
-        onError?.('dailyClosePending');
+        onError?.('dailyClosePending', undefined, data.occupied_entry?.name);
       }
     } catch (err) {
       if (request !== requestRef.current) return;

@@ -2177,6 +2177,10 @@ def validate_pos_close(pos_profile, include_business_day_end=False):
         )
     
         if unclosed_pos_opening:
+            if include_business_day_end and frappe.has_permission(
+                "POS Opening Entry", "read", doc=unclosed_pos_opening
+            ):
+                return {"status": "Failed", "overdue_opening": unclosed_pos_opening}
             return "Failed"
         
         if include_business_day_end:
