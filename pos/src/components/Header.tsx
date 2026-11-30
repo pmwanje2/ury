@@ -189,7 +189,7 @@ const Header = () => {
         )}
 
         {/* Right side actions */}
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+        <div className="flex min-w-0 shrink items-center gap-1 sm:gap-2.5">
           {/* G43: Session-scoped multi-outlet switcher (hidden when <=1 outlet) */}
           <OutletSwitcher disabled={outbox.offline || outbox.replaying} />
 
@@ -317,16 +317,16 @@ const Header = () => {
           {/* Printer status (fail-closed when the watch app is absent) */}
           {!printStatusDisabled && <PrinterStatusButton />}
           {/* User menu */}
-          <div className="relative min-w-0" ref={userMenuRef}>
+          <div className="relative min-w-0 shrink" ref={userMenuRef}>
             <Button
               onClick={handleUserMenuToggle}
               variant="ghost"
-              className="flex items-center gap-1.5 sm:gap-2 h-7 px-1.5 sm:px-3 text-header-user hover:text-header-title"
+              className="flex min-w-0 max-w-full items-center gap-1 sm:gap-2 h-7 px-1 sm:px-3 text-header-user hover:text-header-title"
             >
               <div className="w-6 h-6 shrink-0 bg-primary-500 rounded-full flex items-center justify-center">
                 <User className="w-3.5 h-3.5 text-white" />
               </div>
-              <span className="max-w-[7rem] sm:max-w-none truncate text-sm font-medium">{tUser(user?.full_name) || t('header.user_fallback')}</span>
+              <span className="sr-only sm:not-sr-only sm:max-w-[10rem] md:max-w-none truncate text-sm font-medium">{tUser(user?.full_name) || t('header.user_fallback')}</span>
               <ChevronDown className="w-4 h-4 shrink-0" />
             </Button>
 

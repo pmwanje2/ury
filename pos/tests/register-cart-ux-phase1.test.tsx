@@ -458,9 +458,9 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     const rightGroup = toggle.parentElement?.parentElement as HTMLElement;
     expect(rightGroup.className).toContain('min-w-0');
     expect(rightGroup.className).not.toMatch(/\bshrink-0\b/);
-    const userButton = screen.getByRole('button', { name: /Cashier/i });
+    const userButton = screen.getByRole('button', { name: /Paul Mwanje/i });
     expect(userButton.className).toContain('min-w-0');
-    const userLabel = within(userButton).getByText('Cashier');
+    const userLabel = within(userButton).getByText('Paul Mwanje');
     expect(userLabel.className).toContain('sr-only');
     expect(userLabel.className).toContain('sm:not-sr-only');
   });
