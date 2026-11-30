@@ -30,11 +30,13 @@ def validate(doc, method):
     validate_service_charge_rules(doc, method)
     validate_cover_limits(doc)
     if doc.get("custom_receipt_paper_width") is not None:
-        from ury.ury.print_format.thermal_layout import profile_fields, validate_calibration
+        from ury.ury.print_format.thermal_layout import CONTROL_FIELDS, profile_fields, validate_calibration
 
         config = validate_calibration(doc.get("custom_receipt_paper_width"),
                                       doc.get("custom_receipt_printable_width_mm"),
-                                      doc.get("custom_receipt_horizontal_offset_mm"))
+                                      doc.get("custom_receipt_horizontal_offset_mm"),
+                                      **{key: doc.get(field) for key, field in CONTROL_FIELDS.items()
+                                         if doc.get(field) is not None})
         doc.update(profile_fields(config))
 
 

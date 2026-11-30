@@ -4575,6 +4575,62 @@
   "precision": "1"
  },
  {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_density",
+  "fieldname": "custom_receipt_density",
+  "module": "URY",
+  "insert_after": "custom_receipt_horizontal_offset_mm",
+  "label": "Receipt Layout Density",
+  "fieldtype": "Select",
+  "default": "Compact",
+  "options": "Compact\nStandard"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_show_logo",
+  "fieldname": "custom_receipt_show_logo",
+  "module": "URY",
+  "insert_after": "custom_receipt_density",
+  "label": "Show Logo on Receipts",
+  "fieldtype": "Check",
+  "default": "1"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_header",
+  "fieldname": "custom_receipt_header",
+  "module": "URY",
+  "insert_after": "custom_receipt_show_logo",
+  "label": "Receipt Header",
+  "fieldtype": "Data",
+  "length": 120
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_footer_note",
+  "fieldname": "custom_receipt_footer_note",
+  "module": "URY",
+  "insert_after": "custom_receipt_header",
+  "label": "Receipt Footer Note",
+  "fieldtype": "Small Text"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Profile",
+  "name": "POS Profile-custom_receipt_amounts",
+  "fieldname": "custom_receipt_amounts",
+  "module": "URY",
+  "insert_after": "custom_receipt_footer_note",
+  "label": "Amount Display",
+  "fieldtype": "Select",
+  "default": "As priced",
+  "options": "As priced\nNet of tax"
+ },
+ {
   "alignment": null,
   "allow_bulk_edit": 0,
   "allow_in_quick_entry": 0,

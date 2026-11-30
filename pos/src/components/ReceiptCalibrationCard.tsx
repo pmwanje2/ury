@@ -11,6 +11,11 @@ type Calibration = {
   printable_width_mm: number;
   horizontal_offset_mm: number;
   effective_printable_width_mm: number;
+  density: 'Compact' | 'Standard';
+  show_logo: boolean;
+  receipt_header: string;
+  receipt_footer_note: string;
+  receipt_amounts: 'Net of tax' | 'As priced';
   can_edit: boolean;
   bounds: Record<Paper, { default: number; min: number; max: number }>;
   offset_limit: number;
@@ -66,8 +71,10 @@ export default function ReceiptCalibrationCard({ posProfile }: { posProfile: str
     if (!config) return;
     setBusy(true);
     setStatus('');
-    const { paper_width, printable_width_mm, horizontal_offset_mm } = config;
-    const args = config.can_edit ? { paper_width, printable_width_mm, horizontal_offset_mm } : {};
+    const { paper_width, printable_width_mm, horizontal_offset_mm, density, show_logo,
+      receipt_header, receipt_footer_note, receipt_amounts } = config;
+    const args = config.can_edit ? { paper_width, printable_width_mm, horizontal_offset_mm, density, show_logo,
+      receipt_header, receipt_footer_note, receipt_amounts } : {};
     try {
       const { message } = await call.post(api + (save ? 'save_receipt_calibration' : 'get_alignment_test_slip_html'),
         { pos_profile: posProfile, ...args });
@@ -119,6 +126,34 @@ export default function ReceiptCalibrationCard({ posProfile }: { posProfile: str
             {t(direction === 0 ? 'receipt.center' : direction < 0 ? 'receipt.left' : 'receipt.right')}
           </Button>)}
         </div>
+        <label className="flex items-center justify-between">{t('receipt.density')}
+          <select className="rounded border p-1" value={config.density}
+            onChange={e => setConfig({ ...config, density: e.target.value as Calibration['density'] })}>
+            <option value="Compact">{t('receipt.compact')}</option>
+            <option value="Standard">{t('receipt.standard')}</option>
+          </select>
+        </label>
+        <label className="flex items-center justify-between">{t('receipt.logo')}
+          <span className="flex items-center gap-2">{t(config.show_logo ? 'receipt.on' : 'receipt.off')}
+            <input type="checkbox" checked={config.show_logo}
+              onChange={e => setConfig({ ...config, show_logo: e.target.checked })} />
+          </span>
+        </label>
+        <label className="block">{t('receipt.header')}
+          <input className="block w-full rounded border p-1" maxLength={120} value={config.receipt_header}
+            onChange={e => setConfig({ ...config, receipt_header: e.target.value })} />
+        </label>
+        <label className="block">{t('receipt.footer')}
+          <textarea className="block w-full rounded border p-1" rows={2} maxLength={240} value={config.receipt_footer_note}
+            onChange={e => setConfig({ ...config, receipt_footer_note: e.target.value })} />
+        </label>
+        <label className="flex items-center justify-between">{t('receipt.amounts')}
+          <select className="rounded border p-1" value={config.receipt_amounts}
+            onChange={e => setConfig({ ...config, receipt_amounts: e.target.value as Calibration['receipt_amounts'] })}>
+            <option value="As priced">{t('receipt.priced')}</option>
+            <option value="Net of tax">{t('receipt.net')}</option>
+          </select>
+        </label>
       </fieldset>
       <p className="text-sm">{t(paper === 'A4' ? 'receipt.a4Hint' : 'receipt.rollHint', { paper })}</p>
       <div className="text-sm font-medium">{t('receipt.preview')}</div>
