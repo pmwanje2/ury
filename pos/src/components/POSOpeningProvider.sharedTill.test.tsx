@@ -432,3 +432,74 @@ describe('offline admission after a policy change or close', () => {
     expect(container.textContent).not.toContain('POS workspace');
   });
 });
+
+describe('bounded cross-tab revocation', () => {
+  const key = 'ury_offline_opening:' + context.user;
+
+  async function offlineRemount() {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
+    await render();
+  }
+
+  it('rejects a stale desktop Continue after another cashier closes the opening', async () => {
+    await render();
+    const button = continueButton();
+    await act(async () => revokeConfirmedOpening('other-cashier', opening.name));
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }));
+    await act(async () => button.click());
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(container.textContent).toContain('Open POS Session');
+  });
+
+  it('refuses an offline confirmation after its close has been pruned', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(sessionStorage.getItem(key)).toBeTruthy();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const now = vi.spyOn(Date, 'now').mockReturnValueOnce(100).mockReturnValue(200);
+    try {
+      await revokeConfirmedOpening('other-cashier', opening.name);
+    } finally {
+      now.mockRestore();
+    }
+    for (let i = 0; i < 55; i++) await revokeConfirmedOpening('other-cashier', 'later-' + i);
+    vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
+    await render();
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+
+  it('evicts an admitted sibling through the channel when every storage write fails', async () => {
+    const peers = new Set<Channel>();
+    class Channel extends EventTarget {
+      constructor(readonly name: string) { super(); peers.add(this); }
+      postMessage(data: unknown) {
+        for (const peer of peers) if (peer !== this && peer.name === this.name)
+          peer.dispatchEvent(new MessageEvent('message', { data }));
+      }
+      close() { peers.delete(this); }
+    }
+    vi.stubGlobal('BroadcastChannel', Channel);
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
+    try {
+      await act(async () => revokeConfirmedOpening('other-cashier', 'unrelated-opening'));
+      expect(container.textContent).toContain('POS workspace');
+      await act(async () => revokeConfirmedOpening('other-cashier', opening.name));
+    } finally {
+      dispatch.mockRestore();
+      set.mockRestore();
+    }
+    expect.soft(sessionStorage.getItem(key)).toBeNull();
+    expect.soft(container.textContent).not.toContain('POS workspace');
+    await offlineRemount();
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+});
