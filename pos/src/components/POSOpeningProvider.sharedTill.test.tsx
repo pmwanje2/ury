@@ -10,7 +10,7 @@ import {
   checkPOSOpening, createPOSOpening, getPOSOpeningContext, validatePOSClose, type POSOpeningContext,
 } from '../lib/pos-opening-api';
 import { getChecklist } from '../lib/checklist-api';
-import { REVOCATIONS, isOpeningRevoked, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from '../lib/confirmed-opening';
+import { REVOCATIONS, openingRevocationSnapshot, reconcileOnlineOpening, isOpeningRevoked, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from '../lib/confirmed-opening';
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
@@ -627,6 +627,54 @@ describe('bounded cross-tab revocation', () => {
     vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
     await render();
   }
+
+  it.each([false, true])('invalidates only pre-reopen offline copies under quota pressure %s', async limited => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    const before = sessionStorage.getItem(key)!;
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const original = Storage.prototype.setItem;
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, value) {
+      if (limited && this === localStorage && value.length > 60) throw new DOMException('Full', 'QuotaExceededError');
+      original.call(this, k, value);
+    });
+    try {
+      await revokeConfirmedOpening('closer', opening.name);
+      const closedSize = localStorage.getItem(REVOCATIONS)!.length;
+      await render();
+      expect(container.textContent).toContain('POS workspace');
+      if (limited) expect(localStorage.getItem(REVOCATIONS)!.length).toBeLessThanOrEqual(closedSize);
+      await offlineRemount();
+      expect(container.textContent).toContain('POS workspace');
+      sessionStorage.setItem(key, before);
+      await offlineRemount();
+      expect(container.textContent).not.toContain('POS workspace');
+    } finally {
+      set.mockRestore();
+    }
+  });
+
+  it.each([0, 1])('restarts validation overtaken by a retired close with capture=%i', async capture => {
+    state.profile.ury_offline_capture = capture;
+    vi.stubGlobal('BroadcastChannel', undefined);
+    vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [opening] });
+    let finish!: (response: { message: string }) => void;
+    vi.mocked(validatePOSClose).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await render();
+    expect(validatePOSClose).toHaveBeenCalledTimes(1);
+    const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
+    try {
+      await revokeConfirmedOpening('closer', opening.name);
+      await reconcileOnlineOpening(opening.name, openingRevocationSnapshot(), () => true);
+    } finally {
+      dispatch.mockRestore();
+    }
+    await act(async () => finish({ message: 'Success' }));
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
 
   it.each(['own', 'paired'])('accepts a Desk-reopened %s till and honors its second close in the same millisecond', async source => {
     vi.useFakeTimers({ toFake: ['Date'] });

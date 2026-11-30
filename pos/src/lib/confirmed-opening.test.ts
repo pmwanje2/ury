@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { REVOCATIONS, isOpeningRevoked, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from './confirmed-opening';
+import { REVOCATIONS, openingRevocationSnapshot, reconcileOnlineOpening, isOpeningRevoked, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from './confirmed-opening';
 
 const key = 'ury_offline_opening:operator';
 const opening = { name: 'A', company: 'Company', pos_profile: 'Profile', period_start_date: '2026-11-30' };
@@ -50,4 +50,12 @@ it('rejects an epochless legacy confirmation after a close exhausts both storage
   expect(set).toHaveBeenCalledTimes(2);
   expect(localStorage.getItem(REVOCATIONS)).toBeNull();
   expect(readConfirmedOpening(key)).toBeNull();
+});
+
+it('refuses a confirmation write overtaken by a retired close', async () => {
+  const before = openingRevocationSnapshot();
+  await revokeConfirmedOpening('closer', opening.name);
+  await reconcileOnlineOpening(opening.name, openingRevocationSnapshot(), () => true);
+  expect(await writeConfirmedOpening(key, opening, () => true, before)).toBe(false);
+  expect(sessionStorage.getItem(key)).toBeNull();
 });

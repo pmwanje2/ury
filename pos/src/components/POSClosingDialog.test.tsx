@@ -1,6 +1,15 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from 'react-router-dom';
+import POSOpeningProvider from './POSOpeningProvider';
+import { REVOCATIONS } from '../lib/confirmed-opening';
+import { checkPOSOpening, validatePOSClose } from '../lib/pos-opening-api';
+import { db } from '@ury/core';
+vi.mock('../lib/pos-opening-api', async importOriginal => ({
+  ...await importOriginal<typeof import('../lib/pos-opening-api')>(),
+  checkPOSOpening: vi.fn(), validatePOSClose: vi.fn(),
+}));
 import POSClosingDialog from "./POSClosingDialog";
 import { shouldMaskAmounts } from "@ury/core";
 
@@ -129,6 +138,27 @@ describe("POSClosingDialog", () => {
     getSubCashierPosInvoicesMock.mockResolvedValue(mockInvoices);
     getMainCashierPosInvoicesMock.mockResolvedValue(mockInvoices);
     getChecklistMock.mockResolvedValue({ logStatus: "Complete" });
+  });
+
+  it.each([true, false])('honors an explicitly overdue till B (listed=%s)', async listed => {
+    const own = { ...mockOpeningEntry, company: mockPosProfile.company, pos_profile: mockPosProfile.name };
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [own] });
+    vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed', overdue_opening: 'B' })
+      .mockResolvedValue({ message: 'Success' });
+    getOpenPosOpeningEntriesMock.mockResolvedValue(listed ? [own, { ...own, name: 'B', user: 'other' }] : [own]);
+    render(<MemoryRouter initialEntries={['/orders']}><POSOpeningProvider>Workspace</POSOpeningProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByText('pos.opening.close_now'));
+    if (listed) {
+      const cash = await screen.findByTestId('Cash');
+      expect(db.getDoc).toHaveBeenCalledWith('POS Opening Entry', 'B');
+      fireEvent.change(cash, { target: { value: '123' } });
+      fireEvent(window, new StorageEvent('storage', { key: REVOCATIONS, newValue: JSON.stringify({ entries: [{ id: own.name }] }) }));
+      expect(screen.getByTestId('Cash')).toHaveValue(123);
+    } else {
+      expect(await screen.findByText('Workspace')).toBeInTheDocument();
+      expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    }
+    expect(db.getDoc).not.toHaveBeenCalledWith('POS Opening Entry', own.name);
   });
 
   it("keeps on-account balances outside drawer reconciliation", async () => {
