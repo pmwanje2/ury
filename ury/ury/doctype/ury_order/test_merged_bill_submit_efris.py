@@ -44,6 +44,7 @@ def _load_modules():
 
 	frappe_mod = ModuleType("frappe")
 	frappe_mod._dict = _Dict
+	frappe_mod.get_installed_apps = lambda: []
 	frappe_mod._ = lambda msg, *a, **kw: msg
 	frappe_mod.whitelist = lambda *a, **kw: (lambda fn: fn)
 	frappe_mod.cache = MagicMock()

@@ -156,7 +156,9 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(order, "_", lambda msg: msg))
         self.enterContext(
-            patch.object(frappe, "get_system_settings", return_value="Commercial Rounding")
+            patch.object(frappe, "get_system_settings", side_effect={
+                "rounding_method": "Commercial Rounding", "time_zone": "UTC",
+            }.get)
         )
         self.f = self.enterContext(patch.object(order, "frappe"))
         self.enterContext(patch("ury.ury_pos.credit.frappe", self.f))
@@ -326,7 +328,8 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         # The single-use token must be consumed ONCE (on submit), never burned on draft save.
         used_tokens = set()
 
-        def single_use_consume(token, privilege, pos_profile, ref_name, claim):
+        def single_use_consume(token, privilege, pos_profile, ref_name, claim, *, approval_amount):
+            self.assertEqual(approval_amount, claim["proposed"])
             if token in used_tokens:
                 raise ValueError("POS-AUTH-EXPIRED: already used")
             used_tokens.add(token)
@@ -822,6 +825,11 @@ class TestOfflineTenderReplayServerGate(unittest.TestCase):
         self.enterContext(patch.object(order, "_record_round"))
         self.f.get_value.return_value = "Take Away"
         self.f.get_meta.return_value = MagicMock(has_field=MagicMock(return_value=True))
+
+        self.enterContext(patch(
+            "ury.ury_pos.till_controls.lock_open_shift_for_settlement",
+            return_value=frappe._dict(status="Open"),
+        ))
 
         self.mop_state = {
             "Airtel Money": frappe._dict(type="Bank", custom_allow_offline=1, custom_offline_requires_reference=1),

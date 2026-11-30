@@ -3864,7 +3864,8 @@ def _copy_request_key(invoice, idempotency_key):
 
 
 def _site_efris_status_reader():
-    if 'uganda_compliance' not in (frappe.get_installed_apps() or []):
+    get_installed_apps = getattr(frappe, 'get_installed_apps', None)
+    if not callable(get_installed_apps) or 'uganda_compliance' not in (get_installed_apps() or []):
         return None
     if not frappe.db.has_column('POS Invoice', 'efris_irn'):
         return None
@@ -4451,7 +4452,7 @@ def process_pending_fiscal_reprints():
 
 @frappe.whitelist(methods=['GET'])
 def credit_accounts(pos_profile: str, query: str):
-    from ury.ury_pos.credit import balance, default_accounts, require_credit_access
+    from ury.ury_pos.credit import CUSTOMER_CREDIT_LIMIT_ORDER, balance, default_accounts, require_credit_access
 
     profile = frappe.get_doc('POS Profile', pos_profile)
     require_credit_access(profile)
@@ -4466,12 +4467,12 @@ def credit_accounts(pos_profile: str, query: str):
         'Customer Credit Limit',
         filters={'parenttype': 'Customer', 'parentfield': 'credit_limits',
                  'company': profile.company, 'credit_limit': ['>', 0]},
-        fields=['parent', 'credit_limit'], limit_page_length=0,
+        fields=['parent', 'credit_limit'], order_by=CUSTOMER_CREDIT_LIMIT_ORDER, limit_page_length=0,
     )
     by_customer = {}
     for row in limits:
         if row.parent not in excluded:
-            by_customer[row.parent] = max(by_customer.get(row.parent, 0), row.credit_limit)
+            by_customer.setdefault(row.parent, row.credit_limit)
     if not by_customer:
         return []
     accounts = frappe.get_list(

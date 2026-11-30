@@ -153,7 +153,7 @@ export default function TableReservationTimeline({
   // With the floor's tables: one row per table (empty tables included), each booking in its table's row.
   const tableRows = useMemo(() => {
     if (!tables || tables.length === 0) return null;
-    const names = tables.map((tbl) => tbl.name);
+    const names = tables.map((tbl) => tbl.name).sort(compareTableNames);
     const known = new Set(names);
     const extra = new Set<string>();
     for (const res of reservations) {
