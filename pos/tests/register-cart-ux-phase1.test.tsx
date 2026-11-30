@@ -452,6 +452,17 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
       expect(span.className).toContain('min-w-0');
       expect(span.className).toContain('[overflow-wrap:anywhere]');
     }
+
+    // Header right-action group and account button must shrink cleanly at 320px with business date visible
+    const toggle = screen.getByTestId('header-status-toggle');
+    const rightGroup = toggle.parentElement?.parentElement as HTMLElement;
+    expect(rightGroup.className).toContain('min-w-0');
+    expect(rightGroup.className).not.toMatch(/\bshrink-0\b/);
+    const userButton = screen.getByRole('button', { name: /Cashier/i });
+    expect(userButton.className).toContain('min-w-0');
+    const userLabel = within(userButton).getByText('Cashier');
+    expect(userLabel.className).toContain('sr-only');
+    expect(userLabel.className).toContain('sm:not-sr-only');
   });
 
   it('constrains the portaled PLU keypad maxHeight from its computed top on short landscape phones and closes it when checkDetail opens', () => {
