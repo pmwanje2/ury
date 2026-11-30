@@ -999,3 +999,78 @@ class TestSplitCheckUpdates(unittest.TestCase):
             self.assertEqual(json.loads(sibling.custom_split_balance)["service_share"], 0.25)
         self.keep_line(child, 0, 129.80)
         self.assert_native_service(child, 10, 1.80)
+
+    def test_add_check_preserves_zero_residual(self):
+        from ury.ury_pos import pricing_actions
+
+        with patch.object(pricing_actions, "match_service_charge_rule", return_value=None):
+            root, paid = self.split(two_items_each=True, item_rates=(0, 100, 0, 100))
+            self.assertEqual([json.loads(doc.custom_split_balance)["service_share"]
+                              for doc in (root, paid)], [0, 1])
+            self.omit_snapshot_fields(root, "service_share", "service_ranges", "service_allocation")
+            self.other_check.db_set("custom_split_balance", None)
+            merged = self.fx.fx.merge(paid, self.other_check)
+            self.assertEqual(json.loads(merged.custom_split_balance)["service_share"], 2)
+            root = frappe.get_doc("POS Invoice", root.name)
+            child = self.fx.split(root, [root.items[0]])
+            self.assertEqual([json.loads(doc.reload().custom_split_balance)["service_share"]
+                              for doc in (root, child)], [0, 0])
+
+    def manager_adjustment(self, action, fee, edited_fee, **options):
+        from ury.ury_pos import pricing_actions
+
+        root, sibling = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        self.assertEqual([self.service_fee(doc) for doc in (root, sibling)], [10, 10])
+        check = frappe.get_doc("POS Invoice", root.name)
+        check.set_paid_amount = check.set_outstanding_amount = Mock()
+        check.save = lambda: self.fx.fx.persist(check)
+        profile = frappe.get_doc("POS Profile", check.pos_profile)
+        with patch.multiple(pricing_actions,
+                            _load_invoice_and_profile=lambda *a, **kw: (check, profile),
+                            authorize_or_perform=lambda **kw: dict(reason="Guest", reason_note="",
+                                                                  via_pin=False, approver="Administrator")):
+            if action == "restore":
+                waived = pricing_actions.adjust_service_charge(check.name, action="waive")
+                self.assertEqual(waived["service_charge_amount"], 0)
+            result = pricing_actions.adjust_service_charge(check.name, action=action, **options)
+        self.assertEqual(result["service_charge_amount"], fee)
+        self.assertEqual(result["service_charge_tax_amount"], round(fee * .18, 2))
+        self.assertEqual(result["grand_total"], round((100 + fee) * 1.18, 2))
+
+        def assert_balance(doc, net, charge):
+            self.assertEqual(json.loads(doc.custom_split_balance)["service_share"], .5)
+            self.assertEqual(sum(t.tax_amount for t in doc.taxes
+                                 if t.custom_pos_charge_kind == "Service Charge"), charge)
+            self.assertEqual(sum(t.tax_amount for t in doc.taxes
+                                 if t.custom_pos_charge_kind == "Service Charge Tax"), round(charge * .18, 2))
+            self.assertEqual(doc.grand_total, round((net + charge) * 1.18, 2))
+
+        check = frappe.get_doc("POS Invoice", check.name)
+        assert_balance(check, 100, fee)
+        self.sync(check, self.payload(check), native_service=True)
+        assert_balance(check.reload(), 115, edited_fee)
+        self.assertEqual(self.service_fee(sibling), 10)
+
+    def test_manager_waives_split_fee(self):
+        self.manager_adjustment("waive", 0, 0)
+
+    def test_manager_changes_split_fixed_fee(self):
+        self.manager_adjustment("change", 6, 6, new_amount=12)
+
+    def test_manager_changes_split_percentage(self):
+        self.manager_adjustment("change", 4, 4.6, new_rate=4)
+
+    def test_manager_restores_split_fee(self):
+        self.manager_adjustment("restore", 10, 10)
+
+    def test_negative_legacy_residual_locks_resplit(self):
+        root, sibling = self.split(two_items_each=True)
+        third = self.fx.split(sibling, [sibling.items[0]])
+        for doc in (sibling, third):
+            snapshot = json.loads(doc.reload().custom_split_balance)
+            snapshot["service_share"] = .6
+            doc.db_set("custom_split_balance", json.dumps(snapshot))
+        self.omit_snapshot_fields(root, "service_share", "service_ranges", "service_allocation")
+        root = frappe.get_doc("POS Invoice", root.name)
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            self.fx.split(root, [root.items[0]])
