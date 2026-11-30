@@ -460,3 +460,18 @@ test('accepts the exact previously acknowledged invoice when its client order ID
   await recovery.resolveReviewed(row.client_order_id, 'INV-ACK');
   await recovery.assertEmpty();
 });
+
+test('later rounds replay seat renames and explicit clears in order', async () => {
+  const q = await outbox();
+  const { usePOSStore } = await import('../src/store/pos-store');
+  const names = { 1: 'Ada', 2: 'Grace', 3: 'Jo' };
+  const first = await q.capture({ ...data, seat_names: names }, 100);
+  usePOSStore.getState().loadOfflineSeatNames(names);
+  usePOSStore.getState().setSeatName(1, 'Susan');
+  usePOSStore.getState().setSeatName(3, '');
+  const edits = { 1: 'Susan', 3: '' };
+  await q.capture({ ...data, seat_names: usePOSStore.getState().dirtySeatNames }, 200, first.client_order_id);
+  expect((await q.list())[0].rounds[1].seat_names).toEqual(edits);
+  await q.replay();
+  expect(sends.map((send) => send.data.seat_names)).toEqual([names, edits]);
+});

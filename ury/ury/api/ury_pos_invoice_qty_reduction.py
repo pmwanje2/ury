@@ -259,13 +259,18 @@ def reduce_order_item_qty(
 	remaining_balance = None
 	if pos_invoice.get("custom_split_balance"):
 		from ury.ury.doctype.ury_order.ury_order import _split_balance_precisions
-		from ury.ury_pos.split_balances import allocate_split_balances, set_split_balance
+		from ury.ury_pos.split_balances import refresh_order_balance, set_split_balance
 
-		removed = {item_row.name: -delta}
-		removed.update({child.name: before - after for child, before, after in child_updates})
-		remaining_balance = allocate_split_balances(
-			pos_invoice, removed, *_split_balance_precisions(pos_invoice, pos_invoice.company)
-		)[0]
+		projected = frappe.get_doc(pos_invoice.as_dict())
+		for row in list(projected.items):
+			if row.name in remaining_qty:
+				row.qty = remaining_qty[row.name]
+				if not row.qty:
+					projected.remove(row)
+		refresh_order_balance(
+			projected, pos_invoice.items, *_split_balance_precisions(pos_invoice, pos_invoice.company), profile=pos_profile,
+		)
+		remaining_balance = projected.flags.ury_split_balance
 		header = remaining_balance["header"]
 		projected_total = header["rounded_total"] if pos_invoice.get("rounded_total") else header["grand_total"]
 	elif received_paid > 0:
@@ -409,7 +414,7 @@ def reduce_order_item_qty(
 					pos_invoice.remove(child)
 			pos_invoice.remove(item_row)
 		if remaining_balance is not None:
-			set_split_balance(pos_invoice, remaining_balance, [row.name for row in pos_invoice.items])
+			set_split_balance(pos_invoice, remaining_balance)
 		pos_invoice.save(ignore_permissions=False)
 	finally:
 		frappe.flags.ury_qty_reduction = False

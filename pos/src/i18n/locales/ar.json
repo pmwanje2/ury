@@ -1528,6 +1528,7 @@
   "floor": {
     "seat": "المقعد",
     "seat_number": "المقعد {{seat}}",
+    "seat_guest_name": "اسم ضيف المقعد {{seat}} (اختياري)",
     "seat_short": "م{{seat}}",
     "table_shared": "الطاولة",
     "add_seat": "إضافة مقعد",

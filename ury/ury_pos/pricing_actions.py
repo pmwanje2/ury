@@ -18,7 +18,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
+from fractions import Fraction
 import json
 import math
 from typing import Any
@@ -1527,12 +1528,165 @@ def _normalize_tax_indices(doc) -> None:
         _set_row_attr(row, "idx", idx)
 
 
-def sync_service_charge(doc, profile=None) -> None:
+def _legacy_floor_evidence(doc, snapshot, *, monetary=False):
+    """Return ownership evidence, consistency, and the fee basis for monetary evidence."""
+    profile = frappe.get_cached_doc("POS Profile", doc.pos_profile) if doc.get("pos_profile") else None
+    rule = match_service_charge_rule(doc, profile) if profile else None
+    if not rule or flt(doc.get("custom_service_charge_override_rate")) > 0:
+        return None, False, None
+    charges = [row for row in snapshot["taxes"] if row.get("custom_pos_charge_kind") == "Service Charge"]
+    fee = sum(flt(row.get("tax_amount")) for row in charges)
+    fixed = flt(doc.get("custom_service_charge_override_amount"))
+    if not fixed and rule["charge_mode"] == "Fixed Amount":
+        fixed = flt(rule.get("fixed_amount"))
+
+    def profile_revised():
+        if not (profile.get("modified") and doc.get("creation")):
+            return False
+        from frappe.utils import get_datetime
+
+        return get_datetime(profile.modified) > get_datetime(doc.creation)
+
+    if fixed:
+        return Decimal(str(fee)), 0 < fee <= fixed and not profile_revised(), Decimal(str(fixed))
+    net = flt(snapshot["header"].get("net_total"))
+    if rule.get("calculation_basis") == "Pre-Discount Subtotal":
+        net += sum(flt(row.get("distributed_discount_amount")) for row in snapshot["items"].values())
+    saved_rate = max((flt(row.get("rate")) for row in charges), default=0)
+    precision = _doc_precision(doc)
+    current_rate = flt(rule.get("rate"))
+    if fee <= flt(net * current_rate / 100, precision):
+        return None, not saved_rate or saved_rate == current_rate, None
+    if fee <= flt(net * saved_rate / 100, precision):
+        return None, False, None
+    if not saved_rate:
+        # An Actual row has no historical percentage. A later profile
+        # revision or multiple paid components can hide an above-floor round.
+        if profile_revised():
+            return None, False, None
+        indices = {i for i, row in enumerate(snapshot["taxes"])
+                   if row.get("custom_pos_charge_kind") == "Service Charge"}
+        paid_details = [row for row in snapshot.get("details", ())
+                        if row.get("tax") in indices and flt(row.get("amount")) > 0]
+        if len(paid_details) > 1 or sum(flt(row.get("tax_amount")) > 0 for row in charges) > 1:
+            return None, False, None
+    floor = flt(rule.get("min_amount_floor"))
+    if monetary and 0 < fee <= floor:
+        return Decimal(str(fee)), True, Decimal(str(floor))
+    return (fee / floor, True, None) if 0 < fee <= floor else (None, False, None)
+
+
+def recover_legacy_service_share(doc, snapshot):
+    """Recover the share and retain any exact fixed allocation proven by the split group."""
+    if snapshot.get("service_share") is not None:
+        return snapshot["service_share"]
+    group = doc.get("custom_split_group")
+    if not group:
+        return None
+    from ury.ury_pos.split_balances import service_fee_family_members
+
+    siblings = service_fee_family_members(doc, {
+        "custom_split_group": group, "name": ["!=", doc.name],
+    }, fields=["name", "docstatus", "custom_split_balance"])
+    remaining = Decimal(1)
+    rational_total = Fraction(0)
+    unknown = []
+    for sibling in siblings:
+        balance = json.loads(sibling.custom_split_balance or "{}")
+        share = balance.get("service_share")
+        if sibling.docstatus == 2 or share is None:
+            unknown.append((sibling, balance))
+        if share is not None:
+            if not 0 <= share <= 1:
+                return None
+            remaining -= Decimal(str(share))
+            # Recover simple fractions only if they round-trip to the saved float.
+            ranges = balance.get("service_ranges")
+            fraction = (sum(Fraction(end) - Fraction(start) for start, end in ranges)
+                        if ranges is not None else Fraction(share).limit_denominator())
+            rational_total += fraction if float(fraction) == share else Fraction(str(share))
+    if remaining == 0 or rational_total == 1:
+        return 0.0 if siblings and not unknown else None
+    if remaining < 0:
+        return None
+
+    own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot, monetary=True)
+    if fixed and rule_consistent and siblings and all(
+        sibling.docstatus != 2 and sibling.custom_split_balance for sibling in siblings
+    ):
+        # Recover monetary ownership before converting to a repeating share.
+        # A previously recovered sibling can already carry its exact allocation.
+        paid = own
+        minor_unit = Decimal(1).scaleb(-_doc_precision(doc))
+        for sibling in siblings:
+            part = json.loads(sibling.custom_split_balance)
+            allocation = part.get("service_allocation")
+            if allocation:
+                if Decimal(str(allocation["total"])) != fixed:
+                    break
+                amount = Decimal(str(allocation["amount"]))
+            else:
+                amount, consistent, basis = _legacy_floor_evidence(
+                    frappe.get_doc("POS Invoice", sibling.name), part, monetary=True,
+                )
+                if not consistent or basis != fixed or amount is None:
+                    break
+            share = part.get("service_share")
+            if share is not None and abs(Decimal(str(share)) * fixed - amount) >= minor_unit:
+                break
+            paid += amount
+        else:
+            if paid == fixed:
+                snapshot.setdefault("service_allocation", dict(total=float(fixed), amount=float(own)))
+                return float(own / fixed)
+    if siblings and not unknown:
+        return float(remaining)
+    own, rule_consistent, fixed = _legacy_floor_evidence(doc, snapshot)
+    if fixed is None and own is not None and Decimal(str(own)) <= remaining:
+        return own
+    # A discarded sibling may have transferred its allocation during a merge.
+    if not siblings or not rule_consistent:
+        return None
+    if fixed is not None:
+        # Reconcile in currency, so a repeating fee fraction cannot lose precision.
+        remaining *= fixed
+    for sibling, balance in unknown:
+        if sibling.docstatus == 2 or not balance:
+            return None
+        share, consistent, sibling_fixed = _legacy_floor_evidence(frappe.get_doc("POS Invoice", sibling.name), balance)
+        if not consistent or share is None or sibling_fixed != fixed:
+            return None
+        remaining -= Decimal(str(share))
+    if fixed is not None:
+        return float(own / fixed) if remaining == own else None
+    return float(remaining) if 0 < remaining <= 1 else None
+
+
+def _require_service_share(share):
+    if share is None:
+        frappe.throw(coded_message(
+            "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
+        ))
+    return share
+
+
+def _legacy_split_without_balance(doc):
+    from ury.ury_pos.split_balances import is_split_fee_member
+
+    return not doc.get("custom_split_balance") and is_split_fee_member(doc)
+
+
+_DEFAULT_SERVICE_SHARE = object()
+
+
+def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=_DEFAULT_SERVICE_SHARE,
+                        service_allocation=None, service_ranges=None) -> dict | None:
     """Keep native Sales Taxes and Charges Service Charge (+ optional Taxable chain) in sync.
 
     Always normalizes `doc.taxes` order to:
         `[base_item_taxes..., Service Charge (idx S), Service Charge Tax (idx S+1, row_id=S)?, Charged Tip...]`
     so `row_id` never shifts across tip updates, discounts, order-type switches, splits, or merges.
+    Incremental rounds charge only the amount still due above the retained service fee.
     """
     if not doc or cint(doc.get("is_return")) == 1:
         return
@@ -1588,8 +1742,13 @@ def sync_service_charge(doc, profile=None) -> None:
         _normalize_tax_indices(doc)
         return
 
+    if service_share is _DEFAULT_SERVICE_SHARE:
+        ownership_matters = (has_override_amount or effective_rule.get("charge_mode") == "Fixed Amount"
+                             or flt(effective_rule.get("min_amount_floor")) > 0)
+        service_share = None if ownership_matters and _legacy_split_without_balance(doc) else 1
+
     billable = _billable_items(doc)
-    if not billable and not has_override_amount:
+    if not billable and (not has_override_amount or service_share is None or doc.get("custom_split_group") or retained_balance is not None):
         doc.set("taxes", base_rows + tip_rows)
         _normalize_tax_indices(doc)
         return
@@ -1603,26 +1762,43 @@ def sync_service_charge(doc, profile=None) -> None:
         or doc.get("cost_center")
     )
 
+    incremental = retained_balance is not None
     pre_disc_net = _compute_pre_discount_net(doc, base_rows, prec)
 
-    if has_override_amount and not has_override_rate:
+    def allocated_amount(total):
+        share = _require_service_share(service_share)
+        if service_allocation and service_allocation["total"] == total:
+            return service_allocation["amount"]
+        if service_ranges is not None:
+            from ury.ury_pos.split_balances import service_amount_for_ranges
+            return service_amount_for_ranges(total, service_ranges, prec)
+        units = Decimal(str(total)) * Decimal(str(share)) * 10**prec
+        if share > 0 and units != units.to_integral_value():
+            frappe.throw(coded_message(
+                "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
+            ))
+        return flt(total * share, prec)
+
+    retained_fee = sum(
+        flt(row.get("tax_amount_after_discount_amount", row.get("tax_amount")))
+        for row in retained_balance["taxes"]
+        if row.get("custom_pos_charge_kind") == "Service Charge"
+    ) if incremental else 0
+
+    allocation = None
+    if (has_override_amount and not has_override_rate) or (
+        not has_override and effective_rule["charge_mode"] == "Fixed Amount"
+    ):
+        fixed = flt(override_amount if has_override_amount else effective_rule["fixed_amount"])
+        # Older checks can retain their paid fixed fee without a recoverable fraction.
+        amount = retained_fee if service_share is None and retained_fee else allocated_amount(fixed)
+        allocation = dict(total=fixed, amount=amount)
         sc_row = {
             "charge_type": "Actual",
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": flt(override_amount, prec),
-            "cost_center": cost_center,
-            "included_in_print_rate": 0,
-            "custom_pos_charge_kind": "Service Charge",
-        }
-    elif not has_override and effective_rule["charge_mode"] == "Fixed Amount":
-        sc_row = {
-            "charge_type": "Actual",
-            "account_head": account,
-            "description": desc,
-            "rate": 0.0,
-            "tax_amount": flt(effective_rule["fixed_amount"], prec),
+            "tax_amount": max(0, flt(amount - retained_fee, prec)) if incremental else amount,
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1630,12 +1806,45 @@ def sync_service_charge(doc, profile=None) -> None:
     else:
         eff_rate = flt(override_rate) if has_override_rate else flt(effective_rule["rate"])
         calc_basis = effective_rule.get("calculation_basis") or "Post-Discount Subtotal"
-        floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"), prec)
+        floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"))
 
-        if calc_basis == "Pre-Discount Subtotal":
+        def apply_floor(percentage):
+            nonlocal allocation
+
+            if not floor_amt:
+                return percentage
+            known_amount = service_allocation and service_allocation["total"] == floor_amt
+            if service_share is None or (service_ranges is None and not known_amount):
+                upper = Decimal(str(floor_amt))
+                if service_share is not None:
+                    upper = (upper * Decimal(str(service_share))).quantize(
+                        Decimal(1).scaleb(-prec), rounding=ROUND_CEILING,
+                    )
+                if Decimal(str(percentage)) >= upper:
+                    return percentage
+            floor_share = allocated_amount(floor_amt)
+            allocation = dict(total=floor_amt, amount=floor_share)
+            return max(percentage, floor_share)
+
+        computed_amt = None
+        if incremental and floor_amt:
+            if calc_basis == "Pre-Discount Subtotal":
+                retained_net = sum(
+                    flt(row.get("net_amount")) + flt(row.get("distributed_discount_amount"))
+                    for row in retained_balance["items"].values()
+                )
+                added_net = pre_disc_net
+            else:
+                retained_net = flt(retained_balance["header"].get("net_total"))
+                added_net = flt(pre_disc_net * (1 - flt(doc.get("additional_discount_percentage")) / 100), prec)
+            whole_fee = flt((retained_net + added_net) * eff_rate / 100, prec)
+            whole_fee = apply_floor(whole_fee)
+            computed_amt = max(0, flt(whole_fee - retained_fee, prec))
+        elif calc_basis == "Pre-Discount Subtotal":
             computed_amt = flt(pre_disc_net * eff_rate / 100.0, prec)
-            if floor_amt > 0 and computed_amt < floor_amt:
-                computed_amt = floor_amt
+            computed_amt = apply_floor(computed_amt)
+
+        if computed_amt is not None:
             sc_row = {
                 "charge_type": "Actual",
                 "account_head": account,
@@ -1657,13 +1866,15 @@ def sync_service_charge(doc, profile=None) -> None:
             else:
                 est_post_net = pre_disc_net
 
-            if floor_amt > 0 and flt(est_post_net * eff_rate / 100.0, prec) < floor_amt:
+            percentage = flt(est_post_net * eff_rate / 100.0, prec)
+            amount = apply_floor(percentage)
+            if amount > percentage:
                 sc_row = {
                     "charge_type": "Actual",
                     "account_head": account,
                     "description": desc,
                     "rate": 0.0,
-                    "tax_amount": floor_amt,
+                    "tax_amount": amount,
                     "cost_center": cost_center,
                     "included_in_print_rate": 0,
                     "custom_pos_charge_kind": "Service Charge",
@@ -1702,6 +1913,7 @@ def sync_service_charge(doc, profile=None) -> None:
 
     doc.set("taxes", base_rows + appended + tip_rows)
     _normalize_tax_indices(doc)
+    return allocation
 
 
 def _sc_signature(inv_doc) -> list[tuple[str, str, float, float]]:
@@ -1831,7 +2043,7 @@ def calculate_taxes_and_totals_for_service_charge(doc, calculate_fn):
         tips = [r for r in current_taxes if _clean_str(r.get("custom_pos_charge_kind")) == "Charged Tip"]
         sc_idx = len(non_tip) + 1
         for r in sc_rows:
-            if _clean_str(r.get("custom_pos_charge_kind")) == "Service Charge Tax" or r.get("charge_type") == "On Previous Row Amount":
+            if r.get("charge_type") == "On Previous Row Amount":
                 _set_row_attr(r, "row_id", str(sc_idx))
         combined = non_tip + sc_rows + tips
         doc.set("taxes", combined)
@@ -1980,10 +2192,41 @@ def current_service_charge_amount(doc) -> float:
 
 
 def _recalculate_service_charge(doc, profile, action, *, new_rate=None, new_amount=None):
+    was_adjusted = any(doc.get(field) for field in (
+        "custom_service_charge_waived", "custom_service_charge_override_rate", "custom_service_charge_override_amount",
+    ))
     waived = action == "waive" or (action == "change" and (new_rate == 0 or new_amount == 0))
     doc.custom_service_charge_waived = int(waived)
     doc.custom_service_charge_override_rate = flt(new_rate) if action == "change" and not waived else 0.0
     doc.custom_service_charge_override_amount = flt(new_amount) if action == "change" and not waived else 0.0
+    if isinstance(doc.get("custom_split_balance"), str) and doc.get("custom_split_balance"):
+        from ury.ury.doctype.ury_order.ury_order import _split_balance_precisions
+        from ury.ury_pos.split_balances import (
+            get_saved_split_balance, refresh_split_service_balance, reprice_split_discount, restore_split_balance,
+        )
+
+        prior = get_saved_split_balance(doc)
+        if prior:
+            active = prior.get("service_allocation")
+            rule = match_service_charge_rule(doc, profile)
+            basis = {key: rule.get(key) for key in (
+                "charge_mode", "fixed_amount", "rate", "min_amount_floor", "calculation_basis",
+                "account_head", "order_type", "min_pax",
+            )} if rule else None
+            if not was_adjusted and active and basis:
+                prior["original_service_allocation"] = dict(basis=basis, allocation=active)
+            if action == "restore":
+                original = prior.pop("original_service_allocation", None)
+                active = original["allocation"] if original and original["basis"] == basis else None
+            with reprice_split_discount([doc]):
+                allocation = sync_service_charge(
+                    doc, profile, service_share=prior.get("service_share"),
+                    service_ranges=prior.get("service_ranges"), service_allocation=active,
+                )
+                doc.calculate_taxes_and_totals()
+                balance = refresh_split_service_balance(doc, prior, allocation, _split_balance_precisions(doc, doc.company))
+            restore_split_balance(doc, balance)
+            return
     sync_service_charge(doc, profile)
     doc.calculate_taxes_and_totals()
 
@@ -1998,16 +2241,14 @@ def service_charge_approval_amount(doc, profile, action, *, new_rate=None, new_a
     if action != "change" or (new_rate is None and new_amount is None):
         return None
 
-    if new_rate is None:
-        proposed = new_amount
-    elif new_rate == 0:
+    if new_rate == 0 or new_amount == 0:
         proposed = 0
     else:
         # Round and redistribute the discount on a detached copy of the check.
         # Keep the locked invoice untouched until approval succeeds.
         preview = frappe.get_doc(doc.as_dict()) if callable(getattr(doc, "as_dict", None)) else deepcopy(doc)
         with _with_currency_precision(preview, _doc_precision(preview, "total_taxes_and_charges")):
-            _recalculate_service_charge(preview, profile, action, new_rate=new_rate)
+            _recalculate_service_charge(preview, profile, action, new_rate=new_rate, new_amount=new_amount)
         proposed = current_service_charge_amount(preview)
     return max(abs(proposed), abs(current - proposed))
 

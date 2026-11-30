@@ -1521,6 +1521,7 @@
   "floor": {
     "seat": "Seat",
     "seat_number": "Seat {{seat}}",
+    "seat_guest_name": "S{{seat}} guest name (optional)",
     "seat_short": "S{{seat}}",
     "table_shared": "Table",
     "add_seat": "Add seat",

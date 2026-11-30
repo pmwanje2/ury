@@ -62,6 +62,14 @@ def _prorate_minor(minor, ratio):
     return -rounded if minor < 0 else rounded
 
 
+def service_amount_for_ranges(total, ranges, places):
+    """Round shared boundaries once so adjacent portions sum to the target fee."""
+    units = _units(total, places)
+    owned = sum(_prorate_minor(units, Fraction(end)) - _prorate_minor(units, Fraction(start))
+                for start, end in ranges)
+    return _amount(owned, places)
+
+
 def _partition(fields, row, ratios, currency_places, base_places, *, stock_places=None):
     parent, child = {}, {}
     for field in fields:
@@ -282,8 +290,64 @@ def _allocated_tax_details(saved, taxes, source_rows):
     return details
 
 
-def allocate_split_balances(check, move_map, currency_places, base_places):
+def _service_fee_units(snapshot, places):
+    return sum(_units(row.get("tax_amount"), places) for row in snapshot["taxes"]
+               if row.get("custom_pos_charge_kind") == "Service Charge")
+
+
+def effective_offline_fee_family(check):
+    family = check.get("custom_offline_fee_family")
+    if not family and check.get("custom_split_from") and cint(check.get("custom_offline_conflict")):
+        # Pre-upgrade Auto Split Check recorded its family only as the replay ID.
+        return check.get("ury_client_order_id")
+    return family
+
+
+def service_fee_family_members(check, filters, fields, **options):
+    family = effective_offline_fee_family(check)
+    if family:
+        return frappe.get_all("POS Invoice", filters=filters, fields=fields, or_filters=[
+            ["custom_offline_fee_family", "=", family], "or", [
+                ["custom_offline_fee_family", "is", "not set"], "and",
+                ["ury_client_order_id", "=", family], "and",
+                ["custom_split_from", "is", "set"], "and", ["custom_offline_conflict", "=", 1],
+            ],
+        ], **options)
+    return frappe.get_all("POS Invoice", filters={
+        **filters, "custom_offline_fee_family": ["is", "not set"],
+    }, or_filters={
+        "custom_split_from": ["is", "not set"], "ury_client_order_id": ["is", "not set"],
+        "custom_offline_conflict": 0,
+    }, fields=fields, **options)
+
+
+def is_independent_fee_root(check):
+    client_id = check.get("ury_client_order_id")
+    return bool(client_id and effective_offline_fee_family(check) == client_id)
+
+
+def is_split_fee_member(check):
+    if not is_independent_fee_root(check) and (check.get("custom_split_group") or check.get("custom_split_from")):
+        return True
+    # Early splits could leave the parent unmarked. Only its own fee family counts.
+    if check.get("doctype") != "POS Invoice" or not check.get("name") or check.is_new():
+        return False
+    return bool(service_fee_family_members(check, {"custom_split_from": check.name}, ["name"], limit=1))
+
+
+def allocate_split_balances(check, move_map, currency_places, base_places, *, splitting=True):
     """Allocate in integer minor units and leave the exact residual on Check 1."""
+    repricing = _repricing_split_discount(check)
+    saved = get_saved_split_balance(check) if check.get("custom_split_balance") and not repricing else None
+    if splitting and move_map and saved and saved.get("service_share") is None and saved.get("service_ranges") is not None:
+        saved["service_share"] = float(sum(Fraction(end) - Fraction(start) for start, end in saved["service_ranges"]))
+    unresolved = saved is None or (splitting and move_map and saved.get("service_share") is None)
+    legacy_parent = unresolved and is_split_fee_member(check)
+    if legacy_parent and move_map:
+        frappe.throw(coded_message(
+            "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
+        ))
+
     source = {"items": {}, "taxes": [], "details": [], "header": {}}
     child = {"items": {}, "taxes": [], "details": [], "header": {}}
     ratios_by_name = {}
@@ -317,7 +381,6 @@ def allocate_split_balances(check, move_map, currency_places, base_places):
         field: base_ratio if field.startswith("base_") else local_ratio
         for field in (*HEADER_AMOUNTS, *TAX_AMOUNTS)
     }
-    repricing = _repricing_split_discount(check)
     pending_details = check.get("_item_wise_tax_details") if repricing else None
     details_by_tax = {}
     if pending_details:
@@ -331,7 +394,6 @@ def allocate_split_balances(check, move_map, currency_places, base_places):
                 details_by_tax.setdefault(detail.get("tax_row"), []).append(detail)
     taxes = check.get("taxes") or ()
     rows_by_name = {row.name: row for row in check.get("items") or ()}
-    saved = get_saved_split_balance(check) if check.get("custom_split_balance") and not repricing else None
     saved_details = _allocated_tax_details(saved, taxes, rows_by_name)
     saved_rules = iter(
         (tax, rule) for tax, rule in zip(saved["taxes"], _saved_tax_pricing_rules(check, saved), strict=True)
@@ -443,12 +505,49 @@ def allocate_split_balances(check, move_map, currency_places, base_places):
             header = snapshot["header"]
             if adjustment in header and rounded in header and header.get(grand) is not None and check.get(rounded):
                 header[rounded] = _amount(_units(header[grand], places) + _units(header[adjustment], places), places)
+    if not legacy_parent and (saved is None or "service_share" in saved):
+        share = _decimal((saved or {}).get("service_share", 1))
+        child_share = share * Decimal(local_ratio.numerator) / Decimal(local_ratio.denominator)
+        source["service_share"], child["service_share"] = float(share - child_share), float(child_share)
+        # Exact cumulative shares also allocate fees that first bind after the split.
+        ranges = (saved or {}).get("service_ranges", [("0", "1")] if share == 1 else None)
+        if ranges is not None:
+            source["service_ranges"], child["service_ranges"] = [], []
+            for start, end in ranges:
+                boundary = Fraction(start) + (Fraction(end) - Fraction(start)) * local_ratio
+                if local_ratio:
+                    child["service_ranges"].append([start, str(boundary)])
+                if local_ratio < 1:
+                    source["service_ranges"].append([str(boundary), end])
+        # Capture the monetary allocation independently of the food-value fraction.
+        # The native tax breakup decides which check owns each rounding penny.
+        left = _service_fee_units(source, currency_places)
+        right = _service_fee_units(child, currency_places)
+        allocation = (saved or {}).get("service_allocation")
+        if allocation or (share == 1 and left + right > 0):
+            total = allocation["total"] if allocation else _amount(left + right, currency_places)
+            owned = _units(allocation["amount"], currency_places) if allocation else left + right
+            # A later round may already have raised the actual fee above its minimum.
+            moved = right if left + right == owned else _prorate_minor(owned, local_ratio)
+            source["service_allocation"] = dict(total=total, amount=_amount(owned - moved, currency_places))
+            child["service_allocation"] = dict(total=total, amount=_amount(moved, currency_places))
+    original = (saved or {}).get("original_service_allocation")
+    if original:
+        allocation = original["allocation"]
+        owned = _units(allocation["amount"], currency_places)
+        moved = _prorate_minor(owned, local_ratio)
+        for snapshot, amount in ((source, owned - moved), (child, moved)):
+            snapshot["original_service_allocation"] = dict(
+                basis=original["basis"], allocation=dict(total=allocation["total"], amount=_amount(amount, currency_places)),
+            )
     return source, child
 
 
-def set_split_balance(doc, snapshot, row_names):
+def set_split_balance(doc, snapshot, row_names=None):
     """Register allocations for a document that was produced by the split server."""
     # A kitchen origin may now represent several separately priced lines.
+    if row_names is None:
+        row_names = [_billing_key(snapshot, row) for row in doc.items]
     origin_counts = Counter(row.get("custom_origin_invoice_item") or row.name for row in doc.items)
     bindings = []
     origins = {}
@@ -504,7 +603,15 @@ def get_saved_split_balance(doc):
         raw = None
     if not raw:
         doc.custom_split_balance = None
-    return json.loads(raw) if raw else None
+        return None
+    snapshot = json.loads(raw)
+    if "service_share" not in snapshot and doc.get("custom_split_group"):
+        from ury.ury_pos.pricing_actions import recover_legacy_service_share
+
+        share = recover_legacy_service_share(doc, snapshot)
+        if share is not None:
+            snapshot["service_share"] = share
+    return snapshot
 
 
 def _repricing_split_discount(doc):
@@ -585,8 +692,13 @@ def reprice_split_discount(checks, *, precisions=None):
             _restore_tax_pricing(doc, snapshot)
         yield [doc for doc, _ in active]
         if precisions is not None:
-            for doc, _ in active:
+            for doc, prior in active:
                 snapshot, _ = allocate_split_balances(doc, {}, *precisions(doc, doc.get("company")))
+                for field in ("service_share", "service_allocation", "service_ranges", "original_service_allocation"):
+                    if field in prior:
+                        snapshot[field] = prior[field]
+                    else:
+                        snapshot.pop(field, None)
                 set_split_balance(doc, snapshot, [row.name for row in doc.items])
     finally:
         for doc, _ in active:
@@ -594,6 +706,56 @@ def reprice_split_discount(checks, *, precisions=None):
             doc.flags.ury_split_tax_scopes = None
             doc.flags.ury_split_fixed_fees = None
             doc.flags.ury_split_comp_nets = None
+
+
+def refresh_split_service_balance(doc, prior, allocation, places):
+    """Replace the service rows while retaining historical item and tax rounding."""
+    priced, _ = allocate_split_balances(doc, {}, *places)
+    set_split_balance(doc, priced, [row.name for row in doc.items])
+
+    kinds = {"Service Charge", "Service Charge Tax"}
+    old_rows = prior["taxes"]
+    base = [i for i, row in enumerate(old_rows) if row.get("custom_pos_charge_kind") not in kinds | {"Charged Tip"}]
+    tips = [i for i, row in enumerate(old_rows) if row.get("custom_pos_charge_kind") == "Charged Tip"]
+    service = [i for i, row in enumerate(priced["taxes"]) if row.get("custom_pos_charge_kind") in kinds]
+    rows = [old_rows[i] for i in base] + [priced["taxes"][i] for i in service] + [old_rows[i] for i in tips]
+    retained = {old: new for new, old in enumerate(base)}
+    retained.update({old: len(base) + len(service) + n for n, old in enumerate(tips)})
+    for old, new in retained.items():
+        row = rows[new]
+        for field in ("previous_charge", "row_id"):
+            if ref := row.get(field):
+                row[field] = retained.get(int(ref) - 1, new - 1) + 1
+    details = [dict(detail, tax=retained[detail["tax"]]) for detail in prior["details"] if detail["tax"] in retained]
+    service_index = {old: len(base) + n for n, old in enumerate(service)}
+    details.extend(dict(detail, tax=service_index[detail["tax"]]) for detail in priced["details"]
+                   if detail["tax"] in service_index)
+    for prefix in ("", "base_"):
+        field = prefix + "tax_amount_after_discount_amount"
+        delta = sum(_decimal(priced["taxes"][i].get(field)) for i in service) - sum(
+            _decimal(row.get(field)) for row in old_rows if row.get("custom_pos_charge_kind") in kinds
+        )
+        for name in ("grand_total", "total_taxes_and_charges", "taxes_and_charges_added"):
+            key = prefix + name
+            if key in prior["header"]:
+                prior["header"][key] = float(_decimal(prior["header"][key]) + delta)
+    # Run only ERPNext's rounding step against the preserved historical totals.
+    # Initializing the full calculator here would reprice the other tax rows.
+    from erpnext.controllers.taxes_and_totals import calculate_taxes_and_totals
+
+    doc.grand_total = prior["header"]["grand_total"]
+    doc.base_grand_total = prior["header"]["base_grand_total"]
+    calculator = calculate_taxes_and_totals.__new__(calculate_taxes_and_totals)
+    calculator.doc = doc
+    calculator.set_rounded_total()
+    for field in ("rounded_total", "rounding_adjustment", "base_rounded_total", "base_rounding_adjustment"):
+        prior["header"][field] = doc.get(field)
+    prior.update(taxes=rows, details=details)
+    prior.pop("service_allocation", None)
+    if allocation is not None:
+        prior["service_allocation"] = allocation
+    doc.flags.ury_split_balance = prior
+    return prior
 
 
 def _item_rates_by_tax(snapshot):
@@ -714,10 +876,11 @@ def _consolidation_keys(checks, snapshots):
     return keys
 
 
-def combine_split_balances(checks, currency_places, base_places):
+def combine_split_balances(checks, currency_places, base_places, *, line_keys=None):
     """Sum the saved charges, including the item and tax identities on each check."""
     saved = [get_saved_split_balance(doc) if doc.get("custom_split_balance") else None for doc in checks]
-    line_keys = _consolidation_keys(checks, saved)
+    if line_keys is None:
+        line_keys = _consolidation_keys(checks, saved)
     if not any(saved):
         return None, line_keys
 
@@ -730,6 +893,10 @@ def combine_split_balances(checks, currency_places, base_places):
             if field in values:
                 merged[field] = float(_decimal(merged.get(field)) + _decimal(values[field]))
 
+    ranges = []
+    allocations = []
+    originals = []
+    complete_share = True
     for doc, snapshot in zip(checks, saved, strict=True):
         if (doc.get("currency"), _decimal(doc.get("conversion_rate")) or Decimal(1)) != (
             destination.get("currency"), _decimal(destination.get("conversion_rate")) or Decimal(1),
@@ -745,6 +912,14 @@ def combine_split_balances(checks, currency_places, base_places):
             snapshot, _ = allocate_split_balances(doc, {}, currency_places, base_places)
             rows = ((row.name, row, snapshot["items"][row.name])
                     for row in doc.items if row.name in snapshot["items"])
+        originals.append(snapshot.get("original_service_allocation"))
+        if snapshot.get("service_share") != 0:
+            ranges.append(snapshot.get("service_ranges"))
+            allocations.append(snapshot.get("service_allocation"))
+        if "service_share" in snapshot:
+            combined["service_share"] = combined.get("service_share", 0) + snapshot["service_share"]
+        else:
+            complete_share = False
         merged_keys = {}
         for key, row, values in rows:
             merged_keys[key] = line_keys[row.name]
@@ -805,7 +980,200 @@ def combine_split_balances(checks, currency_places, base_places):
                 "base_amount": detail.get("base_amount", detail.get("amount")),
                 "base_taxable_amount": detail.get("base_taxable_amount", detail.get("taxable_amount")),
             }, DETAIL_AMOUNTS)
+    if ranges and all(part is not None for part in ranges):
+        combined["service_ranges"] = [span for part in ranges for span in part]
+    if allocations and all(allocations) and len({part["total"] for part in allocations}) == 1:
+        combined["service_allocation"] = dict(total=allocations[0]["total"], amount=_amount(
+            sum(_units(part["amount"], currency_places) for part in allocations), currency_places))
+    first = originals[0]
+    if first and first.get("basis") and all(
+        part and part.get("basis") == first["basis"] and part["allocation"]["total"] == first["allocation"]["total"]
+        for part in originals
+    ):
+        owned = sum(_units(part["allocation"]["amount"], currency_places) for part in originals)
+        combined["original_service_allocation"] = dict(
+            basis=first["basis"], allocation=dict(total=first["allocation"]["total"], amount=_amount(owned, currency_places)),
+        )
+    if not complete_share:
+        combined.pop("service_share", None)
     return combined, line_keys
+
+
+def _legacy_service_ranges(balances, owner, fees, total):
+    # A sibling may already have persisted its boundaries on an earlier edit.
+    start = Fraction(0)
+    own_ranges = None
+    for name in sorted(balances):
+        part = balances[name]
+        end = start + Fraction(str(part["service_share"]))
+        if _prorate_minor(total, end) - _prorate_minor(total, start) != fees[name]:
+            return None
+        spans = [[start, end]] if end > start else []
+        saved = part.get("service_ranges")
+        if saved is not None and [[Fraction(a), Fraction(b)] for a, b in saved] != spans:
+            return None
+        if name == owner:
+            own_ranges = [[str(a), str(b)] for a, b in spans]
+        start = end
+    return own_ranges
+
+
+def refresh_order_balance(check, previous_rows, currency_places, base_places, *, profile=None):
+    """Keep the retained historical shares and price only accepted additional units."""
+    previous = {row.name: row for row in previous_rows}
+    current = {}
+    additions = []
+    for row in check.items:
+        if not row.name:
+            row.set_new_name()
+        if row.name in current:
+            frappe.throw(coded_message("SPLIT-ALLOCATION-LOCKED", _("Duplicate split item identity.")))
+        current[row.name] = row
+        old = previous.get(row.name)
+        if old and old.item_code != row.item_code:
+            frappe.throw(coded_message("SPLIT-ALLOCATION-LOCKED", _("A split item cannot change identity.")))
+        extra = _decimal(row.qty) - (_decimal(old.qty) if old else 0)
+        if extra > 0:
+            additions.append(dict(row.as_dict(), qty=float(extra), net_amount=0))
+        elif old:
+            row.rate, row.price_list_rate = old.rate, old.price_list_rate
+
+    removed = {}
+    for name, row in previous.items():
+        kept = _decimal(current[name].qty) if name in current else Decimal(0)
+        if kept < _decimal(row.qty):
+            removed[name] = float(_decimal(row.qty) - kept)
+    if not additions and not removed:
+        return
+
+    # Use the intact, persisted invoice for its original tax details and remainder rounding.
+    retained = frappe.get_doc("POS Invoice", check.name)
+    saved = get_saved_split_balance(retained)
+    list(_allocated_rows(retained, saved))
+    from ury.ury_pos.pricing_actions import match_service_charge_rule, sync_service_charge
+
+    has_service = any(tax.get("custom_pos_charge_kind") == "Service Charge" for tax in saved["taxes"])
+    service_share = saved.get("service_share")
+    service_allocation = saved.get("service_allocation")
+    service_ranges = saved.get("service_ranges")
+    if service_share is not None and retained.custom_split_group and (
+        service_ranges is None or (has_service and service_allocation is None)
+    ):
+        members = service_fee_family_members(retained, {
+            "custom_split_group": retained.custom_split_group, "docstatus": ["!=", 2],
+        }, fields=["name", "custom_split_balance"])
+        balances = {member.name: json.loads(member.custom_split_balance or "{}") for member in members}
+        if (balances.get(retained.name, {}).get("service_share") == service_share
+                and all(part.get("service_share") is not None and 0 <= part["service_share"] <= 1
+                        for part in balances.values())
+                and abs(sum(_decimal(part["service_share"]) for part in balances.values()) - 1) <= Decimal("1e-9")):
+            fees = {}
+            remembered_totals = set()
+            for name, part in balances.items():
+                allocation = part.get("service_allocation")
+                if allocation:
+                    remembered_totals.add(_units(allocation["total"], currency_places))
+                    fees[name] = _units(allocation["amount"], currency_places)
+                else:
+                    fees[name] = _service_fee_units(part, currency_places)
+            total = sum(fees.values())
+            if total > 0 and remembered_totals.issubset({total}) and all(
+                abs(_decimal(balances[name]["service_share"]) * total - fee) < 1 for name, fee in fees.items()
+            ):
+                if service_ranges is None and profile and not flt(check.get("custom_service_charge_override_amount")):
+                    # A newly binding minimum needs boundaries. Fixed fees keep their
+                    # monetary history and cannot acquire a penny by sibling name.
+                    rule = match_service_charge_rule(check, profile) or {}
+                    minimum = _units(rule.get("min_amount_floor"), currency_places)
+                    if rule.get("charge_mode") == "Percentage" and 0 < minimum < total:
+                        service_ranges = _legacy_service_ranges(balances, retained.name, fees, total)
+                if service_allocation is None:
+                    service_allocation = dict(total=_amount(total, currency_places),
+                                              amount=_amount(fees[retained.name], currency_places))
+    places = currency_places, base_places
+    remainder, _ = allocate_split_balances(retained, removed, *places, splitting=False)
+    if additions:
+        surviving = [row for row in retained.items if row.name in remainder["items"]]
+        retained.set("items", surviving)
+        for row in surviving:
+            row.qty = float(_decimal(row.qty) - _decimal(removed.get(row.name)))
+        set_split_balance(retained, remainder, [row.name for row in surviving])
+        # Price the new order fragment with native taxes, without charging the
+        # original fixed discount, fixed fees or tender tip a second time.
+        delta = frappe.get_doc(dict(check.as_dict(), items=additions, payments=[], item_wise_tax_details=[],
+                                    custom_split_balance=None, custom_split_group=None, custom_charged_tip=0,
+                                    discount_amount=0, __islocal=1))
+        delta.name = frappe.generate_hash(length=16)
+        if delta.taxes_and_charges and not cint(delta.get("custom_tax_exempt")):
+            delta.set("taxes", [])
+            delta.set_taxes()
+        else:
+            # Consolidation can carry independent historic tax chains. Additional
+            # items on a check without a template follow its original charge chain.
+            rules = _saved_tax_pricing_rules(retained, saved)
+            taxes = []
+            for index, (tax, rule) in enumerate(zip(retained.taxes, rules)):
+                if index and saved["taxes"][index].get("previous_charge") == 0:
+                    break
+                taxes.append({**tax.as_dict(), **rule})
+            delta.set("taxes", taxes)
+        sync_service_charge(
+            delta, profile, retained_balance=remainder, service_allocation=service_allocation, service_ranges=service_ranges,
+            service_share=service_share,
+        )
+        for tax in delta.taxes:
+            if tax.charge_type == "Actual" and tax.get("custom_pos_charge_kind") != "Service Charge":
+                tax.tax_amount = 0
+            tax.dont_recompute_tax = 0
+        delta.set_qty_as_per_stock_uom()
+        delta.calculate_taxes_and_totals()
+        delta.flags.ury_split_discount_reprice = _DISCOUNT_REPRICE
+        increment, _ = allocate_split_balances(delta, {}, *places)
+        # A round on this check continues its original ordered tax chain.
+        for index, (prior, added) in enumerate(zip(remainder["taxes"], increment["taxes"])):
+            if (not _matching_tax_account(prior, added) or _tax_pricing_rule(prior) != _tax_pricing_rule(added)
+                    or prior.get("previous_charge", index) != index):
+                break
+            if "rounding_source" in prior:
+                added["rounding_source"] = prior["rounding_source"]
+        increment["service_share"] = 0  # Added items do not transfer ownership between checks.
+        set_split_balance(delta, increment, [row.name for row in delta.items])
+        # A quantity increase has the same child name in both fragments.
+        balance, _ = combine_split_balances([retained, delta], *places, line_keys={name: name for name in current})
+    else:
+        balance = remainder
+    for row in check.items:
+        old = previous.get(row.name)
+        if old and row.qty > old.qty:
+            original_list_amount = old.qty * (old.price_list_rate or old.rate)
+            added_list_amount = (row.qty - old.qty) * (row.price_list_rate or row.rate)
+            row.price_list_rate = (original_list_amount + added_list_amount) / row.qty
+            row.rate = balance["items"][row.name]["amount"] / row.qty
+    # An edit changes the food basis but does not transfer this check's ownership
+    # of a flat charge or minimum to another sibling.
+    if service_share is not None:
+        balance["service_share"] = service_share
+    if "original_service_allocation" in saved:
+        balance["original_service_allocation"] = saved["original_service_allocation"]
+    if service_allocation is not None:
+        balance["service_allocation"] = service_allocation
+    if service_ranges is not None:
+        balance["service_ranges"] = service_ranges
+    else:
+        balance.pop("service_ranges", None)
+    set_split_balance(check, balance, [row.name for row in check.items])
+    if removed and has_service:
+        restore_split_balance(check, balance)
+        with reprice_split_discount([check], precisions=lambda *_: places):
+            # sync_service_charge replaces both charge rows. Their old per-item
+            # allocations must never scope the newly calculated fee or VAT.
+            for tax in check.taxes:
+                if tax.get("custom_pos_charge_kind") in ("Service Charge", "Service Charge Tax"):
+                    check.flags.ury_split_tax_scopes.pop(id(tax), None)
+                    check.flags.ury_split_fixed_fees.pop(id(tax), None)
+            sync_service_charge(check, profile, service_share=service_share, service_allocation=service_allocation,
+                                service_ranges=service_ranges)
+            check.calculate_taxes_and_totals()
 
 
 def _allocated_rows(doc, snapshot):
@@ -885,6 +1253,8 @@ def restore_split_balance(doc, snapshot):
         live_tip.total = float(running + _decimal(live_tip.get("tax_amount_after_discount_amount")))
         live_tip.base_total = float(base_running + _decimal(live_tip.get("base_tax_amount_after_discount_amount")))
         tax_rows.append(live_tip)
+    for idx, tax in enumerate(tax_rows, start=1):
+        tax.idx = idx
     doc.set("taxes", tax_rows)
     if doc.meta.has_field("item_wise_tax_details"):
         doc.set("item_wise_tax_details", [])
