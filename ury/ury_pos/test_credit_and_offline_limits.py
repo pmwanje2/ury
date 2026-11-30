@@ -414,16 +414,31 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
     def test_credit_accounts_exposes_conversion_rate_for_fx_pos_profile(self):
         self.profile.currency = "USD"
         self.f.get_list.return_value = [
-            frappe._dict(name="AC-1", customer_name="Acme FX", limit_amount=50000.0)
+            frappe._dict(name="AC-1", customer_name="Acme FX")
         ]
         self.f.utils.flt.side_effect = lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)
+        self.f.get_all.return_value = [frappe._dict(parent="AC-1", credit_limit=50000.0)]
         self.gl.return_value = 10000.0
         with patch.object(api, "frappe", self.f), \
                 patch("erpnext.setup.utils.get_exchange_rate", return_value=3700.0):
             rows = api.credit_accounts("Till A", "Acme")
+        kwargs = self.f.get_list.call_args.kwargs
+        self.assertFalse(any("credit_limits" in key for key in [*kwargs["filters"], *kwargs["fields"]]))
         self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["limit"], 50000)
         self.assertEqual(rows[0]["currency"], "UGX")
         self.assertEqual(rows[0]["conversion_rate"], 3700.0)
+
+    def test_credit_search_requires_till_access_and_customer_read(self):
+        with patch.object(api, "frappe", self.f):
+            for roles, can_read in ((["URY Manager"], False), (["Guest"], True)):
+                with self.subTest(roles=roles):
+                    self.f.get_roles.return_value = roles
+                    self.f.has_permission.return_value = can_read
+                    with self.assertRaises(PermissionError):
+                        api.credit_accounts("Till A", "Acme")
+                    self.f.get_list.assert_not_called()
+                    self.f.get_all.assert_not_called()
 
 
 class TestRoomChargeServerGate(unittest.TestCase):
