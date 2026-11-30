@@ -1132,6 +1132,7 @@
     "clear_pin": "Effacer le PIN",
     "cleared": "PIN d'approbation effacé pour {{name}}.",
     "clear_failed": "Impossible d'effacer ce PIN d'approbation.",
+    "error_weak_pin": "Choisissez un code de 4 à 8 chiffres. Évitez les chiffres répétés et les suites prévisibles.",
     "error_wrong_password": "Votre mot de passe actuel ne correspond pas. Votre session de caisse reste ouverte."
   },
   "privileged_actions": {

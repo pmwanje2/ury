@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vi
 import { auth } from '../../packages/core/src/frappe/client';
 import { initI18n } from '../src/i18n';
 import { testLocks } from './offline-locks';
+import { writeConfirmedOpening } from '../src/lib/confirmed-opening';
 import { usePOSStore } from '../src/store/pos-store';
 import { useRootStore } from '../src/store/root-store';
 import App from '../src/App';
@@ -134,9 +135,9 @@ beforeEach(async () => {
   sessionStorage.setItem('posProfile:' + cashier, JSON.stringify(profile));
   sessionStorage.setItem('menuCategories', JSON.stringify([]));
   sessionStorage.setItem('payment_modes:' + cashier, JSON.stringify(['Cash']));
-  sessionStorage.setItem('ury_offline_opening:' + cashier, JSON.stringify({
+  await writeConfirmedOpening('ury_offline_opening:' + cashier, {
     name: 'OPEN-1', company: 'Company A', pos_profile: profile.name,
-  }));
+  }, () => true);
   localStorage.setItem('currencySymbol', '$');
   useRootStore.setState({
     user: null, isLoading: false, error: null, posProfile: null, hasAccess: false,

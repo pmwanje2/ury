@@ -191,7 +191,7 @@ describe('opening screen logout', () => {
     await act(async () => { logoutButton()!.click(); });
     expect(core.logout).toHaveBeenCalledTimes(1);
     await act(async () => finish());
-    expect(window.location.href).toBe('/pos/order');
+    expect(window.location.href).toBe('/pos');
   });
 
   it('stays put and allows a retry when logout fails', async () => {

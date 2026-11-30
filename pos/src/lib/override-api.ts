@@ -6,6 +6,7 @@ export type AuthRefusalCode =
   | 'POS-AUTH-REQUIRED'
   | 'POS-AUTH-SELF'
   | 'POS-AUTH-NOT-ELIGIBLE'
+  | 'POS-AUTH-PIN-WEAK'
   | 'POS-AUTH-PIN'
   | 'POS-AUTH-REAUTH'
   | 'POS-AUTH-PASSWORD'
@@ -73,6 +74,7 @@ const REFUSAL_CODES: readonly AuthRefusalCode[] = [
   'POS-AUTH-REQUIRED',
   'POS-AUTH-SELF',
   'POS-AUTH-NOT-ELIGIBLE',
+  'POS-AUTH-PIN-WEAK',
   'POS-AUTH-PIN',
   'POS-AUTH-REAUTH',
   'POS-AUTH-PASSWORD',
@@ -104,6 +106,8 @@ export function isAuthRequiredError(errorOrMessage: unknown): boolean {
 export function overrideErrorMessage(error: unknown, fallbackKey = 'manager_approval.error_generic'): string {
   const code = extractAuthErrorCode(error);
   switch (code) {
+    case 'POS-AUTH-PIN-WEAK':
+      return t('approval_pin.error_weak_pin');
     case 'POS-AUTH-PIN':
       return t('manager_approval.error_wrong_pin');
     case 'POS-AUTH-REAUTH':

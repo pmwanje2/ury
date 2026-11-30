@@ -53,7 +53,6 @@ vi.mock('../src/store/root-store', () => ({
 let container: HTMLDivElement;
 let root: Root;
 let replace: ReturnType<typeof vi.fn>;
-let reload: ReturnType<typeof vi.fn>;
 
 function setFloorPad(value: { paired: boolean; till_open: boolean }) {
   Object.defineProperty(window, 'floor_pad', { configurable: true, value });
@@ -102,11 +101,10 @@ beforeEach(async () => {
   boundary.state.hasAccess = true;
   boundary.logout.mockResolvedValue(undefined);
   replace = vi.fn();
-  reload = vi.fn();
   const browserWindow = window;
   vi.stubGlobal('window', new Proxy(browserWindow, {
     get(target, key) {
-      if (key === 'location') return { replace, reload, href: '/pos/order', pathname: '/pos/order' };
+      if (key === 'location') return { replace, reload: vi.fn(), href: '/pos/order', pathname: '/pos/order' };
       return Reflect.get(target, key, target);
     },
   }));
@@ -140,7 +138,7 @@ describe('paired floor tablet sign-in', () => {
     );
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('0527');
     expect(hasFloorSessionMarker('waiter@example.test')).toBe(true);
-    expect(reload).toHaveBeenCalledExactlyOnceWith();
+    expect(replace).toHaveBeenCalledExactlyOnceWith('/pos');
   });
 
   it.each(['PIN', 'unidentified PIN', 'password'])(
@@ -165,7 +163,7 @@ describe('paired floor tablet sign-in', () => {
       }
       expect(hasFloorSessionMarker('waiter@example.test')).toBe(false);
       expect(hasFloorSessionMarker(first)).toBe(false);
-      expect(reload).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
       expect(container.querySelector('[role=alert]')).not.toBeNull();
     },
   );
@@ -202,7 +200,7 @@ describe('paired floor tablet sign-in', () => {
     await enterPin('0527');
     expect(container.textContent).toContain("That PIN didn't work");
     expect(container.querySelector('[aria-label="4-digit PIN"]')?.textContent).toBe('');
-    expect(reload).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -216,7 +214,7 @@ describe('paired floor tablet sign-in', () => {
     expect(container.textContent).toContain('Could not check the PIN. Try again.');
     expect(container.textContent).not.toContain("That PIN didn't work");
     expect(container.querySelector('[aria-label="4-digit PIN"]')?.textContent).toBe('');
-    expect(reload).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -258,7 +256,7 @@ describe('paired floor tablet sign-in', () => {
     });
     expect(container.textContent).toContain(copy);
     expect(!!container.querySelector('input[autocomplete=one-time-code]')).toBe(acceptsOtp);
-    expect(reload).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('finishes password sign-in only after Frappe accepts the OTP', async () => {
@@ -273,7 +271,7 @@ describe('paired floor tablet sign-in', () => {
       setInput(container.querySelector('input[type=password]')!, 'secret');
       submit();
     });
-    expect(reload).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
     expect(sessionStorage.getItem('userAuth')).toBeNull();
     expect(container.querySelector('input[type=password]')).toBeNull();
     const otp = container.querySelector<HTMLInputElement>('input[autocomplete=one-time-code]')!;
@@ -283,7 +281,7 @@ describe('paired floor tablet sign-in', () => {
     await act(async () => { setInput(otp, '000002'); submit(); });
     expect(boundary.login).toHaveBeenLastCalledWith({ tmp_id: 'challenge', otp: '000002' });
     expect(hasFloorSessionMarker('waiter@example.test')).toBe(true);
-    expect(reload).toHaveBeenCalledOnce();
+    expect(replace).toHaveBeenCalledExactlyOnceWith('/pos');
   });
 
   it.each([
@@ -302,14 +300,14 @@ describe('paired floor tablet sign-in', () => {
       container.querySelector('form')!.requestSubmit();
     });
     if (otp) {
-      expect(reload).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
       await act(async () => {
         setInput(container.querySelector('input[autocomplete=one-time-code]')!, '000002');
         container.querySelector('form')!.requestSubmit();
       });
     }
     expect(hasFloorSessionMarker('waiter@example.test')).toBe(matches);
-    expect(reload).toHaveBeenCalledTimes(matches ? 1 : 0);
+    expect(replace).toHaveBeenCalledTimes(matches ? 1 : 0);
   });
 
   it('replaces a failed logout with confirmed password authentication', async () => {
@@ -379,7 +377,7 @@ describe('floor session isolation', () => {
     boundary.login.mockResolvedValueOnce({ message: 'Logged In' });
     await submit(pendingOwner);
     expect(boundary.login).toHaveBeenCalledOnce();
-    expect(reload).toHaveBeenCalledOnce();
+    expect(replace).toHaveBeenCalledExactlyOnceWith('/pos');
     expect(sessionStorage.getItem('userAuth')).toBeNull();
   });
 

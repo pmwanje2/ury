@@ -16,7 +16,7 @@ import frappe
 from ury import hooks
 from ury.ury.doctype.ury_order import ury_order as order
 from ury.ury.hooks import ury_pos_invoice
-from ury.ury_pos import api
+from ury.ury_pos import api, credit
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -156,9 +156,13 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(order, "_", lambda msg: msg))
         self.enterContext(
-            patch.object(frappe, "get_system_settings", return_value="Commercial Rounding")
+            patch.object(frappe, "get_system_settings", side_effect={
+                "rounding_method": "Commercial Rounding", "time_zone": "UTC",
+            }.get)
         )
         self.f = self.enterContext(patch.object(order, "frappe"))
+        self.f.qb.DocType = frappe.qb.DocType
+        self.f.qb.from_ = frappe.qb.from_
         self.enterContext(patch("ury.ury_pos.credit.frappe", self.f))
         self.enterContext(patch.object(api, "getBranch", return_value="West"))
         self.f.PermissionError = PermissionError
@@ -326,7 +330,8 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         # The single-use token must be consumed ONCE (on submit), never burned on draft save.
         used_tokens = set()
 
-        def single_use_consume(token, privilege, pos_profile, ref_name, claim):
+        def single_use_consume(token, privilege, pos_profile, ref_name, claim, *, approval_amount):
+            self.assertEqual(approval_amount, claim["proposed"])
             if token in used_tokens:
                 raise ValueError("POS-AUTH-EXPIRED: already used")
             used_tokens.add(token)
@@ -413,17 +418,72 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
 
     def test_credit_accounts_exposes_conversion_rate_for_fx_pos_profile(self):
         self.profile.currency = "USD"
-        self.f.get_list.return_value = [
-            frappe._dict(name="AC-1", customer_name="Acme FX", limit_amount=50000.0)
+        self.f.qb.get_query.return_value.where.return_value.run.return_value = [
+            frappe._dict(name="AC-1", customer_name="Acme FX")
         ]
         self.f.utils.flt.side_effect = lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)
+        self.f.get_all.return_value = [frappe._dict(parent="AC-1", credit_limit=50000.0)]
         self.gl.return_value = 10000.0
         with patch.object(api, "frappe", self.f), \
                 patch("erpnext.setup.utils.get_exchange_rate", return_value=3700.0):
             rows = api.credit_accounts("Till A", "Acme")
+        kwargs = self.f.qb.get_query.call_args.kwargs
+        self.assertFalse(any("credit_limits" in key for key in [*kwargs["filters"], *kwargs["fields"]]))
         self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["limit"], 50000)
         self.assertEqual(rows[0]["currency"], "UGX")
         self.assertEqual(rows[0]["conversion_rate"], 3700.0)
+
+    def test_credit_search_without_matches_skips_limit_query(self):
+        self.f.qb.get_query.return_value.where.return_value.run.return_value = []
+        with patch.object(api, "frappe", self.f):
+            self.assertEqual(api.credit_accounts("Till A", "Acme"), [])
+        self.f.qb.get_query.assert_called_once()
+        self.f.get_all.assert_not_called()
+
+    def test_credit_search_fetches_limits_only_for_readable_matches(self):
+        self.profile.custom_order_type_customers = [frappe._dict(customer="House")]
+        self.f.get_all.return_value = [
+            frappe._dict(parent=name, credit_limit=limit) for name, limit in
+            [("AC-1", 300), ("AC-1", 500)]
+        ]
+        self.f.qb.get_query.return_value.where.return_value.run.return_value = [frappe._dict(name="AC-1", customer_name="Acme")]
+        with patch.object(api, "frappe", self.f):
+            rows = api.credit_accounts("Till A", "Acme")
+        self.limit = self.f.get_all.return_value[0].credit_limit
+        checkout_limit = credit.credit_limit("AC-1", "Hotel")
+        self.assertEqual(rows[0]["limit"], checkout_limit)
+        self.assertEqual(checkout_limit, 300)
+        self.f.db.get_value.assert_called_with(
+            "Customer Credit Limit",
+            {"parenttype": "Customer", "parentfield": "credit_limits", "parent": "AC-1",
+             "company": "Hotel", "credit_limit": [">", 0]},
+            "credit_limit", order_by="idx asc, name asc", for_update=True,
+        )
+        self.f.get_all.assert_called_once_with(
+            "Customer Credit Limit",
+            filters={"parenttype": "Customer", "parentfield": "credit_limits",
+                     "parent": ["in", ["AC-1"]], "company": "Hotel", "credit_limit": [">", 0]},
+            fields=["parent", "credit_limit"], order_by="idx asc, name asc", limit_page_length=0,
+        )
+        self.f.qb.get_query.assert_called_once_with(
+            "Customer", filters={"disabled": 0, "name": ["not in", ["House", "Walk-in"]]},
+            or_filters={"name": ["like", "%Acme%"], "customer_name": ["like", "%Acme%"]},
+            fields=["name", "customer_name"], order_by="customer_name asc, name asc", limit=20, ignore_permissions=False,
+        )
+        self.assertEqual([(row["name"], row["limit"]) for row in rows], [("AC-1", 300)])
+        self.gl.assert_called_once()
+
+    def test_credit_search_requires_till_access_and_customer_read(self):
+        with patch.object(api, "frappe", self.f):
+            for roles, can_read in ((["URY Manager"], False), (["Guest"], True)):
+                with self.subTest(roles=roles):
+                    self.f.get_roles.return_value = roles
+                    self.f.has_permission.return_value = can_read
+                    with self.assertRaises(PermissionError):
+                        api.credit_accounts("Till A", "Acme")
+                    self.f.qb.get_query.assert_not_called()
+                    self.f.get_all.assert_not_called()
 
 
 class TestRoomChargeServerGate(unittest.TestCase):
@@ -766,6 +826,11 @@ class TestOfflineTenderReplayServerGate(unittest.TestCase):
         self.enterContext(patch.object(order, "_record_round"))
         self.f.get_value.return_value = "Take Away"
         self.f.get_meta.return_value = MagicMock(has_field=MagicMock(return_value=True))
+
+        self.enterContext(patch(
+            "ury.ury_pos.till_controls.lock_open_shift_for_settlement",
+            return_value=frappe._dict(status="Open"),
+        ))
 
         self.mop_state = {
             "Airtel Money": frappe._dict(type="Bank", custom_allow_offline=1, custom_offline_requires_reference=1),

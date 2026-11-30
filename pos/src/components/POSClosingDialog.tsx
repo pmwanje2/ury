@@ -1,3 +1,4 @@
+import { revokeConfirmedOpening } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -75,6 +76,9 @@ export function roundToCurrencyPrecision(amount: number, code?: string | null): 
 }
 
 interface POSClosingDialogProps {
+  mandatory?: boolean;
+  requiredOpeningId?: string;
+  onRequiredOpeningMissing?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
@@ -412,7 +416,7 @@ function buildRows(
   };
 }
 
-const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosingDialogProps) => {
+const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
   const { posProfile, currency, paymentModes = NO_PAYMENT_MODES, paymentModeDetails = {} } = usePOSStore();
   const tillCurrency = posProfile?.currency || currency;
   const { user } = useRootStore();
@@ -473,6 +477,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
   const [pendingCloseDoc, setPendingCloseDoc] = useState<{
     name: string;
     kind: 'sub' | 'main';
+    openingEntryName: string;
   } | null>(null);
   // Lightweight "Are you sure?" step before the irreversible submit call
   // actually fires (Fix 6).
@@ -602,23 +607,36 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
     setSubmitError(null);
 
     try {
-      const listedTills = await listOpenTills(posProfile.name);
-      const openEntries: OpenTillRow[] =
-        listedTills && listedTills.length > 0
-          ? listedTills
-          : (await getOpenPosOpeningEntries(posProfile.name)).map((e) => ({
-              ...e,
-              is_own: e.user === user.name,
-            }));
-
-      setAvailableOpenTills(openEntries);
-      const ownEntry = openEntries.find((entry) => entry.user === user.name) ?? null;
-      const chosenEntry = ownEntry ?? openEntries[0] ?? null;
+      if (mandatory && !requiredOpeningId?.trim()) {
+        setOpeningEntry(null);
+        setLoadError(t('pos.opening.contact_manager'));
+        return;
+      }
+      const listedTills = await listOpenTills(posProfile.name, requiredOpeningId);
+      let eligibleEntries: OpenTillRow[];
+      if (requiredOpeningId) {
+        if (!listedTills || listedTills.some(entry => entry.name !== requiredOpeningId)) {
+          setLoadError(t('pos_closing.load_failed'));
+          return;
+        }
+        eligibleEntries = listedTills;
+      } else if (listedTills?.length) {
+        eligibleEntries = listedTills;
+      } else {
+        eligibleEntries = (await getOpenPosOpeningEntries(posProfile.name)).map(entry => ({
+          ...entry,
+          is_own: entry.user === user.name,
+        }));
+      }
+      setAvailableOpenTills(eligibleEntries);
+      const ownEntry = eligibleEntries.find((entry) => entry.user === user.name) ?? null;
+      const chosenEntry = ownEntry ?? eligibleEntries[0] ?? null;
 
       if (!chosenEntry) {
         setOpeningEntry(null);
         setClosePreview(null);
         setLoadError(t('pos_closing.no_open_entry'));
+        if (requiredOpeningId) onRequiredOpeningMissing?.();
         return;
       }
 
@@ -629,7 +647,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
     } finally {
       setIsLoading(false);
     }
-  }, [posProfile, user, loadEntryDetails]);
+  }, [posProfile, user, loadEntryDetails, mandatory, requiredOpeningId, onRequiredOpeningMissing]);
 
   useEffect(() => {
     if (!open) return;
@@ -961,6 +979,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         period_end_date: formatDateTime(periodEndDate),
         tip_declarations: tipDeclarationsPayload,
       });
+      await revokeConfirmedOpening(user?.name, openingEntry.name);
       setPendingCloseDoc(null);
       setCloseOtherToken(null);
       setCloseOtherReason(null);
@@ -1121,7 +1140,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         // Persist immediately -- if the submit call below throws, a retry
         // must skip straight to submitting this doc rather than creating
         // a second draft.
-        setPendingCloseDoc({ name: docName, kind });
+        setPendingCloseDoc({ name: docName, kind, openingEntryName: openingEntry.name });
       }
 
       if (kind === 'sub') {
@@ -1130,6 +1149,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         await submitPosClosingEntry(docName);
       }
 
+      await revokeConfirmedOpening(user?.name, pendingCloseDoc?.openingEntryName ?? openingEntry.name);
       // Final success -- stop tracking the draft.
       setPendingCloseDoc(null);
 
@@ -1246,6 +1266,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
                 }))
               : undefined,
         });
+        await revokeConfirmedOpening(user?.name, openingEntry.name);
         setShowForceClose(false);
         await onClosingSubmitted?.();
         onOpenChange(false);

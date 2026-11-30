@@ -1,6 +1,15 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from 'react-router-dom';
+import POSOpeningProvider from './POSOpeningProvider';
+import { REVOCATIONS } from '../lib/confirmed-opening';
+import { checkPOSOpening, validatePOSClose } from '../lib/pos-opening-api';
+import { call, db } from '@ury/core';
+vi.mock('../lib/pos-opening-api', async importOriginal => ({
+  ...await importOriginal<typeof import('../lib/pos-opening-api')>(),
+  checkPOSOpening: vi.fn(), validatePOSClose: vi.fn(),
+}));
 import POSClosingDialog from "./POSClosingDialog";
 import { shouldMaskAmounts } from "@ury/core";
 
@@ -40,7 +49,8 @@ vi.mock("../lib/checklist-api", () => ({
   getChecklist: (...args: any[]) => getChecklistMock(...args),
 }));
 
-vi.mock("@ury/core", () => ({
+vi.mock('@ury/core', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@ury/core')>(),
   shouldMaskAmounts: vi.fn(() => false),
   call: {
     get: vi.fn().mockResolvedValue({
@@ -124,10 +134,90 @@ describe("POSClosingDialog", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(call.get).mockImplementation(async (method, params) => {
+      if (method.endsWith('.list_open_tills') && params?.opening_entry === 'B') {
+        return { message: [{ ...mockOpeningEntry, name: 'B', user: 'other' }] };
+      }
+      return { message: { owner: 'test_user', multiple_cashier: 0 } };
+    });
     getOpenPosOpeningEntriesMock.mockResolvedValue([mockOpeningEntry]);
     getSubCashierPosInvoicesMock.mockResolvedValue(mockInvoices);
     getMainCashierPosInvoicesMock.mockResolvedValue(mockInvoices);
     getChecklistMock.mockResolvedValue({ logStatus: "Complete" });
+  });
+
+  it('blocks a mandatory close without an identified till', async () => {
+    render(<POSClosingDialog open mandatory onOpenChange={vi.fn()} />);
+    expect(await screen.findByText('pos.opening.contact_manager')).toBeInTheDocument();
+    expect(getOpenPosOpeningEntriesMock).not.toHaveBeenCalled();
+    expect(db.getDoc).not.toHaveBeenCalled();
+  });
+
+  it.each(['offline', 'frappe.PermissionError'])('keeps an exact lookup failure (%s) distinct from a closed till', async error => {
+    vi.mocked(call.get).mockRejectedValue(new Error(error));
+    const missing = vi.fn();
+    render(<POSClosingDialog open requiredOpeningId="B" onRequiredOpeningMissing={missing} onOpenChange={vi.fn()} />);
+    await screen.findByText('pos_closing.load_failed');
+    expect(missing).not.toHaveBeenCalled();
+    expect(getOpenPosOpeningEntriesMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('honors an explicitly overdue till B (listed=%s)', async listed => {
+    const own = { ...mockOpeningEntry, company: mockPosProfile.company, pos_profile: mockPosProfile.name };
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [own] });
+    vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed', overdue_opening: 'B' })
+      .mockResolvedValue({ message: 'Success' });
+    const newer = Array.from({ length: 50 }, (_, i) => ({ ...own, name: 'new-' + i }));
+    vi.mocked(call.get).mockImplementation(async (method, params) => {
+      if (!method.endsWith('.list_open_tills')) return { message: {} };
+      if (!params?.opening_entry) return { message: newer };
+      return { message: listed ? [{ ...own, name: 'B', user: 'other' }] : [] };
+    });
+    render(<MemoryRouter initialEntries={['/orders']}><POSOpeningProvider>Workspace</POSOpeningProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByText('pos.opening.close_now'));
+    await waitFor(() => expect(call.get).toHaveBeenCalledWith(
+      'ury.ury_pos.till_controls.list_open_tills', { pos_profile: own.pos_profile, opening_entry: 'B' },
+    ));
+    expect(getOpenPosOpeningEntriesMock).not.toHaveBeenCalled();
+    if (listed) {
+      const cash = await screen.findByTestId('Cash');
+      expect(db.getDoc).toHaveBeenCalledWith('POS Opening Entry', 'B');
+      fireEvent.change(cash, { target: { value: '123' } });
+      fireEvent(window, new StorageEvent('storage', { key: REVOCATIONS, newValue: JSON.stringify({ entries: [{ id: own.name }] }) }));
+      expect(screen.getByTestId('Cash')).toHaveValue(123);
+    } else {
+      expect(await screen.findByText('Workspace')).toBeInTheDocument();
+      expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    }
+    expect(db.getDoc).not.toHaveBeenCalledWith('POS Opening Entry', own.name);
+  });
+
+  it.each([
+    ['compact', ['epoch', 1, 'A', 0], ['epoch', 1]],
+    ['modern and legacy under quota', ['epoch', 1, 'A', 0], ['epoch', 2, 0]],
+    ['compact legacy', ['epoch', 1], ['epoch', 2, 0]],
+    ['legacy', { epoch: 'epoch', seq: 1, entries: [], prunedThroughSeq: 1 },
+      { epoch: 'epoch', seq: 2, entries: [], prunedThroughSeq: 1, retired: [{ id: 'A', seq: 2 }] }],
+  ])('preserves overdue B cash count through %s retirement', async (_, previous, retired) => {
+    const own = { ...mockOpeningEntry, company: mockPosProfile.company, pos_profile: mockPosProfile.name };
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [own] });
+    vi.mocked(validatePOSClose).mockResolvedValueOnce({ message: 'Failed', overdue_opening: 'B' })
+      .mockResolvedValue({ message: 'Success' });
+    getOpenPosOpeningEntriesMock.mockResolvedValue([own, { ...own, name: 'B', user: 'other' }]);
+    render(<MemoryRouter initialEntries={['/orders']}><POSOpeningProvider>Workspace</POSOpeningProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByText('pos.opening.close_now'));
+    const cash = await screen.findByTestId('Cash');
+    fireEvent.change(cash, { target: { value: '123' } });
+    const notify = (oldStore: unknown, newStore: unknown) => fireEvent(window, new StorageEvent('storage', {
+      key: REVOCATIONS, oldValue: JSON.stringify(oldStore), newValue: JSON.stringify(newStore),
+    }));
+    notify(previous, retired);
+    expect(screen.queryByTestId('Cash')).toBe(cash);
+    expect(cash).toHaveValue(123);
+    expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+    notify(retired, ['epoch', 3, 'B', 1]);
+    expect(await screen.findByText('Workspace')).toBeInTheDocument();
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
   });
 
   it("keeps on-account balances outside drawer reconciliation", async () => {

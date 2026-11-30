@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Store, RefreshCw, AlertTriangle, Lock, LogOut } from 'lucide-react';
 import { Button, Badge, Select, SelectItem, Spinner, showToast } from '@ury/ui';
 import { useTillLogout } from './TillLogout';
 import { formatCurrency } from '@ury/core';
 import { useRootStore } from '../store/root-store';
 import {
+  dailyCloseOpeningId,
   createPOSOpening,
   getPOSOpeningContext,
   parseFrappeError,
@@ -24,8 +25,11 @@ type OpeningBlockingState =
   | 'genericError';
 
 interface POSOpeningScreenProps {
+  activeProfile?: string;
+  closeSequence?: React.RefObject<number>;
+  onSelectOverdueProfile?: (profile: string) => void;
   onSuccess?: () => void;
-  onError?: (state: OpeningBlockingState, message?: string) => void;
+  onError?: (state: OpeningBlockingState, message?: string, overdueOpening?: string) => void;
   /** Continue on another operator's joinable open till (no new opening is created). */
   onContinue?: (entry: POSOpeningEntryRef) => void;
 }
@@ -47,7 +51,7 @@ function formatOpeningTime(value: string): string {
   return new Date(value.replace(' ', 'T')).toLocaleString(getActiveLanguage());
 }
 
-const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenProps) => {
+const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile, onSuccess, onError, onContinue }: POSOpeningScreenProps) => {
   const { user } = useRootStore();
 
   const [context, setContext] = useState<POSOpeningContext | null>(null);
@@ -67,13 +71,27 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
     return new Date(timestamp).toLocaleString();
   }, [occupied?.period_start_date, context?.session_start]);
 
+  const requestRef = useRef(0);
+  useLayoutEffect(() => () => { ++requestRef.current; }, []);
+
   const loadContext = async (posProfile?: string) => {
+    const request = ++requestRef.current;
+    setIsSubmitting(false);
     setIsLoading(true);
     setError(null);
     try {
+      const sequence = closeSequence?.current;
       const data = await getPOSOpeningContext(posProfile);
+      if (request !== requestRef.current) return;
+      if (sequence !== closeSequence?.current && (data.daily_close_pending || data.occupied_entry)) {
+        return void loadContext(posProfile);
+      }
       setContext(data);
+      if (data.daily_close_pending && data.selected_profile === activeProfile) {
+        onError?.('dailyClosePending', undefined, dailyCloseOpeningId(data));
+      }
     } catch (err) {
+      if (request !== requestRef.current) return;
       const message = parseFrappeError(err);
       setError(message || t('pos_opening.error_loading'));
 
@@ -82,12 +100,12 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
         onError?.('permissionDenied', message || undefined);
       }
     } finally {
-      setIsLoading(false);
+      if (request === requestRef.current) setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    loadContext();
+    loadContext(activeProfile);
   }, []);
 
   useEffect(() => {
@@ -115,6 +133,10 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
   const blockingError: BlockingErrorKey = useMemo(() => {
     if (!context || isLoading) return BLOCKING_ERROR_NONE;
 
+    if (context.daily_close_pending) {
+      return 'daily_close_pending';
+    }
+
     if (context.occupied_entry) {
       return 'occupied_till';
     }
@@ -129,10 +151,6 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
 
     if (context.payment_modes.length === 0) {
       return 'no_payment_modes';
-    }
-
-    if (context.daily_close_pending) {
-      return 'daily_close_pending';
     }
 
     if (context.multi_cashier.enabled) {
@@ -156,6 +174,7 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
   const canContinue =
     !isLoading &&
     !loggingOut &&
+    blockingError === 'occupied_till' &&
     occupied?.joinable === true &&
     !!occupied.name &&
     !!context?.selected_profile &&
@@ -199,6 +218,7 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
       return;
     }
 
+    const request = ++requestRef.current;
     setIsSubmitting(true);
     setError(null);
 
@@ -209,9 +229,11 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
         balance_details: balances,
       });
 
+      if (request !== requestRef.current) return;
       showToast.success(t('pos_opening.session_opened_success'));
       onSuccess?.();
     } catch (err) {
+      if (request !== requestRef.current) return;
       const serverMessage = parseFrappeError(err);
       const displayMessage = serverMessage ? mapCreateError(serverMessage) : t('pos_opening.error_opening');
       setError(displayMessage);
@@ -223,7 +245,7 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
         onError?.('mainCashierNotOpen', serverMessage || undefined);
       }
     } finally {
-      setIsSubmitting(false);
+      if (request === requestRef.current) setIsSubmitting(false);
     }
   };
 
@@ -313,7 +335,7 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
               </div>
               <div>
                 <h1 className="text-2xl font-bold text-gray-900">
-                  {t(occupied ? 'pos_opening.occupied_title' : 'pos_opening.title')}
+                  {t(occupied && !context?.daily_close_pending ? 'pos_opening.occupied_title' : 'pos_opening.title')}
                 </h1>
                 {user?.roles?.some(r => r === "URY Cashier" || r === "URY Manager") &&
                   <a href="/pos/orders/settled" className="text-blue-700 underline">{t('orders.settled_closed')}</a>}
@@ -444,7 +466,11 @@ const POSOpeningScreen = ({ onSuccess, onError, onContinue }: POSOpeningScreenPr
         {/* Actions */}
         <div className="px-8 py-6 border-t border-gray-100 bg-gray-50 rounded-b-xl">
           <div className="flex flex-col sm:flex-row gap-3">
-            {occupied ? (
+            {blockingError === 'daily_close_pending' && context?.selected_profile && onSelectOverdueProfile ? (
+              <Button onClick={() => onSelectOverdueProfile(context.selected_profile!)}>
+                {t('pos.opening.close_now')}
+              </Button>
+            ) : occupied ? (
               canContinue && (
                 <Button onClick={handleContinue} className="w-full sm:w-auto sm:flex-1">
                   {t('pos_opening.continue')}

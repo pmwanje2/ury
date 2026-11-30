@@ -28,6 +28,11 @@ it.each([
   expect(overrideErrorMessage(error, 'approval_pin.save_failed')).toBe(expected);
 });
 
+it('shows enrollment advice for a weak PIN', async () => {
+  await initI18n('en');
+  expect(overrideErrorMessage('[POS-AUTH-PIN-WEAK]')).toBe(t('approval_pin.error_weak_pin'));
+});
+
 it('uses the caller fallback for unrecognized provider codes', async () => {
   await initI18n('fr');
   const error = { httpStatus: 417, message: 'Provider traceback [POS-AUTH-PROVIDER-UNKNOWN]' };

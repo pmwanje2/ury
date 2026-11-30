@@ -1325,6 +1325,7 @@
     "clear_pin": "Clear PIN",
     "cleared": "Cleared approval PIN for {{name}}.",
     "clear_failed": "Could not clear this approval PIN.",
+    "error_weak_pin": "Choose a PIN of 4 to 8 digits. Avoid repeated digits and predictable patterns.",
     "error_wrong_password": "Your current password did not match. Your till session is still active."
   },
   "privileged_actions": {

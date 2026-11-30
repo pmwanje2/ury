@@ -365,6 +365,47 @@ class LoadedSlice2(unittest.TestCase):
         )
 
 
+class TestExactOpenTill(LoadedSlice2):
+    def test_exact_open_till(self):
+        old = Row(self.store.openings["OPEN-MAIN-1"], name="POS-OPE-OLD", docstatus=1, status="Open")
+        newer = [Row(old, name=f"NEW-{i}") for i in range(51)]
+
+        def page(doctype, filters, limit_page_length, **kwargs):
+            rows = [row for row in [*newer, old] if _match_filters(row, filters)]
+            return rows[:limit_page_length]
+
+        self.tc.frappe.get_all.side_effect = page
+        permission = self.enterContext(patch.object(self.tc.frappe, "has_permission", create=True))
+        permission.return_value = True
+
+        def lookup():
+            return self.tc.list_open_tills("Main Till", opening_entry="POS-OPE-OLD")
+
+        self.assertEqual([row["name"] for row in lookup()], [old.name])
+        permission.assert_called_with("POS Opening Entry", "read", doc=old.name)
+        errors = []
+        for case, readable, profile, name in [
+            ("unreadable", False, "Main Till", old.name),
+            ("other profile", True, "Other Till", old.name),
+            ("missing", True, "Main Till", "OTHER"),
+        ]:
+            with self.subTest(case=case):
+                old.update(pos_profile=profile, name=name)
+                permission.return_value = readable
+                with self.assertRaises(self.frappe.PermissionError) as denied:
+                    lookup()
+                errors.append(str(denied.exception))
+        old.update(name="POS-OPE-OLD", pos_profile="Main Till", docstatus=1, status="Closed")
+        self.assertEqual(lookup(), [])
+        for docstatus, status in [(0, "Draft"), (2, "Cancelled"), (2, "Open"), (1, "Draft")]:
+            with self.subTest(docstatus=docstatus, status=status):
+                old.update(docstatus=docstatus, status=status)
+                with self.assertRaises(self.frappe.PermissionError) as denied:
+                    lookup()
+                errors.append(str(denied.exception))
+        self.assertEqual(len(set(errors)), 1)
+
+
 class TestOverShortToleranceAndBlindClose(LoadedSlice2):
     """Matrix rows 26 & 29: Over/Short tolerance, Manager PIN + reason, Blind Close."""
 
