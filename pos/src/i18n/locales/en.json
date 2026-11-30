@@ -154,6 +154,8 @@
     "shift_report": "Shift X / Z Report"
   },
   "menu": {
+    "search_result": "{{count}} result for \"{{query}}\"",
+    "search_results": "{{count}} results for \"{{query}}\"",
     "manage_availability": "Manage availability",
     "mark_sold_out": "Mark sold out",
     "mark_available": "Available again",
@@ -206,7 +208,10 @@
     "tax": "Tax",
     "offline_estimate": "Offline estimate — verified on reconnect",
     "tax_preview_loading": "Calculating taxes...",
-    "toggle_breakdown": "Tax breakdown"
+    "toggle_breakdown": "Tax breakdown",
+    "order_details": "Order details",
+    "select_table": "Select table",
+    "name_seat": "Name S{{seat}}"
   },
   "order": {
     "retry_copy": "Retry copy",

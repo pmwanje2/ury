@@ -2,6 +2,7 @@ import type { FC } from 'react';
 import { AvailabilityActionMenu, MenuItemCard, type AvailabilityActions } from '@ury/ui';
 import { formatCurrency } from '@ury/core';
 import { t } from '../i18n';
+import { categoryAccentForCourse } from '../lib/category-accent';
 import { availabilityActionLabels } from '../lib/availability-labels';
 import {
   getAvailabilityMessage,
@@ -104,6 +105,9 @@ const MenuCard: FC<MenuCardProps> = ({
       promoBadge={hasPromo ? (promoLabel || undefined) : undefined}
       daypartLabel={effectiveDaypartLabel}
       imageUrl={item_image}
+      compactWhenNoImage
+      categoryAccentClassName={categoryAccentForCourse(course)}
+      hasTopEndAction={Boolean(availabilityActions)}
       course={course}
       onClick={unavailableDaypart ? undefined : onClick}
       disabled={disabled || unavailable || unavailableDaypart}
@@ -113,7 +117,7 @@ const MenuCard: FC<MenuCardProps> = ({
   if (!availabilityActions) return card;
   return <div className="relative">
     {card}
-    <div className="pointer-events-auto absolute right-1 top-1 z-10">
+    <div className="pointer-events-auto absolute end-1 top-1 z-10">
       <AvailabilityActionMenu actions={availabilityActions} labels={availabilityActionLabels()}
         manualSoldOut={availability?.manual_status === 'Sold Out' || availability?.reason_code === 'SOLD_OUT_MANUAL'}
         dailyLimit={availability?.daily_limit} autoReset={availability?.auto_reset_on_open} />

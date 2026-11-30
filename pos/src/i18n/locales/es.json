@@ -107,6 +107,8 @@
     "shift_report": "Informe de turno X / Z"
   },
   "menu": {
+    "search_result": "{{count}} resultado para «{{query}}»",
+    "search_results": "{{count}} resultados para «{{query}}»",
     "special_items": "Artículos especiales",
     "manage_availability": "Gestionar disponibilidad",
     "mark_sold_out": "Marcar como agotado",
@@ -149,7 +151,10 @@
     "tax": "Impuesto",
     "offline_estimate": "Estimación sin conexión — verificada al reconectar",
     "tax_preview_loading": "Calculando impuestos...",
-    "toggle_breakdown": "Desglose de impuestos"
+    "toggle_breakdown": "Desglose de impuestos",
+    "order_details": "Detalles del pedido",
+    "select_table": "Seleccionar mesa",
+    "name_seat": "Nombrar S{{seat}}"
   },
   "order": {
     "print_receipt": "Imprimir copia",

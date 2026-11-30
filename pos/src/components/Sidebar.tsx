@@ -3,7 +3,7 @@ import { CategoryIcon } from '../lib/category-icons';
 import { usePOSStore } from '../store/pos-store';
 import { SidebarContainer, SidebarCard, SidebarActiveIndicator, sidebarItemVariants, Button, Badge } from '@ury/ui';
 import CommentDialog from './CommentDialog';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { t, tData } from '../i18n';
 
 interface SidebarProps {
@@ -11,29 +11,32 @@ interface SidebarProps {
 }
 
 const Sidebar = ({ disabled }: SidebarProps) => {
-  const { selectedCategory, setSelectedCategory, menuItems, categories, orderComment, setOrderComment } = usePOSStore();
+  const { selectedCategory, setSelectedCategory, menuItems, menuLoading, menuUnavailableOffline, error, categories, orderComment, setOrderComment } = usePOSStore();
   const [showCommentDialog, setShowCommentDialog] = useState(false);
 
-  // Count items per category
-  const getCategoryCount = (category: string) => {
-    const count = menuItems.filter(item => item.course === category).length;
-    return count;
-  };
+  const counts = useMemo(() => {
+    const byCourse = new Map<string, number>();
+    for (const item of menuItems) {
+      byCourse.set(item.course, (byCourse.get(item.course) ?? 0) + 1);
+    }
+    return byCourse;
+  }, [menuItems]);
 
-  const getAllItemsCount = () => {
-    const count = menuItems.length;
-    return count;
-  };
+  useEffect(() => {
+    if (selectedCategory && !menuLoading && !menuUnavailableOffline && !error && !counts.has(selectedCategory)) {
+      setSelectedCategory('');
+    }
+  }, [counts, selectedCategory, menuLoading, menuUnavailableOffline, error, setSelectedCategory]);
 
   const handleCommentSave = (comment: string) => {
     setOrderComment(comment);
   };
 
   return (
-    <SidebarContainer disabled={disabled}>
+    <SidebarContainer className="w-48" disabled={disabled}>
       {/* Categories List */}
-      <nav className="flex-1 p-6 overflow-y-auto">
-        <SidebarCard>
+      <nav className="flex-1 p-3 overflow-y-auto">
+        <SidebarCard className="p-3">
           {/* Section Title */}
           <h2 className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-3 px-1">
             {t('pos_sidebar.categories')}
@@ -49,13 +52,13 @@ const Sidebar = ({ disabled }: SidebarProps) => {
             {/* Active indicator bar */}
             {selectedCategory === '' && <SidebarActiveIndicator />}
             
-            <div className="flex items-center gap-3 ms-1">
+            <div className="flex min-w-0 flex-1 items-center gap-3 ms-1">
               <Grid3X3 className="w-4 h-4 text-gray-500" />
-              <span>{t('pos_sidebar.all_items')}</span>
+              <span className="min-w-0 flex-1 truncate" title={t('pos_sidebar.all_items')}>{t('pos_sidebar.all_items')}</span>
             </div>
             
-            <Badge variant="secondary" size="sm" className="text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
-              {getAllItemsCount()}
+            <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
+              {menuItems.length}
             </Badge>
           </Button>
 
@@ -65,8 +68,9 @@ const Sidebar = ({ disabled }: SidebarProps) => {
           {/* Category Items */}
           <div className="space-y-1">
             {categories.map((category) => {
-              const count = getCategoryCount(category.name);
+              const count = counts.get(category.name) ?? 0;
               const isActive = selectedCategory === category.name;
+              if (count === 0) return null;
               return (
                 <Button
                   key={category.name}
@@ -77,15 +81,15 @@ const Sidebar = ({ disabled }: SidebarProps) => {
                 >
                   {/* Active indicator bar */}
                   {isActive && <SidebarActiveIndicator />}
-                  <div className="flex items-center gap-3 ms-1">
+                  <div className="flex min-w-0 flex-1 items-center gap-3 ms-1">
                     <CategoryIcon
                       name={category.icon}
                       courseName={category.name}
                       className="w-4 h-4 text-gray-500 flex-shrink-0"
                     />
-                    <span className="text-start">{tData(category.label)}</span>
+                    <span className="min-w-0 flex-1 truncate text-start" title={tData(category.label)}>{tData(category.label)}</span>
                   </div>
-                  <Badge variant="secondary" size="sm" className="text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
+                  <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
                     {count}
                   </Badge>
                 </Button>

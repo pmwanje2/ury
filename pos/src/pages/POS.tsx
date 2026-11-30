@@ -1,5 +1,5 @@
 import { useState, useRef, useMemo, useEffect } from 'react';
-import { t } from '../i18n';
+import { t, tData } from '../i18n';
 import { Sparkles, Star, TrendingUp } from 'lucide-react';
 import { PLUKeypad } from '../components/PLUKeypad';
 import TillCashDialog from '../components/TillCashDialog';
@@ -50,7 +50,7 @@ function repeatedLine(row: OrderItem, price: number, catalog?: MenuItem): OrderI
 
 export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetail }: React.ComponentProps<typeof OrderPanel> & { checkDetail?: React.ReactNode; lastRound?: { invoice: string; lines: OrderItem[] } }) {
   const {
-    categories, selectedCategory, setSelectedCategory, isOrderInteractionDisabled,
+    categories, searchQuery, selectedCategory, setSelectedCategory, isOrderInteractionDisabled,
     quickFilter,
     setQuickFilter,
     setSelectedItem,
@@ -71,6 +71,14 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
   } = usePOSStore();
   const layout = useMemo(() => workstation(posProfile?.custom_workstation_layout, currency || ''), [posProfile, currency]);
   const [page, setPage] = useState('');
+  const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(false);
+  const searching = Boolean(searchQuery?.trim());
+  const canShowCategories = !layout.pages.length && !checkDetail;
+  const showMobileCategories = canShowCategories && mobileCategoriesOpen && !searching;
+  const selectedCategoryLabel = selectedCategory && tData(categories?.find(c => c.name === selectedCategory)?.label || selectedCategory);
+  useEffect(() => {
+    if (searching) setMobileCategoriesOpen(false);
+  }, [searching]);
   const [quantity, setQuantity] = useState(1);
   const [dialogQuantity, setDialogQuantity] = useState(1);
   const [noSale, setNoSale] = useState(false);
@@ -331,41 +339,38 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col overflow-hidden lg:flex-row">
-      <div className={layout.pages.length || checkDetail ? 'hidden' : 'hidden lg:contents'}>
-        <Sidebar disabled={isMenuInteractionDisabled()} />
-      </div>
+      {canShowCategories && (
+        <div className={cn("min-h-0 max-h-[35%] overflow-auto lg:block lg:max-h-none lg:shrink-0", !showMobileCategories && "hidden")}>
+          <Sidebar disabled={isMenuInteractionDisabled()} />
+        </div>
+      )}
       <div inert={checkDetail ? true : undefined} className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", checkDetail && "hidden opacity-60 lg:flex")}>
-        <div className="p-2 bg-background text-foreground border-b border-border">
-          <div className="flex items-center gap-2">
-            <PLUKeypad disabled={isMenuInteractionDisabled() || isOrderInteractionDisabled?.()} multiplier={quantity} onQuantity={layout.keys.includes('quantity') ? setQuantity : undefined}
-              onLookup={(code, count) => {
-                const item = menuItems?.find(row => row.item === code);
-                if (!item || count > 99 || isMenuInteractionDisabled() || isOrderInteractionDisabled?.() ||
-                    item.unavailable_daypart || isUnavailable(availabilityMap?.[code])) return false;
-                handleItemClick(item, count, true);
-                return true;
-              }} />
-            {layout.keys.includes('repeat') && lastRound && lastRound.invoice === orderId &&
-              <button className="min-h-11 rounded border px-2" onClick={repeatRound}>{t('workstation.repeat')}</button>}
-            {layout.keys.includes('noSale') && !!posProfile?.enable_cash_movements &&
-              <button className="min-h-11 rounded border px-2" onClick={() => setNoSale(true)}>{t('till_cash.no_sale')}</button>}
-            <div className={cn('flex gap-1 overflow-x-auto', !layout.pages.length && 'lg:hidden')}>
-              {(layout.pages.length ? layout.pages.map(p => ({ name: p.label, label: p.label })) : categories || []).map(p =>
-                <button key={p.name} className="min-h-11 shrink-0 rounded border px-2 aria-pressed:bg-muted"
-                  aria-pressed={layout.pages.length ? page === p.name : selectedCategory === p.name}
-                  onClick={() => layout.pages.length ? setPage(page === p.name ? '' : p.name) : setSelectedCategory(selectedCategory === p.name ? '' : p.name)}>{p.label}</button>)}
+        <div data-testid="register-toolbar" className="px-3 py-2 bg-background text-foreground border-b border-border">
+          <div className="max-w-screen-xl mx-auto flex items-center gap-2">
+            {/* Keep PLUKeypad outside overflow-x-auto/overflow-y-hidden so its numeric popover never clips. */}
+            <div className="shrink-0">
+              <PLUKeypad disabled={Boolean(checkDetail) || isMenuInteractionDisabled() || isOrderInteractionDisabled?.()} multiplier={quantity} onQuantity={layout.keys.includes('quantity') ? setQuantity : undefined}
+                onLookup={(code, count) => {
+                  const item = menuItems?.find(row => row.item === code);
+                  if (!item || count > 99 || isMenuInteractionDisabled() || isOrderInteractionDisabled?.() ||
+                      item.unavailable_daypart || isUnavailable(availabilityMap?.[code])) return false;
+                  handleItemClick(item, count, true);
+                  return true;
+                }} />
             </div>
-          </div>
-          <div className="max-w-screen-xl mx-auto space-y-3">
-            <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden">
-              {/* <SearchBar
-                value={searchQuery}
-                onChange={setSearchQuery}
-                onVisibilityChange={setShowSearch}
-                isVisible={showSearch}
-                disabled={isMenuInteractionDisabled()}
-              /> */}
-              
+            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overflow-y-hidden">
+              {layout.keys.includes('repeat') && lastRound && lastRound.invoice === orderId &&
+                <button className="min-h-11 shrink-0 rounded border px-2 text-sm" onClick={repeatRound}>{t('workstation.repeat')}</button>}
+              {layout.keys.includes('noSale') && !!posProfile?.enable_cash_movements &&
+                <button className="min-h-11 shrink-0 rounded border px-2 text-sm" onClick={() => setNoSale(true)}>{t('till_cash.no_sale')}</button>}
+              {canShowCategories && <button type="button" aria-expanded={showMobileCategories} disabled={searching}
+                className="min-h-11 shrink-0 rounded border px-3 lg:hidden" onClick={() => setMobileCategoriesOpen(open => !open)}>
+                {t('pos_sidebar.categories')}
+              </button>}
+              {canShowCategories && selectedCategory && <button type="button" onClick={() => setSelectedCategory('')}
+                className="min-h-11 shrink-0 rounded-full bg-muted px-3">
+                {selectedCategoryLabel} <span aria-hidden="true">×</span>
+              </button>}
               <QuickFilterButton filter="all" icon={Star} label={t('common.all')} />
               <QuickFilterButton filter="special" icon={TrendingUp} label={t('menu.special_items')} />
               {openMenuItems.length > 0 && (
@@ -391,6 +396,12 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
               )}
               {branch && company && itemAvailabilityActions && <SoldOutSheet key={branch}
                 branch={branch} company={company} availability={availabilityMap} actions={itemAvailabilityActions} />}
+              {layout.pages.length > 0 && <div className="flex gap-1 overflow-x-auto">
+                {layout.pages.map(p =>
+                  <button key={p.label} className="min-h-11 shrink-0 rounded border px-2 aria-pressed:bg-muted"
+                    aria-pressed={page === p.label}
+                    onClick={() => setPage(page === p.label ? '' : p.label)}>{p.label}</button>)}
+              </div>}
             </div>
           </div>
         </div>

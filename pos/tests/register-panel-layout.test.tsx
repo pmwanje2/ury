@@ -85,6 +85,14 @@ const entry = (fields: Partial<ItemAvailability>): ItemAvailability => ({
 });
 
 describe('U-4 menu item card category', () => {
+  it('reserves inline-end space on both Tea and its long course for quick actions', () => {
+    render(<MenuCard id="1" item="TEA" name="Tea" price={170000} item_image={null}
+      course="Sandwiches & Wraps" availabilityActions={{ canRestore: false, update: vi.fn() }} />);
+    for (const row of [screen.getByRole('heading', { name: 'Tea' }), screen.getByText('Sandwiches & Wraps')]) {
+      expect(getComputedStyle(row).marginInlineEnd).toBe('44px');
+    }
+  });
+
   it.each(['Beverages', 'Desserts', 'Main Course', 'Starters'])(
     'gives the %s category its own row, away from the price and the stock chip',
     (course) => {
