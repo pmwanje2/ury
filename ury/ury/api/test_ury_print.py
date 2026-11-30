@@ -542,3 +542,34 @@ class TestReceiptDelivery(BillPrintTestCase):
 			self.assertEqual(result["status"], "Success")
 			api.complete_receipt_delivery(invoice, first["delivery_id"])
 			effects.assert_called_once()
+
+	def test_delivery_preserves_print_styles_and_removes_active_markup(self):
+		from uuid import uuid4
+		from bs4 import BeautifulSoup
+		from ury.ury.api import ury_print as api
+		from ury.ury.print_format.thermal_layout import thermal_receipt_css
+
+		invoice = "Fixture-" + uuid4().hex
+		frappe.get_doc({"doctype": "POS Invoice", "name": invoice, "docstatus": 1}).db_insert()
+		css = '@import url("/assets/receipt.css"); .sr::after { content: "A&B"; }'
+		unsafe = '<ScRiPt>untrusted()</ScRiPt><img src="/logo.png" OnError="untrusted()">'
+		rendered = {"style": css, "html": f'<html><body>{thermal_receipt_css()}<div class="sr">Check</div>{unsafe}</body></html>'}
+		with patch("frappe.www.printview.get_html_and_style", return_value=rendered):
+			first = api.prepare_receipt_delivery(invoice, str(uuid4()))
+		stored = frappe.db.get_value("URY Receipt Delivery", first["delivery_id"], "receipt_html")
+		self.assertIn(f"<style>{css}</style>", stored)
+		self.assertNotIn("untrusted", stored)
+		self.assertNotIn("<body", stored)
+		self.assertEqual(first["html"], stored)
+
+		# Exercise the read boundary independently of the write boundary.
+		frappe.db.set_value("URY Receipt Delivery", first["delivery_id"], "receipt_html", stored + unsafe)
+		response = api.receipt_delivery_view(first["delivery_id"])
+		html = response.get_data(as_text=True)
+		self.assertNotIn("untrusted", html)
+		for token in (css, "@page { margin: 0; }", "height: auto !important", "min-height: 0 !important", "display: block !important"):
+			self.assertIn(token, html)
+		page = BeautifulSoup(html, "html.parser")
+		self.assertIsNotNone(page.select_one("body.print-format-gutter > .print-format .sr"))
+		script, = page.find_all("script")
+		self.assertIn(f"script-src 'nonce-{script['nonce']}'", response.headers["Content-Security-Policy"])

@@ -63,3 +63,12 @@ class ThermalLayoutTest(unittest.TestCase):
             get.assert_called_once_with("POS Profile", "Front desk")
             get.side_effect = frappe.DoesNotExistError
             self.assertEqual(resolve_thermal_print_config(doc=doc)["printable_width_mm"], 68)
+
+    def test_hospitality_density(self):
+        from .thermal_layout import thermal_receipt_css
+        for paper in ("58mm", "80mm"):
+            css = thermal_receipt_css(paper_width=paper)
+            for token in ("padding: 1mm 2mm", "line-height: 1.18", "max-height: 12mm", ".sr-meta", ".sr-sig", ".sr-band", ".sr-ft"):
+                self.assertIn(token, css)
+        for css in (thermal_receipt_css(paper_width="A4"), thermal_receipt_css(density="standard")):
+            self.assertIn("max-height: 18mm", css)
