@@ -74,6 +74,7 @@ export function MenuItemCard({
   const isDisabled = Boolean(disabled || unavailableMessage)
   const showImage = Boolean(imageUrl) && !imageFailed
   const compact = compactWhenNoImage && !showImage
+  const reserveActionSpace = compact && hasTopEndAction
   const compactBadgeRow = compact && Boolean(promoBadge || unavailableMessage)
   const showQtyControls = typeof quantity === 'number' && quantity > 0
   // Cards that can show the stepper keep room for it under their content.
@@ -225,7 +226,7 @@ export function MenuItemCard({
         )}
       </div>
       <div className="flex flex-1 flex-col p-3">
-        <h3 className={cn('line-clamp-2 text-sm font-medium leading-5 text-gray-900', compact && hasTopEndAction && 'pe-9')} title={name}>
+        <h3 className={cn('line-clamp-2 text-sm font-medium leading-5 text-gray-900', reserveActionSpace && 'me-11')} title={name}>
           {name}
         </h3>
         {/* The course gets a row of its own so it is never squeezed against the
@@ -236,7 +237,8 @@ export function MenuItemCard({
             beside it. */}
         <p className={cn(
           'max-w-full truncate text-xs leading-4 text-gray-500',
-          compactWhenNoImage && course && 'self-start rounded-full bg-gray-100 px-2'
+          compactWhenNoImage && course && 'self-start rounded-full bg-gray-100 px-2',
+          reserveActionSpace && 'me-11 whitespace-normal break-words'
         )} title={course}>
           {course || '\u00a0'}
         </p>

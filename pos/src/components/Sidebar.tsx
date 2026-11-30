@@ -3,7 +3,7 @@ import { CategoryIcon } from '../lib/category-icons';
 import { usePOSStore } from '../store/pos-store';
 import { SidebarContainer, SidebarCard, SidebarActiveIndicator, sidebarItemVariants, Button, Badge } from '@ury/ui';
 import CommentDialog from './CommentDialog';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { t, tData } from '../i18n';
 
 interface SidebarProps {
@@ -11,19 +11,22 @@ interface SidebarProps {
 }
 
 const Sidebar = ({ disabled }: SidebarProps) => {
-  const { selectedCategory, setSelectedCategory, menuItems, categories, orderComment, setOrderComment } = usePOSStore();
+  const { selectedCategory, setSelectedCategory, menuItems, menuLoading, menuUnavailableOffline, error, categories, orderComment, setOrderComment } = usePOSStore();
   const [showCommentDialog, setShowCommentDialog] = useState(false);
 
-  // Count items per category
-  const getCategoryCount = (category: string) => {
-    const count = menuItems.filter(item => item.course === category).length;
-    return count;
-  };
+  const counts = useMemo(() => {
+    const byCourse = new Map<string, number>();
+    for (const item of menuItems) {
+      byCourse.set(item.course, (byCourse.get(item.course) ?? 0) + 1);
+    }
+    return byCourse;
+  }, [menuItems]);
 
-  const getAllItemsCount = () => {
-    const count = menuItems.length;
-    return count;
-  };
+  useEffect(() => {
+    if (selectedCategory && !menuLoading && !menuUnavailableOffline && !error && !counts.has(selectedCategory)) {
+      setSelectedCategory('');
+    }
+  }, [counts, selectedCategory, menuLoading, menuUnavailableOffline, error, setSelectedCategory]);
 
   const handleCommentSave = (comment: string) => {
     setOrderComment(comment);
@@ -55,7 +58,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
             </div>
             
             <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
-              {getAllItemsCount()}
+              {menuItems.length}
             </Badge>
           </Button>
 
@@ -65,9 +68,9 @@ const Sidebar = ({ disabled }: SidebarProps) => {
           {/* Category Items */}
           <div className="space-y-1">
             {categories.map((category) => {
-              const count = getCategoryCount(category.name);
+              const count = counts.get(category.name) ?? 0;
               const isActive = selectedCategory === category.name;
-              if (count === 0 && !isActive) return null;
+              if (count === 0) return null;
               return (
                 <Button
                   key={category.name}
