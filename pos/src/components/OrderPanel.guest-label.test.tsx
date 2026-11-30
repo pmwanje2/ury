@@ -66,6 +66,7 @@ async function submit() {
 
 it("the cart has a short guest label box bound to the store", () => {
   render(<OrderPanel />);
+  fireEvent.click(screen.getByTestId("order-details-toggle"));
   expect(box()).not.toBeNull();
   expect(box()!.maxLength).toBe(40);
   fireEvent.change(box()!, { target: { value: "David" } });
@@ -98,9 +99,11 @@ it("shows the check guest field before adding items and names the selected seat"
   });
   try {
     render(<OrderPanel />);
+    fireEvent.click(screen.getByTestId("order-details-toggle"));
     expect(box()).toBeVisible();
     const pill = screen.getByRole("button", { name: "S1 · Grace" });
     expect(box()!.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByTestId("seat-name-toggle"));
     fireEvent.change(screen.getByDisplayValue("Grace"), { target: { value: "Jo" } });
     expect(setSeatName).toHaveBeenCalledWith(1, "Jo");
   } finally {

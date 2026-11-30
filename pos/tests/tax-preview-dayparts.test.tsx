@@ -193,15 +193,15 @@ describe('POS-PR-7: Header status strip, MenuCard daypart/promo, OrderPanel & Pa
     vi.useRealTimers();
   });
 
-  it('Header renders Daypart, Order-Type, and Tax status strip without vendor strings', () => {
+  it('Header renders inline Daypart and Tax indicators in a single bar without vendor strings', () => {
     render(
       <BrowserRouter>
         <Header />
       </BrowserRouter>,
     );
     expect(screen.getByTestId('status-serving-period')).toHaveTextContent(/Happy Hour.*16:00–19:00/);
-    expect(screen.getByTestId('status-order-type')).toHaveTextContent('Dine In');
     expect(screen.getByTestId('status-tax-badge')).toHaveTextContent('VAT 18%');
+    expect(screen.queryByTestId('pos-status-strip')).not.toBeInTheDocument();
     expect(document.body.textContent || '').not.toMatch(VENDOR);
   });
 

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import OrderPanel from "./OrderPanel";
 
@@ -75,18 +75,21 @@ describe("OrderPanel", () => {
     expect(screen.getByText("cart.empty_title")).toBeInTheDocument();
   });
 
-  it("renders order type select", () => {
+  it("renders order type select inside Order details", () => {
     render(<OrderPanel />);
+    fireEvent.click(screen.getByTestId("order-details-toggle"));
     expect(screen.getByText("Order Type Select")).toBeInTheDocument();
   });
 
-  it("renders customer select", () => {
+  it("renders customer select inside Order details", () => {
     render(<OrderPanel />);
+    fireEvent.click(screen.getByTestId("order-details-toggle"));
     expect(screen.getByText("Customer Select")).toBeInTheDocument();
   });
 
-  it("displays pax counter", () => {
+  it("displays pax counter in Order details", () => {
     render(<OrderPanel />);
+    fireEvent.click(screen.getByTestId("order-details-toggle"));
     expect(screen.getByText("cart.pax")).toBeInTheDocument();
   });
 });
