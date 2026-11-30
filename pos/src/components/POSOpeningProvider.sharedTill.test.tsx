@@ -13,7 +13,7 @@ import { getChecklist } from '../lib/checklist-api';
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
-  profile: { name: 'POS-1', company: 'Test Co', custom_daily_pos_close: 1 },
+  profile: { name: 'POS-1', company: 'Test Co', custom_daily_pos_close: 1, ury_offline_capture: 1 },
   user: { name: 'operator@example.com', roles: ['URY Cashier'] },
 }));
 vi.mock('../store/root-store', () => ({ useRootStore: () => ({ user: state.user }) }));
@@ -196,6 +196,74 @@ describe('floor order routes (#71, upstream route gating)', () => {
     const openBilling = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Open billing');
     await act(async () => openBilling!.click());
     expect(container.textContent).toContain('Open POS Session');
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+});
+
+describe('paired shared till', () => {
+  const cacheKey = 'ury_offline_opening:' + state.user.name;
+  beforeEach(() => {
+    vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+    sessionStorage.removeItem(cacheKey);
+  });
+  afterEach(() => sessionStorage.removeItem(cacheKey));
+
+  it.each([[], 1])('admits the operator and caches the verified opening for empty response %j', async message => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message });
+    await render('/pos/orders');
+    expect(container.textContent).toContain('POS workspace');
+    expect(container.textContent).not.toContain('Till opened by');
+    expect(getPOSOpeningContext).toHaveBeenCalledWith(state.profile.name);
+    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toEqual(opening);
+    expect(createPOSOpening).not.toHaveBeenCalled();
+  });
+
+  it('keeps the checklist ahead of daily close and cache confirmation', async () => {
+    vi.mocked(getChecklist).mockResolvedValueOnce({ items: [], logName: 'LOG-1', logStatus: 'Pending', blockedBy: null });
+    await render();
+    expect(container.textContent).toContain('Finish opening checklist');
+    expect(validatePOSClose).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(cacheKey)).toBeNull();
+    await act(async () => container.querySelector('button')!.click());
+    expect(container.textContent).toContain('POS workspace');
+    expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks billing and cache confirmation when daily close is pending', async () => {
+    vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Failed' });
+    await render();
+    expect(container.textContent).toContain("Yesterday's session was never closed");
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(sessionStorage.getItem(cacheKey)).toBeNull();
+  });
+
+  it.each([
+    ['no shift', { occupied_entry: null }],
+    ['not joinable', { occupied_entry: { ...context.occupied_entry, joinable: false } }],
+    ['missing joinability', { occupied_entry: { ...context.occupied_entry, joinable: undefined } }],
+    ['missing entry name', { occupied_entry: { ...context.occupied_entry, name: undefined } }],
+    ['separate shifts', { multi_cashier: { ...context.multi_cashier, enabled: true } }],
+    ['other profile', { selected_profile: 'POS-2' }],
+    ['other company', { company: 'Other Co' }],
+  ] as const)('returns to the opening screen for %s', async (_, changes) => {
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, ...changes }));
+    await render();
+    expect(container.textContent).toMatch(/Till already open|Open POS Session/i);
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(sessionStorage.getItem(cacheKey)).toBeNull();
+  });
+
+  it('lets the opening screen load normally after a failed auto-join lookup', async () => {
+    vi.mocked(getPOSOpeningContext).mockRejectedValueOnce(new Error('Unavailable'));
+    await render();
+    continueButton();
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+
+  it('requires Continue if the paired floor pad is inactive', async () => {
+    vi.stubGlobal('floor_pad', { paired: true, till_open: false });
+    await render();
+    continueButton();
     expect(container.textContent).not.toContain('POS workspace');
   });
 });
