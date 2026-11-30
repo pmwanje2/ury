@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@ury/ui';
 import { t } from '../i18n';
+import { AgplAttribution } from './AgplAttribution';
 import { usePOSStore } from '../store/pos-store';
 import { getBranchReservationSettings } from '../lib/table-api';
 
@@ -67,7 +68,7 @@ const Footer = () => {
   ];
 
   return (
-    <div className="bg-white border-t border-border py-1.5 relative">
+    <div className="bg-white border-t border-border py-1 relative shrink-0">
       <nav className="max-w-screen-xl mx-auto px-1 sm:px-4 overflow-x-auto">
         <div className="flex justify-between sm:justify-center items-center sm:gap-1">
           {navItems.map((item) => (
@@ -79,7 +80,7 @@ const Footer = () => {
                   // Same rhythm as the Reports rail: a 28px icon chip carrying
                   // the active state, a 13px medium label, rounded-md hit area.
                   // Shrinks cleanly on phone widths so 390px never overflows.
-                  'flex flex-1 sm:flex-none min-w-0 sm:min-w-[4.5rem] flex-col items-center gap-0.5 sm:gap-1 rounded-md px-1 sm:px-3 py-1.5 text-[11px] sm:text-[13px] font-medium transition-colors',
+                  'flex flex-1 sm:flex-none min-w-0 sm:min-w-[4.5rem] flex-col items-center gap-0.5 sm:gap-1 rounded-md px-1 sm:px-3 py-1 text-[11px] sm:text-[13px] font-medium transition-colors',
                   isActive
                     ? 'text-primary font-semibold'
                     : 'text-gray-600 hover:bg-primary-50 hover:text-primary'
@@ -103,6 +104,7 @@ const Footer = () => {
           ))}
         </div>
       </nav>
+      <AgplAttribution />
     </div>
   );
 };

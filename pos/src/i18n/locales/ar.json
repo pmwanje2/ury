@@ -169,7 +169,10 @@
     "tax": "الضريبة",
     "offline_estimate": "تقدير دون اتصال — يتم التحقق عند إعادة الاتصال",
     "tax_preview_loading": "جاري حساب الضرائب...",
-    "toggle_breakdown": "تفاصيل الضريبة"
+    "toggle_breakdown": "تفاصيل الضريبة",
+    "order_details": "تفاصيل الطلب",
+    "select_table": "اختر طاولة",
+    "name_seat": "تسمية S{{seat}}"
   },
   "order": {
     "retry_copy": "إعادة محاولة طباعة النسخة",

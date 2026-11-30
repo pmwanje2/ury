@@ -208,7 +208,10 @@
     "tax": "Tax",
     "offline_estimate": "Offline estimate — verified on reconnect",
     "tax_preview_loading": "Calculating taxes...",
-    "toggle_breakdown": "Tax breakdown"
+    "toggle_breakdown": "Tax breakdown",
+    "order_details": "Order details",
+    "select_table": "Select table",
+    "name_seat": "Name S{{seat}}"
   },
   "order": {
     "retry_copy": "Retry copy",

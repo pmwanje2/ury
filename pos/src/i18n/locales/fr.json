@@ -152,7 +152,10 @@
     "tax": "Taxe",
     "offline_estimate": "Estimation hors ligne — vérifiée à la reconnexion",
     "tax_preview_loading": "Calcul des taxes...",
-    "toggle_breakdown": "Détail des taxes"
+    "toggle_breakdown": "Détail des taxes",
+    "order_details": "Détails de commande",
+    "select_table": "Choisir une table",
+    "name_seat": "Nommer S{{seat}}"
   },
   "order": {
     "retry_copy": "Réessayer la copie",

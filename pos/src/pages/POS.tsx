@@ -345,37 +345,24 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
         </div>
       )}
       <div inert={checkDetail ? true : undefined} className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", checkDetail && "hidden opacity-60 lg:flex")}>
-        <div className="p-2 bg-background text-foreground border-b border-border">
-          <div className="flex items-center gap-2">
-            <PLUKeypad disabled={isMenuInteractionDisabled() || isOrderInteractionDisabled?.()} multiplier={quantity} onQuantity={layout.keys.includes('quantity') ? setQuantity : undefined}
-              onLookup={(code, count) => {
-                const item = menuItems?.find(row => row.item === code);
-                if (!item || count > 99 || isMenuInteractionDisabled() || isOrderInteractionDisabled?.() ||
-                    item.unavailable_daypart || isUnavailable(availabilityMap?.[code])) return false;
-                handleItemClick(item, count, true);
-                return true;
-              }} />
-            {layout.keys.includes('repeat') && lastRound && lastRound.invoice === orderId &&
-              <button className="min-h-11 rounded border px-2" onClick={repeatRound}>{t('workstation.repeat')}</button>}
-            {layout.keys.includes('noSale') && !!posProfile?.enable_cash_movements &&
-              <button className="min-h-11 rounded border px-2" onClick={() => setNoSale(true)}>{t('till_cash.no_sale')}</button>}
-            {layout.pages.length > 0 && <div className="flex gap-1 overflow-x-auto">
-              {layout.pages.map(p =>
-                <button key={p.label} className="min-h-11 shrink-0 rounded border px-2 aria-pressed:bg-muted"
-                  aria-pressed={page === p.label}
-                  onClick={() => setPage(page === p.label ? '' : p.label)}>{p.label}</button>)}
-            </div>}
-          </div>
-          <div className="max-w-screen-xl mx-auto space-y-3">
-            <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden">
-              {/* <SearchBar
-                value={searchQuery}
-                onChange={setSearchQuery}
-                onVisibilityChange={setShowSearch}
-                isVisible={showSearch}
-                disabled={isMenuInteractionDisabled()}
-              /> */}
-              
+        <div data-testid="register-toolbar" className="px-3 py-2 bg-background text-foreground border-b border-border">
+          <div className="max-w-screen-xl mx-auto flex items-center gap-2">
+            {/* Keep PLUKeypad outside overflow-x-auto/overflow-y-hidden so its numeric popover never clips. */}
+            <div className="shrink-0">
+              <PLUKeypad disabled={Boolean(checkDetail) || isMenuInteractionDisabled() || isOrderInteractionDisabled?.()} multiplier={quantity} onQuantity={layout.keys.includes('quantity') ? setQuantity : undefined}
+                onLookup={(code, count) => {
+                  const item = menuItems?.find(row => row.item === code);
+                  if (!item || count > 99 || isMenuInteractionDisabled() || isOrderInteractionDisabled?.() ||
+                      item.unavailable_daypart || isUnavailable(availabilityMap?.[code])) return false;
+                  handleItemClick(item, count, true);
+                  return true;
+                }} />
+            </div>
+            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overflow-y-hidden">
+              {layout.keys.includes('repeat') && lastRound && lastRound.invoice === orderId &&
+                <button className="min-h-11 shrink-0 rounded border px-2 text-sm" onClick={repeatRound}>{t('workstation.repeat')}</button>}
+              {layout.keys.includes('noSale') && !!posProfile?.enable_cash_movements &&
+                <button className="min-h-11 shrink-0 rounded border px-2 text-sm" onClick={() => setNoSale(true)}>{t('till_cash.no_sale')}</button>}
               {canShowCategories && <button type="button" aria-expanded={showMobileCategories} disabled={searching}
                 className="min-h-11 shrink-0 rounded border px-3 lg:hidden" onClick={() => setMobileCategoriesOpen(open => !open)}>
                 {t('pos_sidebar.categories')}
@@ -409,6 +396,12 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
               )}
               {branch && company && itemAvailabilityActions && <SoldOutSheet key={branch}
                 branch={branch} company={company} availability={availabilityMap} actions={itemAvailabilityActions} />}
+              {layout.pages.length > 0 && <div className="flex gap-1 overflow-x-auto">
+                {layout.pages.map(p =>
+                  <button key={p.label} className="min-h-11 shrink-0 rounded border px-2 aria-pressed:bg-muted"
+                    aria-pressed={page === p.label}
+                    onClick={() => setPage(page === p.label ? '' : p.label)}>{p.label}</button>)}
+              </div>}
             </div>
           </div>
         </div>
