@@ -16,6 +16,7 @@ class CalibrationAPI(unittest.TestCase):
         self.enterContext(patch.object(api, "_", side_effect=str))
         self.enterContext(patch.object(frappe, "get_doc", return_value=self.profile))
         self.roles = self.enterContext(patch.object(frappe, "get_roles", return_value=["URY Manager"]))
+        self.enterContext(patch.object(frappe, "has_permission", return_value=True))
 
     def test_manager_save(self):
         result = api.save_receipt_calibration("Till", "58mm", horizontal_offset_mm=2)
@@ -60,3 +61,22 @@ class CalibrationAPI(unittest.TestCase):
         self.assertIn("44mm SAFE ZONE", html)
         self.assertIn("-1.5 mm", html)
         self.profile.save.assert_not_called()
+
+    def test_manager_without_profile_write_permission(self):
+        def save(ignore_permissions=False):
+            if not ignore_permissions:
+                raise frappe.PermissionError
+
+        self.profile.save.side_effect = save
+        with patch.object(frappe, "has_permission", return_value=False) as permission:
+            self.assertFalse(api.get_receipt_calibration("Till")["can_edit"])
+            permission.assert_called_with("POS Profile", ptype="write", doc=self.profile)
+            with self.assertRaises(frappe.PermissionError):
+                api.save_receipt_calibration("Till", "80mm")
+
+    def test_rpc_rejects_coercible_numbers(self):
+        with patch.object(frappe, "in_test", True):
+            for method in (api.save_receipt_calibration, api.get_alignment_test_slip_html):
+                for width, offset in (("68", 0), (68, True), (68, float("inf")), (73, 0)):
+                    with self.subTest(method=method.__name__, width=width, offset=offset), self.assertRaises(frappe.ValidationError):
+                        method(pos_profile="Till", paper_width="80mm", printable_width_mm=width, horizontal_offset_mm=offset)

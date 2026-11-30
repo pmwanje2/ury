@@ -77,3 +77,19 @@ it('saves manager settings and cleans up the frame after printing', async () => 
   win.dispatchEvent(new Event('afterprint'));
   expect(frame).not.toBeInTheDocument();
 });
+
+it.each([
+  ['A4', 200, 6, 178, false],
+  ['80mm', 72, -6, 68, true],
+] as const)('uses the effective safe width for %s', async (paper, width, offset, effective, warning) => {
+  render(<ReceiptCalibrationCard posProfile="Till" />);
+  const selector = await screen.findByRole('combobox');
+  fireEvent.change(selector, { target: { value: paper } });
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: String(width) } });
+  const nudge = screen.getByRole('button', { name: offset < 0 ? /left/i : /right/i });
+  for (let i = 0; i < 12; i++) fireEvent.click(nudge);
+  const label = screen.getByText(effective + ' mm');
+  expect(label.parentElement).toHaveStyle({ width: effective + 'mm' });
+  expect(Boolean(screen.queryByText(/enters the shaded printer margin/i))).toBe(warning);
+  if (paper === '80mm') expect(screen.getByText(/Select 80mm Receipt roll/)).toBeVisible();
+});
