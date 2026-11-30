@@ -1,4 +1,5 @@
 """Recover a continuously occupied table and conserve exact minor-unit split shares."""
+import json
 import unittest
 from datetime import timedelta
 from decimal import Decimal
@@ -34,6 +35,12 @@ class TestUninterruptedParty(unittest.TestCase):
                 b = self.fx.draft(a, "-middle", now_datetime(), custom_split_from=a.name if linked else None)
                 kitchen = self.fx.case.fx.kitchen
                 b = kitchen.configure(b, places, [dict(item_code="Tea"), dict(item_code="Bread")])
+                if linked:
+                    # This seating fixture models a sibling with known split ownership.
+                    balance = json.loads(b.custom_split_balance)
+                    balance.update(service_share=0.5, service_ranges=[["0", "1/2"]])
+                    b.db_set("custom_split_balance", json.dumps(balance))
+                    b = frappe.get_doc("POS Invoice", b.name)
 
                 a.db_set(dict(invoice_printed=1, custom_printing_time=now_datetime()))
                 self.assertTrue(ury_order.release_tables_after_print(a.name))

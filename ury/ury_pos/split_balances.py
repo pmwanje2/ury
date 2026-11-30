@@ -295,24 +295,35 @@ def _service_fee_units(snapshot, places):
                if row.get("custom_pos_charge_kind") == "Service Charge")
 
 
-def service_fee_family_members(check, filters, fields, **options):
+def effective_offline_fee_family(check):
     family = check.get("custom_offline_fee_family")
-    # Before the family field existed, replay recorded all three markers on
-    # Auto Split Check. Merge Rounds alone only sets the conflict flag.
+    if not family and check.get("custom_split_from") and cint(check.get("custom_offline_conflict")):
+        # Pre-upgrade Auto Split Check recorded its family only as the replay ID.
+        return check.get("ury_client_order_id")
+    return family
+
+
+def service_fee_family_members(check, filters, fields, **options):
+    family = effective_offline_fee_family(check)
+    if family:
+        return frappe.get_all("POS Invoice", filters=filters, fields=fields, or_filters=[
+            ["custom_offline_fee_family", "=", family], "or", [
+                ["custom_offline_fee_family", "is", "not set"], "and",
+                ["ury_client_order_id", "=", family], "and",
+                ["custom_split_from", "is", "set"], "and", ["custom_offline_conflict", "=", 1],
+            ],
+        ], **options)
     return frappe.get_all("POS Invoice", filters={
-        **filters, "custom_offline_fee_family": family or ["is", "not set"],
-    }, or_filters=None if family else {
+        **filters, "custom_offline_fee_family": ["is", "not set"],
+    }, or_filters={
         "custom_split_from": ["is", "not set"], "ury_client_order_id": ["is", "not set"],
         "custom_offline_conflict": 0,
     }, fields=fields, **options)
 
 
 def is_independent_fee_root(check):
-    family = check.get("custom_offline_fee_family")
     client_id = check.get("ury_client_order_id")
-    return bool(client_id and (family == client_id or (
-        not family and check.get("custom_split_from") and cint(check.get("custom_offline_conflict"))
-    )))
+    return bool(client_id and effective_offline_fee_family(check) == client_id)
 
 
 def is_split_fee_member(check):
@@ -328,22 +339,10 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
     """Allocate in integer minor units and leave the exact residual on Check 1."""
     repricing = _repricing_split_discount(check)
     saved = get_saved_split_balance(check) if check.get("custom_split_balance") and not repricing else None
-    legacy_parent = saved is None and is_split_fee_member(check)
     if splitting and move_map and saved and saved.get("service_share") is None and saved.get("service_ranges") is not None:
         saved["service_share"] = float(sum(Fraction(end) - Fraction(start) for start, end in saved["service_ranges"]))
-    unresolved = saved is not None and saved.get("service_share") is None
-    if splitting and move_map and unresolved and is_split_fee_member(check):
-        from ury.ury_pos.pricing_actions import match_service_charge_rule
-
-        profile = frappe.get_cached_doc("POS Profile", check.pos_profile) if check.get("pos_profile") else None
-        rule = (match_service_charge_rule(check, profile) or {}) if profile else {}
-        saved_fee = any(tax.get("custom_pos_charge_kind") == "Service Charge" and flt(tax.get("tax_amount"))
-                        for tax in saved["taxes"])
-        rule_requires_share = not flt(check.get("custom_service_charge_override_rate")) and (
-            flt(check.get("custom_service_charge_override_amount")) > 0
-            or rule.get("charge_mode") == "Fixed Amount" or flt(rule.get("min_amount_floor")) > 0
-        )
-        legacy_parent = saved_fee or rule_requires_share
+    unresolved = saved is None or (splitting and move_map and saved.get("service_share") is None)
+    legacy_parent = unresolved and is_split_fee_member(check)
     if legacy_parent and move_map:
         frappe.throw(coded_message(
             "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),

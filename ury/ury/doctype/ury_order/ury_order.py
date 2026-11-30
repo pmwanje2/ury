@@ -1122,7 +1122,9 @@ def _apply_check_split(
             item.custom_kitchen_anchor = item.get("custom_kitchen_anchor") or source.name
         if origin in anchored_origins or 0 < moved < item.qty:
             item.custom_origin_invoice_item = origin
-    from ury.ury_pos.split_balances import allocate_split_balances, is_independent_fee_root, set_split_balance
+    from ury.ury_pos.split_balances import (
+        allocate_split_balances, effective_offline_fee_family, is_independent_fee_root, set_split_balance,
+    )
 
     split_root = source.name if is_independent_fee_root(source) else source.get("custom_split_from") or source.name
 
@@ -1180,9 +1182,7 @@ def _apply_check_split(
     split_group = source.get("custom_split_group") or frappe.generate_hash(length=10)
     source.custom_split_group = split_group
 
-    if is_independent_fee_root(source):
-        source.custom_offline_fee_family = source.ury_client_order_id
-    new_invoice.custom_offline_fee_family = source.get("custom_offline_fee_family")
+    new_invoice.custom_offline_fee_family = effective_offline_fee_family(source)
     new_invoice.custom_split_from = split_root
     new_invoice.custom_split_group = split_group
     new_invoice.invoice_printed = 0
