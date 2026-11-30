@@ -685,7 +685,7 @@ def reprice_split_discount(checks, *, precisions=None):
         if precisions is not None:
             for doc, prior in active:
                 snapshot, _ = allocate_split_balances(doc, {}, *precisions(doc, doc.get("company")))
-                for field in ("service_share", "service_allocation", "service_ranges"):
+                for field in ("service_share", "service_allocation", "service_ranges", "original_service_allocation"):
                     if field in prior:
                         snapshot[field] = prior[field]
                     else:
@@ -726,10 +726,21 @@ def refresh_split_service_balance(doc, prior, allocation, places):
         delta = sum(_decimal(priced["taxes"][i].get(field)) for i in service) - sum(
             _decimal(row.get(field)) for row in old_rows if row.get("custom_pos_charge_kind") in kinds
         )
-        for name in ("grand_total", "total_taxes_and_charges", "taxes_and_charges_added", "rounded_total"):
+        for name in ("grand_total", "total_taxes_and_charges", "taxes_and_charges_added"):
             key = prefix + name
-            if key in prior["header"] and (name != "rounded_total" or prior["header"][key]):
+            if key in prior["header"]:
                 prior["header"][key] = float(_decimal(prior["header"][key]) + delta)
+    # Run only ERPNext's rounding step against the preserved historical totals.
+    # Initializing the full calculator here would reprice the other tax rows.
+    from erpnext.controllers.taxes_and_totals import calculate_taxes_and_totals
+
+    doc.grand_total = prior["header"]["grand_total"]
+    doc.base_grand_total = prior["header"]["base_grand_total"]
+    calculator = calculate_taxes_and_totals.__new__(calculate_taxes_and_totals)
+    calculator.doc = doc
+    calculator.set_rounded_total()
+    for field in ("rounded_total", "rounding_adjustment", "base_rounded_total", "base_rounding_adjustment"):
+        prior["header"][field] = doc.get(field)
     prior.update(taxes=rows, details=details)
     prior.pop("service_allocation", None)
     if allocation is not None:
@@ -1122,6 +1133,8 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
     # of a flat charge or minimum to another sibling.
     if service_share is not None:
         balance["service_share"] = service_share
+    if "original_service_allocation" in saved:
+        balance["original_service_allocation"] = saved["original_service_allocation"]
     if service_allocation is not None:
         balance["service_allocation"] = service_allocation
     if service_ranges is not None:

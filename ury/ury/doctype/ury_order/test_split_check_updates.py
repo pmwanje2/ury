@@ -1145,6 +1145,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
             if sum(shares) == 1:
                 self.assertEqual(recover_legacy_service_share(root, json.loads(root.custom_split_balance)), 0)
             else:
+                root = frappe.get_doc("POS Invoice", root.name)
                 self.assertIsNone(recover_legacy_service_share(root, json.loads(root.custom_split_balance)))
                 with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
                     self.fx.split(root, [root.items[0]])

@@ -19,6 +19,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from copy import deepcopy
 from decimal import Decimal, ROUND_CEILING
+from fractions import Fraction
 import json
 import math
 from typing import Any
@@ -1588,6 +1589,7 @@ def recover_legacy_service_share(doc, snapshot):
         "custom_split_group": group, "name": ["!=", doc.name],
     }, fields=["name", "docstatus", "custom_split_balance"])
     remaining = Decimal(1)
+    rational_total = Fraction(0)
     unknown = []
     for sibling in siblings:
         balance = json.loads(sibling.custom_split_balance or "{}")
@@ -1598,7 +1600,12 @@ def recover_legacy_service_share(doc, snapshot):
             if not 0 <= share <= 1:
                 return None
             remaining -= Decimal(str(share))
-    if abs(remaining) <= Decimal("1e-9"):
+            # Recover simple fractions only if they round-trip to the saved float.
+            ranges = balance.get("service_ranges")
+            fraction = (sum(Fraction(end) - Fraction(start) for start, end in ranges)
+                        if ranges is not None else Fraction(share).limit_denominator())
+            rational_total += fraction if float(fraction) == share else Fraction(str(share))
+    if remaining == 0 or rational_total == 1:
         return 0.0 if siblings and not unknown else None
     if remaining < 0:
         return None
@@ -2185,6 +2192,9 @@ def current_service_charge_amount(doc) -> float:
 
 
 def _recalculate_service_charge(doc, profile, action, *, new_rate=None, new_amount=None):
+    was_adjusted = any(doc.get(field) for field in (
+        "custom_service_charge_waived", "custom_service_charge_override_rate", "custom_service_charge_override_amount",
+    ))
     waived = action == "waive" or (action == "change" and (new_rate == 0 or new_amount == 0))
     doc.custom_service_charge_waived = int(waived)
     doc.custom_service_charge_override_rate = flt(new_rate) if action == "change" and not waived else 0.0
@@ -2197,10 +2207,21 @@ def _recalculate_service_charge(doc, profile, action, *, new_rate=None, new_amou
 
         prior = get_saved_split_balance(doc)
         if prior:
+            active = prior.get("service_allocation")
+            rule = match_service_charge_rule(doc, profile)
+            basis = {key: rule.get(key) for key in (
+                "charge_mode", "fixed_amount", "rate", "min_amount_floor", "calculation_basis",
+                "account_head", "order_type", "min_pax",
+            )} if rule else None
+            if not was_adjusted and active and basis:
+                prior["original_service_allocation"] = dict(basis=basis, allocation=active)
+            if action == "restore":
+                original = prior.pop("original_service_allocation", None)
+                active = original["allocation"] if original and original["basis"] == basis else None
             with reprice_split_discount([doc]):
                 allocation = sync_service_charge(
                     doc, profile, service_share=prior.get("service_share"),
-                    service_ranges=prior.get("service_ranges"), service_allocation=prior.get("service_allocation"),
+                    service_ranges=prior.get("service_ranges"), service_allocation=active,
                 )
                 doc.calculate_taxes_and_totals()
                 balance = refresh_split_service_balance(doc, prior, allocation, _split_balance_precisions(doc, doc.company))
@@ -2220,16 +2241,14 @@ def service_charge_approval_amount(doc, profile, action, *, new_rate=None, new_a
     if action != "change" or (new_rate is None and new_amount is None):
         return None
 
-    if new_rate is None:
-        proposed = new_amount
-    elif new_rate == 0:
+    if new_rate == 0 or new_amount == 0:
         proposed = 0
     else:
         # Round and redistribute the discount on a detached copy of the check.
         # Keep the locked invoice untouched until approval succeeds.
         preview = frappe.get_doc(doc.as_dict()) if callable(getattr(doc, "as_dict", None)) else deepcopy(doc)
         with _with_currency_precision(preview, _doc_precision(preview, "total_taxes_and_charges")):
-            _recalculate_service_charge(preview, profile, action, new_rate=new_rate)
+            _recalculate_service_charge(preview, profile, action, new_rate=new_rate, new_amount=new_amount)
         proposed = current_service_charge_amount(preview)
     return max(abs(proposed), abs(current - proposed))
 
