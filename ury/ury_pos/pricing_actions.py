@@ -1545,7 +1545,7 @@ def _legacy_floor_share(doc, snapshot):
         if fee <= flt(net * flt(rule.get("rate")) / 100, _doc_precision(doc)):
             return None
         fixed = flt(rule.get("min_amount_floor"))
-    return min(1, fee / fixed) if fixed > 0 and fee > 0 else None
+    return fee / fixed if 0 < fee <= fixed else None
 
 
 def recover_legacy_service_share(doc, snapshot):
@@ -1553,34 +1553,36 @@ def recover_legacy_service_share(doc, snapshot):
     group = doc.get("custom_split_group")
     if not group:
         return 1
+    own = _legacy_floor_share(doc, snapshot)
+    if own is not None:
+        return own
     siblings = frappe.get_all("POS Invoice", filters={
-        "custom_split_group": group, "name": ["!=", doc.name], "docstatus": ["!=", 2],
-    }, fields=["name", "custom_split_balance"])
-    remaining = 1
-    unresolved = []
+        "custom_split_group": group, "name": ["!=", doc.name],
+    }, fields=["name", "docstatus", "custom_split_balance"])
+    if not siblings:
+        return None
+    remaining = Decimal(1)
     for sibling in siblings:
+        # A discarded share may have been transferred during consolidation.
+        # The remaining active shares alone cannot establish the complement.
+        if sibling.docstatus == 2:
+            return None
         balance = json.loads(sibling.custom_split_balance or "{}")
         share = balance.get("service_share")
         if share is None and balance:
             share = _legacy_floor_share(frappe.get_doc("POS Invoice", sibling.name), balance)
-        if share is None:
-            unresolved.append(balance)
-        else:
-            remaining -= share
-    remaining = max(0, remaining)
-    if not unresolved:
-        return remaining
-    own = _legacy_floor_share(doc, snapshot)
-    if own is not None:
-        return min(remaining, own)
-    # No floor-bound fee survives on these siblings. Use the split allocator's
-    # relative net weights, falling back to quantity for zero-value checks.
-    balances = [snapshot, *unresolved]
-    weights = [flt(b.get("header", {}).get("net_total")) for b in balances]
-    if not sum(weights):
-        weights = [sum(flt(row.get("qty")) for row in b.get("items", {}).values()) for b in balances]
-    total_weight = sum(weights)
-    return remaining * weights[0] / total_weight if total_weight else remaining / len(weights)
+        if share is None or not 0 <= share <= 1:
+            return None
+        remaining -= Decimal(str(share))
+    return float(remaining) if 0 < remaining <= 1 else None
+
+
+def _require_service_share(share):
+    if share is None:
+        frappe.throw(coded_message(
+            "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
+        ))
+    return share
 
 
 def sync_service_charge(doc, profile=None, *, retained_balance=None, service_share=1) -> None:
@@ -1669,7 +1671,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": 0 if incremental else flt(flt(override_amount) * service_share, prec),
+            "tax_amount": 0 if incremental else flt(flt(override_amount) * _require_service_share(service_share), prec),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1680,7 +1682,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
             "account_head": account,
             "description": desc,
             "rate": 0.0,
-            "tax_amount": 0 if incremental else flt(flt(effective_rule["fixed_amount"]) * service_share, prec),
+            "tax_amount": 0 if incremental else flt(flt(effective_rule["fixed_amount"]) * _require_service_share(service_share), prec),
             "cost_center": cost_center,
             "included_in_print_rate": 0,
             "custom_pos_charge_kind": "Service Charge",
@@ -1688,7 +1690,9 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
     else:
         eff_rate = flt(override_rate) if has_override_rate else flt(effective_rule["rate"])
         calc_basis = effective_rule.get("calculation_basis") or "Post-Discount Subtotal"
-        floor_amt = 0.0 if has_override else flt(flt(effective_rule.get("min_amount_floor")) * service_share, prec)
+        floor_amt = 0.0 if has_override else flt(effective_rule.get("min_amount_floor"))
+        if service_share is not None:
+            floor_amt = flt(floor_amt * service_share, prec)
 
         computed_amt = None
         if incremental and floor_amt:
@@ -1709,10 +1713,13 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
                 retained_net = flt(retained_balance["header"].get("net_total"))
                 added_net = flt(pre_disc_net * (1 - flt(doc.get("additional_discount_percentage")) / 100), prec)
             whole_fee = flt((retained_net + added_net) * eff_rate / 100, prec)
+            if whole_fee < floor_amt:
+                _require_service_share(service_share)
             computed_amt = max(0, flt(whole_fee - retained_fee, prec))
         elif calc_basis == "Pre-Discount Subtotal":
             computed_amt = flt(pre_disc_net * eff_rate / 100.0, prec)
             if floor_amt > 0 and computed_amt < floor_amt:
+                _require_service_share(service_share)
                 computed_amt = floor_amt
 
         if computed_amt is not None:
@@ -1738,6 +1745,7 @@ def sync_service_charge(doc, profile=None, *, retained_balance=None, service_sha
                 est_post_net = pre_disc_net
 
             if floor_amt > 0 and flt(est_post_net * eff_rate / 100.0, prec) < floor_amt:
+                _require_service_share(service_share)
                 sc_row = {
                     "charge_type": "Actual",
                     "account_head": account,

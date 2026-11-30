@@ -443,9 +443,7 @@ def allocate_split_balances(check, move_map, currency_places, base_places):
             header = snapshot["header"]
             if adjustment in header and rounded in header and header.get(grand) is not None and check.get(rounded):
                 header[rounded] = _amount(_units(header[grand], places) + _units(header[adjustment], places), places)
-    if "service_share" in (saved or {}) or (saved is None and any(
-        tax.get("custom_pos_charge_kind") == "Service Charge" for tax in source["taxes"]
-    )):
+    if saved is None or "service_share" in saved:
         share = _decimal((saved or {}).get("service_share", 1))
         child_share = share * Decimal(local_ratio.numerator) / Decimal(local_ratio.denominator)
         source["service_share"], child["service_share"] = float(share - child_share), float(child_share)
@@ -517,7 +515,9 @@ def get_saved_split_balance(doc):
     ):
         from ury.ury_pos.pricing_actions import recover_legacy_service_share
 
-        snapshot["service_share"] = recover_legacy_service_share(doc, snapshot)
+        share = recover_legacy_service_share(doc, snapshot)
+        if share is not None:
+            snapshot["service_share"] = share
     return snapshot
 
 
@@ -749,6 +749,7 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
             if field in values:
                 merged[field] = float(_decimal(merged.get(field)) + _decimal(values[field]))
 
+    complete_share = True
     for doc, snapshot in zip(checks, saved, strict=True):
         if (doc.get("currency"), _decimal(doc.get("conversion_rate")) or Decimal(1)) != (
             destination.get("currency"), _decimal(destination.get("conversion_rate")) or Decimal(1),
@@ -766,6 +767,8 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
                     for row in doc.items if row.name in snapshot["items"])
         if "service_share" in snapshot:
             combined["service_share"] = combined.get("service_share", 0) + snapshot["service_share"]
+        else:
+            complete_share = False
         merged_keys = {}
         for key, row, values in rows:
             merged_keys[key] = line_keys[row.name]
@@ -826,6 +829,8 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
                 "base_amount": detail.get("base_amount", detail.get("amount")),
                 "base_taxable_amount": detail.get("base_taxable_amount", detail.get("taxable_amount")),
             }, DETAIL_AMOUNTS)
+    if not complete_share:
+        combined.pop("service_share", None)
     return combined, line_keys
 
 
@@ -864,7 +869,7 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
     from ury.ury_pos.pricing_actions import sync_service_charge
 
     has_service = any(tax.get("custom_pos_charge_kind") == "Service Charge" for tax in saved["taxes"])
-    service_share = saved["service_share"] if has_service else None
+    service_share = saved.get("service_share")
     places = currency_places, base_places
     remainder, _ = allocate_split_balances(retained, removed, *places)
     surviving = [row for row in retained.items if row.name in remainder["items"]]
@@ -892,7 +897,10 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
                     break
                 taxes.append({**tax.as_dict(), **rule})
             delta.set("taxes", taxes)
-        sync_service_charge(delta, profile, retained_balance=remainder)
+        sync_service_charge(
+            delta, profile, retained_balance=remainder,
+            service_share=service_share if has_service or service_share is not None else 1,
+        )
         for tax in delta.taxes:
             if tax.charge_type == "Actual" and tax.get("custom_pos_charge_kind") != "Service Charge":
                 tax.tax_amount = 0
@@ -908,7 +916,7 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
                 break
             if "rounding_source" in prior:
                 added["rounding_source"] = prior["rounding_source"]
-        increment.pop("service_share", None)
+        increment["service_share"] = 0  # Added items do not transfer ownership between checks.
         set_split_balance(delta, increment, [row.name for row in delta.items])
         # A quantity increase has the same child name in both fragments.
         balance, _ = combine_split_balances([retained, delta], *places, line_keys={name: name for name in current})

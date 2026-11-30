@@ -2360,8 +2360,16 @@ def consolidate_checks(destination, sources):
     verified_priv_child_rates = {}
     merged_items = {line_keys[row.name]: row for row in destination.items} if split_consolidation else {}
     billing_keys = [line_keys[row.name] for row in destination.items] if split_balance else []
+    seat_names = _stored_seat_names(destination)
+    contributed_names = {}
     for source in sources:
+        source_names = _stored_seat_names(source)
+        for seat, name in source_names.items():
+            seat_names.setdefault(seat, name)
         for row in source.items:
+            seat = str(cint(row.get("custom_seat_no")))
+            if seat != "0":
+                contributed_names[seat] = source_names.get(seat)
             origin = row.get("custom_origin_invoice_item") or row.name
             key = line_keys.get(row.name)
             appended = merged_items.get(key)
@@ -2394,6 +2402,8 @@ def consolidate_checks(destination, sources):
                 if appended.get("reservation_line_key"):
                     verified_priv_child_rates[("rkey", str(appended.get("reservation_line_key")))] = verified_rate
 
+    seat_names.update(contributed_names)
+    destination.custom_seat_names = json.dumps({seat: name for seat, name in seat_names.items() if name})
     if split_consolidation:
         _reassign_merged_kitchen_anchors(destination, sources, dependants)
         if split_balance:
