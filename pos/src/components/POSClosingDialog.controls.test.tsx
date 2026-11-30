@@ -21,6 +21,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
   vi.restoreAllMocks();
   useRootStore.setState(rootInit, true);
   usePOSStore.setState(posInit, true);
@@ -239,7 +241,18 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
       reasons: [{ code: 'OTHER', description: 'Other', requires_note: 1, applies_to: [] }],
     });
 
-    render(<POSClosingDialog open onOpenChange={vi.fn()} />);
+    const profile = usePOSStore.getState().posProfile!;
+    usePOSStore.setState({ posProfile: { ...profile, ury_offline_capture: 1 } });
+    const own = { name: 'POS-OPE-A', company: profile.company, pos_profile: profile.name };
+    vi.spyOn(openingApi, 'checkPOSOpening').mockResolvedValue({ message: [own] });
+    const router = createMemoryRouter([{ path: '*', element: (
+      <POSOpeningProvider><ShiftWorkspace /></POSOpeningProvider>
+    ) }], { initialEntries: ['/orders'] });
+    render(<><RouterProvider router={router} /><POSClosingDialog open onOpenChange={vi.fn()} /></>);
+    await screen.findByText('POS workspace');
+    const key = 'ury_offline_opening:cashier@example.com';
+    const cached = sessionStorage.getItem(key);
+    expect(cached).toContain(own.name);
     // Selects the other cashier's till
     expect(await screen.findByText(/Peter Cashier/i)).toBeInTheDocument();
     const input = await screen.findByRole('spinbutton');
@@ -254,6 +267,8 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
     for (const digit of ['2', '4', '6', '8']) {
       fireEvent.click(await screen.findByRole('button', { name: digit }));
     }
+    vi.spyOn(checklistApi, 'getChecklist').mockRejectedValue(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({ logStatus: 'Complete', logName: null, items: [], blockedBy: null });
     fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
 
     await waitFor(() =>
@@ -266,6 +281,11 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
         }),
       ),
     );
+    expect.soft(sessionStorage.getItem(key)).toBe(cached);
+    expect.soft(screen.queryByText('POS workspace')).toBeInTheDocument();
+    await act(() => router.navigate('/dashboard'));
+    await act(() => router.navigate('/orders'));
+    expect(await screen.findByText('POS workspace')).toBeInTheDocument();
   });
 
   it('formats free-text Over/Short reason under active catch-all POS Reason for #147 R2 validation', async () => {
@@ -443,7 +463,7 @@ describe('confirmed shift closure', () => {
     ) }], { initialEntries: ['/orders'] });
     render(<RouterProvider router={router} />);
     await screen.findByText('POS workspace');
-    expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual(entry);
+    expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject(entry);
     await act(() => router.navigate(route));
     if (route === '/settings') {
       fireEvent.click(screen.getByRole('button', { name: 'Close POS / End Shift' }));

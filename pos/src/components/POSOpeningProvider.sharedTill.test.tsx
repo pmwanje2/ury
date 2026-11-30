@@ -10,6 +10,7 @@ import {
   checkPOSOpening, createPOSOpening, getPOSOpeningContext, validatePOSClose, type POSOpeningContext,
 } from '../lib/pos-opening-api';
 import { getChecklist } from '../lib/checklist-api';
+import { revokeConfirmedOpening } from '../lib/confirmed-opening';
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
@@ -64,6 +65,8 @@ beforeEach(async () => {
   state.closing = false;
   state.user = { ...state.user, name: context.user };
   sessionStorage.clear();
+  localStorage.clear();
+  state.profile.custom_daily_pos_close = 1;
   await initI18n('en');
   vi.mocked(checkPOSOpening).mockResolvedValue({ message: [] });
   vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext(context));
@@ -228,7 +231,7 @@ describe('paired shared till', () => {
     expect(container.textContent).toContain('POS workspace');
     expect(container.textContent).not.toContain('Till opened by');
     expect(getPOSOpeningContext).toHaveBeenCalledWith(state.profile.name);
-    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toEqual(opening);
+    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toMatchObject(opening);
     expect(createPOSOpening).not.toHaveBeenCalled();
   });
 
@@ -256,7 +259,7 @@ describe('paired shared till', () => {
   });
 
   it('uses the confirmed opening when the paired shift lookup loses connectivity', async () => {
-    const confirmed = JSON.stringify(opening);
+    const confirmed = JSON.stringify({ ...opening, daily_pos_close: true });
     sessionStorage.setItem(cacheKey, confirmed);
     vi.mocked(getPOSOpeningContext).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await render();
@@ -272,7 +275,7 @@ describe('paired shared till', () => {
     await act(async () => container.querySelector('button')!.click());
     expect(getPOSOpeningContext).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('POS workspace');
-    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toEqual(opening);
+    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toMatchObject(opening);
   });
 
   it('keeps the checklist ahead of daily close and cache confirmation', async () => {
@@ -383,5 +386,48 @@ describe('opening session lifecycle', () => {
     expect(container.textContent).toContain('POS workspace');
     await act(async () => reject({ httpStatus: 403 }));
     expect(container.textContent).toContain('POS workspace');
+  });
+});
+
+describe('offline admission after a policy change or close', () => {
+  const key = 'ury_offline_opening:' + context.user;
+  it.each([0, 1])('requires confirmation under daily close when previously confirmed with policy %i', async policy => {
+    state.profile.custom_daily_pos_close = policy;
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    await act(async () => container.querySelectorAll('button')[1].click());
+    state.profile.custom_daily_pos_close = 1;
+    vi.mocked(validatePOSClose).mockRejectedValue(new TypeError('Failed to fetch'));
+    await act(async () => container.querySelector('button')!.click());
+    expect(validatePOSClose).toHaveBeenCalledWith(state.profile.name);
+    expect(container.textContent.includes('POS workspace')).toBe(policy === 1);
+  });
+
+  it('revokes a sibling tab immediately and rejects stale session data on offline remount', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    const cached = sessionStorage.getItem(key)!;
+    // The closing tab has its own window and session, but shares localStorage.
+    const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
+    try {
+      revokeConfirmedOpening('other-cashier', opening.name);
+    } finally {
+      dispatch.mockRestore();
+    }
+    for (const signal of Object.keys(localStorage)) {
+      await act(async () => window.dispatchEvent(new StorageEvent('storage', {
+        key: signal, newValue: localStorage.getItem(signal), storageArea: localStorage,
+      })));
+    }
+    expect.soft(container.textContent).not.toContain('POS workspace');
+    expect.soft(sessionStorage.getItem(key)).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    sessionStorage.setItem(key, cached);
+    vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
+    await render('/orders');
+    expect(container.textContent).not.toContain('POS workspace');
   });
 });
