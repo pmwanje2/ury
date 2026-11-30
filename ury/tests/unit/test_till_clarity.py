@@ -539,6 +539,15 @@ class TestGuestLabelOnSplitBill(unittest.TestCase):
         self.assertFalse(any(call.args[:1] == ("Customer",) for call in self.db_get_value.call_args_list))
         self.assertFalse(any(call.args[:1] == ("Customer",) for call in self.get_doc.call_args_list))
 
+    def test_split_bill_inherits_single_moved_seat_name(self):
+        self.source.custom_seat_names = '{"1":"Grace"}'
+        self.source.items[0].custom_seat_no = 1
+        with patch.object(ury_order, "_load_check_for_split", return_value=self.source), patch.object(
+            ury_order, "_authorize_check_split", return_value=self.source.company
+        ):
+            self._split()
+        self.assertEqual(self.new_invoice.custom_guest_label, "Grace")
+
     def test_split_bill_keeps_the_source_label_when_none_is_given(self):
         self.source.custom_guest_label = "Susan"
         self._split()

@@ -261,3 +261,31 @@ it("renders the site logo with its configured accessible name", () => {
     expect(screen.getByRole("img")).toHaveAccessibleName("Example site");
   } finally { vi.unstubAllGlobals(); }
 });
+
+vi.mock("../lib/floor-session", async (original) => ({
+  ...await original<typeof import("../lib/floor-session")>(),
+  floorSignOut: vi.fn(),
+}));
+
+it("switches waiter directly on paired floor tills for transient operators", async () => {
+  const { floorSignOut } = await import("../lib/floor-session");
+  mockPosProfile.value = { custom_floor_stay_signed_in_roles: [{ role: "URY Manager" }] };
+  mockUser.roles = ["URY Cashier"];
+  const header = () => <BrowserRouter><Header /></BrowserRouter>;
+  const { rerender } = render(header());
+  const button = () => screen.queryByRole("button", { name: "header.switch_waiter" });
+  try {
+    expect(button()).toBeNull();
+    window.floor_pad = { paired: true, till_open: true };
+    rerender(header());
+    expect(button()).toBeVisible();
+    await userEvent.click(button()!);
+    expect(floorSignOut).toHaveBeenCalledOnce();
+    mockUser.roles.push("URY Manager");
+    rerender(header());
+    expect(button()).toBeNull();
+  } finally {
+    delete window.floor_pad;
+    mockUser.roles = [];
+  }
+});

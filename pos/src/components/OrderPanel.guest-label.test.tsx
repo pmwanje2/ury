@@ -88,3 +88,22 @@ it("clearing the label on an existing order sends it blank so the server clears 
   const payload = await submit();
   expect(payload).toEqual(expect.objectContaining({ invoice: "INV-1", guest_label: "" }));
 });
+
+it("shows the check guest field before adding items and names the selected seat", () => {
+  const previous = { ...state };
+  const setSeatName = vi.fn();
+  Object.assign(state, {
+    activeOrders: [], selectedOrderType: "Dine In", activeSeat: 1, setActiveSeat: vi.fn(),
+    seatNames: { 1: "Grace" }, setSeatName,
+  });
+  try {
+    render(<OrderPanel />);
+    expect(box()).toBeVisible();
+    const pill = screen.getByRole("button", { name: "S1 · Grace" });
+    expect(box()!.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue("Grace"), { target: { value: "Jo" } });
+    expect(setSeatName).toHaveBeenCalledWith(1, "Jo");
+  } finally {
+    Object.assign(state, previous);
+  }
+});
