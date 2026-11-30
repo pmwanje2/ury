@@ -15,7 +15,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         fx = r18.TestIssuedOwnership()
         fx.setUp()
         self.addCleanup(fx.doCleanups)
-        root, _ = fx.fx.prepare("USD", 2)
+        root, self.other_check = fx.fx.prepare("USD", 2)
         root.append("taxes", dict(name="floor-vat", account_head="VAT", charge_type="On Net Total", rate=18))
         root.taxes[-1].db_insert()
         if service_mode:
@@ -598,6 +598,54 @@ class TestSplitCheckUpdates(unittest.TestCase):
         sibling.db_set("custom_split_balance", None)
         with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
             allocate_split_balances(frappe.get_doc("POS Invoice", check.name), {row.name: 1}, 2, 2)
+
+    def test_resplit_recovers_zero_fee_from_saved_sibling(self):
+        from ury.ury_pos import pricing_actions
+
+        with patch.object(pricing_actions, "match_service_charge_rule", return_value=None):
+            root, sibling = self.split(two_items_each=True)
+            self.omit_snapshot_fields(root, "service_share", "service_ranges", "service_allocation")
+            root = frappe.get_doc("POS Invoice", root.name)
+            self.assertEqual(json.loads(sibling.custom_split_balance)["service_share"], 0.5)
+            self.assertEqual(pricing_actions.recover_legacy_service_share(root, json.loads(root.custom_split_balance)), 0.5)
+            child = self.fx.split(root, [root.items[0]])
+            for check in (root, child):
+                self.assertEqual(json.loads(check.reload().custom_split_balance)["service_share"], 0.25)
+                self.assertEqual(self.service_fee(check), 0)
+
+    def independent_check_merge(self, grouped_destination):
+        root, half = self.split(service_mode="Fixed Amount", fixed_amount=20)
+        independent = self.other_check
+        independent.db_set("custom_split_balance", None)
+        independent = frappe.get_doc("POS Invoice", independent.name)
+        independent.set_paid_amount = independent.set_outstanding_amount = Mock()
+        independent.items[0].item_code = "Tea"
+        for tax in root.taxes:
+            independent.append("taxes", {field: tax.get(field) for field in (
+                "charge_type", "row_id", "account_head", "rate", "custom_pos_charge_kind")})
+        independent.items[0].price_list_rate = independent.items[0].rate = 100
+        service = next(t for t in independent.taxes if t.custom_pos_charge_kind == "Service Charge")
+        service.tax_amount = 20
+        independent.calculate_taxes_and_totals()
+        self.fx.fx.persist(independent)
+        self.assertEqual(self.service_fee(independent), 20)
+        target, source = (half, independent) if grouped_destination else (independent, half)
+        merged = self.fx.fx.merge(target, source)
+        self.assertEqual(merged.custom_split_group, root.custom_split_group)
+        self.assertEqual(self.service_fee(merged), 30)
+        self.assertEqual(json.loads(merged.custom_split_balance).get("service_share"), 1.5)
+        child = self.fx.split(merged, [next(row for row in merged.items if row.item_code == "Tea")])
+        self.assertEqual([json.loads(doc.reload().custom_split_balance)["service_share"]
+                          for doc in (root, merged, child)], [0.5, 0.75, 0.75])
+        self.assertEqual([self.service_fee(doc) for doc in (root, merged, child)], [10, 10, 20])
+        self.sync(root, self.payload(root), native_service=True)
+        self.assertEqual(self.service_fee(root), 10)
+
+    def test_add_split_child_to_independent_check(self):
+        self.independent_check_merge(grouped_destination=False)
+
+    def test_add_independent_check_to_split_child(self):
+        self.independent_check_merge(grouped_destination=True)
 
     def test_resplit_locks_unresolved_zero_fee_with_disabled_rule(self):
         from ury.ury_pos import pricing_actions
