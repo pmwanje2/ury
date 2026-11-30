@@ -22,6 +22,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
             rule = dict(charge_mode=service_mode, rate=service_rate, fixed_amount=10, min_amount_floor=minimum,
                         taxable=1, calculation_basis=basis,
                         account_head="Service", description="Service")
+            self.service_rule = rule
             self.enterContext(patch.object(pricing_actions, "match_service_charge_rule", return_value=rule))
             for idx, tax in enumerate((
                 dict(charge_type="Actual", account_head="Service", tax_amount=20 if service_mode == "Percentage" else 10,
@@ -412,6 +413,24 @@ class TestSplitCheckUpdates(unittest.TestCase):
         self.assertEqual({t.custom_pos_charge_kind: t.tax_amount for t in doc.taxes if t.custom_pos_charge_kind},
                          {"Service Charge": fee, "Service Charge Tax": vat})
 
+    def test_rate_change_with_explicit_sibling_share(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        self.legacy_round(child, 200)
+        self.assertEqual(sum(t.tax_amount for t in child.taxes if t.custom_pos_charge_kind == "Service Charge"), 15)
+        self.assertEqual(json.loads(root.custom_split_balance)["service_share"], 0.5)
+        self.service_rule["rate"] = 2
+        self.keep_line(child, 0, 129.80)
+        self.assert_native_service(child, 10, 1.80)
+        self.assertEqual(json.loads(child.custom_split_balance)["service_share"], 0.5)
+
+    def test_rate_change_without_proven_share_locks_removal(self):
+        root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
+        self.legacy_round(child, 200)
+        self.legacy_round(root, 200)
+        self.service_rule["rate"] = 2
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-SPLIT-ALLOCATION-LOCKED"):
+            self.keep_line(child, 0)
+
     def test_legacy_discarded_sibling(self):
         root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
         self.legacy_round(child, 10)
@@ -444,6 +463,14 @@ class TestSplitCheckUpdates(unittest.TestCase):
         merged = self.fx.fx.merge(root.reload(), child)
         self.assertEqual(json.loads(merged.custom_seat_names),
                          {"1": "Jo", "3": "Sam", **({"2": label} if label else {})})
+
+    def test_merge_unnamed_overlapping_seat(self):
+        root, child = self.split(names='{"1":"Jo"}')
+        for check in (root, child):
+            check.items[0].db_set("custom_seat_no", 1)
+        child.db_set("custom_seat_names", "{}")
+        merged = self.fx.fx.merge(root.reload(), child.reload())
+        self.assertEqual(json.loads(merged.custom_seat_names), {"1": "Jo"})
 
     def test_merge_renamed_seat(self):
         self.merge_seat_name("Ada")
