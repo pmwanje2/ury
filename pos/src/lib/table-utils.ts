@@ -126,7 +126,7 @@ export function formatMergedTableLabel(
   if (!primary) return '';
   const partners = parseMergedWith(mergedTables);
   if (!partners.length) return primary;
-  return [primary, ...partners].sort(compareTableNames).join(' + ');
+  return [primary, ...partners.sort(compareTableNames)].join(' + ');
 }
 
 export function formatMergedTableLabelFromGroup(members: string[]): string {

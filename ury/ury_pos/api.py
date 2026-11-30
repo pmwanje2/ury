@@ -4461,30 +4461,24 @@ def credit_accounts(pos_profile: str, query: str):
     if not text or not profile.customer:
         return []
     pattern = '%' + text + '%'
-    excluded = list(filter(None, default_accounts(profile)))
-    accounts = []
-    offset = 0
-    while len(accounts) < 20:
-        customers = frappe.get_list(
-            'Customer', filters={'disabled': 0, 'name': ['not in', excluded]},
-            or_filters={'name': ['like', pattern], 'customer_name': ['like', pattern]},
-            fields=['name', 'customer_name'], order_by='customer_name asc, name asc',
-            start=offset, page_length=20,
-        )
-        if not customers:
-            break
-        limits = frappe.get_all(
-            'Customer Credit Limit',
-            filters={'parenttype': 'Customer', 'parentfield': 'credit_limits',
-                     'parent': ['in', [row.name for row in customers]],
-                     'company': profile.company, 'credit_limit': ['>', 0]},
-            fields=['parent', 'credit_limit'],
-        )
-        by_customer = {row.parent: row.credit_limit for row in limits}
-        accounts.extend((row, by_customer[row.name]) for row in customers if row.name in by_customer)
-        if len(customers) < 20:
-            break
-        offset += len(customers)
+    excluded = default_accounts(profile)
+    limits = frappe.get_all(
+        'Customer Credit Limit',
+        filters={'parenttype': 'Customer', 'parentfield': 'credit_limits',
+                 'company': profile.company, 'credit_limit': ['>', 0]},
+        fields=['parent', 'credit_limit'], limit_page_length=0,
+    )
+    by_customer = {}
+    for row in limits:
+        if row.parent not in excluded:
+            by_customer[row.parent] = max(by_customer.get(row.parent, 0), row.credit_limit)
+    if not by_customer:
+        return []
+    accounts = frappe.get_list(
+        'Customer', filters={'disabled': 0, 'name': ['in', list(by_customer)]},
+        or_filters={'name': ['like', pattern], 'customer_name': ['like', pattern]},
+        fields=['name', 'customer_name'], order_by='customer_name asc, name asc', page_length=20,
+    )
     currency = frappe.get_cached_value('Company', profile.company, 'default_currency')
     profile_currency = (profile.get('currency') or currency or '').strip()
     conversion_rate = 1.0
@@ -4504,7 +4498,8 @@ def credit_accounts(pos_profile: str, query: str):
                 )
             ) or 0.0
     result = []
-    for row, limit in accounts[:20]:
+    for row in accounts:
+        limit = by_customer[row.name]
         outstanding = balance(row.name, profile.company)
         result.append(dict(name=row.name, customer_name=row.customer_name, balance=outstanding,
                            limit=limit, available=frappe.utils.flt(limit)-outstanding,
