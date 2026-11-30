@@ -23,11 +23,11 @@ vi.mock("../i18n", () => ({
 }));
 
 vi.mock("@ury/ui", () => ({
-  SidebarContainer: ({ children, disabled }: any) => <div data-testid="sidebar" data-disabled={disabled}>{children}</div>,
+  SidebarContainer: ({ children, disabled, className }: any) => <div className={className} data-testid="sidebar" data-disabled={disabled}>{children}</div>,
   SidebarCard: ({ children }: any) => <div>{children}</div>,
   SidebarActiveIndicator: () => <div data-testid="active-indicator" />,
   Button: ({ children, disabled, ...props }: any) => <button {...props} disabled={disabled}>{children}</button>,
-  Badge: ({ children }: any) => <div>{children}</div>,
+  Badge: ({ children, className }: any) => <div className={className}>{children}</div>,
   sidebarItemVariants: ({ active }: any) => active ? "active-sidebar-item" : "sidebar-item",
 }));
 
@@ -56,7 +56,11 @@ describe("Sidebar", () => {
     });
     render(<Sidebar />);
     expect(screen.queryByRole("button", { name: /Main Course/ })).toBeNull();
-    expect(screen.getByTitle("Desserts")).toHaveClass("truncate");
+    expect(screen.getByTestId("sidebar")).toHaveClass("w-48");
+    expect(screen.getByTitle("Desserts")).toHaveClass("min-w-0", "flex-1", "truncate");
+    const active = screen.getByRole("button", { name: /Desserts/ });
+    expect(within(active).getByText("0")).toHaveClass("shrink-0");
+    expect(screen.getByTitle("pos_sidebar.all_items")).toBeInTheDocument();
   });
 
   it("renders sidebar container", () => {

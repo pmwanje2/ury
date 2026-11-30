@@ -90,6 +90,7 @@ describe("MenuList", () => {
     await waitFor(() => {
       const cards = screen.getAllByTestId("menu-card");
       expect(cards).toHaveLength(2);
+      expect(cards[0].parentElement).toHaveClass("grid-cols-[repeat(auto-fill,minmax(148px,1fr))]");
     });
   });
 
@@ -196,6 +197,7 @@ describe("MenuList", () => {
     });
     render(<MenuList onItemClick={() => {}} />);
     expect(screen.getByTestId("menu-card")).toHaveTextContent("Chicken Biryani");
+    expect(screen.getByTestId("menu-card").parentElement).toHaveClass("grid-cols-[repeat(auto-fill,minmax(148px,1fr))]");
     expect(screen.getByRole("status")).toHaveTextContent('1 result for "Biryani"');
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(setSearchQuery).toHaveBeenCalledWith("");

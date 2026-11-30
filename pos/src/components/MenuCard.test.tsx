@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import MenuCard from './MenuCard';
+import { categoryAccentForCourse } from '../lib/category-accent';
 import type { ItemAvailability } from '../lib/availability-api';
 
 vi.mock('@ury/core', () => ({ formatCurrency: (amount: number) => `Rs. ${amount}` }));
@@ -20,8 +21,8 @@ describe('MenuCard availability gating', () => {
   it('compacts image-less tiles and reserves the availability action space', () => {
     render(<MenuCard {...baseProps} availabilityActions={{ canRestore: false, update: vi.fn() }} />);
     expect(screen.queryByText('CH')).toBeNull();
-    expect(screen.getByRole('heading')).toHaveClass('pe-11');
-    expect(screen.getByRole('button', { name: baseProps.name })).toHaveClass('min-h-24', 'border-s-4');
+    expect(screen.getByRole('heading')).toHaveClass('pe-9');
+    expect(screen.getByRole('button', { name: baseProps.name })).toHaveClass('min-h-[88px]', 'border-s-4', categoryAccentForCourse(baseProps.course));
   });
 
   it('lets a cashier mark a dish sold out without adding it to an order', async () => {
