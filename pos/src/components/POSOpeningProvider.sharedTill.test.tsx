@@ -146,6 +146,17 @@ describe('shared till continuation', () => {
     expect(createPOSOpening).not.toHaveBeenCalled();
   });
 
+  it('prioritizes selected-profile daily close over a shift elsewhere on Continue', async () => {
+    await render();
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({
+      ...context, daily_close_pending: true, occupied_entry: { ...context.occupied_entry, joinable: false },
+    }));
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [{ ...opening, name: 'OPEN-2', pos_profile: 'POS-2' }] });
+    await act(async () => continueButton().click());
+    expect(container.textContent).toContain("Yesterday's session was never closed");
+    expect(container.textContent).not.toMatch(/Open Session Elsewhere|Continue to POS|POS workspace/i);
+  });
+
   it('keeps the daily-close gate on continuation', async () => {
     await render();
     vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Failed' });
@@ -291,6 +302,26 @@ describe('paired shared till', () => {
     await act(async () => container.querySelector('button')!.click());
     expect(container.textContent).toContain('POS workspace');
     expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires a paired admission at the live cutoff when the cached policy is disabled', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-20T04:58:00Z'));
+      state.profile.custom_daily_pos_close = 0;
+      const deadline = Date.parse('2026-11-20T05:00:00Z');
+      vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Success', business_day_end_ms: deadline });
+      await render('/register');
+      expect(container.textContent).toContain('POS workspace');
+      expect.soft(readConfirmedOpening(cacheKey)).toMatchObject({ daily_pos_close: true, business_day_end_ms: deadline });
+      vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
+      await act(async () => vi.advanceTimersByTimeAsync(180000));
+      expect(container.textContent).not.toContain('POS workspace');
+      expect(container.textContent).toContain('Retry');
+      expect(readConfirmedOpening(cacheKey)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('honors live daily-close pending on auto-join with a stale profile', async () => {
