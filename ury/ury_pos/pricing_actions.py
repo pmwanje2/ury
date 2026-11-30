@@ -1527,14 +1527,14 @@ def _normalize_tax_indices(doc) -> None:
         _set_row_attr(row, "idx", idx)
 
 
-def _legacy_floor_share(doc, snapshot):
-    """Only a fixed or floor-bound monetary charge identifies the split fraction."""
+def _legacy_floor_evidence(doc, snapshot):
+    """Return the local share and whether the charge supports inference under the current rule."""
     profile = frappe.get_cached_doc("POS Profile", doc.pos_profile) if doc.get("pos_profile") else None
     rule = match_service_charge_rule(doc, profile) if profile else None
     if not rule or flt(doc.get("custom_service_charge_override_rate")) > 0:
-        return None
-    fee = sum(flt(t.get("tax_amount")) for t in snapshot["taxes"]
-              if t.get("custom_pos_charge_kind") == "Service Charge")
+        return None, False
+    charges = [row for row in snapshot["taxes"] if row.get("custom_pos_charge_kind") == "Service Charge"]
+    fee = sum(flt(row.get("tax_amount")) for row in charges)
     fixed = flt(doc.get("custom_service_charge_override_amount"))
     if not fixed and rule["charge_mode"] == "Fixed Amount":
         fixed = flt(rule.get("fixed_amount"))
@@ -1542,36 +1542,68 @@ def _legacy_floor_share(doc, snapshot):
         net = flt(snapshot["header"].get("net_total"))
         if rule.get("calculation_basis") == "Pre-Discount Subtotal":
             net += sum(flt(row.get("distributed_discount_amount")) for row in snapshot["items"].values())
-        if fee <= flt(net * flt(rule.get("rate")) / 100, _doc_precision(doc)):
-            return None
+        saved_rate = max((flt(row.get("rate")) for row in charges), default=0)
+        precision = _doc_precision(doc)
+        current_rate = flt(rule.get("rate"))
+        if fee <= flt(net * current_rate / 100, precision):
+            return None, not saved_rate or saved_rate == current_rate
+        if fee <= flt(net * saved_rate / 100, precision):
+            return None, False
+        if not saved_rate:
+            # An Actual row has no historical percentage. A later profile
+            # revision or multiple paid components can hide an above-floor round.
+            if profile.get("modified") and doc.get("creation"):
+                from frappe.utils import get_datetime
+
+                if get_datetime(profile.modified) > get_datetime(doc.creation):
+                    return None, False
+            indices = {i for i, row in enumerate(snapshot["taxes"])
+                       if row.get("custom_pos_charge_kind") == "Service Charge"}
+            paid_details = [row for row in snapshot.get("details", ())
+                            if row.get("tax") in indices and flt(row.get("amount")) > 0]
+            if len(paid_details) > 1 or sum(flt(row.get("tax_amount")) > 0 for row in charges) > 1:
+                return None, False
         fixed = flt(rule.get("min_amount_floor"))
-    return fee / fixed if 0 < fee <= fixed else None
+    return (fee / fixed, True) if 0 < fee <= fixed else (None, False)
 
 
 def recover_legacy_service_share(doc, snapshot):
     """Recover a legacy allocation from the persisted members of the split group."""
+    if snapshot.get("service_share") is not None:
+        return snapshot["service_share"]
     group = doc.get("custom_split_group")
     if not group:
         return 1
-    own = _legacy_floor_share(doc, snapshot)
-    if own is not None:
-        return own
     siblings = frappe.get_all("POS Invoice", filters={
         "custom_split_group": group, "name": ["!=", doc.name],
     }, fields=["name", "docstatus", "custom_split_balance"])
-    if not siblings:
-        return None
     remaining = Decimal(1)
+    unknown = []
     for sibling in siblings:
-        # A discarded share may have been transferred during consolidation.
-        # The remaining active shares alone cannot establish the complement.
-        if sibling.docstatus == 2:
-            return None
         balance = json.loads(sibling.custom_split_balance or "{}")
         share = balance.get("service_share")
-        if share is None and balance:
-            share = _legacy_floor_share(frappe.get_doc("POS Invoice", sibling.name), balance)
-        if share is None or not 0 <= share <= 1:
+        if sibling.docstatus == 2 or share is None:
+            unknown.append((sibling, balance))
+        if share is not None:
+            if not 0 <= share <= 1:
+                return None
+            remaining -= Decimal(str(share))
+    if remaining <= 0:
+        return None
+    if siblings and not unknown:
+        return float(remaining)
+
+    own, rule_consistent = _legacy_floor_evidence(doc, snapshot)
+    if own is not None and Decimal(str(own)) <= remaining:
+        return own
+    # A discarded sibling may have transferred its allocation during a merge.
+    if not siblings or not rule_consistent:
+        return None
+    for sibling, balance in unknown:
+        if sibling.docstatus == 2 or not balance:
+            return None
+        share, _ = _legacy_floor_evidence(frappe.get_doc("POS Invoice", sibling.name), balance)
+        if share is None:
             return None
         remaining -= Decimal(str(share))
     return float(remaining) if 0 < remaining <= 1 else None

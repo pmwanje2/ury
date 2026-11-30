@@ -2361,6 +2361,7 @@ def consolidate_checks(destination, sources):
     merged_items = {line_keys[row.name]: row for row in destination.items} if split_consolidation else {}
     billing_keys = [line_keys[row.name] for row in destination.items] if split_balance else []
     seat_names = _stored_seat_names(destination)
+    occupied_seats = {str(cint(row.get("custom_seat_no"))) for row in destination.items}
     contributed_names = {}
     for source in sources:
         source_names = _stored_seat_names(source)
@@ -2368,8 +2369,9 @@ def consolidate_checks(destination, sources):
             seat_names.setdefault(seat, name)
         for row in source.items:
             seat = str(cint(row.get("custom_seat_no")))
-            if seat != "0":
+            if seat != "0" and (seat not in occupied_seats or seat in source_names):
                 contributed_names[seat] = source_names.get(seat)
+            occupied_seats.add(seat)
             origin = row.get("custom_origin_invoice_item") or row.name
             key = line_keys.get(row.name)
             appended = merged_items.get(key)
