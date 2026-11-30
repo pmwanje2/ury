@@ -10,7 +10,7 @@ from ury.ury.doctype.ury_order import test_pos_pr9_r18 as r18, ury_order as orde
 
 class TestSplitCheckUpdates(unittest.TestCase):
     def split(self, rate=100, names='{"2":"Grace"}', service_mode=None, service_rate=10, minimum=0,
-              basis="Pre-Discount Subtotal", fixed_amount=10, two_items_each=False):
+              basis="Pre-Discount Subtotal", fixed_amount=10, two_items_each=False, item_rates=None, initial_fee=None):
         fx = r18.TestIssuedOwnership()
         fx.setUp()
         self.addCleanup(fx.doCleanups)
@@ -25,7 +25,8 @@ class TestSplitCheckUpdates(unittest.TestCase):
             self.service_rule = rule
             self.enterContext(patch.object(pricing_actions, "match_service_charge_rule", return_value=rule))
             for idx, tax in enumerate((
-                dict(charge_type="Actual", account_head="Service", tax_amount=(minimum or 20) if service_mode == "Percentage" else fixed_amount,
+                dict(charge_type="Actual", account_head="Service", tax_amount=initial_fee if initial_fee is not None else (
+                         (minimum or 20) if service_mode == "Percentage" else fixed_amount),
                      custom_pos_charge_kind="Service Charge"),
                 dict(charge_type="On Previous Row Amount", row_id=2, account_head="VAT", rate=18,
                      custom_pos_charge_kind="Service Charge Tax"),
@@ -34,6 +35,9 @@ class TestSplitCheckUpdates(unittest.TestCase):
         rows = [dict(item_code="Fish", rate=rate, price_list_rate=rate), dict(item_code="Bread", custom_seat_no=2)]
         if two_items_each:
             rows.extend([dict(item_code="Rice"), dict(item_code="Soup", custom_seat_no=2)])
+        if item_rates is not None:
+            for row, price in zip(rows, item_rates, strict=True):
+                row.update(rate=price, price_list_rate=price)
         root = fx.configure(root, 2, rows)
         root.db_set("custom_seat_names", names)
         child = frappe.get_doc(dict(doctype="POS Invoice", name="floor-child", disable_rounded_total=1,
@@ -445,6 +449,36 @@ class TestSplitCheckUpdates(unittest.TestCase):
 
     def test_binding_minimum_residual_after_removals(self):
         self.check_residual_after_removals("Percentage")
+
+    def service_fee(self, check):
+        return sum(t.tax_amount for t in check.reload().taxes if t.custom_pos_charge_kind == "Service Charge")
+
+    def test_minimum_first_binds_after_removals(self):
+        settings = frappe.get_system_settings
+        with patch.object(frappe, "get_system_settings", side_effect=lambda key: (
+            "Commercial Rounding" if key == "rounding_method" else settings(key)
+        )):
+            checks = self.split(service_mode="Percentage", minimum=20.01, initial_fee=40,
+                                two_items_each=True, item_rates=(150, 150, 50, 50))
+            self.assertEqual([self.service_fee(check) for check in checks], [20, 20])
+            for check in checks:
+                self.keep_line(check, 1)
+            self.assertEqual(sorted(self.service_fee(check) for check in checks), [10, 10.01])
+
+    def restore_service_after_free_line(self, mode):
+        checks = self.split(service_mode=mode, minimum=20.01, fixed_amount=20.01,
+                            two_items_each=True, item_rates=(100, 100, 0, 0))
+        check = next(check for check in checks if self.service_fee(check) == 10.01)
+        self.keep_line(check, 1)
+        self.assertEqual(self.service_fee(check), 0)
+        self.sync(check, self.payload(check), tea_rate=50, native_service=True)
+        self.assertEqual(self.service_fee(check), 10.01)
+
+    def test_restore_fixed_charge_after_free_line(self):
+        self.restore_service_after_free_line("Fixed Amount")
+
+    def test_restore_minimum_after_free_line(self):
+        self.restore_service_after_free_line("Percentage")
 
     def test_rate_change_with_explicit_sibling_share(self):
         root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
