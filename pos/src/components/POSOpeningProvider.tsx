@@ -1,5 +1,5 @@
 import TillLogout from './TillLogout';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
 import { offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { useLocation } from 'react-router-dom';
@@ -81,6 +81,7 @@ function readConfirmedOpening(key: string | null): POSOpeningEntryRef | null {
 }
 
 const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
+  const checkSeqRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [blockingState, setBlockingState] = useState<OpeningBlockingState | null>(null);
   const [blockingMessage, setBlockingMessage] = useState<string>('');
@@ -127,7 +128,9 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   // resumeEntry: continue on another operator's joinable open till. It takes
   // the same company/profile, checklist and daily-close path as an own entry.
   const checkPOSStatus = useCallback(async (resumeEntry?: POSOpeningEntryRef) => {
-    if (!posProfile) return;
+    const seq = ++checkSeqRef.current;
+    const isCurrent = () => seq === checkSeqRef.current;
+    if (!posProfile || !isGated) return;
 
     const key = getUserSessionStorageKey('ury_offline_opening', user?.name);
     const invalidate = () => { if (key) sessionStorage.removeItem(key); };
@@ -140,9 +143,14 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       const response = resumeEntry
         ? { message: [resumeEntry] }
         : await checkPOSOpening(user?.name);
+      if (!isCurrent()) return;
       let entries = normalizeOpenEntries(response.message);
       if (!resumeEntry && !entries?.length && isFloorPadActive()) {
-        const context = await getPOSOpeningContext(posProfile.name).catch(() => null);
+        const context = await getPOSOpeningContext(posProfile.name).catch(error => {
+          if (isLinkDown(error)) throw error;
+          return null;
+        });
+        if (!isCurrent()) return;
         const occupied = context?.occupied_entry;
         if (
           context && occupied?.joinable === true && occupied.name &&
@@ -169,12 +177,14 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         if (posProfile.name) {
           try {
             const { logStatus } = await getChecklist(posProfile.name, 'Opening');
+            if (!isCurrent()) return;
             if (logStatus !== 'Complete') {
               setNeedsOpeningChecklist(true);
               setIsLoading(false);
               return;
             }
           } catch (error) {
+            if (!isCurrent()) return;
             console.error('Failed to check opening checklist status:', error);
             // On error, block on the checklist for safety.
             setNeedsOpeningChecklist(true);
@@ -184,6 +194,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         }
         if (posProfile.custom_daily_pos_close === 1) {
           const closeResponse = await validatePOSClose(posProfile.name);
+          if (!isCurrent()) return;
           if (closeResponse.message === 'Failed') {
             setBlockingState('dailyClosePending');
             setIsLoading(false);
@@ -231,6 +242,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       if (posProfile.name) {
         try {
           const { logStatus } = await getChecklist(posProfile.name, 'Opening');
+          if (!isCurrent()) return;
           if (logStatus !== 'Complete') {
             invalidate();
             setNeedsOpeningChecklist(true);
@@ -238,6 +250,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
             return;
           }
         } catch (error) {
+          if (!isCurrent()) return;
           if (isLinkDown(error)) throw error;
           invalidate();
           console.error('Failed to check opening checklist status:', error);
@@ -250,6 +263,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
       if (posProfile.custom_daily_pos_close === 1) {
         const closeResponse = await validatePOSClose(posProfile.name);
+        if (!isCurrent()) return;
         if (closeResponse.message === 'Failed') {
           invalidate();
           setBlockingState('dailyClosePending');
@@ -261,6 +275,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       if (key && offlineCaptureEnabled(posProfile)) sessionStorage.setItem(key, JSON.stringify(matchingEntry));
       setIsLoading(false);
     } catch (error) {
+      if (!isCurrent()) return;
       const confirmed = isLinkDown(error) && offlineCaptureEnabled(posProfile) ? readConfirmedOpening(key) : null;
       if (confirmed && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company) {
         setExistingEntry(confirmed);
@@ -288,7 +303,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
       setIsLoading(false);
     }
-  }, [posProfile, user?.name, clearBlockingState]);
+  }, [posProfile, user?.name, isGated, clearBlockingState]);
 
   const refreshOutletShiftMeta = useCallback(() => {
     void fetchPosProfile?.();
@@ -307,11 +322,10 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     refreshOutletShiftMeta();
   }, [clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
-  useEffect(() => {
-    if (posProfile && !settled) {
-      checkPOSStatus();
-    }
-  }, [posProfile, checkPOSStatus, settled]);
+  useLayoutEffect(() => {
+    void checkPOSStatus();
+    return () => { ++checkSeqRef.current; };
+  }, [checkPOSStatus]);
 
   if (settled) return <>{children}</>;
 
@@ -325,7 +339,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     );
   }
 
-  if (isLoading) {
+  if (isGated && isLoading) {
     return (
       <div className="fixed inset-0 bg-white flex items-center justify-center z-50">
         <div className="text-center">
@@ -337,7 +351,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     );
   }
 
-  if (showClosingDialog && posProfile) {
+  if (isGated && showClosingDialog && posProfile) {
     return (
       <POSClosingDialog
         open={showClosingDialog}
@@ -352,7 +366,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   // Opening requirements (blocking state, checklist, or opening entry creation)
   // only block transactional routes (/register, /tables, /orders).
   // Cashiers can freely view non-gated routes like /dashboard.
-  if (!isGated && (!existingEntry || blockingState || needsOpeningChecklist)) {
+  if (!isGated) {
     return (
       <>
         {children}

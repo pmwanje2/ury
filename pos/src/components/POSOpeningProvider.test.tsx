@@ -92,6 +92,8 @@ vi.mock("../i18n", () => ({
 describe("POSOpeningProvider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCheckPOSOpening.mockReset();
+    mockValidatePOSClose.mockReset();
     mockPathname = "/register";
     mockGetChecklist.mockResolvedValue({ logStatus: "Complete" });
   });
