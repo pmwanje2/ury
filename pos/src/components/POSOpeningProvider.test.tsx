@@ -313,6 +313,10 @@ describe("POSOpeningProvider", () => {
   });
 });
 
+beforeEach(() => {
+  mockValidatePOSClose.mockResolvedValue({ message: 'Success' });
+});
+
 describe('offline opening confirmation', () => {
   const profile = mockPosProfile as typeof mockPosProfile & { ury_offline_capture?: number };
   const opening = { name: 'OPEN-1', pos_profile: profile.name, company: profile.company };

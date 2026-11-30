@@ -95,6 +95,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   const {
     posProfile,
     requiresOutletSelection,
+    switchOutlet,
     showVoluntaryClosing,
     setShowVoluntaryClosing,
     fetchPosProfile,
@@ -163,12 +164,13 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
             context.selected_profile !== resumeEntry.pos_profile || context.company !== resumeEntry.company ||
             context.multi_cashier?.enabled) resumeEntry = undefined;
       }
-      const response = resumeEntry
-        ? { message: [resumeEntry] }
-        : await checkPOSOpening(userName);
-      if (!isCurrent()) return;
-      let entries = normalizeOpenEntries(response.message);
-      if (!resumeEntry && !entries?.length && isFloorPadActive()) {
+      let entries: POSOpeningEntryRef[] | null = resumeEntry ? [resumeEntry] : null;
+      if (!resumeEntry && !dailyClosePending) {
+        const response = await checkPOSOpening(userName);
+        if (!isCurrent()) return;
+        entries = normalizeOpenEntries(response.message);
+      }
+      if (!dailyClosePending && !resumeEntry && !entries?.length && isFloorPadActive()) {
         const context = await getPOSOpeningContext(posProfile.name).catch(error => {
           if (isLinkDown(error)) throw error;
           return null;
@@ -297,22 +299,21 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         setIsLoading(false);
         return;
       }
-      let businessDayEnd: number | undefined;
-      if (posProfile.custom_daily_pos_close === 1) {
-        const closeResponse = await validatePOSClose(posProfile.name);
-        businessDayEnd = closeResponse.business_day_end_ms;
-        if (!isCurrent()) return;
-        if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
-          invalidate();
-          setBlockingState('dailyClosePending');
-          setIsLoading(false);
-          return;
-        }
+      const closeResponse = await validatePOSClose(posProfile.name);
+      if (!isCurrent()) return;
+      const businessDayEnd = closeResponse.business_day_end_ms;
+      if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
+        invalidate();
+        setBlockingState('dailyClosePending');
+        setIsLoading(false);
+        return;
       }
 
       if (key && offlineCaptureEnabled(posProfile)) {
         const valid = await writeConfirmedOpening(key, {
-          ...matchingEntry, business_day_end_ms: businessDayEnd, daily_pos_close: posProfile.custom_daily_pos_close === 1,
+          ...matchingEntry,
+          business_day_end_ms: businessDayEnd,
+          daily_pos_close: businessDayEnd !== undefined,
         }, () => isCurrent() && !closed.has(matchingEntry.name), snapshot).catch(() => { if (isCurrent()) invalidate(); });
         if (!isCurrent()) return;
         if (valid === false) closed.add(matchingEntry.name);
@@ -537,7 +538,13 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         existingEntry={existingEntry}
         canAccessDesk={canAccessDesk}
         onRetry={() => checkPOSStatus()}
-        onContinue={() => setBlockingState(null)}
+        onContinue={() => {
+          if (!currentContext() || blockingState !== 'crossCompanyOpen' || !existingEntry) return;
+          // Admission runs again when the selected profile changes.
+          void switchOutlet(existingEntry.pos_profile).catch(error =>
+            handleScreenError('genericError', parseFrappeError(error) || t('outlets.switch_failed'))
+          );
+        }}
         onCloseNow={
           blockingState === 'dailyClosePending'
             ? () => setShowClosingDialog(true)

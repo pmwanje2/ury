@@ -390,7 +390,8 @@ describe('opening session lifecycle', () => {
     state.profile = { ...state.profile, custom_daily_pos_close: 0 };
     await render();
     expect(container.textContent).toContain('POS workspace');
-    expect(validatePOSClose).not.toHaveBeenCalled();
+    expect(validatePOSClose).toHaveBeenCalledWith('POS-1');
+    vi.mocked(validatePOSClose).mockClear();
 
     state.profile = { ...state.profile, custom_daily_pos_close: 1 };
     vi.mocked(validatePOSClose).mockResolvedValue({ message: result });
@@ -437,6 +438,7 @@ describe('offline admission after a policy change or close', () => {
   const key = 'ury_offline_opening:' + context.user;
   it.each([0, 1])('requires confirmation under daily close when previously confirmed with policy %i', async policy => {
     state.profile.custom_daily_pos_close = policy;
+    if (!policy) vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Success' });
     vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
     await render();
     expect(container.textContent).toContain('POS workspace');
