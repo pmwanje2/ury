@@ -311,20 +311,31 @@ class TestSplitBillAndPrintRelease(unittest.TestCase):
         self.order.getRoom.return_value = [{"name": "Main Hall"}]
         self.framework.get_roles.return_value = ["URY Captain"]
 
+    def _wire_enabled_profiles(self, profiles):
+        from ury.ury_pos import outlet_context
+
+        def get_all(doctype, **kwargs):
+            if doctype == "POS Profile":
+                return [dict(row, branch="Branch A") for row in profiles
+                        if row["disabled"] == kwargs["filters"].get("disabled")]
+            return []
+
+        self.enterContext(patch.object(outlet_context, "frappe", self.framework))
+        self.enterContext(patch.object(outlet_context, "_header_pos_profile", return_value=None))
+        self.enterContext(patch.object(outlet_context, "_user_branch_memberships", return_value={"Branch A"}))
+        self.framework.get_all.side_effect = get_all
+        self.framework.db.get_value.return_value = 1
+
     def test_free_table_uses_enabled_profile(self):
         self._wire_context(None)
-        self.framework.db.exists.side_effect = lambda doctype, filters: (
-            "Active" if filters.get("disabled") == 0 else "Disabled"
-        )
+        self._wire_enabled_profiles([{"name": "Disabled", "disabled": 1}, {"name": "Active", "disabled": 0}])
         result = self.order.get_table_order_context("T1")
         self.framework.get_doc.assert_any_call("POS Profile", "Active")
         self.assertTrue(result["permissions"]["view"])
 
     def test_free_table_with_only_disabled_profile_denies_view(self):
         self._wire_context(None)
-        self.framework.db.exists.side_effect = lambda doctype, filters: (
-            None if filters.get("disabled") == 0 else "Disabled"
-        )
+        self._wire_enabled_profiles([{"name": "Disabled", "disabled": 1}])
         self.assertFalse(self.order.get_table_order_context("T1")["permissions"]["view"])
 
     def test_context_split_bill_flag(self):

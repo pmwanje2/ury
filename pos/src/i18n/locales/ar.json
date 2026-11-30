@@ -1055,6 +1055,8 @@
     "captain_transferred": "تم نقل الكابتن.",
     "browse_menu": "تصفح القائمة",
     "already_ordered": "تم طلبه سابقاً",
+    "send_new": "إرسال الجديد ({{count}})",
+    "send_kitchen": "إرسال إلى المطبخ",
     "new_changed": "جديد / معدّل",
     "reduction_pending": "تقليل قيد الانتظار",
     "unable_load_table": "تعذر تحميل هذه الطاولة",

@@ -195,16 +195,21 @@ export default function CaptainTables() {
     setSelectedRoom(defaultRoom.name);
   }, [branchRooms, rooms, selectedRoom]);
 
+  const tableRequest = useRef(0);
   const loadTables = useCallback(async (roomName: string) => {
+    const request = ++tableRequest.current;
+    const cacheKey = JSON.stringify([branch, roomName]);
     setTablesLoading(true);
     setTablesError(null);
     try {
-      const fetchedTables = await getTables(roomName);
+      const fetchedTables = await getTables(roomName, branch);
+      if (request !== tableRequest.current) return;
       const sorted = sortTablesByMergeGroups(fetchedTables);
-      saveCachedTables(roomName, sorted);
+      saveCachedTables(cacheKey, sorted);
       setTables(sorted);
     } catch (err) {
-      const cached = readCachedTables(roomName);
+      if (request !== tableRequest.current) return;
+      const cached = readCachedTables(cacheKey);
       if (cached) {
         setTables(sortTablesByMergeGroups(cached));
         setTablesError(null);
@@ -214,9 +219,9 @@ export default function CaptainTables() {
         setTables([]);
       }
     } finally {
-      setTablesLoading(false);
+      if (request === tableRequest.current) setTablesLoading(false);
     }
-  }, []);
+  }, [branch]);
 
   const loadActiveOrders = useCallback(async (branchName: string) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -295,7 +300,7 @@ export default function CaptainTables() {
 
     if (context?.reservation_enabled !== true) {
       if (ownership === 'free' || ownership === 'mine' || canAccessOtherCaptainsTables) {
-        navigate(`/order/table/${table.name}`);
+        navigate(`/order/table/${encodeURIComponent(table.name)}`);
       } else {
         const name = order && (ownerNames.get(order.waiter) ?? order.waiter);
         showToast.error(name ? t('tables.assigned_to', { owner: name }) : t('tables.table_occupied'));
@@ -312,7 +317,7 @@ export default function CaptainTables() {
           existingInvoice.docstatus === 0 &&
           existingInvoice.invoice_printed !== 1
         ) {
-          navigate(`/order/table/${table.name}`);
+          navigate(`/order/table/${encodeURIComponent(table.name)}`);
           return;
         }
       } catch {}
@@ -331,12 +336,12 @@ export default function CaptainTables() {
       } catch (err) {
         console.error(err);
       }
-      navigate(`/order/table/${table.name}`);
+      navigate(`/order/table/${encodeURIComponent(table.name)}`);
       return;
     }
 
     if (ownership === 'mine') {
-      navigate(`/order/table/${table.name}`);
+      navigate(`/order/table/${encodeURIComponent(table.name)}`);
       return;
     }
 
@@ -354,7 +359,7 @@ export default function CaptainTables() {
             existingInvoice.waiter === currentUser ||
             canAccessOtherCaptainsTables
           ) {
-            navigate(`/order/table/${table.name}`);
+            navigate(`/order/table/${encodeURIComponent(table.name)}`);
             return;
           }
           const waiterName = existingInvoice.waiter
@@ -383,14 +388,14 @@ export default function CaptainTables() {
       }
 
       // Any permitted Order Taker can access and take the order
-      navigate(`/order/table/${table.name}`);
+      navigate(`/order/table/${encodeURIComponent(table.name)}`);
       return;
     }
 
     // Occupied by someone else:
     // elevated/transfer access overrides the base restriction.
     if (canAccessOtherCaptainsTables) {
-      navigate(`/order/table/${table.name}`);
+      navigate(`/order/table/${encodeURIComponent(table.name)}`);
       return;
     }
 
@@ -475,6 +480,15 @@ export default function CaptainTables() {
             )}
           </div>
           <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              aria-expanded={showNotifications}
+              aria-controls="floor-kitchen-notifications"
+              onClick={() => setShowNotifications(value => !value)}
+            >
+              {t('notifications.kitchen')}
+            </Button>
             <Button variant="ghost" size="sm" onClick={refresh}>
               {t('common.refresh')}
             </Button>
@@ -482,6 +496,15 @@ export default function CaptainTables() {
               {t('header.switch_waiter')}
             </Button>}
           </div>
+        </div>
+
+        <div id="floor-kitchen-notifications" hidden={!showNotifications}>
+          <Notifications
+            title={t('notifications.kitchen')}
+            documentType="URY KOT"
+            onOpenCheck={openKitchenCheck}
+            onNewUnread={() => showToast.info(t('notifications.new_food_ready'))}
+          />
         </div>
 
         {branchRooms.length > 0 && (
@@ -502,7 +525,7 @@ export default function CaptainTables() {
         )}
       </div>
 
-      <div className="flex flex-1 flex-col gap-3 p-3 xl:flex-row xl:items-start">
+      <div className="flex-1 p-3">
       <div className="min-w-0 flex-1">
         {branchRooms.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 py-16 text-gray-500">
@@ -550,25 +573,6 @@ export default function CaptainTables() {
         )}
       </div>
       {readyCheck && <SplitInvoiceDetails invoice={readyCheck} loadedItems={readyCheck.items} onClose={() => setReadyCheck(null)} />}
-      <aside className="w-full shrink-0 xl:sticky xl:top-32 xl:w-80">
-        <Button
-          variant="outline"
-          className="w-full xl:hidden"
-          aria-expanded={showNotifications}
-          aria-controls="floor-kitchen-notifications"
-          onClick={() => setShowNotifications(value => !value)}
-        >
-          {t('notifications.kitchen')}
-        </Button>
-        <div id="floor-kitchen-notifications" className={showNotifications ? 'mt-2 xl:mt-0' : 'hidden xl:block'}>
-          <Notifications
-            title={t('notifications.kitchen')}
-            documentType="URY KOT"
-            onOpenCheck={openKitchenCheck}
-            onNewUnread={() => showToast.info(t('notifications.new_food_ready'))}
-          />
-        </div>
-      </aside>
       </div>
     </div>
   );

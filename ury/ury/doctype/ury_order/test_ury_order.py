@@ -1116,7 +1116,7 @@ class TestGetTableOrderContext(FrappeTestCase):
             "ury.ury.doctype.ury_order.ury_order.frappe.get_roles",
             return_value=list(user_roles or []),
         ), patch(
-            "ury.ury.doctype.ury_order.ury_order.frappe.db.exists",
+            "ury.ury.doctype.ury_order.ury_order._active_captain_profile",
             return_value=pos_profile.name if pos_profile else None,
         ), patch(
             "ury.ury.doctype.ury_order.ury_order.frappe.db.sql",
@@ -1267,7 +1267,7 @@ class TestGetTableOrderContext(FrappeTestCase):
 class TestGetCaptainContext(FrappeTestCase):
     @patch("ury.ury.doctype.ury_order.ury_order.posOpening")
     @patch("ury.ury.doctype.ury_order.ury_order.getRoom")
-    @patch("ury.ury.doctype.ury_order.ury_order.frappe.db.exists")
+    @patch("ury.ury.doctype.ury_order.ury_order._active_captain_profile")
     @patch("ury.ury.doctype.ury_order.ury_order.frappe.get_doc")
     @patch("ury.ury.doctype.ury_order.ury_order.frappe.get_roles")
     @patch("ury.ury.doctype.ury_order.ury_order.getBranch")
@@ -1278,7 +1278,7 @@ class TestGetCaptainContext(FrappeTestCase):
         mock_getBranch,
         mock_get_roles,
         mock_get_doc,
-        mock_db_exists,
+        mock_active_profile,
         mock_getRoom,
         mock_posOpening,
     ):
@@ -1286,7 +1286,7 @@ class TestGetCaptainContext(FrappeTestCase):
         mock_getBranch.return_value = "Test Branch"
         mock_get_roles.return_value = ["URY Captain"]
         mock_getRoom.return_value = [{"name": "Main Hall", "branch": "Test Branch"}]
-        mock_db_exists.return_value = "Test POS Profile"
+        mock_active_profile.return_value = "Test POS Profile"
         mock_posOpening.return_value = 0  # POS is open
 
         pos_profile = _make_pos_profile(

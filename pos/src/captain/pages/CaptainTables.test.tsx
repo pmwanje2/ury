@@ -40,8 +40,9 @@ vi.mock('../components/CaptainTableCard', () => ({
   ),
 }));
 
+const navigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router-dom', () => ({
-  useNavigate: () => vi.fn(),
+  useNavigate: () => navigate,
 }));
 
 vi.mock('@ury/ui', () => ({
@@ -97,6 +98,16 @@ describe('CaptainTables', () => {
     await waitFor(() => {
       expect(screen.getByText('Tables')).toBeTruthy();
     });
+  });
+
+  it('opens a table name containing reserved route characters', async () => {
+    const { getTables } = await import('../../lib/table-api');
+    vi.mocked(getTables).mockResolvedValueOnce([
+      { ...(await getTables('Hall A'))[0], name: 'Bar/B #1' },
+    ]);
+    render(<CaptainTables />);
+    await userEvent.click(await screen.findByTestId('table-Bar/B #1'));
+    expect(navigate).toHaveBeenCalledWith('/order/table/Bar%2FB%20%231');
   });
 
   it('handles table API calls', async () => {

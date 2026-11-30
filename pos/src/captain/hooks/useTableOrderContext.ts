@@ -1,29 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePOSStore, OrderItem } from '../../store/pos-store';
+import { DINE_IN, TAKE_AWAY } from '../../data/order-types';
 import type { BundleOverride, SelectedModifier } from '../../lib/menu-api';
 import {
   getTableOrderContext,
   TableOrderContext,
   TableOrderPermissions,
 } from '../../lib/table-order-context-api';
-
-export interface BaselineItem {
-  uniqueId: string;
-  id: string;
-  name: string;
-  price: number;
-  quantity: number;
-  comment?: string;
-  /** The real POS Invoice Item child-table row name for this baseline (server-synced) line. */
-  invoiceItemName?: string;
-  reservationLineKey?: string;
-  parentLineKey?: string | null;
-  isModifier?: boolean;
-  lineRole?: 'Standard' | 'Modifier' | 'Combo Header' | 'Combo Upcharge';
-  modifierPrefix?: string | null;
-  selectedModifiers?: SelectedModifier[];
-  bundleOverrides?: BundleOverride[];
-}
 
 export interface OrderDeltaLine {
   uniqueId: string;
@@ -45,6 +28,7 @@ export interface OrderDeltaLine {
    * belongs in that group; the rest shows as a distinct reduction line.
    */
   confirmedQty: number;
+  detailsChanged?: boolean;
   /**
    * The real POS Invoice Item child-table row name for this line, when it
    * has one (i.e. it exists in the server baseline) — the authoritative
@@ -68,6 +52,7 @@ export interface UseTableOrderContextResult {
   contextError: string | null;
   /** True once the initial table order (baseline) has finished loading into the store. */
   isOrderReady: boolean;
+  hasEditedDetails: boolean;
   /** Delta lines for items still at (or above) their originally-sent quantity. */
   alreadyOrderedLines: OrderDeltaLine[];
   /** Delta lines for brand-new items or quantity increases this round (`delta > 0`). */
@@ -78,6 +63,10 @@ export interface UseTableOrderContextResult {
   refetchContext: () => Promise<void>;
   /** Reloads the current order through the existing POS store loader. */
   reloadOrder: () => Promise<void>;
+}
+
+function orderDetails(state: ReturnType<typeof usePOSStore.getState>) {
+  return JSON.stringify([state.guestLabel, state.noOfPax, state.selectedCustomer?.id, state.orderComment]);
 }
 
 /**
@@ -99,65 +88,76 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
   const [context, setContext] = useState<TableOrderContext | null>(null);
   const [isContextLoading, setIsContextLoading] = useState(true);
   const [contextError, setContextError] = useState<string | null>(null);
-  const [baselineItems, setBaselineItems] = useState<BaselineItem[] | null>(null);
-
-  const orderLoading = usePOSStore((s) => s.orderLoading);
+  const [baselineItems, setBaselineItems] = useState<OrderItem[] | null>(null);
+  const [baselineDetails, setBaselineDetails] = useState('');
+  const details = usePOSStore(orderDetails);
   const activeOrders = usePOSStore((s) => s.activeOrders);
-  const setSelectedTable = usePOSStore((s) => s.setSelectedTable);
-  const loadTableOrder = usePOSStore((s) => s.loadTableOrder);
-  const clearTableOrder = usePOSStore((s) => s.clearTableOrder);
+  const activeTable = useRef<string | undefined>(undefined);
+  const loadVersion = useRef(0);
+  const viewAllowed = useRef(false);
 
-  const prevOrderLoadingRef = useRef(true);
-  const baselineCapturedForRef = useRef<string | null>(null);
+  const reloadOrder = useCallback(async () => {
+    if (!table || activeTable.current !== table || !viewAllowed.current) return;
+    const version = ++loadVersion.current;
+    setBaselineItems(null);
+    try {
+      await usePOSStore.getState().loadTableOrder(table, true);
+    } catch (err) {
+      if (version === loadVersion.current) {
+        setContextError((err as Error).message || 'Failed to load table order.');
+      }
+      return;
+    }
+    if (version !== loadVersion.current || activeTable.current !== table) return;
+    const state = usePOSStore.getState();
+    setBaselineItems(state.activeOrders.slice());
+    setBaselineDetails(orderDetails(state));
+  }, [table]);
 
   const fetchContext = useCallback(async () => {
-    if (!table) return;
+    if (!table || activeTable.current !== table) return;
+    setIsContextLoading(true);
+    setContextError(null);
     try {
-      setIsContextLoading(true);
-      setContextError(null);
       const result = await getTableOrderContext(table);
+      if (activeTable.current !== table) return;
+      viewAllowed.current = result.permissions.view;
       setContext(result);
     } catch (err) {
+      if (activeTable.current !== table) return;
+      viewAllowed.current = false;
       setContextError((err as Error).message || 'Failed to load table order context.');
       setContext(null);
     } finally {
-      setIsContextLoading(false);
+      if (activeTable.current === table) setIsContextLoading(false);
     }
   }, [table]);
 
-  const reloadOrder = useCallback(async () => {
-    if (!table) return;
-    baselineCapturedForRef.current = null;
-    prevOrderLoadingRef.current = false;
-    setBaselineItems(null);
-    await loadTableOrder(table);
-  }, [loadTableOrder, table]);
-
-  // Fetch the permission context whenever the table changes, and wire the
-  // table into pos-store (loadTableOrder + menu fetch) only once we know
-  // viewing is actually allowed.
   useEffect(() => {
-    if (!table) return;
-    baselineCapturedForRef.current = null;
-    prevOrderLoadingRef.current = true;
-    setBaselineItems(null);
-
     let cancelled = false;
+    activeTable.current = table;
+    viewAllowed.current = false;
+    setBaselineItems(null);
+    setContext(null);
+    setContextError(null);
+    setIsContextLoading(Boolean(table));
+    if (!table) return;
+
     (async () => {
-      setIsContextLoading(true);
-      setContextError(null);
       try {
         const result = await getTableOrderContext(table);
         if (cancelled) return;
         setContext(result);
+        viewAllowed.current = result.permissions.view;
         if (result.permissions.view) {
-          const room = result.table?.restaurant_room ?? null;
-          setSelectedTable(table, room);
+          const state = usePOSStore.getState();
+          const type = result.table?.is_take_away ? TAKE_AWAY : DINE_IN;
+          if (state.selectedOrderType !== type) state.setSelectedOrderType(type);
+          state.setSelectedTable(table, result.table?.restaurant_room ?? null, true);
+          await reloadOrder();
         }
       } catch (err) {
-        if (cancelled) return;
-        setContextError((err as Error).message || 'Failed to load table order context.');
-        setContext(null);
+        if (!cancelled) setContextError((err as Error).message || 'Failed to load table order context.');
       } finally {
         if (!cancelled) setIsContextLoading(false);
       }
@@ -165,48 +165,17 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
 
     return () => {
       cancelled = true;
-      clearTableOrder();
+      activeTable.current = undefined;
+      ++loadVersion.current;
+      usePOSStore.getState().clearTableOrder();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [table]);
-
-  // Capture the baseline snapshot on the falling edge of orderLoading, i.e.
-  // right after loadTableOrder() (triggered by setSelectedTable above)
-  // finishes populating activeOrders.
-  useEffect(() => {
-    const wasLoading = prevOrderLoadingRef.current;
-    prevOrderLoadingRef.current = orderLoading;
-
-    if (!context?.permissions.view) return;
-    if (!(wasLoading && !orderLoading)) return;
-    if (baselineCapturedForRef.current === table) return;
-
-    baselineCapturedForRef.current = table ?? null;
-    setBaselineItems(
-      activeOrders.map((item: OrderItem) => ({
-        uniqueId: item.uniqueId!,
-        id: item.id,
-        name: item.name,
-        price: item.price,
-        quantity: item.quantity,
-        comment: item.comment,
-        invoiceItemName: item.invoiceItemName,
-        reservationLineKey: item.reservationLineKey,
-        parentLineKey: item.parentLineKey ?? null,
-        isModifier: Boolean(item.isModifier),
-        lineRole: item.lineRole,
-        modifierPrefix: item.modifierPrefix ?? null,
-        selectedModifiers: item.selectedModifiers,
-        bundleOverrides: item.bundleOverrides,
-      }))
-    );
-  }, [orderLoading, activeOrders, context, table]);
+  }, [table, reloadOrder]);
 
   const isOrderReady = baselineItems !== null;
 
   const deltaLines: OrderDeltaLine[] = [];
   if (baselineItems) {
-    const baselineMap = new Map(baselineItems.map((b) => [b.uniqueId, b]));
+    const baselineMap = new Map(baselineItems.map((b) => [b.uniqueId!, b]));
     const currentMap = new Map(activeOrders.map((i) => [i.uniqueId!, i]));
     const uniqueIds = new Set<string>([...baselineMap.keys(), ...currentMap.keys()]);
 
@@ -228,6 +197,12 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
       const effectivePrice = (hasPromo ? cur!.promo_rate! : listUnit) + addonsTotal;
       deltaLines.push({
         uniqueId: uid,
+        detailsChanged: Boolean(base && cur && (
+          (base.comment || '') !== (cur.comment || '') ||
+          base.ury_held !== cur.ury_held ||
+          base.seatNo !== cur.seatNo ||
+          base.courseOverride !== cur.courseOverride
+        )),
         id: source.id,
         name: source.name,
         price: effectivePrice,
@@ -255,6 +230,7 @@ export const useTableOrderContext = (table: string | undefined): UseTableOrderCo
     isContextLoading,
     contextError,
     isOrderReady,
+    hasEditedDetails: isOrderReady && (baselineDetails !== details || deltaLines.some(line => line.detailsChanged)),
     alreadyOrderedLines: deltaLines.filter((l) => l.confirmedQty > 0),
     newOrChangedLines: deltaLines.filter((l) => l.delta > 0),
     reductionPendingLines: deltaLines.filter((l) => l.delta < 0),

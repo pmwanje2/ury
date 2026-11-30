@@ -171,16 +171,17 @@ afterEach(async () => {
 });
 
 describe('captain kitchen notifications', () => {
-  it('places the floor before the compact kitchen section on narrow screens', async () => {
+  it('keeps kitchen alerts behind the header toggle above the floor', async () => {
     vi.stubGlobal('innerWidth', 412);
     await renderTables();
     const table = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'T-05');
     const kitchen = container.querySelector('[aria-label="Kitchen"]');
     expect(table).toBeDefined();
     expect(kitchen).not.toBeNull();
-    expect(table!.compareDocumentPosition(kitchen! ) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(kitchen!.compareDocumentPosition(table!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const toggle = container.querySelector<HTMLButtonElement>('button[aria-controls="floor-kitchen-notifications"]');
     expect(toggle).not.toBeNull();
+    expect(kitchen!.closest('[hidden]')).not.toBeNull();
     expect(toggle!.getAttribute('aria-expanded')).toBe('false');
     await act(async () => toggle!.click());
     expect(toggle!.getAttribute('aria-expanded')).toBe('true');

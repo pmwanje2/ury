@@ -40,9 +40,8 @@ const CaptainMenu: React.FC<CaptainMenuProps> = ({ canAddItems }) => {
   const [configuring, setConfiguring] = useState(false);
 
   useEffect(() => {
-    fetchMenuItems();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (posProfile?.restaurant) fetchMenuItems();
+  }, [fetchMenuItems, posProfile?.restaurant]);
 
   const filteredItems = useMemo(() => {
     const term = searchQuery.toLowerCase();

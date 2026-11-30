@@ -56,7 +56,7 @@ vi.mock('../src/captain/hooks/useTableOrderContext', () => ({
     contextError: null,
     isOrderReady: true,
     alreadyOrderedLines: [],
-    newOrChangedLines: [],
+    newOrChangedLines: state.activeOrders.map(item => ({ ...item, baseQty: 0, curQty: 1, delta: 1, confirmedQty: 0 })),
     reductionPendingLines: [],
     refetchContext: vi.fn(),
     reloadOrder: vi.fn(),
@@ -127,7 +127,7 @@ async function render() {
 
 async function submit() {
   await render();
-  const button = [...host.querySelectorAll('button')].find((candidate) => candidate.textContent?.includes('Send Order'));
+  const button = [...host.querySelectorAll('button')].find((candidate) => candidate.textContent?.includes('Send 1 new'));
   expect(button).toBeDefined();
   await act(async () => button!.click());
 }

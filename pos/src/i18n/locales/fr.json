@@ -885,6 +885,8 @@
     "acknowledged": "Pris en charge"
   },
   "captain": {
+    "send_new": "Envoyer les nouveautés ({{count}})",
+    "send_kitchen": "Envoyer en cuisine",
     "till_not_open": "La caisse n’est pas ouverte. Demandez au caissier de l’ouvrir."
   },
   "floor_pin": {

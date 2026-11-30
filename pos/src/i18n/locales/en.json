@@ -1048,6 +1048,8 @@
     "captain_transferred": "Captain transferred.",
     "browse_menu": "Browse menu",
     "already_ordered": "Already Ordered",
+    "send_new": "Send {{count}} new",
+    "send_kitchen": "Send to kitchen",
     "new_changed": "New / Changed",
     "reduction_pending": "Reduction Pending",
     "unable_load_table": "Unable to load this table",
