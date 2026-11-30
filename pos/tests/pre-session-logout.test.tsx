@@ -48,7 +48,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.clearAllMocks();
   await initI18n('en');
-  location = { href: '/pos', origin: window.location.origin, replace: vi.fn() };
+  location = { href: '/pos/orders', origin: window.location.origin, replace: vi.fn() };
   const browserWindow = window;
   vi.stubGlobal('window', new Proxy(browserWindow, {
     get(target, key) {
@@ -103,7 +103,7 @@ function button(label: string): HTMLButtonElement {
 async function logout() {
   await act(async () => button('Logout').click());
   expect(request).toHaveBeenCalledTimes(1);
-  expect(location.href).toBe('/pos/order');
+  expect(location.href).toBe('/pos');
 }
 
 describe('pre-session logout', () => {
@@ -139,7 +139,7 @@ describe('pre-session logout', () => {
     document.cookie = live ? 'user_id=' + encodeURIComponent(live) + '; Path=/' : 'user_id=; Max-Age=0; Path=/';
     await act(async () => button('Logout').click());
     expect(request).not.toHaveBeenCalled();
-    expect(location.replace).toHaveBeenCalledWith('/pos/order');
+    expect(location.replace).toHaveBeenCalledWith('/pos');
     expect(hasFloorLogoutFailureMarker()).toBe(false);
   });
 
@@ -154,7 +154,7 @@ describe('pre-session logout', () => {
     const localBefore = { ...localStorage };
     const sessionBefore = { ...sessionStorage };
     await act(async () => button('Logout').click());
-    expect(location.href).toBe('/pos');
+    expect(location.href).toBe('/pos/orders');
     expect({ ...localStorage }).toEqual({
       ...localBefore, ury_floor_logout_failed: state.user.name, ury_floor_generation: expect.any(String),
     });
@@ -172,7 +172,7 @@ describe('pre-session logout', () => {
     await act(async () => button('Logout').click());
     expect(request).toHaveBeenCalledTimes(2);
     expect(hasFloorLogoutFailureMarker()).toBe(false);
-    expect(location.href).toBe('/pos/order');
+    expect(location.href).toBe('/pos');
   });
 
   it('ignores double clicks and keeps storage until logout is confirmed', async () => {
@@ -186,11 +186,11 @@ describe('pre-session logout', () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(button('Logout').disabled).toBe(true);
     expect(localStorage.getItem('posOrderTabsData')).toBe('cart');
-    expect(location.href).toBe('/pos');
+    expect(location.href).toBe('/pos/orders');
     expect(hasFloorLogoutFailureMarker()).toBe(true);
     await act(async () => complete(new Response()));
     expect(hasFloorLogoutFailureMarker()).toBe(false);
-    expect(location.href).toBe('/pos/order');
+    expect(location.href).toBe('/pos');
   });
 
   it('preserves checked items and remarks when logout fails', async () => {

@@ -70,7 +70,7 @@ it('clears the tab, disconnects QZ and returns to the pad after a logout failure
   expect(sessionStorage.getItem('posProfile')).toBeNull();
   expect(localStorage.getItem('ury_language')).toBe('fr');
   expect(boundary.disconnectQzPrinter).toHaveBeenCalledExactlyOnceWith();
-  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos/order');
+  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
   expect(localStorage.getItem('ury_floor_logout_failed')).toBe('waiter@example.test');
 });
 
@@ -84,7 +84,7 @@ it('treats a logout that resolves false as failed and sets the failed-logout mar
   expect(sessionStorage.getItem('userAuth')).toBeNull();
   expect(sessionStorage.getItem('posProfile')).toBeNull();
   expect(boundary.disconnectQzPrinter).toHaveBeenCalledExactlyOnceWith();
-  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos/order');
+  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
 });
 
 it('clears a stale failed-logout marker when logout succeeds', async () => {
@@ -93,7 +93,7 @@ it('clears a stale failed-logout marker when logout succeeds', async () => {
   const { floorSignOut } = await floorSession();
   await floorSignOut();
   expect(boundary.disconnectQzPrinter).toHaveBeenCalledExactlyOnceWith();
-  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos/order');
+  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
   expect(localStorage.getItem('ury_floor_logout_failed')).toBeNull();
   expect(sessionStorage.getItem('userAuth')).toBeNull();
 });
@@ -129,7 +129,7 @@ it('disconnects the printer and leaves the floor even when stored markers cannot
   try {
     await expect(floorSignOut()).resolves.toBe('signed_out');
     expect(boundary.disconnectQzPrinter).toHaveBeenCalledOnce();
-    expect(replacement).toHaveBeenCalledWith('/pos/order');
+    expect(replacement).toHaveBeenCalledWith('/pos');
   } finally {
     blocked.mockRestore();
   }

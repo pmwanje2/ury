@@ -118,7 +118,7 @@ describe('paired floor idle sign-out', () => {
     await act(async () => vi.advanceTimersByTimeAsync(1));
 
     expect(boundary.logout).toHaveBeenCalledOnce();
-    expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos/order');
+    expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
   });
 
   it.each([
