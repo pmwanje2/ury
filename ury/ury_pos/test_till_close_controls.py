@@ -383,12 +383,22 @@ class TestExactOpenTill(LoadedSlice2):
 
         self.assertEqual([row["name"] for row in lookup()], [old.name])
         permission.assert_called_with("POS Opening Entry", "read", doc=old.name)
-        permission.return_value = False
+        errors = []
+        for case, readable, profile, name in [
+            ("unreadable", False, "Main Till", old.name),
+            ("other profile", True, "Other Till", old.name),
+            ("missing", True, "Main Till", "OTHER"),
+        ]:
+            with self.subTest(case=case):
+                old.update(pos_profile=profile, name=name)
+                permission.return_value = readable
+                with self.assertRaises(self.frappe.PermissionError) as denied:
+                    lookup()
+                errors.append(str(denied.exception))
+        self.assertEqual(len(set(errors)), 1)
+        old.update(name="POS-OPE-OLD", pos_profile="Main Till", status="Closed")
         self.assertEqual(lookup(), [])
-        permission.return_value = True
-        old["pos_profile"] = "Other Till"
-        self.assertEqual(lookup(), [])
-        old.update(pos_profile="Main Till", status="Closed")
+        old.update(status="Open", docstatus=2)
         self.assertEqual(lookup(), [])
 
 

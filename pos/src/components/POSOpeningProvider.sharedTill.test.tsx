@@ -181,6 +181,23 @@ describe('shared till continuation', () => {
     expect(createPOSOpening).not.toHaveBeenCalled();
   });
 
+  it('keeps a fast register gated without offering to close the cashier’s till', async () => {
+    const cutoff = Date.parse('2026-10-12T05:00:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(cutoff + 60_000);
+    try {
+      vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+      vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Success', business_day_end_ms: cutoff });
+      await render('/register');
+      expect(container.textContent).not.toContain('Close Previous Session');
+      expect(container.textContent).toContain('Retry');
+      expect(container.textContent).toContain('Contact your manager');
+      expect(container.textContent).not.toContain('POS workspace');
+      expect(container.querySelector('[aria-label="Cash count"]')).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each(['Failed', 'Success'])('offers Close Previous Session on a fresh desktop with stale daily-close settings (validation %s)', async message => {
     state.profile.custom_daily_pos_close = 0;
     vi.mocked(validatePOSClose).mockResolvedValue({ message, overdue_opening: opening.name });

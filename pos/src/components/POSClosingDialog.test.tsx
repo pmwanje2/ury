@@ -153,8 +153,8 @@ describe("POSClosingDialog", () => {
     expect(db.getDoc).not.toHaveBeenCalled();
   });
 
-  it('keeps a failed exact lookup distinct from a closed till', async () => {
-    vi.mocked(call.get).mockRejectedValue(new Error('offline'));
+  it.each(['offline', 'frappe.PermissionError'])('keeps an exact lookup failure (%s) distinct from a closed till', async error => {
+    vi.mocked(call.get).mockRejectedValue(new Error(error));
     const missing = vi.fn();
     render(<POSClosingDialog open requiredOpeningId="B" onRequiredOpeningMissing={missing} onOpenChange={vi.fn()} />);
     await screen.findByText('pos_closing.load_failed');
