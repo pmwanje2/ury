@@ -561,6 +561,7 @@ class TestReceiptDelivery(BillPrintTestCase):
 
 		css = r'''/*x*/@IMPORT "/untrusted.css"; @\69 mport url("/untrusted-2.css");
 			@media print { .sr { background: url(//untrusted.example/a); color: navy; } }
+			.logo { background-image: url("data:image/png;base64,AA=="); }
 			.sr::after { content: "A&B"; }'''
 		inline = ("color: teal; background: url(https://untrusted.example/b); width: expression(untrusted); "
 		          "behavior: url(/untrusted.htc); -moz-binding: url(/untrusted.xml); "
@@ -580,7 +581,7 @@ class TestReceiptDelivery(BillPrintTestCase):
 				self.assertNotIn("untrusted", payload)
 				for token in ('content: "A&B"', "@page { margin: 0; }", "@media print", "@media screen",
 				              "height: auto !important", "min-height: 0 !important", "display: block !important",
-				              "color: navy", "color: teal", "/files/border.png"):
+				              "color: navy", "color: teal", "/files/border.png", "data:image/png;base64,AA=="):
 					self.assertIn(token, payload)
 		page = BeautifulSoup(html, "html.parser")
 		script, = page.find_all("script")
