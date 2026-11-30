@@ -338,6 +338,25 @@ describe('opening session lifecycle', () => {
     expect(checkPOSOpening).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['Success', 'Failed'])('revalidates a joined till when daily close is enabled (%s)', async result => {
+    vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+    state.profile = { ...state.profile, custom_daily_pos_close: 0 };
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    expect(validatePOSClose).not.toHaveBeenCalled();
+
+    state.profile = { ...state.profile, custom_daily_pos_close: 1 };
+    vi.mocked(validatePOSClose).mockResolvedValue({ message: result });
+    await render();
+    if (result === 'Failed') {
+      expect(container.textContent).toContain("Yesterday's session was never closed");
+      expect(container.textContent).not.toContain('POS workspace');
+    } else {
+      expect(container.textContent).toContain('POS workspace');
+    }
+    expect(validatePOSClose).toHaveBeenCalledWith('POS-1');
+  });
+
   it('ignores the previous operator’s late checklist completion', async () => {
     vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [opening] });
     vi.mocked(getChecklist).mockResolvedValueOnce({ items: [], logName: 'LOG', logStatus: 'Pending', blockedBy: null });
@@ -351,23 +370,6 @@ describe('opening session lifecycle', () => {
     await act(async () => finish());
     expect.soft(container.textContent).toContain('Open POS Session');
     expect(sessionStorage.getItem(cacheKey)).toBeNull();
-  });
-
-  it('revokes offline billing when the operator closes the shift on the dashboard', async () => {
-    vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [opening] });
-    await render();
-    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toEqual(opening);
-    state.closing = true;
-    const click = async (label: string) => {
-      const button = [...container.querySelectorAll('button')].find(b => b.textContent === label);
-      await act(async () => button!.click());
-    };
-    await click('Dashboard');
-    await click('Submit closing');
-    expect.soft(sessionStorage.getItem(cacheKey)).toBeNull();
-    vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
-    await click('Open billing');
-    expect(container.textContent).not.toContain('POS workspace');
   });
 
   it('ignores a late opening screen 403 after the next operator enters billing', async () => {

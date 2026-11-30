@@ -1,5 +1,11 @@
+import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
+import POSOpeningProvider from './POSOpeningProvider';
+import POSCloseFlow from './POSCloseFlow';
+import * as openingApi from '../lib/pos-opening-api';
+import * as closingApi from '../lib/pos-closing-api';
+import * as checklistApi from '../lib/checklist-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { call, db } from '@ury/core';
 import { initI18n } from '../i18n';
 import { usePOSStore } from '../store/pos-store';
@@ -22,13 +28,13 @@ afterEach(() => {
 
 function setupClosingMocks(opts?: {
   blind?: boolean;
-  tolerance?: number;
+  tolerance?: number | null;
   openEntries?: Array<{ name: string; user: string; user_name?: string; period_start_date: string; pos_profile: string; is_own?: boolean }>;
   closeThrowsBlindVarianceFirst?: boolean;
   reasons?: Array<{ code: string; description: string; requires_note: number; applies_to: string[] }>;
 }) {
   const blind = opts?.blind ?? false;
-  const tolerance = opts?.tolerance ?? 5000;
+  const tolerance = opts?.tolerance === undefined ? 5000 : opts.tolerance;
   const entries = opts?.openEntries ?? [
     {
       name: 'POS-OPE-1',
@@ -410,5 +416,62 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
         }),
       ),
     );
+  });
+});
+
+function ShiftWorkspace() {
+  const { pathname } = useLocation();
+  return pathname === '/settings' ? <POSCloseFlow /> : <main>POS workspace</main>;
+}
+
+describe('confirmed shift closure', () => {
+  it.each([
+    ['/dashboard', 'standard'],
+    ['/dashboard', 'controlled'],
+    ['/settings', 'standard'],
+  ])('revokes offline admission from %s on %s close before the checklist returns', async (route, mode) => {
+    const { postSpy } = setupClosingMocks({ tolerance: mode === 'standard' ? null : 5000 });
+    const profile = usePOSStore.getState().posProfile!;
+    usePOSStore.setState({ posProfile: { ...profile, ury_offline_capture: 1 } });
+    const entry = { name: 'POS-OPE-1', company: profile.company, pos_profile: profile.name };
+    const check = vi.spyOn(openingApi, 'checkPOSOpening').mockResolvedValue({ message: [entry] });
+    vi.spyOn(closingApi, 'createPosClosingEntry').mockResolvedValue({ name: 'CLOSE-1' });
+    const submit = vi.spyOn(closingApi, 'submitPosClosingEntry').mockResolvedValue({ name: 'CLOSE-1' });
+    const key = 'ury_offline_opening:cashier@example.com';
+    const router = createMemoryRouter([{ path: '*', element: (
+      <POSOpeningProvider><ShiftWorkspace /></POSOpeningProvider>
+    ) }], { initialEntries: ['/orders'] });
+    render(<RouterProvider router={router} />);
+    await screen.findByText('POS workspace');
+    expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual(entry);
+    await act(() => router.navigate(route));
+    if (route === '/settings') {
+      fireEvent.click(screen.getByRole('button', { name: 'Close POS / End Shift' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Yes, Close Session' }));
+    } else {
+      act(() => usePOSStore.getState().setShowVoluntaryClosing(true));
+    }
+    const input = await screen.findByRole('spinbutton');
+    fireEvent.change(input, { target: { value: '150000' } });
+    const complete = { logStatus: 'Complete', logName: null, items: [], blockedBy: null };
+    let finish!: () => void;
+    const checklist = vi.spyOn(checklistApi, 'getChecklist').mockResolvedValueOnce(complete)
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => route === '/settings' ? resolve(complete) : reject(new TypeError('Failed to fetch'));
+      }));
+    fireEvent.click(screen.getByRole('button', { name: /^Close POS$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Yes, Close POS/i }));
+    await waitFor(() => expect(checklist).toHaveBeenCalledTimes(2));
+    if (mode === 'controlled') {
+      expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.till_controls.close_till_with_controls', expect.anything());
+    } else {
+      expect(submit).toHaveBeenCalledWith('CLOSE-1');
+    }
+    expect.soft(sessionStorage.getItem(key)).toBeNull();
+    await act(async () => finish());
+    if (route === '/settings') expect(await screen.findByText('Session Closed')).toBeInTheDocument();
+    check.mockRejectedValue(new TypeError('Failed to fetch'));
+    await act(() => router.navigate('/orders'));
+    expect(screen.queryByText('POS workspace')).toBeNull();
   });
 });
