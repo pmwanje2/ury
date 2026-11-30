@@ -13,12 +13,14 @@ import { getChecklist } from '../lib/checklist-api';
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
+  fetchPosProfile: vi.fn(),
+  closing: false,
   profile: { name: 'POS-1', company: 'Test Co', custom_daily_pos_close: 1, ury_offline_capture: 1 },
   user: { name: 'operator@example.com', roles: ['URY Cashier'] },
 }));
 vi.mock('../store/root-store', () => ({ useRootStore: () => ({ user: state.user }) }));
 vi.mock('../store/pos-store', () => ({ usePOSStore: () => ({
-  posProfile: state.profile, showVoluntaryClosing: false, setShowVoluntaryClosing: vi.fn(),
+  posProfile: state.profile, fetchPosProfile: state.fetchPosProfile, showVoluntaryClosing: state.closing, setShowVoluntaryClosing: vi.fn(),
 }) }));
 vi.mock('../lib/pos-opening-api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/pos-opening-api')>(),
@@ -26,12 +28,16 @@ vi.mock('../lib/pos-opening-api', async (importOriginal) => ({
   createPOSOpening: vi.fn(), validatePOSClose: vi.fn(),
 }));
 vi.mock('../lib/checklist-api', () => ({ getChecklist: vi.fn() }));
+let completeChecklist: () => void;
 vi.mock('./ChecklistGateDialog', () => ({
-  default: ({ onComplete }: { onComplete: () => void }) => (
-    <button type="button" onClick={onComplete}>Finish opening checklist</button>
-  ),
+  default: ({ onComplete }: { onComplete: () => void }) => {
+    completeChecklist = onComplete;
+    return <button type="button" onClick={onComplete}>Finish opening checklist</button>;
+  },
 }));
-vi.mock('./POSClosingDialog', () => ({ default: () => null }));
+vi.mock('./POSClosingDialog', () => ({ default: ({ onClosingSubmitted }: { onClosingSubmitted: () => void }) => (
+  <button onClick={onClosingSubmitted}>Submit closing</button>
+) }));
 
 let container: HTMLDivElement;
 let root: Root;
@@ -54,6 +60,10 @@ const asContext = (value: unknown) => value as POSOpeningContext;
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.clearAllMocks();
+  state.fetchPosProfile.mockReset();
+  state.closing = false;
+  state.user = { ...state.user, name: context.user };
+  sessionStorage.clear();
   await initI18n('en');
   vi.mocked(checkPOSOpening).mockResolvedValue({ message: [] });
   vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext(context));
@@ -76,6 +86,7 @@ function Billing() {
     <main>
       POS workspace
       <button type="button" onClick={() => navigate('/orders')}>Open billing</button>
+      <button onClick={() => navigate('/dashboard')}>Dashboard</button>
     </main>
   );
 }
@@ -311,5 +322,64 @@ describe('paired shared till', () => {
     await render();
     continueButton();
     expect(container.textContent).not.toContain('POS workspace');
+  });
+});
+
+
+describe('opening session lifecycle', () => {
+  const cacheKey = 'ury_offline_opening:' + context.user;
+
+  it('keeps a desktop operator in billing when Continue refreshes the same profile', async () => {
+    state.fetchPosProfile.mockImplementation(() => { state.profile = { ...state.profile }; });
+    await render();
+    await act(async () => continueButton().click());
+    expect(state.fetchPosProfile).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('POS workspace');
+    expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores the previous operator’s late checklist completion', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [opening] });
+    vi.mocked(getChecklist).mockResolvedValueOnce({ items: [], logName: 'LOG', logStatus: 'Pending', blockedBy: null });
+    await render();
+    expect(container.textContent).toContain('Finish opening checklist');
+    const finish = completeChecklist;
+    state.user = { ...state.user, name: 'second@example.com' };
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }));
+    await render();
+    expect(container.textContent).toContain('Open POS Session');
+    await act(async () => finish());
+    expect.soft(container.textContent).toContain('Open POS Session');
+    expect(sessionStorage.getItem(cacheKey)).toBeNull();
+  });
+
+  it('revokes offline billing when the operator closes the shift on the dashboard', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [opening] });
+    await render();
+    expect(JSON.parse(sessionStorage.getItem(cacheKey)!)).toEqual(opening);
+    state.closing = true;
+    const click = async (label: string) => {
+      const button = [...container.querySelectorAll('button')].find(b => b.textContent === label);
+      await act(async () => button!.click());
+    };
+    await click('Dashboard');
+    await click('Submit closing');
+    expect.soft(sessionStorage.getItem(cacheKey)).toBeNull();
+    vi.mocked(checkPOSOpening).mockRejectedValue(new TypeError('Failed to fetch'));
+    await click('Open billing');
+    expect(container.textContent).not.toContain('POS workspace');
+  });
+
+  it('ignores a late opening screen 403 after the next operator enters billing', async () => {
+    let reject!: (error: unknown) => void;
+    vi.mocked(getPOSOpeningContext).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    await render();
+    expect(getPOSOpeningContext).toHaveBeenCalledOnce();
+    state.user = { ...state.user, name: 'second@example.com' };
+    vi.mocked(checkPOSOpening).mockResolvedValueOnce({ message: [opening] });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    await act(async () => reject({ httpStatus: 403 }));
+    expect(container.textContent).toContain('POS workspace');
   });
 });
