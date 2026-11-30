@@ -1,4 +1,4 @@
-import { clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
+import { openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
@@ -141,6 +141,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     pendingCloses.current = closed;
     const wasClosed = (name: string) => closed.has(name) || isOpeningRevoked(name);
     const key = getUserSessionStorageKey('ury_offline_opening', userName);
+    const snapshot = key && offlineCaptureEnabled(posProfile) ? openingRevocationSnapshot() : null;
     const invalidate = () => { if (key) sessionStorage.removeItem(key); };
     setIsLoading(true);
     clearBlockingState();
@@ -279,8 +280,10 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         }
       }
 
+      let businessDayEnd: number | undefined;
       if (posProfile.custom_daily_pos_close === 1) {
         const closeResponse = await validatePOSClose(posProfile.name);
+        businessDayEnd = closeResponse.business_day_end_ms;
         if (!isCurrent()) return;
         if (closeResponse.message === 'Failed') {
           invalidate();
@@ -291,10 +294,11 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
 
       if (key && offlineCaptureEnabled(posProfile)) {
-        await writeConfirmedOpening(key, {
-          ...matchingEntry, daily_pos_close: posProfile.custom_daily_pos_close === 1,
-        }, () => isCurrent() && !closed.has(matchingEntry.name)).catch(() => { if (isCurrent()) invalidate(); });
+        const valid = await writeConfirmedOpening(key, {
+          ...matchingEntry, business_day_end_ms: businessDayEnd, daily_pos_close: posProfile.custom_daily_pos_close === 1,
+        }, () => isCurrent() && !closed.has(matchingEntry.name), snapshot).catch(() => { if (isCurrent()) invalidate(); });
         if (!isCurrent()) return;
+        if (valid === false) closed.add(matchingEntry.name);
       }
       if (wasClosed(matchingEntry.name)) {
         invalidate();
@@ -385,6 +389,12 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
     }
     const onStorage = (event: StorageEvent) => {
+      if ((event.key === REVOCATIONS || event.key === null) && event.newValue === null) {
+        if (event.storageArea && event.storageArea !== localStorage) return;
+        revoke();
+        void checkPOSStatus();
+        return;
+      }
       if (event.key === REVOCATIONS && event.newValue) {
         const store = JSON.parse(event.newValue);
         if (Array.isArray(store)) {
@@ -411,7 +421,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       window.removeEventListener(POS_SHIFT_CLOSED, onShiftClosed);
       window.removeEventListener('storage', onStorage);
     };
-  }, [userName]);
+  }, [userName, checkPOSStatus]);
 
   useLayoutEffect(() => {
     setGeneration(++contextGenRef.current);

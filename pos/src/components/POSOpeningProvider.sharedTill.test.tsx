@@ -74,7 +74,7 @@ beforeEach(async () => {
   await initI18n('en');
   vi.mocked(checkPOSOpening).mockResolvedValue({ message: [] });
   vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext(context));
-  vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Success' });
+  vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Success', business_day_end_ms: Date.now() + 86400000 });
   vi.mocked(getChecklist).mockResolvedValue({ items: [], logName: null, logStatus: 'Complete', blockedBy: null });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -263,7 +263,7 @@ describe('paired shared till', () => {
   });
 
   it('uses the confirmed opening when the paired shift lookup loses connectivity', async () => {
-    await writeConfirmedOpening(cacheKey, { ...opening, daily_pos_close: true }, () => true);
+    await writeConfirmedOpening(cacheKey, { ...opening, daily_pos_close: true, business_day_end_ms: Date.now() + 86400000 }, () => true);
     const confirmed = sessionStorage.getItem(cacheKey);
     vi.mocked(getPOSOpeningContext).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await render();
@@ -493,6 +493,32 @@ describe('bounded cross-tab revocation', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('rejects an opening closed and pruned during the live check', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    let finish!: (response: { message: typeof opening[] }) => void;
+    vi.mocked(checkPOSOpening).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await render();
+    const dispatch = vi.spyOn(window, 'dispatchEvent').mockReturnValue(true);
+    try {
+      await revokeConfirmedOpening('closer', opening.name);
+      for (let i = 0; i < 50; i++) await revokeConfirmedOpening('closer', 'later-' + i);
+    } finally {
+      dispatch.mockRestore();
+    }
+    await act(async () => finish({ message: [opening] }));
+    expect(container.textContent).not.toContain('POS workspace');
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it('rejects a daily-close confirmation with no server cutoff offline', async () => {
+    vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
+    vi.mocked(validatePOSClose).mockResolvedValue({ message: 'Success' });
+    await render();
+    expect(container.textContent).toContain('POS workspace');
+    await offlineRemount();
+    expect(container.textContent).not.toContain('POS workspace');
   });
 
   it('keeps a confirmation made exactly at the discarded close sequence', async () => {

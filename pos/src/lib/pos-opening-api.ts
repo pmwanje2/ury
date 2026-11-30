@@ -15,6 +15,7 @@ export interface POSOpeningResponse {
 }
 
 export interface POSCloseValidationResponse {
+  business_day_end_ms?: number;
   message: string;
 }
 
@@ -149,14 +150,16 @@ export const checkPOSOpening = async (user?: string): Promise<POSOpeningResponse
 
 export const validatePOSClose = async (posProfile: string): Promise<POSCloseValidationResponse> => {
   try {
-    const response = await call.get<POSCloseValidationResponse>(
+    const response = await call.get<{ message: string | { status: string; business_day_end_ms: number } }>(
       'ury.ury_pos.api.validate_pos_close',
       {
-        pos_profile: posProfile
+        pos_profile: posProfile, include_business_day_end: 1
       }
     );
 
-    return response;
+    const result = response.message;
+    return typeof result === 'string' ? { message: result } :
+      { message: result.status, business_day_end_ms: result.business_day_end_ms };
   } catch (error) {
     console.error('Error validating POS close status:', error);
     throw error;

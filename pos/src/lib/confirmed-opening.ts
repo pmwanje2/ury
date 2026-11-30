@@ -4,7 +4,7 @@ import type { POSOpeningEntryRef } from './pos-opening-api';
 export const POS_SHIFT_CLOSED = 'ury:pos-shift-closed';
 export const REVOKED_OPENING_PREFIX = 'ury_revoked_opening:';
 export const REVOCATIONS = 'ury:pos-confirmed-opening';
-type Confirmation = POSOpeningEntryRef & { daily_pos_close?: boolean; revocation_seq?: number; epoch?: string };
+type Confirmation = POSOpeningEntryRef & { daily_pos_close?: boolean; business_day_end_ms?: number; revocation_seq?: number; epoch?: string };
 interface Revocations {
   epoch: string;
   seq: number;
@@ -80,30 +80,43 @@ export function readConfirmedOpening(key: string | null) {
   const entry = cachedOpening(key);
   if (!entry || typeof entry.epoch !== 'string' || !entry.epoch) return null;
   try {
+    if (entry.daily_pos_close && !(typeof entry.business_day_end_ms === 'number' && Date.now() < entry.business_day_end_ms)) return null;
     const store = readStore();
     if (revoked(entry.name, store) || entry.epoch !== store?.epoch) return null;
     const watermark = store?.prunedThroughSeq ?? 0;
-    if (watermark > 0 && (typeof entry.revocation_seq !== 'number' || entry.revocation_seq <= watermark)) return null;
+    if (watermark > 0 && (typeof entry.revocation_seq !== 'number' || entry.revocation_seq < watermark)) return null;
     return entry;
   } catch {
     return null;
   }
 }
 
-export async function writeConfirmedOpening(key: string, entry: Confirmation, isCurrent: () => boolean) {
-  await withStoreLock(() => {
-    if (!isCurrent()) return;
+// Snapshot before starting the live lookup. A close can arrive and be pruned
+// while the opening, checklist or daily-close requests are still in flight.
+export function openingRevocationSnapshot() {
+  try {
+    const store = readStore();
+    return { epoch: store?.epoch, seq: store?.seq ?? 0 };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeConfirmedOpening(key: string, entry: Confirmation, isCurrent: () => boolean,
+  snapshot = openingRevocationSnapshot()) {
+  return withStoreLock(() => {
+    if (!isCurrent() || !snapshot) return;
     let store = readStore();
+    if ((snapshot.epoch !== undefined && snapshot.epoch !== store?.epoch) ||
+        snapshot.seq < (store?.prunedThroughSeq ?? 0) || revoked(entry.name, store)) {
+      return false;
+    }
     if (!store) {
       store = emptyStore();
       localStorage.setItem(REVOCATIONS, JSON.stringify(store));
-    } else if (store.seq > 0 && store.seq === store.prunedThroughSeq) {
-      // A fresh online confirmation must be strictly newer than a compacted watermark.
-      store.seq++;
-      localStorage.setItem(REVOCATIONS, JSON.stringify(store));
     }
-    if (typeof store.epoch === 'string' && store.epoch && !revoked(entry.name, store)) {
-      sessionStorage.setItem(key, JSON.stringify({ ...entry, revocation_seq: store.seq, epoch: store.epoch }));
+    if (typeof store.epoch === 'string' && store.epoch) {
+      sessionStorage.setItem(key, JSON.stringify({ ...entry, revocation_seq: snapshot.seq, epoch: store.epoch }));
     }
   });
 }
