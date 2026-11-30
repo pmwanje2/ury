@@ -44,7 +44,7 @@ vi.mock('./ChecklistGateDialog', () => ({
   },
 }));
 vi.mock('./POSClosingDialog', () => ({ default: ({ onClosingSubmitted }: { onClosingSubmitted: () => void }) => (
-  <button onClick={onClosingSubmitted}>Submit closing</button>
+  <><input aria-label="Cash count" /><button onClick={onClosingSubmitted}>Submit closing</button></>
 ) }));
 
 let container: HTMLDivElement;
@@ -194,6 +194,44 @@ describe('shared till continuation', () => {
     expect(container.textContent).not.toContain('Till already open');
     await act(async () => close!.click());
     expect(container.textContent).toContain('Submit closing');
+  });
+
+  async function notifyClose(id: string) {
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: REVOCATIONS, newValue: JSON.stringify({ entries: [{ id }] }),
+      }));
+    });
+  }
+
+  it('preserves overdue cash counts when another till closes', async () => {
+    vi.mocked(getPOSOpeningContext).mockResolvedValueOnce(asContext({
+      ...context, daily_close_pending: true,
+    }));
+    await render('/register');
+    const close = [...container.querySelectorAll('button')].find(button => button.textContent === 'Close Previous Session');
+    await act(async () => close!.click());
+    const count = container.querySelector<HTMLInputElement>('[aria-label="Cash count"]')!;
+    count.value = '125';
+    await notifyClose('OTHER-TILL');
+    expect(container.querySelector('[aria-label="Cash count"]')).toBe(count);
+    expect(count.value).toBe('125');
+    expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+    await notifyClose(opening.name);
+    expect(container.querySelector('[aria-label="Cash count"]')).toBeNull();
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks a stale overdue validation after a pending close notification', async () => {
+    let release!: (response: { message: string; overdue_opening: string }) => void;
+    vi.mocked(validatePOSClose).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    await render('/register');
+    expect(validatePOSClose).toHaveBeenCalledTimes(1);
+    await notifyClose(opening.name);
+    await act(async () => release({ message: 'Failed', overdue_opening: opening.name }));
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    expect(validatePOSClose).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('Close Previous Session');
   });
 
   it('rechecks admission when another tab closes the overdue personal opening', async () => {
