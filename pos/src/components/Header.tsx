@@ -236,9 +236,9 @@ const Header = () => {
                   className="fixed inset-x-2 top-14 max-w-[calc(100vw-1rem)] sm:absolute sm:inset-x-auto sm:end-0 sm:top-auto sm:mt-1.5 sm:w-60 rounded-md border border-border bg-white p-2.5 text-xs shadow-lg z-50 space-y-1.5"
                 >
                   {activeServingPeriod?.period_name && (
-                    <div className="flex items-center gap-1.5 font-medium text-amber-900">
-                      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                      <span>
+                    <div className="flex min-w-0 items-start gap-1.5 font-medium text-amber-900">
+                      <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
                         {activeServingPeriod.period_name}
                         {activeServingPeriod.start_time && activeServingPeriod.end_time
                           ? ` (${activeServingPeriod.start_time}–${activeServingPeriod.end_time})`
@@ -247,9 +247,9 @@ const Header = () => {
                     </div>
                   )}
                   {taxBadgeText && (
-                    <div className="flex items-center gap-1.5 font-medium text-emerald-900">
-                      <Receipt className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                      <span>{taxBadgeText}</span>
+                    <div className="flex min-w-0 items-start gap-1.5 font-medium text-emerald-900">
+                      <Receipt className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{taxBadgeText}</span>
                     </div>
                   )}
                 </div>
