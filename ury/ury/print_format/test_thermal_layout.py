@@ -46,3 +46,13 @@ class ThermalLayoutTest(unittest.TestCase):
                     for token in ("thermal_receipt_css", ".print-format", "box-sizing: border-box"):
                         self.assertIn(token, html)
 
+
+    def test_resolve_profile_and_missing_profile(self):
+        import frappe
+        from .thermal_layout import resolve_thermal_print_config
+        doc = {"pos_profile": "Front desk"}
+        with patch.object(frappe, "get_cached_doc", return_value={"custom_receipt_paper_width": "A4"}) as get:
+            self.assertEqual(resolve_thermal_print_config(doc=doc)["printable_width_mm"], 190)
+            get.assert_called_once_with("POS Profile", "Front desk")
+            get.side_effect = frappe.DoesNotExistError
+            self.assertEqual(resolve_thermal_print_config(doc=doc)["printable_width_mm"], 68)

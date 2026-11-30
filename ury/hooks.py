@@ -187,6 +187,8 @@ jinja = {
     "methods": [
         "ury.ury.api.self_ordering.feedback_receipt_link",
         "ury.ury.api.self_ordering.feedback_receipt_qr",
+        "ury.ury.print_format.thermal_layout.thermal_receipt_css",
+        "ury.ury.print_format.thermal_layout.thermal_fmt_money",
         "ury.ury.print_format.utils.format_bill_money",
         "ury.ury.print_format.utils.resolve_bill_logo_src",
         "ury.ury.print_format.utils.format_receipt_item_notes",
@@ -740,6 +742,9 @@ fixtures = [
                     "POS Profile-qz_print",
                     "POS Profile-qz_host",
                     "POS Profile-custom_qz_receipt_queue",
+                    "POS Profile-custom_receipt_paper_width",
+                    "POS Profile-custom_receipt_printable_width_mm",
+                    "POS Profile-custom_receipt_horizontal_offset_mm",
                     "POS Profile-section_break_tjhrm",
                     "POS Profile-transfer_role_permissions",
                     "POS Profile-role_allowed_for_billing",

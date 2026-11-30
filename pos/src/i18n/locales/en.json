@@ -1,4 +1,21 @@
 {
+  "receipt": {
+    "title": "Receipt Printer & Alignment",
+    "paper": "Paper width",
+    "thermal": "Thermal",
+    "width": "Safe printable width (mm)",
+    "offset": "Horizontal offset",
+    "center": "Center (0mm)",
+    "left": "← Left",
+    "right": "Right →",
+    "preview": "Paper preview · actual CSS millimetres",
+    "warning": "Receipt enters the shaded printer margin.",
+    "print": "Print Alignment Test Slip",
+    "save": "Save Calibration",
+    "saved": "Calibration saved.",
+    "error": "Receipt printer request failed.",
+    "loading": "Loading calibration…"
+  },
   "workstation": {
     "exact": "Exact cash",
     "repeat": "Repeat round",

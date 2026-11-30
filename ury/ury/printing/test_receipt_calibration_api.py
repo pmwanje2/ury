@@ -12,8 +12,8 @@ class CalibrationAPI(unittest.TestCase):
         self.values = {}
         self.profile.get.side_effect = self.values.get
         self.profile.update.side_effect = self.values.update
-        for target, value in (("assert_outlet_access", {}),):
-            self.access = self.enterContext(patch.object(api, target, return_value=value))
+        self.access = self.enterContext(patch.object(api, "assert_outlet_access", return_value={}))
+        self.enterContext(patch.object(api, "_", side_effect=str))
         self.enterContext(patch.object(frappe, "get_doc", return_value=self.profile))
         self.roles = self.enterContext(patch.object(frappe, "get_roles", return_value=["URY Manager"]))
 
@@ -46,3 +46,17 @@ class CalibrationAPI(unittest.TestCase):
             api.get_alignment_test_slip_html("<Till>", horizontal_offset_mm=2)
         self.profile.save.assert_not_called()
 
+
+    def test_outlet_check_precedes_profile_access(self):
+        self.access.side_effect = frappe.PermissionError
+        for method, args in ((api.get_receipt_calibration, ()), (api.get_alignment_test_slip_html, ()),
+                             (api.save_receipt_calibration, ("80mm",))):
+            with self.assertRaises(frappe.PermissionError):
+                method("Other till", *args)
+        frappe.get_doc.assert_not_called()
+
+    def test_manager_preview_uses_new_paper_default_without_saving(self):
+        html = api.get_alignment_test_slip_html("Till", paper_width="58mm", horizontal_offset_mm=-1.5)
+        self.assertIn("44mm SAFE ZONE", html)
+        self.assertIn("-1.5 mm", html)
+        self.profile.save.assert_not_called()

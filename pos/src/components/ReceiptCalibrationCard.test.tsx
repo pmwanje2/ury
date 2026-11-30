@@ -1,14 +1,23 @@
 import { render, fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { call } from '@ury/core';
 import ReceiptCalibrationCard from './ReceiptCalibrationCard';
 
 vi.mock('@ury/core', () => ({ call: { get: vi.fn(), post: vi.fn() } }));
-const saved = { paper_width: '80mm', printable_width_mm: 68, horizontal_offset_mm: 0, can_edit: true };
+const saved = { paper_width: '80mm', printable_width_mm: 68, horizontal_offset_mm: 0, can_edit: true, offset_limit: 6, bounds: {
+  '80mm': { default: 68, min: 58, max: 72 }, '58mm': { default: 44, min: 38, max: 48 }, A4: { default: 190, min: 150, max: 200 },
+} };
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(call.get).mockResolvedValue({ message: saved });
   vi.mocked(call.post).mockResolvedValue({ message: '<html></html>' });
+});
+
+afterEach(() => {
+  for (const frame of document.querySelectorAll('iframe')) {
+    frame.contentWindow?.dispatchEvent(new Event('afterprint'));
+    frame.remove();
+  }
 });
 
 it('changes paper defaults, bounds nudges and prints the current settings', async () => {
@@ -47,4 +56,24 @@ it('keeps cashier settings read-only and prints saved calibration', async () => 
   expect(screen.getByRole('button', { name: /save calibration/i })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: /print alignment/i }));
   await waitFor(() => expect(call.post).toHaveBeenCalledWith(expect.stringMatching(/get_alignment_test_slip_html$/), { pos_profile: 'Till' }));
+});
+
+it('saves manager settings and cleans up the frame after printing', async () => {
+  render(<ReceiptCalibrationCard posProfile="Till" />);
+  await screen.findByRole('combobox');
+  vi.mocked(call.post).mockResolvedValueOnce({ message: saved });
+  fireEvent.click(screen.getByRole('button', { name: /save calibration/i }));
+  expect(await screen.findByText('Calibration saved.')).toBeVisible();
+  expect(call.post).toHaveBeenCalledWith(expect.stringMatching(/save_receipt_calibration$/), {
+    pos_profile: 'Till', paper_width: '80mm', printable_width_mm: 68, horizontal_offset_mm: 0,
+  });
+  fireEvent.click(screen.getByRole('button', { name: /print alignment/i }));
+  const frame = await screen.findByTitle('Print Alignment Test Slip', {}, { timeout: 1000 });
+  const win = (frame as HTMLIFrameElement).contentWindow!;
+  vi.spyOn(win, 'focus').mockImplementation(() => {});
+  const print = vi.spyOn(win, 'print').mockImplementation(() => {});
+  fireEvent.load(frame);
+  expect(print).toHaveBeenCalled();
+  win.dispatchEvent(new Event('afterprint'));
+  expect(frame).not.toBeInTheDocument();
 });

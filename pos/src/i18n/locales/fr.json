@@ -1,4 +1,21 @@
 {
+  "receipt": {
+    "title": "Imprimante de tickets et alignement",
+    "paper": "Largeur du papier",
+    "thermal": "Thermique",
+    "width": "Largeur imprimable sûre (mm)",
+    "offset": "Décalage horizontal",
+    "center": "Centrer (0mm)",
+    "left": "← Gauche",
+    "right": "Droite →",
+    "preview": "Aperçu du papier en millimètres CSS",
+    "warning": "Le ticket dépasse dans la marge grisée.",
+    "print": "Imprimer le ticket de test",
+    "save": "Enregistrer le calibrage",
+    "saved": "Calibrage enregistré.",
+    "error": "Échec de la requête d’impression.",
+    "loading": "Chargement du calibrage…"
+  },
   "workstation": {
     "exact": "Espèces exactes",
     "repeat": "Répéter la tournée",

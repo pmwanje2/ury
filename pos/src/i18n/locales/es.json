@@ -1,4 +1,21 @@
 {
+  "receipt": {
+    "title": "Impresora de recibos y alineación",
+    "paper": "Ancho de papel",
+    "thermal": "Térmico",
+    "width": "Ancho imprimible seguro (mm)",
+    "offset": "Desplazamiento horizontal",
+    "center": "Centrar (0mm)",
+    "left": "← Izquierda",
+    "right": "Derecha →",
+    "preview": "Vista previa del papel en milímetros CSS",
+    "warning": "El recibo invade el margen sombreado.",
+    "print": "Imprimir prueba de alineación",
+    "save": "Guardar calibración",
+    "saved": "Calibración guardada.",
+    "error": "Error de la impresora de recibos.",
+    "loading": "Cargando calibración…"
+  },
   "workstation": {
     "exact": "Efectivo exacto",
     "repeat": "Repetir ronda",

@@ -5,7 +5,7 @@ import json
 import os
 
 import frappe
-from frappe.utils import cint, fmt_money
+from frappe.utils import cint
 
 _MAX_INLINE_LOGO_BYTES = 512 * 1024
 _LOGO_MIME_BY_EXT = {
@@ -69,7 +69,11 @@ def _currency_format_spec(currency: str | None) -> tuple[int | None, str | None]
 
 def format_bill_money(value, currency: str | None = None) -> str:
 	"""Format monetary amounts on receipts and bill copies by Currency.number_format or fraction_units."""
+	from frappe.utils import fmt_money
+
 	precision, number_format = _currency_format_spec(currency)
+	if precision is None and number_format is None:
+		return fmt_money(value or 0, currency=currency)
 	return fmt_money(value or 0, precision=precision, currency=currency, format=number_format)
 
 

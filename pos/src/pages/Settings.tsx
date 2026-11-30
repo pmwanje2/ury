@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Badge, Button, Card, CardContent } from '@ury/ui';
 import { t } from '../i18n';
+import ReceiptCalibrationCard from '../components/ReceiptCalibrationCard';
 import POSCloseFlow from '../components/POSCloseFlow';
 import { isPinManagedExternally } from '../lib/use-my-pin-status';
 import { PinStatusBadges } from '../components/ApprovalPinDialog';
@@ -63,6 +64,8 @@ export default function Settings() {
           </h2>
           <POSCloseFlow />
         </section>
+        {posProfileName && userName && userName !== 'Guest' &&
+          <ReceiptCalibrationCard key={JSON.stringify([userName, posProfileName])} posProfile={posProfileName} />}
         <section className="space-y-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {t('settings.security')}
