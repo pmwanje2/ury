@@ -416,10 +416,11 @@ describe('offline admission after a policy change or close', () => {
     } finally {
       dispatch.mockRestore();
     }
-    for (const signal of Object.keys(localStorage)) {
-      await act(async () => window.dispatchEvent(new StorageEvent('storage', {
-        key: signal, newValue: localStorage.getItem(signal), storageArea: localStorage,
-      })));
+    for (let i = 0; i < localStorage.length; i++) {
+      const signal = localStorage.key(i)!;
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: signal, newValue: localStorage.getItem(signal) }));
+      });
     }
     expect.soft(container.textContent).not.toContain('POS workspace');
     expect.soft(sessionStorage.getItem(key)).toBeNull();

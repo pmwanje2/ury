@@ -474,6 +474,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
   const [pendingCloseDoc, setPendingCloseDoc] = useState<{
     name: string;
     kind: 'sub' | 'main';
+    openingEntryName: string;
   } | null>(null);
   // Lightweight "Are you sure?" step before the irreversible submit call
   // actually fires (Fix 6).
@@ -962,7 +963,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         period_end_date: formatDateTime(periodEndDate),
         tip_declarations: tipDeclarationsPayload,
       });
-      revokeConfirmedOpening(user?.name);
+      revokeConfirmedOpening(user?.name, openingEntry.name);
       setPendingCloseDoc(null);
       setCloseOtherToken(null);
       setCloseOtherReason(null);
@@ -1123,7 +1124,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         // Persist immediately -- if the submit call below throws, a retry
         // must skip straight to submitting this doc rather than creating
         // a second draft.
-        setPendingCloseDoc({ name: docName, kind });
+        setPendingCloseDoc({ name: docName, kind, openingEntryName: openingEntry.name });
       }
 
       if (kind === 'sub') {
@@ -1132,7 +1133,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
         await submitPosClosingEntry(docName);
       }
 
-      revokeConfirmedOpening(user?.name);
+      revokeConfirmedOpening(user?.name, pendingCloseDoc?.openingEntryName ?? openingEntry.name);
       // Final success -- stop tracking the draft.
       setPendingCloseDoc(null);
 
@@ -1249,7 +1250,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted }: POSClosing
                 }))
               : undefined,
         });
-        revokeConfirmedOpening(user?.name);
+        revokeConfirmedOpening(user?.name, openingEntry.name);
         setShowForceClose(false);
         await onClosingSubmitted?.();
         onOpenChange(false);

@@ -1,4 +1,4 @@
-import { POS_SHIFT_CLOSED } from '../lib/confirmed-opening';
+import { clearConfirmedOpening, POS_SHIFT_CLOSED, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
@@ -69,16 +69,6 @@ function getHttpStatus(error: unknown): number | undefined {
   if (typeof e.status === 'number') return e.status;
   if (typeof e.statusCode === 'number') return e.statusCode;
   return undefined;
-}
-
-function readConfirmedOpening(key: string | null): POSOpeningEntryRef | null {
-  if (!key) return null;
-  try {
-    const entry = JSON.parse(sessionStorage.getItem(key) || 'null');
-    return entry && typeof entry === 'object' && 'name' in entry ? entry as POSOpeningEntryRef : null;
-  } catch {
-    return null;
-  }
 }
 
 const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
@@ -283,12 +273,15 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         }
       }
 
-      if (key && offlineCaptureEnabled(posProfile)) sessionStorage.setItem(key, JSON.stringify(matchingEntry));
+      if (key && offlineCaptureEnabled(posProfile)) sessionStorage.setItem(key, JSON.stringify({
+        ...matchingEntry, daily_pos_close: posProfile.custom_daily_pos_close === 1,
+      }));
       setIsLoading(false);
     } catch (error) {
       if (!isCurrent()) return;
       const confirmed = isLinkDown(error) && offlineCaptureEnabled(posProfile) ? readConfirmedOpening(key) : null;
-      if (confirmed && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company) {
+      if (confirmed && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company &&
+          (posProfile.custom_daily_pos_close !== 1 || confirmed.daily_pos_close === true)) {
         setExistingEntry(confirmed);
         setIsLoading(false);
         return;
@@ -337,15 +330,29 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   }, [currentContext, setShowVoluntaryClosing, clearBlockingState, checkPOSStatus, refreshOutletShiftMeta]);
 
   useLayoutEffect(() => {
-    const onShiftClosed = (event: Event) => {
-      if ((event as CustomEvent<{ user: string }>).detail.user !== userName) return;
+    const revoke = (name?: string) => {
+      const cleared = clearConfirmedOpening(userName, name);
+      if (name && existingEntry?.name !== name && (existingEntry || !cleared)) return;
       ++checkSeqRef.current;
       setExistingEntry(null);
       setIsLoading(false);
     };
+    const onShiftClosed = (event: Event) => {
+      const { user, openingEntryName } = (event as CustomEvent).detail;
+      if (openingEntryName || user === userName) revoke(openingEntryName);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.newValue !== null && event.key?.startsWith(REVOKED_OPENING_PREFIX)) {
+        revoke(event.key.slice(REVOKED_OPENING_PREFIX.length));
+      }
+    };
     window.addEventListener(POS_SHIFT_CLOSED, onShiftClosed);
-    return () => window.removeEventListener(POS_SHIFT_CLOSED, onShiftClosed);
-  }, [userName]);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(POS_SHIFT_CLOSED, onShiftClosed);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [userName, existingEntry]);
 
   useLayoutEffect(() => {
     setGeneration(++contextGenRef.current);
