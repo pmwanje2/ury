@@ -16,9 +16,10 @@ function readStore(): Revocations | null {
   const raw = localStorage.getItem(REVOCATIONS);
   if (raw === null) return null;
   const store = JSON.parse(raw);
-  // Compact quota fallback stores just the epoch and the inclusive watermark.
+  // Older compact records dropped every ID, including the latest close.
   if (Array.isArray(store)) {
-    return { epoch: store[0], seq: store[1], prunedThroughSeq: store[1], entries: [] };
+    const [epoch, seq, id, watermark] = store;
+    return { epoch, seq, prunedThroughSeq: watermark ?? seq, entries: id ? [{ id, seq }] : [] };
   }
   return store;
 }
@@ -77,10 +78,10 @@ export function isOpeningRevoked(name: string) {
 
 export function readConfirmedOpening(key: string | null) {
   const entry = cachedOpening(key);
-  if (!entry) return null;
+  if (!entry || typeof entry.epoch !== 'string' || !entry.epoch) return null;
   try {
     const store = readStore();
-    if (revoked(entry.name, store) || (entry.epoch && entry.epoch !== store?.epoch)) return null;
+    if (revoked(entry.name, store) || entry.epoch !== store?.epoch) return null;
     const watermark = store?.prunedThroughSeq ?? 0;
     if (watermark > 0 && (typeof entry.revocation_seq !== 'number' || entry.revocation_seq <= watermark)) return null;
     return entry;
@@ -101,7 +102,7 @@ export async function writeConfirmedOpening(key: string, entry: Confirmation, is
       store.seq++;
       localStorage.setItem(REVOCATIONS, JSON.stringify(store));
     }
-    if (!revoked(entry.name, store)) {
+    if (typeof store.epoch === 'string' && store.epoch && !revoked(entry.name, store)) {
       sessionStorage.setItem(key, JSON.stringify({ ...entry, revocation_seq: store.seq, epoch: store.epoch }));
     }
   });
@@ -130,8 +131,8 @@ function recordClose(id: string) {
     localStorage.setItem(REVOCATIONS, JSON.stringify(store));
     return false;
   } catch {
-    localStorage.removeItem(REVOCATIONS);
-    localStorage.setItem(REVOCATIONS, JSON.stringify([store.epoch, seq]));
+    const watermark = store.entries.at(-2)?.seq ?? store.prunedThroughSeq;
+    localStorage.setItem(REVOCATIONS, JSON.stringify([store.epoch, seq, id, watermark]));
     return true;
   }
 }

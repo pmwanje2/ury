@@ -388,7 +388,13 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       if (event.key === REVOCATIONS && event.newValue) {
         const store = JSON.parse(event.newValue);
         if (Array.isArray(store)) {
-          if (!channel) revoke();
+          const closedId = store[2];
+          if (closedId) revoke(closedId);
+          const active = existingEntryRef.current;
+          const key = getUserSessionStorageKey('ury_offline_opening', userName);
+          if (active && key && sessionStorage.getItem(key) && !readConfirmedOpening(key)) {
+            revoke(active.name);
+          }
         } else {
           const last = store.entries.at(-1);
           if (last) revoke(last.id);
@@ -414,7 +420,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       ++contextGenRef.current;
       ++checkSeqRef.current;
     };
-  }, [checkPOSStatus, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, settled]);
+  }, [checkPOSStatus, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, posProfile?.ury_offline_capture, settled]);
 
   if (settled) return <>{children}</>;
 
@@ -499,7 +505,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         onComplete={() => {
           if (!currentContext()) return;
           setNeedsOpeningChecklist(false);
-          checkPOSStatus(existingEntry || undefined);
+          checkPOSStatus(existingEntry || undefined, true);
         }}
       />
     );

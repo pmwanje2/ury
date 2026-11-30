@@ -10,7 +10,7 @@ import {
   checkPOSOpening, createPOSOpening, getPOSOpeningContext, validatePOSClose, type POSOpeningContext,
 } from '../lib/pos-opening-api';
 import { getChecklist } from '../lib/checklist-api';
-import { REVOCATIONS, readConfirmedOpening, revokeConfirmedOpening } from '../lib/confirmed-opening';
+import { REVOCATIONS, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from '../lib/confirmed-opening';
 import POSOpeningProvider from './POSOpeningProvider';
 
 const state = vi.hoisted(() => ({
@@ -263,8 +263,8 @@ describe('paired shared till', () => {
   });
 
   it('uses the confirmed opening when the paired shift lookup loses connectivity', async () => {
-    const confirmed = JSON.stringify({ ...opening, daily_pos_close: true });
-    sessionStorage.setItem(cacheKey, confirmed);
+    await writeConfirmedOpening(cacheKey, { ...opening, daily_pos_close: true }, () => true);
+    const confirmed = sessionStorage.getItem(cacheKey);
     vi.mocked(getPOSOpeningContext).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await render();
     expect.soft(sessionStorage.getItem(cacheKey)).toBe(confirmed);
@@ -472,11 +472,16 @@ describe('bounded cross-tab revocation', () => {
     expect(container.textContent).not.toContain('POS workspace');
   });
 
-  it.each(['other-opening', opening.name])('applies a compact storage event selectively for close of %s', async closed => {
+  it.each([
+    { closed: 'other-opening', prune: false, retained: true },
+    { closed: opening.name, prune: false, retained: false },
+    { closed: 'other-opening', prune: true, retained: false },
+  ])('handles a compact close of $closed with pruned history $prune', async ({ closed, prune, retained }) => {
     vi.stubGlobal('BroadcastChannel', undefined);
     vi.mocked(checkPOSOpening).mockResolvedValue({ message: [opening] });
     await render();
     expect(container.textContent).toContain('POS workspace');
+    if (prune) await revokeConfirmedOpening('other-cashier', 'older-close');
     const original = Storage.prototype.setItem;
     const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, v) {
       if (this === localStorage && k === REVOCATIONS && v.startsWith('{')) throw new DOMException('Full', 'QuotaExceededError');
@@ -492,7 +497,6 @@ describe('bounded cross-tab revocation', () => {
     const newValue = localStorage.getItem(REVOCATIONS);
     expect(newValue).toBeTruthy();
     await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: REVOCATIONS, newValue })); });
-    const retained = closed !== opening.name;
     expect.soft(container.textContent.includes('POS workspace')).toBe(retained);
     expect.soft(readConfirmedOpening(key)?.name).toBe(retained ? opening.name : undefined);
   });

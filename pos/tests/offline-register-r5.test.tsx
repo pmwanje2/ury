@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { call } from '@ury/core';
 import POS from '../src/pages/POS';
 import POSOpeningProvider from '../src/components/POSOpeningProvider';
+import { writeConfirmedOpening } from '../src/lib/confirmed-opening';
 import { usePOSStore } from '../src/store/pos-store';
 import { useRootStore } from '../src/store/root-store';
 import type { PosProfileCombined } from '../src/lib/pos-profile-api';
@@ -16,13 +17,13 @@ const profile = {
 } as PosProfileCombined;
 const gateway = { httpStatus: 502, message: 'Bad Gateway' };
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   document.cookie = 'user_id=' + encodeURIComponent(user.name) + '; Path=/';
   sessionStorage.setItem('posProfile:' + user.name, JSON.stringify(profile));
-  sessionStorage.setItem('ury_offline_opening:' + user.name, JSON.stringify({
+  await writeConfirmedOpening('ury_offline_opening:' + user.name, {
     name: 'OPEN-R5', company: profile.company, pos_profile: profile.name,
-  }));
+  }, () => true);
   useRootStore.setState({ user });
   // Start after profile hydration. Exercise the real bootstrap, menu requests,
   // opening gate and order panel without depending on profile revalidation IO.
