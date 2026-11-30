@@ -204,6 +204,38 @@ describe('shared till continuation', () => {
     });
   }
 
+  it.each([opening.name, undefined])('rechecks a paired multi-cashier close with overdue ID %s', async id => {
+    vi.stubGlobal('floor_pad', { paired: true, till_open: true });
+    const live = { ...context, occupied_entry: null,
+      multi_cashier: { enabled: true, main_cashier_open: true, main_cashier_configured: true } };
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext(live)).mockResolvedValueOnce(asContext({
+      ...live, daily_close_pending: true, daily_close_opening_entry: id,
+    }));
+    await render('/register');
+    expect(container.textContent).toContain('Close Previous Session');
+    if (id) {
+      await notifyClose('OTHER-TILL');
+      expect(checkPOSOpening).toHaveBeenCalledTimes(1);
+    }
+    await notifyClose(opening.name);
+    expect(checkPOSOpening).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('Close Previous Session');
+    expect(container.querySelector('input')).not.toBeNull();
+  });
+
+  it('discards a desktop opening context delayed past a cross-tab close', async () => {
+    let release!: (response: POSOpeningContext) => void;
+    vi.mocked(getPOSOpeningContext).mockResolvedValue(asContext({ ...context, occupied_entry: null }))
+      .mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    await render('/register');
+    expect(getPOSOpeningContext).toHaveBeenCalledTimes(1);
+    await notifyClose(opening.name);
+    await act(async () => release(asContext({ ...context, daily_close_pending: true })));
+    expect(getPOSOpeningContext).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('Close Previous Session');
+    expect(container.querySelector('input')).not.toBeNull();
+  });
+
   it('preserves overdue cash counts when another till closes', async () => {
     vi.mocked(getPOSOpeningContext).mockResolvedValueOnce(asContext({
       ...context, daily_close_pending: true,
