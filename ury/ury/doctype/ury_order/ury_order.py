@@ -2087,11 +2087,11 @@ def _prepare_split_consolidation(destination, sources, company):
     checks = [destination, *sources]
     if not any(doc.get("custom_split_group") or doc.get("custom_split_balance") for doc in checks):
         return None, None, {}
+    dependants = _shared_kitchen_dependants([doc.name for doc in checks])
+    balance, line_keys = combine_split_balances(checks, *_split_balance_precisions(destination, company))
     if not destination.get("custom_split_group"):
         destination.custom_split_group = next((doc.get("custom_split_group") for doc in sources
                                                if doc.get("custom_split_group")), None)
-    dependants = _shared_kitchen_dependants([doc.name for doc in checks])
-    balance, line_keys = combine_split_balances(checks, *_split_balance_precisions(destination, company))
     return balance, dependants, line_keys
 
 

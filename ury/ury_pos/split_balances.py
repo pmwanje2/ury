@@ -596,9 +596,7 @@ def get_saved_split_balance(doc):
         doc.custom_split_balance = None
         return None
     snapshot = json.loads(raw)
-    if "service_share" not in snapshot and any(
-        tax.get("custom_pos_charge_kind") == "Service Charge" for tax in snapshot.get("taxes", ())
-    ):
+    if "service_share" not in snapshot and doc.get("custom_split_group"):
         from ury.ury_pos.pricing_actions import recover_legacy_service_share
 
         share = recover_legacy_service_share(doc, snapshot)

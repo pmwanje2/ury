@@ -117,6 +117,7 @@ class TestSplitBillAndPrintRelease(unittest.TestCase):
         pypdf = ModuleType("pypdf")
         pypdf.PdfWriter = FakePdfWriter
         cryptography = ModuleType("cryptography")
+        cryptography.x509 = MagicMock()
         cryptography_hazmat = ModuleType("cryptography.hazmat")
         cryptography_primitives = ModuleType("cryptography.hazmat.primitives")
         cryptography_primitives.hashes = MagicMock()
@@ -230,7 +231,7 @@ class TestSplitBillAndPrintRelease(unittest.TestCase):
         self._wire_print(sibling_open=True)
         settings = SimpleNamespace(print_doc=MagicMock(return_value={'status': 'Success'}))
         docs = {'Network Printer Settings': settings, 'POS Invoice': target, 'POS Profile': self._profile()}
-        self.framework.get_doc.side_effect = lambda dt, name: docs[dt]
+        self.framework.get_doc.side_effect = lambda dt, name, *, for_update=False: docs[dt]
         for endpoint in ('qz', 'network', 'socket'):
             with self.subTest(endpoint=endpoint), self.assertRaises(PermissionError):
                 self._print_one(endpoint)
@@ -415,7 +416,7 @@ class TestSplitBillAndPrintRelease(unittest.TestCase):
         self.table_releases = []
         invoice = self._invoice()
         settings = SimpleNamespace(server_ip="127.0.0.1", port=631, printer_name="receipt")
-        self.framework.get_doc.side_effect = lambda doctype, name=None: (
+        self.framework.get_doc.side_effect = lambda doctype, name=None, *, for_update=False: (
             settings if doctype == "Network Printer Settings" else invoice
         )
         self.framework.get_print.return_value = FakePdfWriter()
