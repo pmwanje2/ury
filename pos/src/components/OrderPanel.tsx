@@ -21,8 +21,9 @@ import { submitOrderOfflineAware } from '../offline/cashier';
 import { syncOrder, type SavedInvoice, type SyncOrderRequest } from '../lib/order-api';
 import { formatPreviewTaxLabel } from '../lib/tax-preview-label';
 import { useOrderPreview } from '../lib/use-order-preview';
-import { isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
+import { isReasonRequiredError, listReasons, type OverrideReason, isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
 import { extractAuthChallenge } from '../lib/privileged-actions-api';
+import VoidItemDialog from './VoidItemDialog';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 import { useRootStore } from '../store/root-store';
 import type { RootState } from '../store/root-store';
@@ -60,7 +61,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     setLinePlacement,
     removeFromOrder, 
     updateQuantity, 
-    clearOrder, 
+    addConfiguredItems, 
     setSelectedItem,
     orderLoading,
     isOrderInteractionDisabled,
@@ -85,6 +86,20 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     setNoOfPax,
     lastModifiedTime
   } = usePOSStore();
+  const [voidLine, setVoidLine] = useState<OrderItem | null>(null);
+  const [reasonRequest, setReasonRequest] = useState<SyncOrderRequest | null>(null);
+  const [reasonChoices, setReasonChoices] = useState<OverrideReason[]>([]);
+  const [reason, setReason] = useState('');
+  const [reasonNote, setReasonNote] = useState('');
+  const unsent = activeOrders.filter(row => !row.invoiceItemName);
+  function repeatSent(item: OrderItem) {
+    const fresh = (row: OrderItem, quantity: number) => ({
+      ...row, quantity, invoiceItemName: undefined, reservationLineKey: undefined,
+      uniqueId: undefined, parentLineKey: undefined, ury_held: 0, fireAt: undefined, fireConfirmationPending: false,
+    });
+    const children = activeOrders.filter(row => item.reservationLineKey && row.parentLineKey === item.reservationLineKey);
+    void addConfiguredItems(fresh(item, 1), children.map(row => fresh(row, row.quantity / item.quantity)));
+  }
   const activeCurrency = posProfile?.currency || storeCurrency;
   const checkMoney = (amount: number) => formatCurrency(amount, activeCurrency, { fixedPrecision: true });
   const [extraSeatLimit, setExtraSeatLimit] = useState(0);
@@ -379,8 +394,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         'status' in result.message &&
         result.message.status === 'Failure'
       ) {
-        showToast.error(parseFrappeError(result, t('errors.order_sync_failed')));
-        return;
+        throw new Error(parseFrappeError(result, t('errors.order_sync_failed')));
       }
 
       // Reset all states after successful order submission
@@ -402,6 +416,14 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         onCashierCheck?.(result.message);
       }
     } catch (error) {
+      if (isUpdatingOrder && orderId && !orderData.void_reason && isReasonRequiredError(error)) {
+        const choices = await listReasons('void_sent_item').catch(() => []);
+        setReasonChoices(choices);
+        setReason('');
+        setReasonNote('');
+        setReasonRequest(orderData);
+        return;
+      }
       if (allowPromptOnAuthRequired && isUpdatingOrder && orderId && isAuthRequiredError(error)) {
         const voidInfo = buildSyncVoidClaim(orderData);
         if (voidInfo.linesCount > 0) {
@@ -892,7 +914,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="font-medium text-foreground text-sm leading-snug">{item.name}</h3>
                         {item.seatNo ? <Badge size="sm">{t('floor.seat_short', { seat: item.seatNo })}{seatNames[item.seatNo]?.trim() && ` · ${seatNames[item.seatNo].trim()}`}</Badge> : null}
-                        {!item.ury_held && orderId && kotState[item.item] && (
+                        {item.invoiceItemName && !item.ury_held && orderId && kotState[item.item] && (
                           <Badge
                             size="sm"
                             variant={KOT_BADGE[kotState[item.item]].variant}
@@ -949,7 +971,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
 
                   <div className="mt-1.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      <Button
+                      {!item.invoiceItemName && <Button
                         onClick={() => {
                           const newQuantity = Math.max(0, Math.round((item.quantity - 1) * 1000) / 1000);
                           if (newQuantity <= 0) {
@@ -964,7 +986,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                         disabled={isInteractionDisabled}
                       >
                         -
-                      </Button>
+                      </Button>}
                       <span className="w-6 text-center text-sm font-medium tabular-nums">{item.quantity}</span>
                       {(() => {
                         const headroom = remainingHeadroom(
@@ -974,7 +996,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                         const atCapacity = headroom !== undefined && headroom <= 0;
                         return (
                           <Button
-                            onClick={() => updateQuantity(item.uniqueId!, Math.round((item.quantity + 1) * 1000) / 1000)}
+                            onClick={() => item.invoiceItemName ? repeatSent(item) : updateQuantity(item.uniqueId!, Math.round((item.quantity + 1) * 1000) / 1000)}
                             variant="outline"
                             size="icon"
                             className="w-7 h-7 rounded-full"
@@ -1003,6 +1025,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                     </div>
 
                     <div className="flex items-center gap-0.5">
+                      {item.invoiceItemName ? <Button disabled={isInteractionDisabled} onClick={() => setVoidLine(item)}>Void…</Button> : <>
                       <Button
                         onClick={() => handleEdit(item)}
                         variant="ghost"
@@ -1021,7 +1044,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                         disabled={isInteractionDisabled}
                       >
                         <Trash2 className="w-4 h-4" />
-                      </Button>
+                      </Button></>}
                     </div>
                   </div>
 
@@ -1060,15 +1083,15 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                 </div>
               );
             })}
-            {activeOrders.length > 0 && (
+            {unsent.length > 0 && (
               <Button
-                onClick={clearOrder}
+                onClick={() => unsent.forEach(row => removeFromOrder(row.uniqueId!))}
                 variant="ghost"
                 size="sm"
                 className="w-full text-gray-600 hover:text-gray-800 my-2"
                 disabled={isInteractionDisabled}
               >
-                {t('cart.clear_cart')}
+                Discard unsent
               </Button>
             )}
           </div>
@@ -1298,6 +1321,40 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         </>
       )}
 
+      {reasonRequest && <div role="dialog" aria-label="Void reason required" className="fixed inset-0 z-50 grid place-items-center bg-black/40">
+        <form className="space-y-3 rounded bg-white p-4" onSubmit={event => {
+          event.preventDefault();
+          setReasonRequest(null);
+          void submitSyncPayload({ ...reasonRequest, void_reason: reason.trim(), void_note: reasonNote.trim() }, true);
+        }}>
+          <label>Void reason{reasonChoices.length ? <select required value={reason} onChange={event => setReason(event.target.value)}>
+            <option value="">Select a reason</option>
+            {reasonChoices.map(row => <option key={row.code} value={row.code}>{row.description}</option>)}
+          </select> : <input required value={reason} onChange={event => setReason(event.target.value)} />}</label>
+          {reasonChoices.some(row => row.code === reason && Number(row.requires_note)) && <label>Note<input required value={reasonNote} onChange={event => setReasonNote(event.target.value)} /></label>}
+          <button type="button" onClick={() => setReasonRequest(null)}>Cancel</button>
+          <button disabled={!reason.trim()}>Apply reason</button>
+        </form>
+      </div>}
+      {voidLine?.invoiceItemName && orderId && posProfile && <VoidItemDialog open invoiceId={orderId} posProfile={posProfile.name}
+        currency={activeCurrency} item={{ name: voidLine.invoiceItemName, item_code: voidLine.item, item_name: voidLine.name,
+          qty: voidLine.quantity, rate: voidLine.price, reservation_line_key: voidLine.reservationLineKey }}
+        orderItems={activeOrders.map(row => ({ name: row.invoiceItemName || '', qty: row.quantity, rate: row.price,
+          custom_is_modifier: Number(!!row.isModifier), custom_parent_line_key: row.parentLineKey }))}
+        onClose={() => setVoidLine(null)} onCompleted={result => {
+          setVoidLine(null);
+          usePOSStore.setState(state => {
+            if (state.orderId !== result.invoice) return state;
+            const qty = result.changed_quantities;
+            return {
+              lastModifiedTime: result.modified,
+              activeOrders: state.activeOrders.map(row => row.invoiceItemName && row.invoiceItemName in qty
+                ? { ...row, quantity: qty[row.invoiceItemName] } : row).filter(row => row.quantity > 0),
+              originalSentItems: state.originalSentItems.map(row => row.invoice_item_name && row.invoice_item_name in qty
+                ? { ...row, qty: qty[row.invoice_item_name] } : row).filter(row => row.qty > 0),
+            };
+          });
+        }} />}
       {editingItem && (
         <ProductDialog
           onClose={() => {

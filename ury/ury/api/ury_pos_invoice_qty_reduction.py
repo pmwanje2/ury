@@ -458,6 +458,8 @@ def reduce_order_item_qty(
 		"item_row_name": item_row_name,
 		"item_code": item_code,
 		"previous_qty": current_qty,
+		"modified": str(pos_invoice.modified),
+		"changed_quantities": {item_row_name: new_qty, **{c.name: qty for c, _, qty in child_updates}},
 		"new_qty": new_qty,
 		"delta": delta,
 		"order_type": order_type,
