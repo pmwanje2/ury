@@ -8,7 +8,7 @@ import Header from '../src/components/Header';
 import Footer from '../src/components/Footer';
 import POS from '../src/pages/POS';
 import { PLUKeypad } from '../src/components/PLUKeypad';
-import { previewOrderTotals } from '../src/lib/order-api';
+import { syncOrder, previewOrderTotals } from '../src/lib/order-api';
 
 const posState = vi.hoisted(() => ({
   activeOrders: [
@@ -147,6 +147,8 @@ vi.mock('../src/components/TillLogout', () => ({
 describe('Phase 1 POS Register & Cart Layout UX', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    posState.orderId = null;
+    posState.isUpdatingOrder = false;
     posState.activeOrders = [
       {
         id: 'RICE',
@@ -174,6 +176,36 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
       item_taxes: [{ item_code: 'RICE', rate: 10000, net_amount: 8475, tax_amount: 1525 }],
       efris_warnings: [],
     } as any);
+  });
+
+  it('protects sent rows while discarding and repeating into the unsent round', () => {
+    const sent = { ...posState.activeOrders[0], invoiceItemName: 'SERVER-ROW', reservationLineKey: 'key' };
+    posState.activeOrders = [sent];
+    posState.orderId = 'CHECK';
+    const { rerender } = render(<OrderPanel />);
+    const list = within(screen.getByTestId('order-items-list'));
+    expect(list.queryByRole('button', { name: '-' })).toBeNull();
+    expect(list.queryByRole('button', { name: 'Discard unsent' })).toBeNull();
+    expect(list.getByRole('button', { name: 'Void…' })).toBeVisible();
+    fireEvent.click(list.getByRole('button', { name: '+' }));
+    expect(posState.updateQuantity).not.toHaveBeenCalled();
+    posState.activeOrders = [sent, { ...sent, invoiceItemName: undefined, uniqueId: 'NEW' }];
+    rerender(<OrderPanel />);
+    fireEvent.click(list.getByRole('button', { name: 'Discard unsent' }));
+    expect(posState.removeFromOrder.mock.calls).toEqual([['NEW']]);
+    expect(posState.clearOrder).not.toHaveBeenCalled();
+  });
+
+  it('resubmits a manager reason challenge with void_reason', async () => {
+    posState.orderId = 'CHECK';
+    posState.isUpdatingOrder = true;
+    vi.mocked(syncOrder).mockRejectedValueOnce(new Error('[POS-AUTH-REASON] Reason required'));
+    render(<OrderPanel />);
+    fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+    const reason = await screen.findByLabelText('Void reason');
+    fireEvent.change(reason, {target: {value: 'Guest declined'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Apply reason'}));
+    await waitFor(() => expect(syncOrder).toHaveBeenLastCalledWith(expect.objectContaining({void_reason: 'Guest declined'})));
   });
 
   it('keeps Order details collapsed by default when cart has items so items stay prominently visible, and expands on 1 tap', () => {
