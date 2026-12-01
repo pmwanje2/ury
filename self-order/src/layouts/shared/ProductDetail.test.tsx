@@ -31,6 +31,20 @@ describe("ProductDetail", () => {
     getCustomerProductMock.mockReset()
   })
 
+  it("requires a condiment selection and keeps the billed option with the cart line", async () => {
+    const item = { ...baseItem, modifier_groups: [{ name: 'Sauce', required: true, min_selections: 1,
+      max_selections: 1, options: [{ option_code: 'SAUCE', item: 'SAUCE', label: 'Pepper Sauce',
+        price_mode: 'Menu Item Price', unit_price: 5000 }] }] };
+    getCustomerProductMock.mockResolvedValueOnce({ ...item, variants: [], addons: [] });
+    const add = vi.fn();
+    render(<ProductDetail session="guest" itemCode={item.item} menuItem={item} onAddToCart={add} onBack={vi.fn()} />);
+    const submit = await screen.findByRole('button', { name: /Add to cart/i });
+    expect(submit).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: /Pepper Sauce/i }));
+    await userEvent.click(submit);
+    expect(add.mock.calls[0][1].configuration.children[0]).toMatchObject({ item: 'SAUCE', custom_modifier_option: 'SAUCE' });
+  });
+
   it("shows loading state while fetching product details", () => {
     getCustomerProductMock.mockImplementation(
       () => new Promise(() => {}) // Never resolves

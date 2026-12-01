@@ -1,6 +1,7 @@
+import type { MenuModifierFields } from '@ury/ui'
 import { call } from '@ury/core';
 
-export interface MenuItem {
+export interface MenuItem extends MenuModifierFields {
   item: string;
   item_name: string;
   item_image: string | null;

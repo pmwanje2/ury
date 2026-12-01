@@ -130,6 +130,10 @@ describe('ProductConfigurator modifier & combo groups', () => {
       />
     );
 
+    // Existing callers without a steppedModifiers prop expose all groups at once.
+    expect(screen.queryByRole('navigation', { name: 'Modifier groups' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /French Fries/ })).toBeVisible();
+
     // Prefix strip renders touch targets >= 44px (min-h-[44px])
     const noBtn = screen.getByRole('button', { name: 'No' });
     expect(noBtn.className).toContain('min-h-[44px]');

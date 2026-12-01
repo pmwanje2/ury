@@ -1365,6 +1365,8 @@ def _apply_check_split(
     source_received = _received_payment_rows(source)
     received_total = sum(flt(row.get("amount")) for row in source_received)
 
+    previous_source = getattr(frappe.flags, "ury_split_source_invoice", None)
+    frappe.flags.ury_split_source_invoice = source.name
     previous_split_flag = getattr(frappe.flags, "ury_bill_split", False)
     frappe.flags.ury_bill_split = True
     prev_tender_flag = getattr(frappe.flags, "ury_server_tender_received", False)
@@ -1669,6 +1671,7 @@ def _apply_check_split(
         precision_context.close()
         frappe.flags.ury_server_tender_received = prev_tender_flag
         frappe.flags.ury_server_discount_write = prev_disc_flag
+        frappe.flags.ury_split_source_invoice = previous_source
         frappe.flags.ury_bill_split = previous_split_flag
 
     return {
@@ -3836,6 +3839,8 @@ def _previous_line_snapshot(invoice_items):
                 "custom_parent_line_key": item.get("custom_parent_line_key") or None,
                 "custom_line_role": item.get("custom_line_role") or "Standard",
                 "custom_is_modifier": cint(item.get("custom_is_modifier")),
+                "custom_modifier_option": item.get("custom_modifier_option"),
+                "custom_modifier_group": item.get("custom_modifier_group"),
                 "custom_modifier_prefix": item.get("custom_modifier_prefix") or "",
                 "custom_modifiers_json": item.get("custom_modifiers_json") or "",
                 "custom_bundle_overrides_json": item.get("custom_bundle_overrides_json") or "",

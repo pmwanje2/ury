@@ -301,6 +301,7 @@ class TestKOTModifierParentRoutingAndComboSplit(unittest.TestCase):
 			bar_items = by_station["Bar"].kot_items
 			self.assertEqual([r.item for r in bar_items], ["MANGO-JUICE"])
 			self.assertEqual(bar_items[0].parent_line_key, "combo-1")
+			self.assertIn("for Burger Combo", bar_items[0].modifier_summary)
 
 	def test_cancel_kot_emits_swapped_combo_components_to_all_stations(self):
 		"""R1 H3 RED: Reducing a swapped combo (2 -> 1) must emit cancel KOTs for swapped components

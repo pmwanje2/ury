@@ -14,7 +14,7 @@ Responsibilities:
 """
 
 import json
-import math
+from fractions import Fraction
 from collections import defaultdict
 
 import frappe
@@ -561,6 +561,54 @@ def _find_option(group, *, option_code=None, item_code=None, label=None):
 	return None
 
 
+def _saved_parent_choices(rows):
+	parents = {}
+	children = defaultdict(list)
+	for row in rows or []:
+		if cint(row.get("is_disposable")) or flt(row.get("qty")) <= 0:
+			continue
+		key = row.get("reservation_line_key") or row.get("name")
+		if row.get("custom_parent_line_key"):
+			children[row.get("custom_parent_line_key")].append(row)
+		elif key and not cint(row.get("custom_is_modifier")):
+			parents[key] = row
+	return {key: (row, _kitchen_choices(row, children[key])) for key, row in parents.items()}
+
+
+def _matches_saved_choices(saved, parent, children):
+	if not saved:
+		return False
+	previous, choices = saved
+	return (
+		(previous.get("item_code") or previous.get("item")) == (parent.get("item") or parent.get("item_code"))
+		and 0 < flt(parent.get("qty")) <= flt(previous.get("qty"))
+		and _kitchen_choices(parent, children) == choices
+	)
+
+
+def _priced_selection_count(parent, option, child, *, grandfathered, sent=False):
+	# Decimal strings preserve fractional split quantities without float rounding.
+	try:
+		portion = Fraction(str(parent.get("qty"))) * Fraction(str(option.get("qty") or 1))
+		ratio = Fraction(str(child.get("qty"))) / portion
+	except (ValueError, ZeroDivisionError):
+		ratio = 0
+	if ratio > 0 and (ratio.denominator == 1 or grandfathered):
+		return -(-ratio.numerator // ratio.denominator)
+	if sent:
+		frappe.throw(coded_message("MODIFIER-SENT-LOCKED",
+			_("Void the sent item and re-ring it to change its modifiers.")), frappe.ValidationError)
+	frappe.throw(coded_message("MODIFIER-QTY",
+		_("Modifier quantity must cover a whole portion for every parent item.")), frappe.ValidationError)
+
+
+def _allowed_as_prep(group, option):
+	return option and (option["price_mode"] == "Unpriced Prep" or (
+		option["price_mode"] == "Combo Upcharge" and group["group_type"] == "Condiment"
+		and not option.get("replaces_bundle_item") and option.get("unit_price") == 0
+	))
+
+
 def validate_and_normalize_order_items(
 	items,
 	past_item,
@@ -647,11 +695,7 @@ def validate_and_normalize_order_items(
 		currency_precision=precision,
 	)
 
-	historic_by_key = {
-		p.get("reservation_line_key"): p
-		for p in (past_item or [])
-		if p.get("reservation_line_key")
-	}
+	saved_choices = _saved_parent_choices(past_item)
 
 	release_field, released = (None, None)
 	price_overrides = {}
@@ -668,16 +712,8 @@ def validate_and_normalize_order_items(
 		raw_overrides = parse_bundle_overrides(parent.get("custom_bundle_overrides_json"))
 		linked_children = children_by_parent_key.get(parent_key, [])
 
-		# Untouched legacy row from before modifiers were configured on this item
-		is_untouched_historic = (
-			parent_key in historic_by_key
-			and not raw_unpriced
-			and not raw_overrides
-			and not linked_children
-			and not groups
-		)
-		if is_untouched_historic:
-			continue
+		grandfathered = _matches_saved_choices(saved_choices.pop(parent.get("reservation_line_key"), None),
+			parent, linked_children)
 
 		selections_by_group = defaultdict(int)
 		combo_counted_keys = set()
@@ -702,7 +738,7 @@ def validate_and_normalize_order_items(
 				item_code=entry.get("item"),
 				label=entry.get("label"),
 			)
-			if not opt:
+			if not _allowed_as_prep(group, opt):
 				frappe.throw(
 					coded_message(
 						"MODIFIER-NOT-ALLOWED",
@@ -825,7 +861,6 @@ def validate_and_normalize_order_items(
 						frappe.ValidationError,
 					)
 				line_role = "Combo Upcharge"
-				child_combo_keys.add((gname, opt["option_code"]))
 			else:
 				frappe.throw(
 					coded_message(
@@ -852,13 +887,9 @@ def validate_and_normalize_order_items(
 				"is_validated_modifier": True,
 			}
 
-			if line_role == "Combo Upcharge":
-				combo_counted_keys.add((gname, opt["option_code"]))
-			parent_qty_val = max(flt(parent.get("qty") or 1), 1e-9)
-			opt_unit_qty = max(flt(opt.get("qty") or 1), 1e-9)
-			child_qty_val = flt(child.get("qty") or 1)
-			per_parent_units = max(1, int(math.ceil((child_qty_val / (parent_qty_val * opt_unit_qty)) - 1e-9)))
-			selections_by_group[gname] += per_parent_units
+			child_combo_keys.add((gname, opt["option_code"]))
+			combo_counted_keys.add((gname, opt["option_code"]))
+			selections_by_group[gname] += _priced_selection_count(parent, opt, child, grandfathered=grandfathered)
 
 		# 3c. Validate G4 combo bundle overrides stored on parent
 		for ov in raw_overrides:
@@ -943,7 +974,7 @@ def validate_and_normalize_order_items(
 			count = selections_by_group.get(gname, 0)
 			min_req = max(cint(group["min_selections"]), 1 if group["required"] else 0)
 			max_allowed = cint(group["max_selections"])
-			if count < min_req:
+			if count < min_req and not grandfathered:
 				frappe.throw(
 					coded_message(
 						"MODIFIER-MIN-REQUIRED",
@@ -1059,6 +1090,19 @@ def _availability_updated_at_map(item_codes, branch):
 	return out
 
 
+def _kitchen_choices(parent, children):
+	def choices(field, keys):
+		return sorted(tuple(str(entry.get(key) or "") for key in keys)
+			for entry in _parse_json_list(parent.get(field)))
+	return (
+		choices("custom_modifiers_json", ("group", "option_code", "prefix")),
+		choices("custom_bundle_overrides_json", ("group", "slot_item", "chosen_item", "qty")),
+		sorted((str(child.get("item") or child.get("item_code") or ""),) + tuple(str(child.get(key) or "") for key in (
+			"custom_modifier_group", "custom_modifier_option", "custom_modifier_prefix"
+		)) + (round(flt(child.get("qty")) / flt(parent.get("qty")), 9),) for child in children),
+	)
+
+
 def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 	"""Full server-authoritative modifier & Product Bundle validation on POS Invoice.
 
@@ -1171,6 +1215,21 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 		except Exception:
 			saved_doc = None
 
+	saved_choices = _saved_parent_choices(saved_doc.get("items") if saved_doc else [])
+	split_origins = defaultdict(list)
+	if is_new_doc and getattr(frappe.flags, "ury_bill_split", False) and doc.get("custom_split_from"):
+		# split_bill inserts the destination before saving the source. Its original
+		# line identity and quantity can still be checked in the database.
+		source_name = getattr(frappe.flags, "ury_split_source_invoice", None) or doc.get("custom_split_from")
+		source = frappe.get_doc("POS Invoice", source_name)
+		saved_choices = _saved_parent_choices(source.get("items"))
+		# Split copies get fresh child-table names. Rows predating reservation keys
+		# retain their original invoice item across every generation of the split.
+		for key, (row, _choices) in saved_choices.items():
+			if not row.get("reservation_line_key"):
+				split_origins[row.get("custom_origin_invoice_item") or key].append(key)
+	sent_parents = {}
+	saved_children = defaultdict(list)
 	saved_child_qty = defaultdict(float)
 	saved_option_keys = set()
 	saved_privileged_child_rates = {}
@@ -1179,6 +1238,7 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			if cint(srow.get("is_disposable")) == 1 or flt(srow.get("qty")) <= 0:
 				continue
 			if cint(srow.get("custom_is_modifier")) == 1:
+				saved_children[srow.get("custom_parent_line_key")].append(srow)
 				ck = (
 					(srow.get("custom_parent_line_key") or "").strip(),
 					(srow.get("custom_modifier_group") or "").strip(),
@@ -1194,6 +1254,8 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 						saved_privileged_child_rates[("rkey", str(srow.get("reservation_line_key")))] = saved_rate
 			else:
 				spk = (srow.get("reservation_line_key") or srow.get("name") or "").strip()
+				if not cint(srow.get("ury_held")):
+					sent_parents[spk] = srow
 				for sm in _parse_json_list(srow.get("custom_modifiers_json")):
 					saved_option_keys.add((spk, (sm.get("group") or "").strip(), (sm.get("option_code") or "").strip()))
 				for sov in parse_bundle_overrides(srow.get("custom_bundle_overrides_json")):
@@ -1274,8 +1336,12 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			)
 		linked_children = children_by_parent_key.get(parent_key, [])
 
-		if not groups and not raw_unpriced and not raw_overrides and not linked_children:
-			continue
+		saved_key = parent_key
+		if not parent.get("reservation_line_key"):
+			origins = split_origins.get(parent.get("custom_origin_invoice_item"))
+			if origins and len(origins) == 1:
+				saved_key = origins[0]
+		grandfathered = _matches_saved_choices(saved_choices.pop(saved_key, None), parent, linked_children)
 
 		selections_by_group = defaultdict(int)
 		combo_counted_keys = set()
@@ -1301,7 +1367,7 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 				item_code=entry.get("item"),
 				label=entry.get("label"),
 			)
-			if not opt:
+			if not _allowed_as_prep(group, opt):
 				frappe.throw(
 					coded_message(
 						"MODIFIER-NOT-ALLOWED",
@@ -1426,8 +1492,6 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 						),
 						frappe.ValidationError,
 					)
-				child_combo_keys.add((gname, opt["option_code"]))
-				combo_counted_keys.add((gname, opt["option_code"]))
 			else:
 				frappe.throw(
 					coded_message(
@@ -1486,11 +1550,10 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 					frappe.ValidationError,
 				)
 
-			parent_qty_val = max(flt(parent.get("qty") or 1), 1e-9)
-			opt_unit_qty = max(flt(opt.get("qty") or 1), 1e-9)
-			child_qty_val = flt(child.get("qty") or 1)
-			per_parent_units = max(1, int(math.ceil((child_qty_val / (parent_qty_val * opt_unit_qty)) - 1e-9)))
-			selections_by_group[gname] += per_parent_units
+			child_combo_keys.add((gname, opt["option_code"]))
+			combo_counted_keys.add((gname, opt["option_code"]))
+			selections_by_group[gname] += _priced_selection_count(parent, opt, child,
+				grandfathered=grandfathered, sent=parent_key in sent_parents)
 
 		# 3c. Validate G4 combo bundle overrides stored on parent (blocks forged bundle swaps!)
 		for ov in raw_overrides:
@@ -1574,7 +1637,7 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			count = selections_by_group.get(gname, 0)
 			min_req = max(cint(group["min_selections"]), 1 if group["required"] else 0)
 			max_allowed = cint(group["max_selections"])
-			if count < min_req:
+			if count < min_req and not grandfathered:
 				frappe.throw(
 					coded_message(
 						"MODIFIER-MIN-REQUIRED",
@@ -1594,6 +1657,13 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 					),
 					frappe.ValidationError,
 				)
+
+	# Compare persisted kitchen instructions after ordinary catalog/price validation.
+	for key, parent in parent_entries:
+		sent = sent_parents.get(key)
+		if sent and _kitchen_choices(sent, saved_children[key]) != _kitchen_choices(parent, children_by_parent_key[key]):
+			frappe.throw(coded_message("MODIFIER-SENT-LOCKED",
+				_("Void the sent item and re-ring it to change its modifiers.")), frappe.ValidationError)
 
 
 def validate_invoice_modifiers_before_submit(doc, method=None):

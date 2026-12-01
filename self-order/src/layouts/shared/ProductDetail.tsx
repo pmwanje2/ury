@@ -1,3 +1,4 @@
+import { useMenuModifiers, type ModifierConfiguration } from '@ury/ui'
 import { useEffect, useState } from 'react'
 import { MAX_NOTE_LENGTH } from '../../hooks/useOrderingSession'
 import { getCustomerProduct, type MenuItem, type ProductDetail as ProductDetailData, type ProductOption } from '../../lib/api'
@@ -17,7 +18,7 @@ export interface ProductDetailProps {
    */
   menuItem: MenuItem
   /** Called with the same options shape `useOrderingSession`'s `addToCart` accepts. */
-  onAddToCart: (item: MenuItem, options: { comment?: string; variant?: string; addons?: string[] }) => void
+  onAddToCart: (item: MenuItem, options: { configuration?: ModifierConfiguration; comment?: string; variant?: string; addons?: string[] }) => void
   onBack: () => void
   /**
    * The guest menu. When given, an add-on is offered only if it is an
@@ -55,6 +56,7 @@ function ProductDetail({
   const [selectedVariant, setSelectedVariant] = useState<string | null>(null)
   const [selectedAddons, setSelectedAddons] = useState<string[]>([])
   const [note, setNote] = useState('')
+  const modifiers = useMenuModifiers(detail?.modifier_groups ?? menuItem.modifier_groups)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
@@ -63,6 +65,7 @@ function ProductDetail({
     setError(null)
     setFailed(false)
     setDetail(null)
+    modifiers.reset()
     setQty(1)
     setSelectedVariant(null)
     setSelectedAddons([])
@@ -96,6 +99,7 @@ function ProductDetail({
     const comment = itemNotesEnabled ? note.trim().slice(0, MAX_NOTE_LENGTH) : ''
     for (let i = 0; i < qty; i += 1) {
       onAddToCart(menuItem, {
+        ...(modifiers.views.length ? { configuration: modifiers.configuration } : {}),
         variant: selectedVariant ?? undefined,
         addons: selectedAddons.length > 0 ? selectedAddons : undefined,
         ...(comment ? { comment } : {}),
@@ -152,6 +156,16 @@ function ProductDetail({
 
         <div className="text-lg font-medium">{menuItem.rate}</div>
 
+        {modifiers.views.map(group => (
+          <fieldset key={group.name} className="space-y-2">
+            <legend>{group.displayTitle}</legend>
+            {group.allowedPrefixes.map(prefix => <button key={prefix} type="button" aria-pressed={group.activePrefix === prefix}
+              className="me-2 rounded border p-2" onClick={() => modifiers.prefix(group.name, group.activePrefix === prefix ? null : prefix)}>{prefix}</button>)}
+            {group.options.map(option => <button key={option.optionCode} type="button" disabled={!option.available}
+              aria-pressed={option.selected} className="me-2 rounded border p-3 aria-pressed:bg-primary/10"
+              onClick={() => modifiers.toggle(group.name, option.optionCode)}>{option.prefix} {option.label} {option.priceLabel}</button>)}
+          </fieldset>
+        ))}
         {detail.variants.length > 0 && (
           <div className="flex flex-col gap-2">
             <div className="text-sm font-semibold">{t('item.variants')}</div>
@@ -225,6 +239,7 @@ function ProductDetail({
         </div>
 
         <button
+          disabled={modifiers.incomplete}
           onClick={handleAddToCart}
           className="mt-2 rounded-full bg-primary px-4 py-3 font-semibold text-primary-foreground"
         >

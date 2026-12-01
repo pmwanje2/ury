@@ -132,6 +132,44 @@ describe('ServeMenu quantity ergonomics', () => {
     expect(getMenuAvailability).toHaveBeenCalledExactlyOnceWith('BR', 'CO', codes)
   })
 
+  it('opens the required selector and adds linked prep and fee rows', async () => {
+    const configured = { ...menuItem, has_required_modifiers: true, modifier_groups: [{
+      name: 'Style', required: true, min_selections: 1, max_selections: 2, options: [
+        { option_code: 'MILD', label: 'Mild', price_mode: 'Unpriced Prep' },
+        { option_code: 'CHEESE', item: 'CHEESE', label: 'Cheese', price_mode: 'Menu Item Price', unit_price: 50 },
+      ],
+    }] };
+    storeState.menuItems = [configured];
+    render(<ServeMenu canAddItems />);
+    await userEvent.click(getCard());
+    expect(storeMocks.addToOrder).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole('button', { name: /Mild/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Cheese/i }));
+    const getRandomValues = crypto.getRandomValues.bind(crypto)
+    vi.stubGlobal('crypto', { getRandomValues })
+    try {
+      await userEvent.click(screen.getByRole('button', { name: /Add to order/i }));
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const [parent, child] = storeMocks.addToOrder.mock.calls.map(([row]) => row);
+    expect(parent.reservationLineKey).toBeTruthy()
+    expect(child.uniqueId).not.toBe(parent.reservationLineKey)
+    expect(parent.custom_modifiers_json).toContain('MILD');
+    expect(child).toMatchObject({ item: 'CHEESE', custom_parent_line_key: parent.reservationLineKey, price: 50 });
+  });
+
+  it('counts and decrements only standalone portions', async () => {
+    const standalone = { ...menuItem, quantity: 2, uniqueId: 'standalone' }
+    const linked = { ...standalone, quantity: 1, uniqueId: 'fee', custom_parent_line_key: 'dish' }
+    storeState.activeOrders = [standalone, linked]
+    render(<ServeMenu canAddItems />)
+    expect.soft(screen.queryByRole('group', { name: 'Chicken Biryani quantity 2' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Decrease Chicken Biryani' }))
+    expect(storeMocks.updateQuantity).toHaveBeenCalledWith('standalone', 1)
+    expect(storeMocks.removeFromOrder).not.toHaveBeenCalled()
+  })
+
   it('single tap quick-adds exactly once and Options overlay is gone', async () => {
     const user = userEvent.setup()
     render(<ServeMenu canAddItems />)

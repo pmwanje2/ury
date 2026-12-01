@@ -286,3 +286,99 @@ class TestGuestSessionReads(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestGuestModifierOrdering(unittest.TestCase):
+    def setUp(self):
+        self.framework, modules = _site_less_frappe()
+        self.api = _load_self_ordering(modules)
+        self.session = Doc(ordering_profile="profile", invoice="check", table="table", name="session")
+        self.profile = Doc(enabled=1, allow_add_to_running_table=1, branch="Main", pos_profile="POS")
+        self.api._resolve_session = MagicMock(return_value=self.session)
+        self.api._elevated = MagicMock()
+        self.framework.get_doc.return_value = self.profile
+        self.group = dict(name="Sauce", required=True, options=[
+            dict(option_code="PREMIUM", item="Pepper", label="Pepper", price_mode="Menu Item Price", qty=1)
+        ])
+        self.menu = dict(item="Steak", has_required_modifiers=True, prompt_on_add=True, modifier_groups=[self.group])
+        self.api.resolve_restaurant_menu.return_value = {"items": [self.menu]}
+
+    def test_guest_product_includes_required_modifier_groups(self):
+        self.framework.db.get_value.return_value = Doc(item_code="Steak", item_name="Steak")
+        self.api._guest_pricing = MagicMock(return_value=("Menu A", "Guest"))
+        self.api._linked_item_options = MagicMock(return_value=[])
+        product = self.api.get_customer_product("session", "Steak")
+        for field in ("modifier_groups", "has_required_modifiers", "prompt_on_add"):
+            self.assertEqual(product.get(field), self.menu[field])
+
+    def test_guest_add_on_uses_validated_price_and_generated_parent_key(self):
+        invoice = MagicMock(items=[], invoice_created=1, invoice_printed=1, currency="UGX")
+        self.api._resolve_or_create_pos_invoice.return_value = invoice, "check"
+        self.api._sanitize_invoice_for_customer = MagicMock()
+        self.api._catalog_gate.return_value = True
+        self.api.price_items_for_invoice.return_value = []
+        validator = MagicMock()
+        def normalize(rows, *args, **kwargs):
+            child = rows[1]
+            return rows, {child["reservation_line_key"]: {"rate": 5000, "is_validated_modifier": True}}
+        validator.validate_and_normalize_order_items.side_effect = normalize
+        with patch.dict(sys.modules, {"ury.ury.api.ury_modifiers": validator}):
+            self.api.add_customer_items("session", [{"item": "Steak", "qty": 2, "modifier_children": [
+                {"custom_modifier_group": "Sauce", "custom_modifier_option": "PREMIUM", "price": 0, "qty": 0.1}
+            ]}])
+        rows = self.api.price_items_for_invoice.call_args.args[0]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["qty"], 2)
+        self.assertEqual(rows[1]["item"], "Pepper")
+        self.assertEqual(rows[1]["custom_parent_line_key"], rows[0]["reservation_line_key"])
+        self.assertEqual(self.api.price_items_for_invoice.call_args.kwargs["price_overrides"][rows[1]["reservation_line_key"]]["rate"], 5000)
+
+    def _guest_catalog_engine(self):
+        from ury.ury_pos.test_modifiers_combos import _FakeModifierDB, _load_module, _make_frappe_double
+
+        engine_frappe, modules = _make_frappe_double()
+        catalog = _FakeModifierDB()
+        catalog.wire(engine_frappe)
+        catalog.add_item("Steak", "Steak")
+        catalog.add_group("Sauce", group_type="Condiment", required=0)
+        catalog.attach_group("Item", "Steak", "Sauce")
+        catalog.add_option("Sauce", option_code="PREMIUM", item="Pepper", label="Pepper", price_mode="Menu Item Price")
+        catalog.add_option("Sauce", option_code="MILD", label="Mild", price_mode="Unpriced Prep")
+        self.group["options"].append(dict(option_code="MILD", label="Mild", price_mode="Unpriced Prep"))
+        self.enterContext(patch.dict(sys.modules, modules))
+        _load_module("ury.brand", "brand.py")
+        _load_module("ury.ury.api.item_price", "ury/api/item_price.py")
+        _load_module("ury.ury.api.ury_bundle_resolver", "ury/api/ury_bundle_resolver.py")
+        _load_module("ury.ury.api.ury_modifiers", "ury/api/ury_modifiers.py")
+        invoice = MagicMock(items=[], invoice_created=1, invoice_printed=1, branch="Main",
+                            currency="UGX", selling_price_list="Menu A", company="Maximus Hospitality")
+        self.api._resolve_or_create_pos_invoice.return_value = invoice, "check"
+        self.api.invoice_pricing_date.return_value = None
+        self.api._catalog_gate.return_value = True
+        self.api._sanitize_invoice_for_customer = MagicMock()
+        self.api.price_items_for_invoice.return_value = []
+        return engine_frappe
+
+    def test_plain_guest_order_preserves_payload_without_modifier_queries(self):
+        engine = self._guest_catalog_engine()
+        self.api.resolve_restaurant_menu.return_value = {"items": [{"item": "Plain"}]}
+        self.api.add_customer_items("session", [{"item": "Plain", "qty": 1}])
+        row, = self.api.price_items_for_invoice.call_args.args[0]
+        self.assertNotIn("custom_modifiers_json", row)
+        engine.db.table_exists.assert_not_called()
+
+    def test_guest_rejects_unknown_child_and_prep_billed_as_child(self):
+        self._guest_catalog_engine()
+        for code in ("UNKNOWN", "MILD"):
+            with self.subTest(code=code), self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-NOT-ALLOWED"):
+                self.api.add_customer_items("session", [{"item": "Steak", "qty": 1, "modifier_children": [
+                    {"custom_modifier_group": "Sauce", "custom_modifier_option": code}]}])
+        self.api.price_items_for_invoice.assert_not_called()
+
+    def test_guest_rejects_priced_selection_disguised_as_free_prep(self):
+        engine = self._guest_catalog_engine()
+        # Even if the guest menu omits its groups, supplied selections must reach the validator.
+        self.api.resolve_restaurant_menu.return_value = {"items": [{"item": "Steak"}]}
+        with self.assertRaisesRegex(engine.ValidationError, "MODIFIER-NOT-ALLOWED"):
+            self.api.add_customer_items("session", [{"item": "Steak", "qty": 1, "custom_modifiers_json": [
+                {"group": "Sauce", "option_code": "PREMIUM", "price_mode": "Unpriced Prep"}]}])
+        self.api.price_items_for_invoice.assert_not_called()

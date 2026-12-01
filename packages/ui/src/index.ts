@@ -50,3 +50,4 @@ export * from './components/customer-picker';
 export * from './components/segmented-control';
 export * from './components/chat-markdown';
 export * from './components/searchable-select';
+export * from './components/menu-modifiers'

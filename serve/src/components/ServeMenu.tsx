@@ -1,6 +1,7 @@
+import { v4 as uuid } from 'uuid'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
-import { ProductConfigurator, cn, Spinner } from '@ury/ui'
+import { ProductConfigurator, useMenuModifiers, cn, Spinner } from '@ury/ui'
 import { formatCurrency, db } from '@ury/core'
 import { useServeStore, type MenuItem, type OrderItem } from '../store/serve-store'
 import { useRootStore } from '../store/root-store'
@@ -25,11 +26,11 @@ function isPositiveQty(value: string): boolean {
 }
 
 function sumItemQty(orders: OrderItem[], itemCode: string): number {
-  return orders.reduce((sum, row) => (row.item === itemCode ? sum + row.quantity : sum), 0)
+  return orders.reduce((sum, row) => (!row.custom_parent_line_key && row.item === itemCode ? sum + row.quantity : sum), 0)
 }
 
 function linesForItem(orders: OrderItem[], itemCode: string): OrderItem[] {
-  return orders.filter((row) => row.item === itemCode && row.uniqueId)
+  return orders.filter((row) => !row.custom_parent_line_key && row.item === itemCode && row.uniqueId)
 }
 
 /** Prefer reducing the newest draft line; fall back to confirmed when allowed. */
@@ -192,9 +193,12 @@ export default function ServeMenu({
   const disabled = !canAddItems || isOrderInteractionDisabled()
   const showImage = Boolean(posProfile?.show_image)
 
+  const modifiers = useMenuModifiers(selectedItem?.modifier_groups, formatCurrency)
+
   const openConfigurator = (item: MenuItem) => {
     if (disabled || isUnavailable(availabilityMap[item.item])) return
     setSelectedItem(item)
+    modifiers.reset()
     setQuantity('1')
     setComments('')
     setSelectedAddons([])
@@ -204,6 +208,7 @@ export default function ServeMenu({
 
   const handleQuickAdd = (item: MenuItem) => {
     if (disabled || item.disabled || isUnavailable(availabilityMap[item.item])) return
+    if (item.has_required_modifiers || item.prompt_on_add) return openConfigurator(item)
     void addToOrder({ ...item, quantity: 1 })
   }
 
@@ -233,19 +238,26 @@ export default function ServeMenu({
     if (!selectedItem || !isPositiveQty(quantity) || itemFetchLoading) return
     if (isUnavailable(availabilityMap[selectedItem.item]) ||
       selectedAddons.some((addon) => isUnavailable(availabilityMap[addon.id]))) return
+    if (modifiers.incomplete) return
+    const parentKey = modifiers.views.length ? uuid() : undefined
     const qty = Number(quantity)
     void addToOrder({
       ...selectedItem,
       quantity: qty,
+      ...modifiers.configuration.parent, uniqueId: parentKey, reservationLineKey: parentKey,
       comment: comments || undefined,
     } as OrderItem)
+    for (const child of modifiers.configuration.children) {
+      void addToOrder({ ...selectedItem, ...child, id: child.item, name: child.label, item_name: child.label,
+        custom_parent_line_key: parentKey, quantity: child.qty * qty, uniqueId: uuid() })
+    }
     selectedAddons.forEach((addon) => {
       const menuAddon = menuItems.find((m) => m.item === addon.id)
       if (menuAddon) void addToOrder({ ...menuAddon, quantity: qty, price: addon.price })
     })
     setEditing(false)
     setSelectedItem(null)
-  }, [selectedItem, quantity, comments, selectedAddons, addToOrder, menuItems, setSelectedItem, itemFetchLoading, availabilityMap])
+  }, [modifiers, selectedItem, quantity, comments, selectedAddons, addToOrder, menuItems, setSelectedItem, itemFetchLoading, availabilityMap])
 
   if (menuLoading && menuItems.length === 0) {
     return <Spinner message="Loading menu…" />
@@ -253,7 +265,7 @@ export default function ServeMenu({
 
   const basePrice = Number(selectedItem?.price) || 0
   const numericQuantity = isPositiveQty(quantity) ? Number(quantity) : 0
-  const total = (basePrice + selectedAddons.reduce((s, a) => s + a.price, 0)) * numericQuantity
+  const total = (basePrice + modifiers.configuration.children.reduce((sum, child) => sum + child.price * child.qty, 0) + selectedAddons.reduce((s, a) => s + a.price, 0)) * numericQuantity
   const submitDisabled = !isPositiveQty(quantity) || itemFetchLoading || disabled
 
   return (
@@ -397,7 +409,11 @@ export default function ServeMenu({
           }}
           addonsLoading={itemFetchLoading}
           totalLabel={formatCurrency(total)}
-          submitDisabled={submitDisabled}
+          steppedModifiers
+          modifierGroups={modifiers.views}
+          onToggleModifierOption={modifiers.toggle}
+          onSelectModifierPrefix={modifiers.prefix}
+          submitDisabled={submitDisabled || modifiers.incomplete}
           onSubmit={handleSubmit}
           labels={{
             specialInstructions: 'Special instructions',

@@ -223,7 +223,7 @@ def create_kot_doc(
     saved_lines = {
         row.get("reservation_line_key") or row.get("name"): row for row in (pos_invoice.get("items") or [])
     }
-    for item in items:
+    for item, summary in zip(items, _station_summaries(items), strict=True):
         source = saved_lines.get(item.get("custom_parent_line_key") or _extract_raw_line_key(item))
         if source and not item.get("custom_parent_line_key") and source.get("item_code") != item["item_code"]:
             source = None
@@ -245,7 +245,7 @@ def create_kot_doc(
                 "reservation_line_key": item.get("reservation_line_key"),
                 "parent_line_key": item.get("custom_parent_line_key") or None,
                 "is_modifier": cint(item.get("custom_is_modifier")),
-                "modifier_summary": _modifier_summary_for_kot_item(item),
+                "modifier_summary": summary,
             },
         )
     if ignore_permissions:
@@ -312,6 +312,19 @@ def _extract_raw_line_key(item):
     return raw
 
 
+def _station_summaries(rows):
+    parents = {_extract_raw_line_key(row) for row in rows if not row.get("custom_parent_line_key")}
+    summaries = []
+    for row in rows:
+        summary = _modifier_summary_for_kot_item(row)
+        name = row.get("parent_dish_name")
+        if name and row.get("custom_parent_line_key") not in parents:
+            context = _("for {0}").format(name)
+            summary = " · ".join(filter(None, (summary, context)))
+        summaries.append(summary)
+    return summaries
+
+
 def _resolve_units_for_item_code(item_code, pos_profile, pos_invoice, pos_profile_id=None, room=None):
     production_config = resolve_production_context(
         item_code, pos_profile.branch, company=pos_invoice.company
@@ -355,12 +368,14 @@ def _route_items_with_modifiers_and_combos(
         bucket.append((owner, item_dict))
 
     # Pre-index saved invoice items in case a later round adds/cancels a modifier whose parent was sent earlier
+    parent_names = {}
     saved_parent_item_by_key = {}
     for inv_row in pos_invoice.get("items") or []:
         if not cint(inv_row.get("custom_is_modifier")):
             k = inv_row.get("reservation_line_key") or inv_row.get("name")
             if k:
                 saved_parent_item_by_key[k] = inv_row.get("item_code")
+                parent_names[k] = inv_row.get("item_name") or inv_row.get("item_code")
 
     def units_for_item(code):
         if history_only:
@@ -376,6 +391,7 @@ def _route_items_with_modifiers_and_combos(
         item_code = item["item_code"]
         resolved_units = units_for_item(item_code)
         raw_key = _extract_raw_line_key(item)
+        parent_names[raw_key] = item.get("item_name") or item_code
         if raw_key:
             parent_units_by_key[raw_key] = list(resolved_units)
         if item.get("reservation_line_key"):
@@ -402,6 +418,7 @@ def _route_items_with_modifiers_and_combos(
                 comp_row = {
                     "item_code": chosen_code,
                     "item_name": comp_name,
+                    "parent_dish_name": item.get("item_name") or item_code,
                     "qty": comp_qty,
                     "combo_unit_qty": unit_qty,
                     "comments": ov.get("group") or "",
@@ -429,6 +446,7 @@ def _route_items_with_modifiers_and_combos(
             continue
 
         parent_key = child.get("custom_parent_line_key") or ""
+        child["parent_dish_name"] = parent_names.get(parent_key)
         inherit = cint(child.get("custom_inherit_parent_routing", 1)) == 1
         target_units = None
 
@@ -803,7 +821,7 @@ def create_cancel_kot_doc(
         # cancelling user's session branch differs from the invoice's own
         # branch.
         menu = frappe.db.get_value("URY Restaurant", {"branch": pos_invoice.branch}, "active_menu")
-    for cancelItem in cancel_items:
+    for cancelItem, summary in zip(cancel_items, _station_summaries(cancel_items), strict=True):
         course = cancelItem.get("custom_course") or frappe.db.get_value(
             "URY Menu Item", {"item": cancelItem["item_code"], "parent": menu}, "course",
         )
@@ -860,7 +878,7 @@ def create_cancel_kot_doc(
                 "parent_line_key": cancelItem.get("issued_parent", cancelItem.get("custom_parent_line_key")) or None,
                 "seat_no": cint(cancelItem.get("custom_seat_no")),
                 "is_modifier": cint(cancelItem.get("custom_is_modifier")),
-                "modifier_summary": _modifier_summary_for_kot_item(cancelItem),
+                "modifier_summary": summary,
             },
         )
 

@@ -291,7 +291,8 @@
                 <div v-if="group.course" data-testid="kot-course-header" class="text-xs font-bold uppercase tracking-wide px-1.5 py-0.5 rounded my-1" style="background: var(--bg); color: var(--t2)">
                   {{ group.course }}
                 </div>
-                <div v-for="kotitem in group.items" :key="kotitem.name" class="flex items-center justify-between text-base font-semibold py-0.5" style="color: var(--t1)">
+                <div v-for="kotitem in group.items"
+                    :class="{ 'kot-modifier-child': Number(kotitem.is_modifier) || kotitem.parent_line_key }" :key="kotitem.name" class="flex items-center justify-between text-base font-semibold py-0.5" style="color: var(--t1)">
                   <span><span dir="ltr" style="font-family: var(--m)">{{ kotitem.qty ?? kotitem.quantity }}</span> {{ kotitem.item_name }}</span>
                   <span class="px-1.5 py-0.5 rounded text-xs font-semibold" :style="itemStatusStyle(kotitem.state)">{{ itemStatusLabel(kotitem.state) }}</span>
                 </div>
@@ -409,6 +410,7 @@
                   <div
                     class="font-semibold"
                     v-for="kotitem in group.items"
+                    :class="{ 'kot-modifier-child': Number(kotitem.is_modifier) || kotitem.parent_line_key }"
                     :key="kotitem.name"
                   >
                     <div
@@ -429,7 +431,7 @@
                       <div class="kot-dish-detail">
                         <span class="kot-dish">{{
                           kotitem.item_name
-                        }}<span v-if="kotitem.seat_no" class="text-xs ms-1 px-1 rounded" style="background: var(--bg); color: var(--t2)">S{{ kotitem.seat_no }}</span><span v-show="kotitem.indicate_course" class="text-sm ms-1" style="color: var(--t3)"> ( {{kotitem.course}} )</span>
+                        }}<span v-if="kotitem.seat_no" class="text-xs ms-1 px-1 rounded" style="background: var(--bg); color: var(--t2)">S{{ kotitem.seat_no }}</span><span v-if="kotitem.indicate_course" class="text-sm ms-1" style="color: var(--t3)"> ( {{kotitem.course}} )</span>
                         </span
                         ><br />
                         <span
@@ -449,12 +451,16 @@
                       >
                     </div>
                     <div>
+                      <ul v-if="kotitem.modifier_summary" class="ms-5 text-sm">
+                        <li v-for="(prep, index) in prepLines(kotitem.modifier_summary)"
+                          :key="index" :class="{ 'kot-prep-alert': /(^no\s|\ballerg)/i.test(prep) }">{{ prep }}</li>
+                      </ul>
                       <p
-                        v-show="kotitem.comments"
+                        v-if="itemNote(kotitem, kot)"
                         class="kot-note"
                       >
                         <span class="kot-note-label">{{ kot.type === 'Cancelled' || kot.type === 'Partially cancelled' ? __("Cancellation remarks") : __("Special request") }}</span>
-                        {{ kotitem.comments }}
+                        {{ itemNote(kotitem, kot) }}
                       </p>
                       <!-- Cancellation disposition: return-to-stock vs waste -->
                       <div
@@ -1168,13 +1174,39 @@ export default {
       if (status === "Preparing") return { background: "var(--am-t)", color: "var(--am)", borderColor: "var(--am-b)" };
       return { background: "var(--rd-t)", color: "var(--rd)", borderColor: "var(--rd-b)" };
     },
+    prepLines(summary) {
+      return (summary || "").split(/[·\n]/).map(line => line.trim()).filter(Boolean);
+    },
+    itemNote(item, kot) {
+      if (!item.modifier_summary || kot.type === "Cancelled" || kot.type === "Partially cancelled") return item.comments;
+      const prep = new Set(this.prepLines(item.modifier_summary));
+      return this.prepLines(item.comments).filter(line => !prep.has(line)).join(" · ");
+    },
     groupedKotItems(kot) {
       const sorted = [...(kot?.kot_items || [])].sort(
         (a, b) => (Number(a?.serve_priority) || 0) - (Number(b?.serve_priority) || 0),
       );
       const groups = [];
       const byKey = new Map();
+      const children = new Map();
+      const parents = new Map();
       for (const item of sorted) {
+        if (item.parent_line_key) continue;
+        const key = item.reservation_line_key || item.name;
+        if (key) {
+          parents.set(key, item);
+          parents.set(key.replace(/^ref:[^:]+:/, ""), item);
+        }
+      }
+      for (const item of sorted) {
+        const parent = parents.get(item.parent_line_key);
+        if (parent) {
+          if (!children.has(parent)) children.set(parent, []);
+          children.get(parent).push(item);
+        }
+      }
+      for (const item of sorted) {
+        if (parents.has(item.parent_line_key)) continue;
         const course = String(item?.course || "").trim();
         const prio = Number(item?.serve_priority) || 0;
         const key = `${prio}::${course}`;
@@ -1183,7 +1215,7 @@ export default {
           byKey.set(key, entry);
           groups.push(entry);
         }
-        byKey.get(key).items.push(item);
+        byKey.get(key).items.push(item, ...(children.get(item) || []));
       }
       return groups;
     },
@@ -1778,4 +1810,6 @@ export default {
     width: calc((100% - 84px) / 4);
   }
 }
+.kot-modifier-child { margin-inline-start: 1.25rem; }
+.kot-prep-alert { color: var(--rd); font-weight: 700; }
 </style>

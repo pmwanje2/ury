@@ -94,6 +94,17 @@ describe('reservation_line_key (B02b)', () => {
     expect(line.uniqueId).not.toContain('row-legacy-1')
   })
 
+  it('scales and removes linked modifiers with their parent', async () => {
+    const parent = { id: 'P', item: 'P', item_name: 'Pizza', name: 'Pizza', price: 10, quantity: 1,
+      image: null, course: '', uniqueId: 'p', reservationLineKey: 'p' }
+    useServeStore.setState({ activeOrders: [parent, { ...parent, uniqueId: 'c', reservationLineKey: 'c',
+      custom_parent_line_key: 'p', quantity: 2 }] })
+    await useServeStore.getState().updateQuantity('p', 2)
+    expect(useServeStore.getState().activeOrders[1].quantity).toBe(4)
+    await useServeStore.getState().removeFromOrder('p')
+    expect(useServeStore.getState().activeOrders).toEqual([])
+  })
+
   it('qty change keeps the original reservationLineKey byte-for-byte', async () => {
     useServeStore.setState({
       selectedTable: 'T1',

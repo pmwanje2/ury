@@ -629,6 +629,183 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 			self.assertTrue(combo["has_required_modifiers"])
 			self.assertEqual([d["item_code"] for d in combo["bundle_defaults"]], ["BURGER", "FRIES", "COLA"])
 
+	def test_priced_choices_cannot_be_submitted_as_prep(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			for code in ("EXTRA-CHEESE", "PREMIUM"):
+				self.db.add_option("Steak Extras", option_code="PREMIUM", item="GARLIC-BUTTER",
+					label="Premium", price_mode="Combo Upcharge", upcharge_amount=5000)
+				row = Row(item_code="RIBEYE", qty=1, custom_modifiers_json=json.dumps([
+					{"group": "Meat Temperature", "option_code": "MED-RARE"},
+					{"group": "Steak Extras", "option_code": code},
+				]))
+				with self.subTest(code=code, path="sync"), self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-NOT-ALLOWED"):
+					mods.validate_and_normalize_order_items([row], [], "Menu A", "Menu A", "Main", "Maximus Hospitality")
+				with self.subTest(code=code, path="invoice"), self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-NOT-ALLOWED"):
+					mods.validate_pos_invoice_modifiers(Doc(items=[row], branch="Main", company="Maximus Hospitality", selling_price_list="Menu A"))
+
+	def test_required_group_added_after_line_saved_grandfathers_saved_line(self):
+		self.db.add_item("FILLET", "Fillet Mignon", item_group="Steaks")
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			steak = Row(name="old-row", reservation_line_key="old-steak", item_code="FILLET", qty=1)
+			drink = Row(reservation_line_key="wine", item_code="RANDOM-WINE", qty=1)
+			saved = Doc(items=[Row(steak)])
+			invoice = Doc(name="CHECK", items=[steak, drink], branch="Main",
+				company="Maximus Hospitality", selling_price_list="Menu A")
+			args = ("Menu A", "Menu A", "Main", "Maximus Hospitality")
+			with self.subTest(path="append round"):
+				mods.validate_and_normalize_order_items(invoice.items, saved.items, *args)
+			with patch.object(self.framework, "get_doc", return_value=saved):
+				with self.subTest(path="payment"):
+					mods.validate_invoice_modifiers_before_submit(invoice)
+				with self.subTest(path="split remaining check"):
+					invoice.items = [steak]
+					mods.validate_pos_invoice_modifiers(invoice)
+				for new_line in (Row(steak, reservation_line_key="new"), Row(steak, qty=2), Row(steak)):
+					invoice.items = [steak, new_line] if new_line.qty == 1 else [new_line]
+					with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+						mods.validate_and_normalize_order_items(invoice.items, saved.items, *args)
+					with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+						mods.validate_pos_invoice_modifiers(invoice)
+
+	def test_split_child_inherits_grandfathered_line_only_during_server_split(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			row = Row(item_code="RIBEYE", qty=1, reservation_line_key="steak")
+			child = Doc(items=[row], is_new=lambda: True, custom_split_from="SOURCE",
+				branch="Main", company="Maximus Hospitality", selling_price_list="Menu A")
+			saved = Doc(items=[Row(row)])
+			with patch.object(self.framework, "get_doc", return_value=saved):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(child)
+				self.framework.flags.ury_bill_split = True
+				mods.validate_pos_invoice_modifiers(child)
+				child.items = [Row(row, reservation_line_key="fresh")]
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(child)
+
+	def test_sent_line_modifier_change_requires_void_and_rering(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			original = Row(item_code="RIBEYE", qty=1, reservation_line_key="steak", ury_held=0,
+				custom_modifiers_json=json.dumps([{"group": "Meat Temperature", "option_code": "MED-RARE"}]))
+			changed = Row(original, custom_modifiers_json=json.dumps([
+				{"group": "Meat Temperature", "option_code": "WELL-DONE"}]))
+			doc = Doc(name="CHECK", items=[changed], branch="Main", company="Maximus Hospitality", selling_price_list="Menu A")
+			with patch.object(self.framework, "get_doc", return_value=Doc(items=[original])):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-SENT-LOCKED"):
+					mods.validate_pos_invoice_modifiers(doc)
+				original.ury_held = 1
+				mods.validate_pos_invoice_modifiers(doc)
+
+	def test_sent_child_portion_change_requires_void_and_rering(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			parent = Row(item_code="RIBEYE", qty=2, reservation_line_key="steak",
+				custom_modifiers_json=json.dumps([{"group":"Meat Temperature", "option_code":"MED-RARE"}]))
+			child = Row(item_code="EXTRA-CHEESE", qty=2, rate=3000, custom_is_modifier=1,
+				custom_parent_line_key="steak", custom_modifier_option="EXTRA-CHEESE", custom_modifier_group="Steak Extras")
+			doc = Doc(name="CHECK", branch="Main", company="Maximus Hospitality", selling_price_list="Menu A",
+				items=[parent, Row(child, qty=1)])
+			with patch.object(self.framework, "get_doc", return_value=Doc(items=[parent, child])):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-SENT-LOCKED"):
+					mods.validate_pos_invoice_modifiers(doc)
+				doc.items = [Row(parent, qty=3), Row(child, qty=3)]
+				mods.validate_pos_invoice_modifiers(doc)
+
+	def test_review_priced_child_must_cover_every_parent(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			steak = Row(item_code="RIBEYE", qty=3, reservation_line_key="steak",
+				custom_modifiers_json=json.dumps([{"group":"Meat Temperature", "option_code":"MED-RARE"}]))
+			cheese = Row(item_code="EXTRA-CHEESE", qty=1, rate=3000, custom_is_modifier=1,
+				custom_parent_line_key="steak", custom_modifier_option="EXTRA-CHEESE", custom_modifier_group="Steak Extras")
+			def sync(rows):
+				mods.validate_and_normalize_order_items(rows, [], "Menu A", "Menu A", "Main", "Maximus Hospitality")
+			def save(rows):
+				mods.validate_pos_invoice_modifiers(Doc(items=rows, branch="Main",
+					company="Maximus Hospitality", selling_price_list="Menu A"))
+			for validate in (sync, save):
+				with self.subTest(path=validate.__name__):
+					for qty in (3, 6):
+						validate([steak, Row(cheese, qty=qty)])
+					with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-QTY"):
+						validate([steak, cheese])
+
+	def test_review_grandfather_unchanged_choices_and_smaller_portions(self):
+		self.db.add_group("Sauce", required=1, min_selections=1, max_selections=1)
+		self.db.attach_group("Item", "RIBEYE", "Sauce", sort_order=3)
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			parent = Row(item_code="RIBEYE", qty=2, reservation_line_key="p", ury_held=1)
+			child = Row(item_code="EXTRA-CHEESE", qty=2, rate=3000, reservation_line_key="c",
+				custom_parent_line_key="p", custom_is_modifier=1, custom_modifier_option="EXTRA-CHEESE",
+				custom_modifier_group="Steak Extras")
+			prep = json.dumps([{"group":"Meat Temperature", "option_code":"MED-RARE"}])
+			for configured in (False, True):
+				parent.custom_modifiers_json = prep if configured else ""
+				history = [parent, child] if configured else [parent]
+				def sync(rows):
+					mods.validate_and_normalize_order_items(rows, history, "Menu A", "Menu A", "Main", "Maximus Hospitality")
+				def save(rows):
+					with patch.object(self.framework, "get_doc", return_value=Doc(items=history)):
+						mods.validate_pos_invoice_modifiers(Doc(name="CHECK", items=rows, branch="Main",
+							company="Maximus Hospitality", selling_price_list="Menu A"))
+				for validate in (sync, save):
+					with self.subTest(configured=configured, path=validate.__name__):
+						for qty in (2, 1):
+							validate([Row(line, qty=qty) for line in history])
+						with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+							validate([Row(line, qty=3) for line in history])
+						if configured:
+							with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+								validate([Row(parent, custom_modifiers_json=prep.replace("MED-RARE", "WELL-DONE")), child])
+
+	def test_review_nested_split_uses_immediate_parent(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			row = Row(item_code="RIBEYE", qty=1, reservation_line_key="remaining")
+			destination = Doc(items=[row], is_new=lambda: True, custom_split_from="ROOT",
+				branch="Main", company="Maximus Hospitality", selling_price_list="Menu A")
+			self.framework.flags.ury_bill_split = True
+			self.framework.flags.ury_split_source_invoice = "INTERMEDIATE"
+			with patch.object(self.framework, "get_doc", side_effect=lambda dt, key:
+				Doc(items=[Row(row, qty=2)] if key == "INTERMEDIATE" else [])):
+				mods.validate_pos_invoice_modifiers(destination)
+
+	def test_split_legacy_row_without_reservation_key_uses_trusted_source_origin(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			original = Row(name="intermediate-row", item_code="RIBEYE", qty=2,
+				custom_origin_invoice_item="root-row")
+			moved = Row(original, name="destination-row", qty=1)
+			destination = Doc(items=[moved], is_new=lambda: True, custom_split_from="ROOT",
+				branch="Main", company="Maximus Hospitality", selling_price_list="Menu A")
+			with patch.object(self.framework, "get_doc", return_value=Doc(items=[original])):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(destination)
+				self.framework.flags.ury_bill_split = True
+				self.framework.flags.ury_split_source_invoice = "INTERMEDIATE"
+				mods.validate_pos_invoice_modifiers(destination)
+				destination.items.append(Row(moved, name="copied-again"))
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(destination)
+
+	def test_review_zero_upcharge_condiment_is_included(self):
+		self.db.add_option("Steak Extras", option_code="INCLUDED", label="Side", item="GARLIC-BUTTER",
+			price_mode="Combo Upcharge", upcharge_amount=0)
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			row = Row(item_code="RIBEYE", qty=1, custom_modifiers_json=json.dumps([
+				{"group":"Meat Temperature", "option_code":"MED-RARE"},
+				{"group":"Steak Extras", "option_code":"INCLUDED"}]))
+			rows, prices = mods.validate_and_normalize_order_items([row], [], "Menu A", "Menu A", "Main", "Maximus Hospitality")
+			self.assertFalse(prices)
+			self.assertEqual(json.loads(rows[0]["custom_modifiers_json"])[1]["option_code"], "INCLUDED")
+			mods.validate_pos_invoice_modifiers(Doc(items=[row], branch="Main",
+				company="Maximus Hospitality", selling_price_list="Menu A"))
+
 	def test_missing_required_modifier_is_refused_with_neutral_pos_code(self):
 		with patch.dict(sys.modules, self.modules):
 			_, _, _, mods = self._load_engines()
@@ -803,6 +980,24 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 					self.assertEqual(price_map["line-r-cheese"]["rate"], round(server_rate, precision))
 					self.assertEqual(norm[1]["custom_modifier_prefix"], "Extra")
 					self.assertEqual(norm[1]["custom_inherit_parent_routing"], 1)
+
+	def test_combo_choice_menu_item_price_counts_linked_child_once(self):
+		self.db.add_option("Choose Side", option_code="CHEESE", item="EXTRA-CHEESE",
+			price_mode="Menu Item Price", replaces_bundle_item="FRIES", label="Cheese")
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			parent = Row(item_code="BURGER-COMBO", qty=1, reservation_line_key="burger",
+				custom_bundle_overrides_json=json.dumps([
+					{"group": "Choose Side", "slot_item": "FRIES", "chosen_item": "EXTRA-CHEESE", "option_code": "CHEESE"},
+					{"group": "Choose Drink", "slot_item": "COLA", "chosen_item": "COLA"},
+				]))
+			child = Row(item_code="EXTRA-CHEESE", qty=1, rate=3000, custom_is_modifier=1,
+				reservation_line_key="side", custom_parent_line_key="burger",
+				custom_modifier_group="Choose Side", custom_modifier_option="CHEESE")
+			_, prices = mods.validate_and_normalize_order_items([parent, child], [], "Menu A", "Menu A", "Main", "Maximus Hospitality")
+			self.assertEqual(prices["side"]["rate"], 3000)
+			mods.validate_pos_invoice_modifiers(Doc(items=[parent, child], branch="Main",
+				company="Maximus Hospitality", selling_price_list="Menu A"))
 
 	def test_combo_meal_choices_upcharge_pricing_and_86_refusal(self):
 		with patch.dict(sys.modules, self.modules):

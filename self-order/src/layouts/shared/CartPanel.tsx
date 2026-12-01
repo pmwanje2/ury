@@ -15,7 +15,7 @@ interface CartPanelProps {
   payingOnline: boolean
   paymentRequest?: PaymentRequestResult | null
   /** Called with the line's note so + adds to the same noted line. */
-  onIncrement: (item: MenuItem, options?: { comment?: string }) => void
+  onIncrement: (item: MenuItem, options?: { comment?: string; configuration?: CartEntry['configuration'] }) => void
   /** Called with the line's cart key (the item code for a plain line). */
   onDecrement: (lineKey: string) => void
   onSubmit: () => void
@@ -79,7 +79,7 @@ function CartPanel({
               {cartItems.map((entry) => (
                 <li key={entry.key ?? entry.item.item} className="flex items-center justify-between gap-2">
                   <span className="flex-1">
-                    {entry.item.item_name}
+                    {entry.item.item_name}{entry.configuration?.summary && <small className="block text-muted-foreground">{entry.configuration.summary}</small>}
                     {context?.capabilities.item_notes_enabled && entry.comment && (
                       <span className="block text-xs text-muted-foreground">{t('cart.note', { note: entry.comment })}</span>
                     )}
@@ -94,7 +94,7 @@ function CartPanel({
                     </button>
                     <span className="w-4 text-center">{entry.qty}</span>
                     <button
-                      onClick={() => onIncrement(entry.item, { comment: entry.comment })}
+                      onClick={() => onIncrement(entry.item, { comment: entry.comment, ...(entry.configuration ? { configuration: entry.configuration } : {}) })}
                       className="h-7 w-7 rounded-full border text-sm leading-none"
                       aria-label={t('cart.add_one', { name: entry.item.item_name })}
                     >
