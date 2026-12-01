@@ -365,7 +365,12 @@ class _TaxBasis(NamedTuple):
 
 
 def _tax_basis(doc, item):
-    overrides = item.get("item_tax_rate") or {}
+    if item.get("item_tax_template"):
+        from erpnext.stock.get_item_details import _get_item_tax_map
+
+        overrides = _get_item_tax_map(doc=doc, tax_template=item.item_tax_template, as_json=False)
+    else:
+        overrides = item.get("item_tax_rate") or {}
     if isinstance(overrides, str):
         overrides = json.loads(overrides)
     slopes = []
@@ -432,12 +437,21 @@ def prepare_staff_discount_allocation(doc):
     _, policy = _staff_context(doc)
     if not policy or not policy.eligible_item_groups:
         return
+    if doc.get("taxes_and_charges") and not doc.get("taxes"):
+        # POSInvoice.set_pos_fields normally expands this template later in validate.
+        doc.set_taxes()
     rows = list(_staff_lines(doc, policy))
     precision = _precision(doc)
     # ERPNext persists a mapped header as Net Total. Its next save starts
     # from that net amount, even when the item prices include VAT.
-    mapped_header = sum(abs(flt(i.get("mapped_additional_discount_amount")) * flt(i.qty)
-                            * (flt(i.get("conversion_factor")) or 1)) for i, *_ in rows)
+    mapped_header = 0.0
+    for item, *_ in rows:
+        stock_qty = abs(flt(item.qty)) * (flt(item.get("conversion_factor")) or 1)
+        mapped = abs(flt(item.get("mapped_additional_discount_amount"))) * stock_qty
+        if callable(getattr(item, "precision", None)):
+            mapped_header += flt(mapped, item.precision("distributed_discount_amount"))
+        else:
+            mapped_header += round(mapped, precision)
     saved_net = (doc.get("apply_discount_on") == "Net Total" and not percentage
                  and mapped_header > 0 and round(mapped_header, precision) == round(header, precision))
     grand = doc.get("apply_discount_on") == "Grand Total"
