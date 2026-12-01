@@ -1,5 +1,6 @@
-import { useState, type FC } from 'react';
-import { MenuItemCard, type AvailabilityActions } from '@ury/ui';
+import { useEffect, useState, type FC } from 'react';
+import { createPortal } from 'react-dom';
+import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, MenuItemCard, type AvailabilityActions } from '@ury/ui';
 import { formatCurrency } from '@ury/core';
 import { t } from '../i18n';
 import { categoryAccentForCourse } from '../lib/category-accent';
@@ -99,17 +100,30 @@ const MenuCard: FC<MenuCardProps> = ({
     : null;
 
   const [updating, setUpdating] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const managing = manageAvailability && !!availabilityActions;
   const manual = availability?.manual_status === 'Sold Out' || availability?.reason_code === 'SOLD_OUT_MANUAL';
-  async function toggleAvailability() {
-    if (!availabilityActions || updating) return;
+  const canMarkSoldOut = managing && !disabled && !manual;
+  useEffect(() => {
+    if (!canMarkSoldOut) setConfirming(false);
+  }, [canMarkSoldOut]);
+
+  async function updateAvailability(status: 'Available' | 'Sold Out') {
+    if (!managing || disabled || updating) return;
+    if (status === 'Available' ? !manual || !availabilityActions.canRestore : manual) return;
+    setConfirming(false);
     setUpdating(true);
     try {
-      await availabilityActions.update({status:manual ? 'Available' : 'Sold Out'});
+      await availabilityActions.update({ status });
     } catch { /* The register displays the API error or approval prompt. */ }
     finally { setUpdating(false); }
   }
-  return (
+  function requestAvailabilityChange() {
+    if (manual) void updateAvailability('Available');
+    else setConfirming(true);
+  }
+
+  const tile = (
     <MenuItemCard
       name={name}
       priceLabel={effectivePriceLabel}
@@ -120,12 +134,33 @@ const MenuCard: FC<MenuCardProps> = ({
       compactWhenNoImage
       categoryAccentClassName={categoryAccentForCourse(course)}
       course={hideCourse ? undefined : course}
-      onClick={managing ? toggleAvailability : onClick}
+      className={managing ? 'h-full border-2 border-amber-500' : undefined}
+      onClick={managing ? requestAvailabilityChange : onClick}
       disabled={disabled || (managing ? updating || (manual && !availabilityActions.canRestore) : unavailable || unavailableDaypart)}
       availabilityTag={availabilityTag}
     />
   );
 
+  if (!managing) return tile;
+  return (
+    <div className="flex flex-col rounded-lg bg-amber-100">
+      <span aria-hidden="true" className="self-start px-2 text-xs font-bold text-amber-950">86</span>
+      {tile}
+      {confirming && canMarkSoldOut && createPortal(
+        <Dialog open onOpenChange={setConfirming}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>{t('menu.mark_sold_out')}</DialogTitle></DialogHeader>
+            <p className="break-words py-3">{name}</p>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
+              <Button onClick={() => void updateAvailability('Sold Out')}>{t('checks.confirm_sold_out')}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>,
+        document.body,
+      )}
+    </div>
+  );
 };
 
 export default MenuCard;

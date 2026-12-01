@@ -5,6 +5,15 @@
     "resize": "Resize"
   },
   "checks": {
+    "session_notice": "Your session changed. Sign in again and reopen the check.",
+    "closed_notice": "This check is no longer open. Choose an open check in Orders.",
+    "branch_notice": "This check belongs to another branch. Reopen a check for this till.",
+    "cart_notice": "The selected check changed. Reopen the check and try again.",
+    "load_notice": "The check could not be loaded. Reopen it in Orders and try again.",
+    "split_notice": "This check cannot be split. Choose a check with items that can be divided.",
+    "mode86_active": "86 mode active — tap an item to mark it sold out.",
+    "exit86": "Exit 86 mode",
+    "confirm_sold_out": "Confirm sold out",
     "sort": "Sort checks",
     "opened": "Opened",
     "table": "Table",

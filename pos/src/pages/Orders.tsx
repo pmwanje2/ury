@@ -386,11 +386,15 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   const clock = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleTimeString(getActiveLanguage(), {
       hourCycle: 'h23', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
     });
+  function printStateLabel(order: POSInvoice) {
+    if (!Number(order.invoice_printed)) return t('order.not_printed');
+    return order.custom_printing_time ? t('floor.printed', {time: clock(order.custom_printing_time)}) : t('order.printed');
+  }
   function cardStatus(order: POSInvoice) {
     if (!isOrderEditable(order.status)) return t('order_status_types.'+order.status.toLowerCase().replace(/ /g,'_'));
     if (billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table))) return t('floor.bill_requested');
     if (order.paid_amount && order.paid_amount < order.grand_total) return t('checks.part_paid');
-    if (Number(order.invoice_printed)) return order.custom_printing_time ? t('floor.printed',{time:clock(order.custom_printing_time)}) : t('order.printed');
+    if (Number(order.invoice_printed)) return printStateLabel(order);
     return t('order_status_types.unbilled');
   }
   function checkTimes(order: POSInvoice, includePrinted=true) {
@@ -1013,15 +1017,23 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     if (!intent || handledIntent.current === intent || selectedOrderLoading || !selectedOrder || selectedOrder.name !== intent.invoice) return;
     handledIntent.current = intent;
     consumeIntent?.();
-    if (selectedOrderError || !isOrderEditable(selectedOrder.status)) return;
+    if (selectedOrderError || !isOrderEditable(selectedOrder.status)) {
+      showToast.error(t(selectedOrderError ? 'checks.load_notice' : 'checks.closed_notice'));
+      return;
+    }
     if (intent.action === 'print') void handlePrintOrder();
-    if (intent.action === 'split' && canSplitBill) setShowSplitDialog(true);
+    if (intent.action === 'split') {
+      if (canSplitBill) setShowSplitDialog(true);
+      else showToast.error(t('checks.split_notice'));
+    }
     if (intent.action === 'pay') {
       if (!Number(selectedOrder.invoice_printed) && !Number(posStore.posProfile?.enable_payment_without_printing) &&
         !Number((posStore.posProfile as any)?.custom_enable_payment_without_printing)) showToast.error(t('errors.please_print_first'));
       else setShowPaymentDialog(true);
     }
   },[intent,selectedOrder,selectedOrderLoading,selectedOrderError,canSplitBill,consumeIntent]);
+  const detailStatus = selectedOrder && cardStatus(selectedOrder);
+  const detailPrintState = selectedOrder && printStateLabel(selectedOrder);
   const menuButton = onRegister && (
     <button className="min-h-11 self-start rounded border bg-background px-3" disabled={!ordersOffline && editLoading} onClick={() => {
       if (!ordersOffline && !error && !selectedOrderError && selectedOrder && isOrderEditable(selectedOrder.status) && !Number(selectedOrder.invoice_printed)) {
@@ -1079,6 +1091,9 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
             // number stays readable whatever the screen and the rails beside it.
             <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-4">
               {orders.map((order) => {
+                const walkIn = /^\*?walk[ -]?in(?: guest)?$/i.test((order.customer_name || order.customer || '').trim());
+                const customerLine = walkIn && (order.restaurant_table || order.custom_guest_label)
+                  ? order.custom_guest_label : checkName(order);
                 const splitBill = isSplitBill(order);
                 const mergedBill = isMergedBill(order);
                 const cardTotal = mergedBill
@@ -1138,7 +1153,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
 
                     {/* Content section - matches MenuCard padding and structure */}
                     <div className="flex-1 p-3 flex flex-col">
-                      <p className="min-w-0 break-words text-sm text-gray-900">{(order.restaurant_table || order.custom_guest_label) && /^\*?walk[ -]?in(?: guest)?$/i.test((order.customer_name || order.customer || '').trim()) ? order.custom_guest_label : checkName(order)}</p>
+                      {customerLine && <p className="min-w-0 break-words text-sm text-gray-900">{customerLine}</p>}
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
                         <Clock className="h-3.5 w-3.5 shrink-0" />
@@ -1273,15 +1288,13 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                     </>
                   )}
                   <Badge variant={getBadgeVariant(selectedOrder.status)}>
-                    {isOrderEditable(selectedOrder.status) ? t('order_status_types.unbilled') : t(`order_status_types.${selectedOrder.status.toLowerCase().replace(/ /g, '_')}`)}
+                    {detailStatus}
                   </Badge>
                 </div>
               </div>
               {/* Print state, then split/merge links, on their own row so the check number keeps its line. */}
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Badge variant="outline">
-                  {t(String(selectedOrder.invoice_printed) === '1' ? 'order.printed' : 'order.not_printed')}
-                </Badge>
+                {detailPrintState !== detailStatus && <Badge variant="outline">{detailPrintState}</Badge>}
                 {(selectedOrder.split_total ?? 0) >= 2 || isSplitBill(selectedOrder) ? (
                   <LinkTag icon={GitBranch}>
                     {(selectedOrder.split_total ?? 0) >= 2

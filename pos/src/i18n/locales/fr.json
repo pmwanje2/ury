@@ -5,6 +5,15 @@
     "resize": "Redimensionner"
   },
   "checks": {
+    "session_notice": "Votre session a changé. Reconnectez-vous et rouvrez l’addition.",
+    "closed_notice": "Cette addition est clôturée. Choisissez une addition ouverte dans les commandes.",
+    "branch_notice": "Cette addition appartient à un autre établissement. Rouvrez une addition de cette caisse.",
+    "cart_notice": "L’addition sélectionnée a changé. Rouvrez-la et réessayez.",
+    "load_notice": "Impossible de charger l’addition. Rouvrez-la dans les commandes et réessayez.",
+    "split_notice": "Cette addition ne peut pas être divisée. Choisissez une addition contenant des articles à répartir.",
+    "mode86_active": "Mode 86 actif — touchez un article pour le signaler en rupture.",
+    "exit86": "Quitter le mode 86",
+    "confirm_sold_out": "Confirmer la rupture",
     "sort": "Trier les notes",
     "opened": "Ouverture",
     "table": "Table",
