@@ -83,6 +83,8 @@ export default function ManagerApproval({
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [shake, setShake] = useState(false);
 
@@ -186,6 +188,7 @@ export default function ManagerApproval({
     }
 
     let cancelled = false;
+    setLoadError(null);
     setPin('');
     setError(null);
     setSubmitting(false);
@@ -229,7 +232,7 @@ export default function ManagerApproval({
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(overrideErrorMessage(err));
+        if (!cancelled) setLoadError(overrideErrorMessage(err, 'manager_approval.load_failed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -238,7 +241,7 @@ export default function ManagerApproval({
     return () => {
       cancelled = true;
     };
-  }, [open, posProfile, privilege, refObj.name, percent, amount, privilegeGroup, requireReason, presetReason]);
+  }, [open, loadAttempt, posProfile, privilege, refObj.name, percent, amount, privilegeGroup, requireReason, presetReason]);
 
   // Idle timer lifecycle
   useEffect(() => {
@@ -471,6 +474,15 @@ export default function ManagerApproval({
               <div className="py-6">
                 <Spinner message={t('common.loading')} />
               </div>
+            </div>
+          ) : loadError ? (
+            <div className="space-y-3">
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-700">
+                {loadError}
+              </p>
+              <button type="button" className="min-h-11 rounded-lg border px-4" onClick={() => setLoadAttempt(n => n + 1)}>
+                {t('common.retry')}
+              </button>
             </div>
           ) : approvers.length === 0 ? (
             <div className="space-y-3">

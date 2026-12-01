@@ -63,6 +63,7 @@ from ury.ury_pos.approval_currency import (
     company_currency_for,
     profile_approval_currency,
 )
+from ury.ury_pos.discount_authority import active_approval_limit
 
 
 def _get_fullname(user: str) -> str:
@@ -754,6 +755,30 @@ def _hook_parameters(hook):
         return {}
 
 
+def _accepts_hook_keyword(parameters, name):
+    return any(p.kind == Parameter.VAR_KEYWORD for p in parameters.values()) or (
+        name in parameters and parameters[name].kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
+    )
+
+
+def _external_enrolled_users(profile) -> set[str] | None:
+    try:
+        path = _pin_hook_path("pos_override_pin_enrolled_users")
+        if not path:
+            return None
+        hook = _resolve_pin_hook(path)
+        parameters = _hook_parameters(hook)
+        context = {"pos_profile": profile.name, "company": profile.company}
+        users = hook(**{key: value for key, value in context.items() if _accepts_hook_keyword(parameters, key)})
+        if users is None:
+            return None
+        if isinstance(users, (str, bytes, dict)):
+            return set()
+        return {user.casefold() for user in users if isinstance(user, str)}
+    except Exception:
+        return set()
+
+
 def _call_pin_manager(manager, action: str, *, credentials=None, skip_denied=False, **kwargs):
     try:
         if credentials is None:
@@ -940,12 +965,7 @@ def _approval_limit_doc(company: str):
         return None
     if not frappe.db.exists("Approval Limit", company):
         return None
-    return frappe.db.get_value(
-        "Approval Limit",
-        company,
-        ["max_document_discount_percent", "discount_limits_by_role", "discount_approver_role"],
-        as_dict=True,
-    )
+    return active_approval_limit(frappe, company)
 
 
 def _discount_limit_for_user(company: str, user_roles: set[str]) -> tuple[float, str | None, bool]:
@@ -1531,7 +1551,7 @@ def list_approvers(
     pct = _parse_optional_number(percent)
 
     use_external = _external_pin_verifier() is not None
-    enrolled_users = None if use_external else _users_with_override_pin()
+    enrolled_users = _external_enrolled_users(profile) if use_external else _users_with_override_pin()
 
     candidates = frappe.get_all(
         "User",
@@ -1564,17 +1584,10 @@ def _verify_approver_pin(approver: str, credentials: _PinInput, profile, **conte
         if not isinstance(credentials.pin, str) or not credentials.pin.strip():
             return False, "POS-AUTH-PIN"
         parameters = _hook_parameters(verifier)
-        accepts_kwargs = any(param.kind == Parameter.VAR_KEYWORD for param in parameters.values())
-
-        def accepts_keyword(name):
-            return accepts_kwargs or (
-                name in parameters and parameters[name].kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
-            )
-
         try:
-            if accepts_keyword("currency"):
+            if _accepts_hook_keyword(parameters, "currency"):
                 context["currency"] = company_currency_for(profile.company, frappe)
-            verifier_context = {name: value for name, value in context.items() if accepts_keyword(name)}
+            verifier_context = {name: value for name, value in context.items() if _accepts_hook_keyword(parameters, name)}
             outcome = verifier(approver, credentials.pin, profile.name, **verifier_context)
         except Exception as error:
             return False, _pin_provider_exception_code(error)

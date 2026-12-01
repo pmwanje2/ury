@@ -1140,6 +1140,7 @@
     "error_required": "Un responsable doit approuver cette action.",
     "error_refresh": "Actualisez la caisse et réessayez.",
     "error_unavailable": "Le service de code PIN d’approbation est indisponible. Réessayez plus tard.",
+    "load_failed": "Impossible de charger la liste des responsables habilités. Réessayez.",
     "error_generic": "L'approbation n'a pas pu être effectuée. Réessayez.",
     "pin_entered_count": "{{count}} chiffres saisis",
     "error_reason": "Choisissez un motif actif (et ajoutez une note si nécessaire)."
