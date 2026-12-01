@@ -76,3 +76,16 @@ class TestCarry(LoadedSlice2):
             with self.assertRaises(PermissionDenied):
                 self.carry("expired", "carry")
             self.assertIn("other@example.com", require.call_args.kwargs["excluded_approvers"])
+
+    def test_preview_matches_full_carry_claim(self):
+        for i in range(201):
+            name = f"draft-{i}"
+            self.store.pos_invoices[name] = FakeDoc(dict(name=name, pos_profile="Main Till",
+                docstatus=0, restaurant_table="B", grand_total=0.15), store=self.store)
+        with patch.object(self.tc, "_carry_shift_state", return_value="expired"):
+            preview = self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")
+        self.assertEqual(preview["open_checks_amount"], 30.15)
+        self.assertEqual(preview["open_checks_count"], 201)
+        self.assertEqual(len(preview["open_checks"]), 201)
+        self.assertEqual(preview["business_date_state"], "expired")
+        self.assertFalse(preview["needs_carry_approval"])

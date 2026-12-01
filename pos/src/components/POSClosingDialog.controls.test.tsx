@@ -30,6 +30,7 @@ afterEach(() => {
 });
 
 function setupClosingMocks(opts?: {
+  carryApproval?: boolean;
   blind?: boolean;
   tolerance?: number | null;
   openEntries?: Array<{ name: string; user: string; user_name?: string; period_start_date: string; pos_profile: string; is_own?: boolean }>;
@@ -109,6 +110,10 @@ function setupClosingMocks(opts?: {
           blind_close: blind,
           over_short_tolerance: tolerance,
           no_sale_count: 2,
+          ...(opts?.carryApproval === undefined ? {} : {
+            open_checks_amount: 25000, needs_carry_approval: opts.carryApproval,
+            carry_privilege: 'close_other_till', business_date_state: opts.carryApproval ? 'current' : 'expired',
+          }),
           open_checks_count: 1,
           open_checks: [{ name: 'POS-DRAFT-1', restaurant_table: 'T-4', grand_total: 25000 }],
           pending_movements_count: 0,
@@ -498,4 +503,20 @@ describe('confirmed shift closure', () => {
     expect(await screen.findByText(/Failed to fetch/)).toBeInTheDocument();
     expect(screen.queryByText('POS workspace')).toBeNull();
   });
+});
+
+it.each([false, true])('confirms the carry amount and uses the required PIN (%s)', async (carryApproval) => {
+  const {postSpy} = setupClosingMocks({carryApproval});
+  render(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+  expect(await screen.findByText('POS-DRAFT-1')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', {name: /close shift & carry over/i}));
+  if (carryApproval) {
+    for (const digit of ['2','4','6','8']) fireEvent.click(await screen.findByRole('button', {name: digit}));
+    fireEvent.click(screen.getByRole('button', {name: /^Approve$/i}));
+  }
+  await waitFor(() => expect(postSpy).toHaveBeenCalledWith(
+    'ury.ury_pos.till_controls.close_till_with_controls',
+    expect.objectContaining({carry_open_checks: 1, ...(carryApproval ? {carry_approval_token: 'close-pin-tok-1'} : {})}),
+  ));
 });

@@ -72,6 +72,26 @@ describe("POSOpeningScreen", () => {
     expect(container).toBeTruthy();
   });
 
+  it("blocks opening an audited date", async () => {
+    vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({
+      company: "Test Co",
+      allowed_profiles: [{ name: "Profile 1" }],
+      selected_profile: "Profile 1",
+      payment_modes: [{mode_of_payment: "Cash", opening_amount: 50}],
+      business_date_closed: true, expected_business_date: "2026-12-01",
+      user: "test@example.com",
+      branch: "Main",
+      restaurant: "Rest",
+      daily_close_pending: false,
+      multi_cashier: { enabled: false, main_cashier_open: false, main_cashier_configured: false },
+      permissions: { create: true, submit: true },
+    });
+
+    const view = render(<POSOpeningScreen />);
+    expect(await view.findByRole("alert")).toHaveTextContent("HSP-OUT-009");
+    expect(view.getByText("2026-12-01")).toBeVisible();
+  });
+
   it("navigates to /pos/dashboard when cashier clicks Back to Dashboard", async () => {
     mockUser = { name: "cashier1", full_name: "Cashier User", roles: ["URY Cashier"] };
     vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({

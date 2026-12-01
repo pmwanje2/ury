@@ -19,6 +19,7 @@ vi.mock("@ury/core", () => ({
   formatCurrency: (amount: number) => `Rs. ${amount.toFixed(2)}`,
   parseFrappeError: vi.fn((err: any, fallback: string) => err?.message || fallback),
   call: {
+    get: vi.fn(),
     post: vi.fn().mockResolvedValue({ ok: true }),
   },
 }));
@@ -49,6 +50,29 @@ describe("PaymentDialog", () => {
       fetchPaymentModes: vi.fn(),
       posProfile: { default_payment_mode: "Cash", enable_discount: 1, enable_payment_without_printing: 0 },
     });
+  });
+
+  it("blocks tender on a newly closed business date", async () => {
+    vi.mocked(call.get).mockResolvedValueOnce({ message: { business_date_state: "closed" } });
+    render(
+      <PaymentDialog
+        onClose={vi.fn()}
+        grandTotal={1000}
+        roundedTotal={1000}
+        invoice="INV001"
+        customer="CUST001"
+        posProfile="POS001"
+        table={null}
+        cashier="user1"
+        owner="user1"
+        fetchOrders={vi.fn()}
+        clearSelectedOrder={vi.fn()}
+      />
+    );
+    
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(call.get).toHaveBeenCalledWith("ury.ury_pos.api.get_shift_state", { pos_profile: "POS001" });
+    expect(screen.getByRole("button", { name: /floor.close_carry/ })).toBeVisible();
   });
 
   it("renders payment dialog", () => {

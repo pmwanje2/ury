@@ -33,3 +33,11 @@ it('moves from current through day close due to expiring and expired on an untou
   act(() => vi.advanceTimersByTime(3600000 - 1));
   expect(state.current).toBe('expired');
 });
+
+it('preserves audit closure after a deadline', () => {
+  expect(shift('2026-12-02 00:01:00', '2026-12-02 00:00:00', {business_date_state: 'closed'}).current).toBe('closed');
+});
+
+it('treats a failed server clock as unknown', () => {
+  expect(shift('invalid', '2026-12-02 00:00:00').current).toBe('unknown');
+});
