@@ -96,6 +96,18 @@ describe("Header", () => {
     mockIsPrintStatusDisabled.mockReturnValue(false);
   });
 
+  it("opens floor alerts from the bell and closes on Escape or backdrop click", async () => {
+    render(<BrowserRouter><Header /></BrowserRouter>);
+    const bell = screen.getByRole("button", { name: /floor alerts/i });
+    await userEvent.click(bell);
+    expect(screen.getByRole("dialog", { name: /floor alerts/i })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(bell);
+    await userEvent.click(screen.getByLabelText("Dismiss floor alerts"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("renders the header", () => {
     render(
       <BrowserRouter>

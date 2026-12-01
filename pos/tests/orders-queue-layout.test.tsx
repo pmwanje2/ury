@@ -274,19 +274,10 @@ describe('U-1 order queue at the widths a till runs at', () => {
     });
   });
 
-  it.each([1280, 1440])('gives the cards the full width at %ipx and puts Notifications under them', async (width) => {
+  it.each([1024, 1280, 1440, 1536])('leaves the full center grid to the checks at %ipx', async width => {
     await atViewport(width, async () => {
       await renderOrders();
-      const rail = container.querySelector('section[aria-label="Notifications"]')!;
-      expect(getComputedStyle(rail.parentElement!).gridTemplateColumns).not.toMatch(/14rem/);
-    });
-  });
-
-  it('puts Notifications beside the cards once the screen is 2xl wide', async () => {
-    await atViewport(1536, async () => {
-      await renderOrders();
-      const rail = container.querySelector('section[aria-label="Notifications"]')!;
-      expect(getComputedStyle(rail.parentElement!).gridTemplateColumns).toMatch(/14rem/);
+      expect(container.querySelector('section[aria-label="Notifications"]')).toBeNull();
     });
   });
 });

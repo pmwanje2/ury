@@ -130,7 +130,7 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
     await render();
     const url = new URL(fetchAlerts.mock.calls[0][0], 'http://localhost');
     expect(url.pathname).toBe('/api/method/frappe.client.get_list');
-    expect(JSON.parse(url.searchParams.get('filters')!)).toEqual({ for_user: 'Administrator' });
+    expect(JSON.parse(url.searchParams.get('filters')!)).toEqual({ for_user: 'Administrator', document_type: ['in', ['URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry']] });
     expect(JSON.parse(url.searchParams.get('fields')!)).toEqual(expect.arrayContaining(['read', 'document_type', 'document_name', 'for_user']));
     expect(url.searchParams.get('limit_page_length')).toBe('10');
     expect(panel().textContent).not.toContain('Private manager alert');
@@ -146,22 +146,11 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
     expect(panel().querySelector('time')?.getAttribute('dateTime')).toBe('2026-10-03T10:00:00');
     expect(panel().querySelector('script')).toBeNull();
   });
-  it('offers only validated native document links and safely handles a missing link', async () => {
-    rows = [alert({ document_name: 'KOT/1?#' }), alert({ name: 'BAD', subject: 'Unsafe', document_type: 'javascript:alert(1)', document_name: 'x' }),
-      alert({ name: 'MISSING', subject: 'Missing record', document_name: null })];
+  it('keeps ERP governance and general payments outside POS and offers no Desk links', async () => {
+    for (const type of ['Transaction Code', 'Branch', 'Payment Entry']) rows.push(alert({ name: type, document_type: type, subject: 'ERP notice' }));
     await render();
-    const links = Array.from(panel().querySelectorAll('a')).map(a => a.getAttribute('href'));
-    expect(links).toContain('/app/ury-kot/KOT%2F1%3F%23');
-    expect(links.some(link => link?.includes('javascript'))).toBe(false);
-    expect(panel().textContent).toContain('Record link unavailable');
-  });
-  it('opens native Desk records in a separate tab so navigation cannot cancel the native read write', async () => {
-    await render();
-    const link = panel().querySelector<HTMLAnchorElement>('a')!;
-    expect(link?.target).toBe('_blank');
-    expect(link.rel).toContain('noopener');
-    await act(async () => link.click());
-    expect(call.post).toHaveBeenCalledWith('frappe.desk.doctype.notification_log.notification_log.mark_as_read', { docname: 'ALERT-1' });
+    expect(panel().textContent).not.toContain('ERP notice');
+    expect(panel().querySelector('a[href^="/app/"]')).toBeNull();
   });
   it('marks just the chosen notification read through the native method and keeps other alerts unread', async () => {
     rows.push(alert({ name: 'SHIFT', subject: 'Shift opened' }));

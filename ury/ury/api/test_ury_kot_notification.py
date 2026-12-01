@@ -32,6 +32,11 @@ class TestCreateSystemNotification(FrappeTestCase):
         create_system_notification("<p>second</p>", TEST_USER, TEST_SUBJECT)
         self.assertEqual(self._count(), 1)
 
+    def test_delay_log_links_to_kot(self):
+        create_system_notification("Delayed", TEST_USER, TEST_SUBJECT, kot="KOT-17")
+        row = frappe.db.get_value("Notification Log", {"subject": TEST_SUBJECT}, ["document_type", "document_name"])
+        self.assertEqual(tuple(row), ("URY KOT", "KOT-17"))
+
     def test_different_subject_is_not_deduped(self):
         create_system_notification("<p>first</p>", TEST_USER, TEST_SUBJECT)
         other_subject = TEST_SUBJECT + " (other)"
