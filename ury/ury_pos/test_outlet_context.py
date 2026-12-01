@@ -19,6 +19,7 @@ class TestShiftState(unittest.TestCase):
         self.assertEqual(result["business_date_state"], expected)
         self.assertEqual(result["expected_business_date"], "2026-12-01" if cutoff and now[11:19] < cutoff else now[:10])
         self.assertEqual(result["shift_post_until"], deadline)
+        return result
 
     def test_current(self):
         self.assert_state("2026-12-01 23:00:00", "current")
@@ -37,6 +38,10 @@ class TestShiftState(unittest.TestCase):
 
     def test_cutoff_boundary(self):
         self.assert_state("2026-12-02 04:00:01", "expired", cutoff="04:00:00", deadline="2026-12-02 04:00:00")
+
+    def test_outlet_reports_when_a_pinned_day_will_lag(self):
+        result = self.assert_state("2026-12-01 14:00:00", "current", cutoff="04:00:00", deadline="2026-12-02 04:00:00")
+        self.assertEqual(result.get("business_date_lagging_at"), "2026-12-02 04:00:00")
 
     def test_check_age_rules(self):
         _, frappe, context, _, _ = fixtures.TestMultiOutletSwitcherAndBusinessDate._env(self)
