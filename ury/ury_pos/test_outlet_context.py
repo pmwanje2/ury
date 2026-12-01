@@ -60,27 +60,42 @@ class TestShiftState(unittest.TestCase):
         rules.clear()
         self.assertIsNone(context._check_age_thresholds("Till").get("check_age_warning_minutes"))
 
-    def test_hotel_preflight_and_opening_preview(self):
+    def hotel_fixture(self):
         _, frappe, context, api, _ = fixtures.TestMultiOutletSwitcherAndBusinessDate._env(self)
-        from ury.ury_pos import business_date
+        business_date = fixtures._load_module("ury.ury_pos.business_date", "ury/ury_pos/business_date.py")
         frappe.utils.now_datetime = lambda: datetime(2026, 12, 2, 5)
-        with patch.object(business_date, "property_business_date", return_value="2026-12-01"):
+        self.enterContext(patch.object(business_date, "property_business_date", return_value="2026-12-01"))
+        return frappe, context, api
+
+    def test_get_shift_state_audit_overdue(self):
+        _, _, api = self.hotel_fixture()
+        state = api.get_shift_state("Main Grill POS")
+        self.assertEqual(state["business_date_state"], "audit_overdue")
+        self.assertEqual(state["calendar_business_date"], "2026-12-02")
+
+    def test_opening_preview_overdue(self):
+        _, _, api = self.hotel_fixture()
+        with patch.object(api, "_get_allowed_pos_profiles", return_value=[{"name":"Main Grill POS"}]):
+            result = api.get_pos_opening_screen_data("Main Grill POS")
+        self.assertTrue(result["audit_overdue"])
+        self.assertEqual(result["business_date_preview"], "2026-12-01")
+        self.assertEqual(result["expected_business_date"], "2026-12-01")
+        self.assertFalse(result["business_date_closed"])
+
+    def test_preflight_closed(self):
+        _, context, api = self.hotel_fixture()
+        with patch.object(context, "get_profile_active_shift", return_value={
+            "custom_business_date": "2026-11-30", "period_start_date": "2026-12-01 15:00:00"
+        }):
             state = api.get_shift_state("Main Grill POS")
-            self.assertEqual(state["business_date_state"], "audit_overdue")
-            self.assertEqual(state["calendar_business_date"], "2026-12-02")
-            with patch.object(api, "_get_allowed_pos_profiles", return_value=[{"name":"Main Grill POS"}]):
-                result = api.get_pos_opening_screen_data("Main Grill POS")
-            self.assertTrue(result["audit_overdue"])
-            self.assertEqual(result["business_date_preview"], "2026-12-01")
-            with patch.object(context, "get_profile_active_shift", return_value={
-                "custom_business_date": "2026-11-30", "period_start_date": "2026-12-01 15:00:00"
-            }):
-                state = api.get_shift_state("Main Grill POS")
-                self.assertEqual(state["business_date_state"], "closed")
-                self.assertIsNone(state["shift_post_until"])
-                self.assertEqual(state["shift_end_reason"], "night_audit")
-            with self.assertRaises(fixtures.Refused):
-                api.get_shift_state("VIP Lounge POS")
+        self.assertEqual(state["business_date_state"], "closed")
+        self.assertIsNone(state["shift_post_until"])
+        self.assertEqual(state["shift_end_reason"], "night_audit")
+
+    def test_preflight_checks_access(self):
+        _, _, api = self.hotel_fixture()
+        with self.assertRaises(fixtures.NotPermitted):
+            api.get_shift_state("VIP Lounge POS")
 
     def test_unbilled_queries_exclude_empty_table(self):
         from inspect import getsource

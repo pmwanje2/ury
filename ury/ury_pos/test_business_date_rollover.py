@@ -10,6 +10,8 @@ class TestBusinessDateRollover(unittest.TestCase):
     def test_deadlines(self):
         start = datetime(2026, 12, 1, 2, 30)
         self.assertEqual(bd.posting_deadline(start, None, time(4), None), start.replace(hour=4, minute=0))
+    def test_closed_deadline(self):
+        start = datetime(2026, 12, 1, 2, 30)
         self.assertEqual(bd.posting_deadline(start, "2026-11-30", time(4), "2026-12-01"), start)
 
     def setUp(self):
@@ -29,8 +31,11 @@ class TestBusinessDateRollover(unittest.TestCase):
 
     def test_roll_hook(self):
         bd.on_business_date_rolled("Hotel","2026-11-30","2026-12-01")
-        self.assertTrue(any(c.args[0]=="POS Opening Entry" for c in self.db.set_value.call_args_list))
-        self.assertTrue(any(c.args[0]=="POS Invoice" for c in self.db.set_value.call_args_list))
+        self.db.set_value.assert_any_call("POS Opening Entry", "S", {"custom_business_date":"2026-12-01",
+            "custom_business_date_rolled_from":"2026-11-30"})
+        self.assertTrue(any(c.kwargs.get("for_update") for c in self.db.get_value.call_args_list))
+        self.db.set_value.assert_any_call("POS Invoice", {"pos_profile":"Bar","docstatus":0},
+            "custom_business_date","2026-12-01")
         self.comment.return_value.insert.assert_called_once()
         self.publish.assert_called_once_with("business_date_update_Branch",
             {"branch":"Branch","property":"Hotel","business_date":"2026-12-01"},after_commit=True)
@@ -48,3 +53,15 @@ class TestBusinessDateRollover(unittest.TestCase):
         bd.roll_forward_unposted_shift("S")
         self.assertEqual(self.db.set_value.call_count, 2)
         self.publish.assert_called_once()
+
+    def test_holder_cannot_roll_with_postings(self):
+        self.db.sql.return_value = [(1,)]
+        with patch.object(frappe, "_", side_effect=str), patch.object(frappe, "throw", side_effect=ValueError), self.assertRaises(ValueError):
+            bd.roll_forward_unposted_shift("S")
+        self.db.set_value.assert_not_called()
+
+    def test_another_cashier_cannot_roll(self):
+        self.opening.user = "another"
+        with patch.object(frappe, "_", side_effect=str), patch.object(frappe, "get_roles", return_value=[]), patch.object(frappe, "throw", side_effect=PermissionError), self.assertRaises(PermissionError):
+            bd.roll_forward_unposted_shift("S")
+        self.db.set_value.assert_not_called()
