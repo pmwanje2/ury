@@ -9,6 +9,8 @@ from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
 from frappe import _
 from frappe.utils import cint, flt
 
+from ury.ury_pos.business_date import property_business_date as _property_business_date
+
 try:
 	from erpnext.accounts.doctype.pos_invoice.pos_invoice import ProductBundleStockValidationError
 except ImportError:
@@ -66,7 +68,6 @@ except ImportError:
 _COPY_RENDER_MARKER = object()
 
 
-from ury.ury_pos.business_date import property_business_date as _property_business_date
 
 
 class CustomPOSInvoice(POSInvoice):

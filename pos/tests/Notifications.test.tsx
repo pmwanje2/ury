@@ -148,7 +148,9 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
   });
   it('keeps ERP governance and general payments outside POS and offers no Desk links', async () => {
     for (const type of ['Transaction Code', 'Branch', 'Payment Entry']) rows.push(alert({ name: type, document_type: type, subject: 'ERP notice' }));
+    rows.push(alert({ name: 'REFUND', document_type: 'Payment Entry', source_doctype: 'POS Invoice', subject: 'POS refund' }));
     await render();
+    expect(panel().textContent).toContain('POS refund');
     expect(panel().textContent).not.toContain('ERP notice');
     expect(panel().querySelector('a[href^="/app/"]')).toBeNull();
   });

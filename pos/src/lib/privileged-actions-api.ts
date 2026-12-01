@@ -1,4 +1,4 @@
-import { call, parseFrappeError } from '@ury/core';
+import { call } from '@ury/core';
 import { assertOfflineActionAllowed } from '../offline/cashier';
 import type { ServiceChargeRule } from './service-charge';
 

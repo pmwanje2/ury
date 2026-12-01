@@ -66,7 +66,7 @@ describe("Dashboard", () => {
   it("discloses the full native notification behind a compact headline", async () => {
     const subject = 'Long notification '.repeat(9).trim();
     vi.stubGlobal('fetch', vi.fn(async url => ({ ok: true, json: async () => ({
-      message: String(url).includes('Notification+Log') ? [{ name: 'N1', for_user: 'cashier@example.test', subject, creation: '2026-01-01' }] : [],
+      message: String(url).includes('Notification+Log') ? [{ name: 'N1', document_type: 'URY KOT', for_user: 'cashier@example.test', subject, creation: '2026-01-01' }] : [],
     }) })));
     try {
       render(<Dashboard />);
@@ -80,7 +80,7 @@ describe("Dashboard", () => {
 
   it.each(['Short notice', 'Long notification '.repeat(9).trim()])(
     'discloses the full subject and distinct safe notification body for %s', async (subject) => {
-      const row: Record<string, string> = { name: 'N1', for_user: 'cashier@example.test', subject: `<b>${subject}</b>`,
+      const row: Record<string, string> = { name: 'N1', document_type: 'URY KOT', for_user: 'cashier@example.test', subject: `<b>${subject}</b>`,
         email_content: '<strong>Collect &amp; verify</strong><script>bad()</script>', creation: '2026-01-01' };
       const getList = vi.fn(async (url: string) => {
         const params = new URL(url, location.origin).searchParams;
@@ -107,7 +107,7 @@ describe("Dashboard", () => {
         const requests = getList.mock.calls.map(([url]) => new URL(url, location.origin).searchParams)
           .filter(params => params.get('doctype') === 'Notification Log');
         expect(requests).toHaveLength(1);
-        expect(JSON.parse(requests[0].get('filters') || '{}')).toEqual({ for_user: 'cashier@example.test' });
+        expect(JSON.parse(requests[0].get('filters') || '{}')).toEqual({ for_user: 'cashier@example.test', document_type: ['in', ['URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry']] });
       } finally { vi.unstubAllGlobals(); }
     },
   );

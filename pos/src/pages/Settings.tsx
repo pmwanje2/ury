@@ -58,7 +58,7 @@ export default function Settings() {
     <div className="h-full overflow-y-auto bg-background p-6 text-foreground">
       <div className="max-w-md mx-auto space-y-6">
         <h1 className="text-xl font-semibold">{t('settings.title')}</h1>
-        <section>
+        <section id="close-shift">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">
             {t('settings.end_of_day')}
           </h2>

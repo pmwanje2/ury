@@ -15,6 +15,7 @@ interface Notification {
   read: number;
   document_type?: string;
   document_name?: string;
+  source_doctype?: string;
 }
 
 // Notification subjects/content are native rich text, never trusted markup.
@@ -27,7 +28,7 @@ function readableText(value: string | undefined): string {
 const floorTypes = ['URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry'];
 function isFloorAlert(row: Notification) {
   if (!row.document_type || !floorTypes.includes(row.document_type)) return false;
-  return row.document_type !== 'Payment Entry' || row.email_content?.includes('<!--ury:late-phone-refund-->') ||
+  return row.document_type !== 'Payment Entry' || row.source_doctype === 'POS Invoice' ||
     row.subject.startsWith('Refund required: late phone payment ');
 }
 
@@ -116,16 +117,35 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         // filtering also prevents Administrator's broader permission from leaking rows.
         const params = new URLSearchParams({
           doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, document_type: documentType ?? ['in', floorTypes] }),
-          fields: JSON.stringify(['name', 'for_user', 'subject', 'email_content', 'creation', 'read', 'document_type', 'document_name']),
+          fields: JSON.stringify(['name', 'for_user', 'subject', 'email_content', 'creation', 'read', 'document_type', 'document_name', 'source_doctype']),
           order_by: 'creation desc', limit_page_length: '10',
         });
+        if (!documentType) {
+          params.set('or_filters', JSON.stringify([
+            ['document_type', 'in', floorTypes.filter(type => type !== 'Payment Entry')],
+            ['source_doctype', '=', 'POS Invoice'],
+            ['subject', 'like', 'Refund required: late phone payment %'],
+          ]));
+        }
         const response = await floorFetch(`/api/method/frappe.client.get_list?${params}`, { signal: controller.signal });
         if (!response.ok) throw new Error('Notifications unavailable');
         const data = await response.json();
         if (!Array.isArray(data.message)) throw new Error('Invalid notification list');
+        let rows: Notification[] = data.message;
+        // The bell also exposes unread alerts older than the recent-history page.
+        if (onCount && rows.length === 10) {
+          params.set('filters', JSON.stringify({ ...JSON.parse(params.get('filters')!), read: 0 }));
+          params.set('limit_page_length', '0');
+          const unread = await floorFetch(`/api/method/frappe.client.get_list?${params}`, { signal: controller.signal });
+          if (!unread.ok) throw new Error('Unread alerts unavailable');
+          const older = (await unread.json()).message;
+          if (!Array.isArray(older)) throw new Error('Invalid unread list');
+          const recent = new Set(rows.map(row => row.name));
+          rows = [...rows, ...older.filter((row: Notification) => !recent.has(row.name) && !Number(row.read))];
+        }
         if (!isCurrentSession()) { if (active.current) clearOldSession(); return; }
         if (id !== requestId.current) return;
-        const nextNotifications = data.message.filter((item: Notification) => item.for_user === user && isFloorAlert(item) && (!documentType || item.document_type === documentType));
+        const nextNotifications = rows.filter((item: Notification) => item.for_user === user && isFloorAlert(item) && (!documentType || item.document_type === documentType));
         const unreadCount = nextNotifications.filter((item: Notification) => !Number(item.read)).length;
         const newUnreadCount = nextNotifications.filter(
           (item: Notification) => !Number(item.read) && !seenNotificationNames.current.has(item.name),
@@ -170,7 +190,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
       socket?.off('disconnect', disconnect);
       socket?.off('connect_error', disconnect);
     };
-  }, [user, documentType]);
+  }, [user, documentType, onCount]);
 
   async function markRead(notification: Notification) {
     if (!isCurrentSession()) return;

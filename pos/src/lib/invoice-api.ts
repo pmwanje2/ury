@@ -347,6 +347,8 @@ export function getOrdersTabForInvoice(
 export function mapSplitGroupInvoiceToPOSInvoice(inv: SplitGroupInvoice): POSInvoice {
   return {
     name: inv.name,
+    creation: inv.creation,
+    age_minutes: inv.age_minutes,
     pos_profile: inv.pos_profile,
     currency: inv.currency,
     efris_irn: inv.efris_irn,

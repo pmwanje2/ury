@@ -19,6 +19,8 @@ function isOpen(invoice: POSInvoice & { docstatus?: number }) {
 }
 
 interface Props {
+  serverClock?: string | null;
+  clockReceivedAt?: number;
   onRequests?: (rows: BillRequest[]) => void;
   ordersBranch: string | null;
   selectOrder: (invoice: POSInvoice) => Promise<boolean>;
@@ -30,7 +32,7 @@ export default function BillRequestStrip(props: Props) {
   return <OwnerRequests key={JSON.stringify([owner, props.ordersBranch])} {...props} owner={owner} />;
 }
 
-function OwnerRequests({ owner, ordersBranch, selectOrder, onRequests }: Props & { owner: string }) {
+function OwnerRequests({ owner, ordersBranch, selectOrder, onRequests, serverClock, clockReceivedAt }: Props & { owner: string }) {
   const [requests, setRequests] = useState<BillRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
@@ -163,6 +165,15 @@ function OwnerRequests({ owner, ordersBranch, selectOrder, onRequests }: Props &
     }
   }
 
+  function requestAge(requestedAt: string) {
+    const siteTime = serverClock && clockReceivedAt
+      ? Date.parse(serverClock.replace(' ', 'T') + 'Z') + Date.now() - clockReceivedAt
+      : Date.now();
+    const requested = Date.parse(requestedAt.replace(' ', 'T') + (serverClock && clockReceivedAt ? 'Z' : ''));
+    const minutes = Math.floor((siteTime - requested) / 60000);
+    return Number.isFinite(minutes) ? ` · ${Math.max(0, minutes)}m` : '';
+  }
+
   if (!loading && !unavailable && !requests.length) return null;
   return (
     <section aria-label={t('bill_requests.title')} className="mb-1 flex flex-wrap items-center gap-2 rounded bg-amber-50 px-2">
@@ -176,19 +187,16 @@ function OwnerRequests({ owner, ordersBranch, selectOrder, onRequests }: Props &
         </Button>
       </div>
       {refreshFailed && <p role="status" className="mt-2 text-sm text-gray-500">{t('bill_requests.refresh_failed')}</p>}
-      {!loading && !unavailable && (requests.length === 0
-        ? <p className="mt-2 text-sm text-gray-500">{t('bill_requests.empty')}</p>
-        : <ul className="flex min-w-0 flex-nowrap gap-2 overflow-x-auto">
+      {!loading && !unavailable && <ul className="flex min-w-0 flex-nowrap gap-2 overflow-x-auto">
           {requests.map(request => (
             <li key={request.name} className="flex flex-wrap items-center gap-2">
               <Button variant="outline" className="min-h-11 whitespace-nowrap rounded-full border-amber-300 bg-amber-100" disabled={lookupLoading}
                 onClick={() => void pickUp(request)}>
-                <span className="sr-only">{request.invoice} </span>{request.table || request.name} · {Math.max(0, Math.floor((Date.now() - new Date(request.requested_at.replace(' ', 'T')).getTime()) / 60000))}m
+                <span className="sr-only">{request.invoice} </span>{request.table || request.name}{requestAge(request.requested_at)}
               </Button>
-
             </li>
           ))}
-        </ul>)}
+        </ul>}
       <div aria-live="polite">
         {lookupLoading && <p>{t('bill_requests.lookup_loading')}</p>}
         {message && <p className="mt-2 text-sm">{message}</p>}

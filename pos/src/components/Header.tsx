@@ -2,7 +2,7 @@ import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-ses
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
 import { t, tUser } from '../i18n';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Command,
   User,
@@ -262,7 +262,7 @@ const Header = () => {
 
           {/* G44: Operational Business Date badge (hidden when siteops#8609 absent) */}
           {shiftState === 'expired' && <div role="alert" className="rounded bg-red-700 px-2 py-1 text-white">
-            <strong>Shift expired</strong> <button disabled={outbox.offline || outbox.replaying || outbox.rows.length > 0} onClick={handleCloseShift}>Close shift</button>
+            <strong>Shift expired</strong> {!outbox.offline && !outbox.replaying && !outbox.rows.length && <Link className="underline" to="/settings#close-shift">Close shift</Link>}
           </div>}
           {shiftState === 'expiring' && <span className="rounded bg-red-100 px-2 py-1 text-red-800">Shift expires {posProfile?.shift_post_until?.slice(11, 16)}</span>}
           {shiftState === 'lagging' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">Day close due</span>}
@@ -322,7 +322,7 @@ const Header = () => {
               <span className="sr-only sm:not-sr-only text-xs sm:text-sm whitespace-nowrap">{t('header.till_cash')}</span>
             </Button>
           )}
-          {user?.name && <FloorAlertsBell key={user.name} />}
+          {user?.name && !outbox.offline && <FloorAlertsBell key={user.name} />}
           {/* Printer status (fail-closed when the watch app is absent) */}
           {!printStatusDisabled && <PrinterStatusButton />}
           {/* User menu */}

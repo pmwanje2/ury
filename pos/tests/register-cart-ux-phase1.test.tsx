@@ -1,3 +1,4 @@
+import { call } from '@ury/core';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -202,6 +203,25 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     fireEvent.click(list.getByRole('button', { name: 'Discard unsent' }));
     expect(posState.removeFromOrder.mock.calls).toEqual([['NEW']]);
     expect(posState.clearOrder).not.toHaveBeenCalled();
+  });
+
+  it('voids the exact persisted invoice row immediately using the entered reason', async () => {
+    posState.orderId = 'CHECK';
+    posState.activeOrders[0].invoiceItemName = 'SERVER-ROW';
+    const get = vi.spyOn(call, 'get').mockResolvedValue({message: []});
+    const post = vi.spyOn(call, 'post').mockRejectedValue(new Error('Stopped after recording request'));
+    try {
+      render(<OrderPanel />);
+      fireEvent.click(screen.getByRole('button', {name: 'Void…'}));
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.change(dialog.getByRole('textbox'), {target: {value: 'Guest declined'}});
+      fireEvent.click(dialog.getByRole('button', {name: 'Confirm void'}));
+      await waitFor(() => expect(post).toHaveBeenCalledWith(
+        'ury.ury.api.ury_pos_invoice_qty_reduction.reduce_order_item_qty',
+        expect.objectContaining({invoice_id: 'CHECK', item_row_name: 'SERVER-ROW', new_qty: 0, reason: 'Guest declined'}),
+      ));
+      expect(syncOrder).not.toHaveBeenCalled();
+    } finally { get.mockRestore(); post.mockRestore(); }
   });
 
   it('resubmits a manager reason challenge with void_reason', async () => {

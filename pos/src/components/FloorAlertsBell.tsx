@@ -10,10 +10,21 @@ import type { POSInvoice } from '../lib/invoice-api';
 export default function FloorAlertsBell() {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
+    drawer.current?.querySelector<HTMLButtonElement>("aside button")?.focus();
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Tab') {
+        const controls = drawer.current?.querySelectorAll<HTMLElement>('aside button:not(:disabled), aside summary');
+        if (!controls?.length) return;
+        const first = controls[0], last = controls[controls.length - 1];
+        if (document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
     };
     document.addEventListener('keydown', escape);
     return () => {
@@ -44,8 +55,8 @@ export default function FloorAlertsBell() {
     <button ref={trigger} aria-expanded={open} type="button" className="relative min-h-11 px-2" aria-label={`Floor alerts (${unread} unread)`} onClick={() => setOpen(true)}>
       <Bell size={18} />{unread > 0 && <span className="absolute right-0 top-0 rounded-full bg-red-700 px-1 text-xs text-white">{unread}</span>}
     </button>
-    <div role="dialog" hidden={!open} aria-label="Floor alerts" className="fixed z-50 inset-0 m-0 h-full max-h-none w-full max-w-none bg-black/30 p-0">
-      <button type="button" aria-label="Dismiss floor alerts" className="absolute inset-0" onClick={() => setOpen(false)} />
+    <div ref={drawer} role="dialog" aria-modal="true" hidden={!open} aria-label="Floor alerts" className="fixed z-50 inset-0 m-0 h-full max-h-none w-full max-w-none bg-black/30 p-0">
+      <button type="button" tabIndex={-1} aria-label="Dismiss floor alerts" className="absolute inset-0" onClick={() => setOpen(false)} />
       <aside className="absolute inset-y-0 right-0 w-96 max-w-full overflow-auto bg-white p-3">
         <button type="button" className="min-h-11" onClick={() => setOpen(false)}>Close</button>
         <Notifications title="Floor alerts" onCount={setUnread} onOpenCheck={openNotificationCheck} onNewUnread={() => showToast.info('New floor alert')} />

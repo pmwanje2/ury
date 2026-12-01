@@ -243,6 +243,17 @@ describe('Outstanding settlement working area', () => {
     expect(strip).toBeNull();
   });
 
+  it('badges the exact requested invoice on the check card', async () => {
+    const read = vi.mocked(call.get).getMockImplementation()!;
+    vi.mocked(call.get).mockImplementation(async (method, args: any) => {
+      if (args?.doctype === 'URY Table') return { message: [{name: 'Table 1'}] };
+      if (args?.doctype === 'URY Service Request') return { message: [{name: 'REQ', table: 'Table 1', invoice: state.order.name, requested_at: '2026-10-02 10:00:00'}] };
+      return read(method, args);
+    });
+    await renderOrders();
+    expect(container.querySelector('h3[title="POS-INV-1"]')?.closest('[class*="cursor-pointer"]')?.textContent).toContain('Bill requested');
+  });
+
   it.each([0, 1])('shows server age, printed=$printed state, waiter, items and existing split/merge badges', async (printed) => {
     state.order.invoice_printed = printed;
     state.order.custom_split_from = 'POS-PARENT';

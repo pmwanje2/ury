@@ -118,6 +118,7 @@ export interface ReopenClosedCheckResponse {
 
 export interface ReduceItemWithWasteResponse {
   modified: string;
+  previous_modified: string;
   changed_quantities: Record<string, number>;
   invoice: string;
   item_row_name: string;

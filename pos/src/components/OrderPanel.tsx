@@ -101,7 +101,8 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     const children = activeOrders.filter(row => item.reservationLineKey && row.parentLineKey === item.reservationLineKey);
     void addConfiguredItems(fresh(item, 1), children.map(row => fresh(row, row.quantity / item.quantity)));
   }
-  const shiftExpired = useShiftState(posProfile) === 'expired';
+  const shiftState = useShiftState(posProfile);
+  const shiftExpired = shiftState === 'expired';
   const activeCurrency = posProfile?.currency || storeCurrency;
   const checkMoney = (amount: number) => formatCurrency(amount, activeCurrency, { fixedPrecision: true });
   const [extraSeatLimit, setExtraSeatLimit] = useState(0);
@@ -1300,6 +1301,8 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
               </div>
               <span className="text-lg font-semibold tabular-nums">{checkMoney(displayTotal)}</span>
             </div>
+            {shiftState === 'lagging' && <p className="rounded bg-amber-100 px-2 text-amber-900">Day close due</p>}
+            {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">Shift expires {posProfile?.shift_post_until?.slice(11, 16)}</p>}
             {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">Shift expired. Close this shift before sending orders.</p>}
             <Button
               onClick={handleSubmit}
@@ -1350,7 +1353,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
             if (state.orderId !== result.invoice) return state;
             const qty = result.changed_quantities;
             return {
-              lastModifiedTime: result.modified,
+              lastModifiedTime: state.lastModifiedTime === result.previous_modified ? result.modified : state.lastModifiedTime,
               activeOrders: state.activeOrders.map(row => row.invoiceItemName && row.invoiceItemName in qty
                 ? { ...row, quantity: qty[row.invoiceItemName] } : row).filter(row => row.quantity > 0),
               originalSentItems: state.originalSentItems.map(row => row.invoice_item_name && row.invoice_item_name in qty

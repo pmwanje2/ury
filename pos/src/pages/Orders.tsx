@@ -1016,7 +1016,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
       <div className="flex min-w-0 flex-none flex-col lg:min-h-0 lg:flex-1">
         <div className="min-h-0 flex-1 overflow-y-auto bg-gray-50 p-4">
           <div className="min-w-0">
-          <BillRequestStrip onRequests={setBillRequests} ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
+          <BillRequestStrip serverClock={posStore.posProfile?.shift_clock} clockReceivedAt={posStore.posProfile?.shift_clock_received_at} onRequests={setBillRequests} ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
           {error ? (
             <div className="p-4 text-center">
               <p className="font-semibold text-red-600">{t('orders.failed_to_load')}</p>
