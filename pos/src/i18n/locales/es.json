@@ -901,7 +901,11 @@
     "back_to_pin": "Volver al PIN",
     "refused": "Ese PIN no funcionó. Pide un PIN nuevo a un encargado.",
     "locked": "El acceso con PIN está pausado en esta tableta. Avisa a un encargado.",
-    "till_closed": "Inicia sesión con usuario mientras la caja esté cerrada.",
+    "provider": "Iniciar sesión con {{name}}",
+    "local_password": "O inicia sesión con la contraseña local",
+    "retry_pin": "Volver a intentar con PIN",
+    "till_closed": "El turno de caja está cerrado. Inicia sesión para abrirlo o vuelve a intentar con PIN cuando esté abierto.",
+    "sso_failed": "No se pudo iniciar sesión. Recarga la página y vuelve a intentarlo.",
     "device_not_paired": "Inicia sesión con usuario para vincular esta tableta.",
     "login_failed": "No se pudo iniciar sesión. Revisa tus credenciales.",
     "try_again": "No se pudo comprobar el PIN. Inténtalo de nuevo."
@@ -919,6 +923,8 @@
     "login_disabled": "El acceso con PIN de sala está desactivado en este perfil POS. Actívalo primero en el perfil POS."
   },
   "staff_pins": {
+    "admin_signin": "Los administradores del sistema usan el inicio de sesión completo.",
+    "admin_sso": "Los administradores del sistema inician sesión con {{name}}.",
     "policy_conflict": "Antes de emitir el PIN, unifica la longitud del PIN de sala en los perfiles de punto de venta que puede usar este empleado.",
     "title": "PIN del personal",
     "description": "Asigna un PIN de sala a un miembro del personal autorizado.",

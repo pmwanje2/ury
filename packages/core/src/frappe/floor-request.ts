@@ -30,6 +30,7 @@ export function disposeFloorRequests(): void {
 export function sdkFloorRequestUser(path: string | undefined): string | undefined {
   if (admission && !admission.active && (
     path === '/api/method/login' || path === '/api/method/ury.ury_pos.floor_pin.sign_in'
+    || path === '/api/method/ury.www.pos.start_floor_sso'
     || path === '/api/method/frappe.auth.get_logged_user'
   )) return; // The locked sign-in form must be able to establish and verify a replacement session.
   return floorRequestUser();

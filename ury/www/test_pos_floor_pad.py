@@ -1,4 +1,4 @@
-"""The /pos page exposes only paired/till_open floor-pad booleans (theme T4, fork #62)."""
+"""Public floor-pad and sign-in context for /pos."""
 
 import importlib
 import json
@@ -19,6 +19,17 @@ def _render(**context):
 
 
 class TestPosFloorPad(unittest.TestCase):
+    def test_sso_start_returns_selected_provider_and_session_fingerprint(self):
+        controller = importlib.import_module("ury.www.pos")
+        option = {"name": "company", "provider_name": "Company ID", "auth_url": "https://id.test/?state=fresh"}
+        with (
+            patch.object(controller, "get_floor_pad", return_value={"social_logins": [option]}),
+            patch.object(controller.frappe.sessions, "get_csrf_token", return_value="token"),
+        ):
+            self.assertEqual(controller.start_floor_sso("company"), {
+                "auth_url": option["auth_url"], "previous_session": controller._receipt_copy_session("token"),
+            })
+
     def test_pos_template_defaults_to_unpaired_without_floor_context(self):
         html = _render()
         self.assertIn("window.floor_pad", html)

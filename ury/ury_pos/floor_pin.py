@@ -11,7 +11,7 @@ Refusal ids (closed, append-only):
 - URY_FLOOR_PIN_LOGIN_DISABLED (ValidationError): the POS Profile has floor PIN login off or is
   disabled, or no POS Profile has floor PIN login on.
 - URY_FLOOR_PIN_TARGET_INELIGIBLE (ValidationError): the user cannot hold a floor PIN (disabled,
-  off-branch, no floor role, stay role, System Manager or Administrator).
+  off-branch, no floor role, System Manager or Administrator).
 - URY_FLOOR_DEVICE_NOT_PAIRED, URY_FLOOR_TILL_CLOSED, URY_FLOOR_PIN_LOCKED,
   URY_FLOOR_PIN_REFUSED (AuthenticationError): PIN sign-in refusals, as native login.
 """
@@ -22,7 +22,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from html import escape
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import frappe
 import frappe.sessions
@@ -102,11 +102,10 @@ def _eligible(user, profile):
 def _can_hold_pin(user, profile):
 	roles = set(frappe.get_roles(user))
 	return (
-		"System Manager" not in roles
+		user not in ("Administrator", "Guest")
+		and "System Manager" not in roles
 		and frappe.db.get_value("User", user, "enabled") == 1
 		and bool(roles & {r.role for r in profile.get("custom_floor_pin_roles", [])})
-		and not roles & {r.role for r in profile.get("custom_floor_stay_signed_in_roles", [])}
-		and not frappe.has_permission("POS Profile", "write", profile, user=user)
 	)
 
 
@@ -135,10 +134,41 @@ def _till_open(profile):
 	}))
 
 
+def _social_logins(paired):
+	try:
+		from frappe.utils.oauth import get_oauth2_authorize_url
+
+		keys = frappe.get_all("Social Login Key", filters={"enable_social_login": 1},
+			fields=["name", "provider_name"], order_by="name asc")
+	except Exception:
+		return []
+
+	logins = []
+	for key in keys:
+		try:
+			url = get_oauth2_authorize_url(key.name, redirect_to="/pos?sso_login=1")
+			parts = urlsplit(url)
+			if parts.scheme not in ("https", "http") or not parts.hostname:
+				continue
+			if paired:
+				params = parse_qsl(parts.query, keep_blank_values=True)
+				prompts = {p for k, v in params if k == "prompt" for p in v.split()} - {"none"}
+				prompts.add("login")
+				query = [(k, v) for k, v in params if k != "prompt"]
+				query.append(("prompt", " ".join(sorted(prompts))))
+				url = urlunsplit(parts._replace(query=urlencode(query)))
+			logins.append({"name": key.name, "provider_name": key.provider_name or key.name, "auth_url": url})
+		except Exception:
+			# One incomplete provider must not disable the other sign-in options.
+			continue
+	return logins
+
+
 def get_floor_pad():
 	"""Page context for /pos with optional keypad bounds."""
 	device = _device()
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
+	context["social_logins"] = _social_logins(bool(device))
 	if device:
 		policy = floor_pin_policy(device[0])
 		bounds = {key: policy[key] for key in ("min_length", "max_length")}

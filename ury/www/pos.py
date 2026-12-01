@@ -15,6 +15,18 @@ def _receipt_copy_session(csrf_token):
 	return sha256(("receipt-copy:" + csrf_token).encode()).hexdigest()
 
 
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def start_floor_sso(provider):
+	"""Mint fresh OAuth state even when the sign-in screen has been idle for hours."""
+	for option in get_floor_pad()["social_logins"]:
+		if option["name"] == provider:
+			return {
+				"auth_url": option["auth_url"],
+				"previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token()),
+			}
+	frappe.throw(_("This sign-in option is unavailable."), frappe.ValidationError)
+
+
 @frappe.whitelist(methods=["GET"])
 def get_receipt_copy_session():
 	"""Identify the current cookie session before choosing a pending copy on a shared till."""

@@ -11,6 +11,7 @@ import AuthGuard from '../src/components/AuthGuard';
 let pendingOwner: string | null = null;
 vi.mock('../src/offline/outbox', async (original) => ({
   ...await original<typeof import('../src/offline/outbox')>(),
+  queuedOrderOwner: async () => pendingOwner,
   withOutboxLogin: async (user: string | null, run: (owner: string | null) => Promise<void>) => {
     if (pendingOwner && user !== pendingOwner) throw new Error('Queued orders belong to another waiter');
     await run(pendingOwner);
@@ -126,18 +127,23 @@ afterEach(async () => {
 });
 
 describe('paired floor tablet sign-in', () => {
-  it('offers the configured provider on both forms and records a same-tab handoff', async () => {
+  it.each([null, 'owner@example.test'])('offers the provider on both forms and binds the queued owner (%s)', async owner => {
+    pendingOwner = owner;
     const pad = { paired: true, till_open: true, social_logins: [
       { name: 'company', provider_name: 'Company ID', auth_url: 'https://id.test/auth' },
     ] };
+    boundary.callPost.mockResolvedValueOnce({ message: {
+      auth_url: 'https://id.test/auth?state=fresh', previous_session: 'current',
+    } });
     setFloorPad(pad);
     await render();
     expect(digit('Sign in with Company ID')).toBeDefined();
     await openUsernameForm();
     expect(container.textContent).toContain('Or sign in with local password');
     await act(async () => digit('Sign in with Company ID').click());
-    expect(replace).toHaveBeenCalledWith('https://id.test/auth');
-    expect(sessionStorage.getItem('ury_floor_sso_pending')).toBeTruthy();
+    expect(boundary.callPost).toHaveBeenCalledWith('ury.www.pos.start_floor_sso', { provider: 'company' });
+    expect(replace).toHaveBeenCalledWith('https://id.test/auth?state=fresh');
+    expect(JSON.parse(sessionStorage.getItem('ury_floor_sso_pending')!)).toMatchObject({ recoveryOwner: owner });
     expect(localStorage.getItem('ury_floor_sso_pending')).toBeNull();
   });
 

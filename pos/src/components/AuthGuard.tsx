@@ -12,6 +12,7 @@ import { FLOOR_TAB_LOCKED, boundTabGeneration, clearTabConfirmation, observeTabG
 import { getPosProfileFull } from '../lib/pos-profile-api';
 import {
   retryFloorSignOut,
+  finishFloorSso,
   needsFloorReconciliation,
   hasFloorLogoutFailureMarker,
   readFloorLogoutFailureMarker,
@@ -369,4 +370,27 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   return <CashierWorkspace user={user.name}>{children}</CashierWorkspace>;
 };
 
-export default AuthGuard; 
+// Complete the handoff before mounting the ordinary generation and cold-boot guards.
+function SsoReturn({ children }: Props) {
+  const { user, checkAuth } = useRootStore();
+  const [checked, setChecked] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const completion = React.useRef<Promise<void> | null>(null);
+  useEffect(() => {
+    let active = true;
+    Promise.resolve(checkAuth()).then(() => { if (active) setChecked(true); });
+    return () => { active = false; };
+  }, [checkAuth]);
+  useEffect(() => {
+    if (!checked) return;
+    completion.current ??= finishFloorSso(user?.provisional ? undefined : user?.name);
+    // Expired, superseded or unreadable handoffs go through the ordinary guard.
+    void completion.current.then(() => setFinished(true), () => setFinished(true));
+  }, [checked, user]);
+  return finished ? <AuthGuard>{children}</AuthGuard> : <Spinner message={t('common.loading')} />;
+}
+
+export default function PosAuthGuard({ children }: Props) {
+  const [returning] = useState(() => new URLSearchParams(window.location.search).get('sso_login') === '1');
+  return returning ? <SsoReturn>{children}</SsoReturn> : <AuthGuard>{children}</AuthGuard>;
+}

@@ -1,12 +1,12 @@
 import { admittedFloorRequestUser } from '@ury/core/floor-request';
 import { v4 as uuid } from 'uuid';
 import { readGeneration, writeGeneration, readLogoutMarker, readLogoutOwner, writeLogoutMarker } from './logout-store';
-import { hasWebLocks, withEmptyOutbox } from '../offline/outbox';
+import { hasWebLocks, queuedOrderOwner, withEmptyOutbox, withOutboxLogin } from '../offline/outbox';
 import { showToast } from '@ury/ui';
 import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedTabUser, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation, setFloorSessionMarker } from './floor-tab';
 export { hasFloorSessionMarker, hasRecoveryConfirmation, needsFloorReconciliation, setFloorSessionMarker } from './floor-tab';
 import { useEffect } from 'react';
-import { disconnectQzPrinter, getSessionUser, logout, watchIdle } from '@ury/core';
+import { call, disconnectQzPrinter, getSessionUser, logout, watchIdle } from '@ury/core';
 
 const LEGACY_FLOOR_SESSION_MARKER = 'userAuth';
 // Origin-wide because all tabs share the server session cookie.
@@ -16,6 +16,7 @@ const FLOOR_HOME = '/pos';
 const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customerGroups', 'territories'];
 
 export interface FloorPadContext {
+  social_logins?: Array<{ name: string; provider_name: string; auth_url: string }>;
   paired: boolean;
   till_open: boolean;
   min_length?: number;
@@ -41,6 +42,51 @@ declare global {
 export function getFloorPad(): FloorPadContext {
   if (typeof window === 'undefined') return { paired: false, till_open: false };
   return window.floor_pad ?? { paired: false, till_open: false };
+}
+
+const SSO_PENDING = 'ury_floor_sso_pending';
+
+function bootSession() {
+  return (window as Window & { frappe?: { boot?: { receipt_copy_session?: string } } }).frappe?.boot?.receipt_copy_session;
+}
+
+export async function startFloorSso(provider: string, recoveryOwner?: string) {
+  const expectedOwner = recoveryOwner ?? await queuedOrderOwner();
+  await withOutboxLogin(expectedOwner, async owner => {
+    const { result, generation } = await requestFloorLogin(() => call.post<{
+      message: { auth_url: string; previous_session: string };
+    }>('ury.www.pos.start_floor_sso', { provider }));
+    const { auth_url, previous_session: previousSession } = result.message;
+    if (!previousSession || !auth_url) throw new Error();
+    // Observe the attempt without confirming a user. An unsuccessful return on
+    // this generation still needs the ordinary cold-boot or recovery check.
+    clearTabConfirmation();
+    observeTabGeneration(generation);
+    if (recoveryOwner || owner) sessionStorage.setItem('ury_floor_reconcile', 'pending');
+    sessionStorage.setItem(SSO_PENDING, JSON.stringify({
+      startedAt: Date.now(), generation, recoveryOwner: recoveryOwner ?? owner, previousSession,
+    }));
+    window.location.assign(auth_url);
+  });
+}
+
+export async function finishFloorSso(user?: string) {
+  const raw = sessionStorage.getItem(SSO_PENDING);
+  sessionStorage.removeItem(SSO_PENDING);
+  const url = new URL(window.location.href);
+  url.searchParams.delete('sso_login');
+  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  if (!raw || !user || user === 'Guest') return;
+  const pending = JSON.parse(raw);
+  const age = Date.now() - pending.startedAt;
+  // A cancelled IdP visit must never confirm the surviving server cookie.
+  if (!Number.isFinite(pending.startedAt) || age < 0 || age > 300_000 ||
+      typeof pending.generation !== 'string' || !pending.generation ||
+      !pending.previousSession || !bootSession() || bootSession() === pending.previousSession ||
+      (pending.recoveryOwner !== null && pending.recoveryOwner !== user)) return;
+  await withOutboxLogin(pending.recoveryOwner, async () => {
+    await confirmVerifiedLogin(user, !!pending.recoveryOwner, pending.generation);
+  });
 }
 
 export function isFloorPadActive(): boolean {

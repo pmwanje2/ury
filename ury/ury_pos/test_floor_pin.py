@@ -270,6 +270,12 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.get_roles.return_value = ["URY Manager"]
 		self.frappe.has_permission.side_effect = lambda *a, **kw: True
 		pin = api.issue_pin(self.user, self.profile.name)["pin"]
+		digest = self.frappe.db.set_value.call_args.args[3]
+		def lookup(_doctype, filters, field):
+			if isinstance(filters, dict):
+				return self.user if filters == {"custom_floor_pin_hash": digest, "enabled": 1} else None
+			return int(field == "enabled")
+		self.frappe.db.get_value.side_effect = lookup
 		self.assertEqual(self.sign_in(pin)["user"], self.user)
 		self.assertEqual(self.frappe.local.login_manager.login_as.call_args.args, (self.user,))
 
