@@ -1620,7 +1620,7 @@ _INVOICE_APPROVAL_AMOUNT_FIELDS = {
     "cancel_check": "amount",
     "offline_tender": "amount",
     "room_charge_over_limit": "amount",
-    "on_account_over_limit": "proposed",
+    "on_account_over_limit": "projected",
     "over_halo_tender": "amount",
 }
 _TILL_AMOUNT_APPROVALS = {"paid_out", "cash_pickup", "cash_loan", "no_sale"}
@@ -1752,14 +1752,22 @@ def _over_short_claim_context(reference_doctype, reference_name, profile, claim)
     )
 
 
+def _credit_excess(claim):
+    limit = _parse_optional_number(claim.get("limit"))
+    projected = _parse_optional_number(claim.get("projected"))
+    proposed = _parse_optional_number(claim.get("proposed"))
+    if limit is None or limit <= 0 or proposed is None or proposed <= 0 or projected is None:
+        _refuse(
+            "POS-AUTH-CHANGED", "A positive charge, credit limit and projected balance are required.",
+            frappe.ValidationError,
+        )
+    return max(0.0, projected - limit), limit
+
+
 def _approval_percent(privilege, claim):
     if privilege == "on_account_over_limit":
-        # The bill amount as a percentage of the customer's company credit line.
-        limit = _parse_optional_number(claim.get("limit")) or 0
-        proposed = _parse_optional_number(claim.get("proposed")) or 0
-        if limit <= 0 or proposed <= 0:
-            _refuse("POS-AUTH-CHANGED", "A positive charge and credit limit are required.", frappe.ValidationError)
-        return proposed * 100 / limit
+        excess, limit = _credit_excess(claim)
+        return excess * 100 / limit
     return _parse_optional_number(claim.get("percent"))
 
 
@@ -1771,8 +1779,7 @@ def _claim_approval_amount(reference_doctype, reference_name, profile, privilege
     amount_field = _INVOICE_APPROVAL_AMOUNT_FIELDS.get(privilege, "amount")
     amount = _parse_optional_number(claim.get(amount_field))
     if privilege == "on_account_over_limit":
-        # Credit is calculated and claimed in company currency at settlement.
-        return amount
+        return _credit_excess(claim)[0]
     if privilege == "open_item":
         amount = _open_item_claim_amount(claim)
     if privilege == "over_halo_tender" and isinstance(claim.get("tenders"), list):
@@ -2385,7 +2392,7 @@ def require(
         )
 
     parsed_claim = _parse_claim(claim)
-    eff_pct = percent if percent is not None else _parse_optional_number(parsed_claim.get("percent"))
+    eff_pct = percent if percent is not None else _approval_percent(privilege, parsed_claim)
     eff_amt = amount
     if eff_amt is None and (profile := _get_profile(pos_profile)):
         eff_amt = _claim_approval_amount(reference_doctype, reference_name, profile, privilege, parsed_claim)

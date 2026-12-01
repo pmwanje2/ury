@@ -6473,7 +6473,7 @@ def _enforce_on_account(
     consume_token=True,
 ):
     from ury.ury_pos import override
-    from ury.ury_pos.credit import balance, credit_limit, default_accounts, enforce_credit_status, require_credit_access
+    from ury.ury_pos.credit import balance, credit_approval_key, credit_limit, default_accounts, enforce_credit_status, require_credit_access
     from ury.ury_pos.offline_tenders import currency_precision
 
     bills = (invoice, target) if target else (invoice,)
@@ -6512,9 +6512,8 @@ def _enforce_on_account(
     claim_prec = currency_precision(acct_currency)
     precision = max(invoice.precision("base_grand_total"), claim_prec)
     if flt(projected, precision) > flt(limit, precision):
-        rounded_proposed = round(flt(proposed), claim_prec)
-        rounded_limit = round(flt(limit), claim_prec)
-        approval_key = (customer, rounded_proposed, rounded_limit)
+        approval_key = credit_approval_key(customer, proposed, limit, projected, claim_prec)
+        rounded_proposed, rounded_limit, rounded_projected = approval_key[1:]
         already_verified = getattr(getattr(invoice, "flags", None), "pos_verified_on_account_override", None)
         if already_verified == approval_key:
             invoice.flags.pos_verified_on_account_checked = True
@@ -6538,6 +6537,7 @@ def _enforce_on_account(
             "customer": customer,
             "company": invoice.company,
             "proposed": rounded_proposed,
+            "projected": rounded_projected,
             "limit": rounded_limit,
             "currency": acct_currency,
             "reason": (on_account_reason or "").strip(),
@@ -6548,7 +6548,7 @@ def _enforce_on_account(
             profile.name,
             invoice.name,
             claim,
-            approval_amount=rounded_proposed,
+            approval_amount=max(0.0, rounded_projected - rounded_limit),
         )
         approver = consumed.get("approver") if isinstance(consumed, dict) else getattr(consumed, "approver", None)
         approved_reason = (

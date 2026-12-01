@@ -213,6 +213,8 @@ class Credit(unittest.TestCase):
         self.assertEqual([p.amount for p in self.target.payments], [0])
 
     def test_fractional_company_currency_at_credit_limit(self):
+        self.invoice.currency = self.profile.currency = "USD"
+        self.f.get_cached_value.return_value = "USD"
         self.gl.return_value = 0.1
         self.invoice.rounded_total = self.invoice.grand_total = 0.2
         self.limit = 0.29

@@ -689,9 +689,11 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   const accountConversionRate = isFxAccount
     ? Number(order?.conversion_rate || account?.conversion_rate || 0)
     : 1;
-  const proposedInAccountCurrency = isFxAccount && accountConversionRate > 0
-    ? roundToCurrency(shortfall * accountConversionRate, accountCurrency)
-    : roundToCurrency(shortfall, accountCurrency);
+  const proposed = isFxAccount && accountConversionRate > 0 ? shortfall * accountConversionRate : shortfall;
+  const proposedInAccountCurrency = roundToCurrency(proposed, accountCurrency);
+  const projectedBalance = roundToCurrency(Number(account?.balance || 0) + proposed, accountCurrency);
+  const accountLimit = roundToCurrency(Number(account?.limit || 0), accountCurrency);
+  const excess = roundToCurrency(Math.max(0, projectedBalance - accountLimit), accountCurrency);
   const accountTolerance = 0.5 * Math.pow(10, -currencyDecimalPlaces(accountCurrency));
   const onAccountOverLimit = canPayOnAccount && !!account && proposedInAccountCurrency > Number(account.available) + accountTolerance;
 
@@ -1089,8 +1091,22 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     } catch (err) {
       console.error('Payment failed:', err);
       const parsed = parseFrappeError(err, t('errors.payment_failed'));
-      if (canPayOnAccount && parsed.includes('[POS-CREDIT-004]')) {
-        setActiveApproval('on_account_over_limit');
+      const hardBlock = /\[[A-Z][A-Z0-9]{1,9}-CREDIT-00[256]\]/.test(parsed);
+      if (canPayOnAccount && !hardBlock && /\[[A-Z][A-Z0-9]{1,9}-CREDIT-004\]/.test(parsed)) {
+        // Refresh exposure after a server refusal, including for the bill's original customer.
+        try {
+          const { message } = await call.get<{message: CreditAccount[]}>('ury.ury_pos.api.credit_accounts', {
+            pos_profile: posProfile, query: customer, exact: 1,
+          });
+          const match = message.find(row => row.name === customer);
+          if (match && match.limit > 0 && !match.credit_hold && !match.overdue_blocked) {
+            setAccount(match);
+            setActiveApproval('on_account_over_limit');
+          }
+        } catch (lookupError) {
+          setError(parseFrappeError(lookupError, parsed));
+          return;
+        }
       }
       setError(parsed);
     } finally {
@@ -1827,10 +1843,12 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
             customer: account?.name || customer,
             company: storePosProfile?.company || '',
             proposed: proposedInAccountCurrency,
-            limit: roundToCurrency(Number(account?.limit || 0), accountCurrency),
+            projected: projectedBalance,
+            limit: accountLimit,
             currency: accountCurrency,
           }}
-          amount={proposedInAccountCurrency}
+          amount={excess}
+          percent={accountLimit > 0 ? excess * 100 / accountLimit : undefined}
           requireReason={true}
           onApproved={handleManagerApproved}
           onCancel={() => setActiveApproval(null)}

@@ -4469,7 +4469,7 @@ def process_pending_fiscal_reprints():
 
 
 @frappe.whitelist(methods=['GET'])
-def credit_accounts(pos_profile: str, query: str):
+def credit_accounts(pos_profile: str, query: str, exact: int = 0):
     from pypika.terms import ExistsCriterion
 
     from ury.ury_pos.credit import CUSTOMER_CREDIT_LIMIT_ORDER, balance, credit_limit, default_accounts, is_credit_held, overdue_limit_exceeded, require_credit_access
@@ -4478,7 +4478,7 @@ def credit_accounts(pos_profile: str, query: str):
     require_credit_access(profile)
     if not frappe.has_permission('Customer', 'read'):
         frappe.throw('Not permitted to read customers.', frappe.PermissionError)
-    text = query.strip()[:100]
+    text = query.strip()[:140 if cint(exact) else 100]
     if not text or not profile.customer:
         return []
     pattern = '%' + text + '%'
@@ -4493,7 +4493,7 @@ def credit_accounts(pos_profile: str, query: str):
     accounts = frappe.qb.get_query(
         'Customer', fields=['name', 'customer_name'],
         filters={'disabled': 0, 'name': ['not in', sorted(filter(None, default_accounts(profile)))]},
-        or_filters={'name': ['like', pattern], 'customer_name': ['like', pattern]},
+        or_filters={'name': text} if cint(exact) else {'name': ['like', pattern], 'customer_name': ['like', pattern]},
         order_by='customer_name asc, name asc', limit=20, ignore_permissions=False,
     ).where(ExistsCriterion(eligible)).run(as_dict=True)
     if not accounts:
@@ -4528,7 +4528,7 @@ def credit_accounts(pos_profile: str, query: str):
             ) or 0.0
     result = []
     for row in accounts:
-        limit = by_customer.get(row.name) or credit_limit(row.name, profile.company)
+        limit = by_customer.get(row.name) or credit_limit(row.name, profile.company, for_update=False)
         if limit <= 0:
             continue
         outstanding = balance(row.name, profile.company)
