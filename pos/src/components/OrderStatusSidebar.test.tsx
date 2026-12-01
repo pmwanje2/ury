@@ -52,7 +52,7 @@ describe("OrderStatusSidebar", () => {
     );
 
     const buttons = screen.getAllByRole("button");
-    await userEvent.click(buttons[0]);
+    await userEvent.click(screen.getByRole("button", {name:/order_status_types.outstanding/}));
     expect(setSelectedStatus).toHaveBeenCalled();
   });
 
@@ -81,7 +81,7 @@ describe("OrderStatusSidebar", () => {
 
     const buttons = screen.getAllByRole("button");
     const activeButton = buttons.find((btn) =>
-      btn.classList.contains("bg-white")
+      btn.getAttribute("aria-current") === "true"
     );
     expect(activeButton).toBeInTheDocument();
   });

@@ -73,3 +73,9 @@ describe('PIN approval locale parity', () => {
     },
   );
 });
+
+it.each([en,fr,es,ar])('provides pane controls and check actions', catalog => {
+  for (const key of ['side_pane.collapse','side_pane.expand','side_pane.resize','checks.sort','checks.mode86','checks.send']) {
+    expect(flatten(catalog as Tree)[key]).toBeTruthy();
+  }
+});

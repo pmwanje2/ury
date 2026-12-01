@@ -230,7 +230,8 @@ describe("Orders Page", () => {
     mockRootStoreState.selectedOrder = null;
     render(<Orders />);
 
-    expect(screen.getByText(/order.select_to_view/i).closest(".fixed")).toBeNull();
+    expect(screen.queryByText("order.select_to_view")).toBeNull();
+    expect(screen.getByRole("combobox", {name:"checks.sort"})).toBeInTheDocument();
   });
 
   it("shows only the outage notice instead of the detail pane that covers phone navigation", () => {
@@ -243,7 +244,7 @@ describe("Orders Page", () => {
 
     mockRootStoreState.ordersOffline = false;
     rerender(<Orders />);
-    expect(screen.getByText("order.select_to_view")).toBeInTheDocument();
+    expect(screen.queryByText("order.select_to_view")).toBeNull();
   });
 
   it("displays pagination controls", () => {

@@ -72,6 +72,7 @@ vi.mock("../i18n", () => ({
 describe("OrderPanel", () => {
   it("renders empty cart when no orders", () => {
     render(<OrderPanel />);
+    expect(screen.getByRole("button", { name: "checks.send" })).toBeDisabled();
     expect(screen.getByText("cart.empty_title")).toBeInTheDocument();
   });
 
