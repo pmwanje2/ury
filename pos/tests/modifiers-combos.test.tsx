@@ -347,6 +347,31 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
     expect(fee).toMatchObject({ item: 'COMBO-UPGRADE-FEE', price: 5000, parentLineKey: parent.reservationLineKey });
   });
 
+  it('advances to the next required group and lets the operator jump back', async () => {
+    const user = userEvent.setup();
+    const [temp, extras] = STEAK_ITEM.modifier_groups!;
+    usePOSStore.setState({ selectedItem: { ...STEAK_ITEM, modifier_groups: [temp, { ...extras, required: true, min_selections: 1 }] } });
+    render(<ProductDialog onClose={vi.fn()} />);
+    const tempStep = screen.getByRole('button', { name: /Meat Temperature.*Choose 1 more/i });
+    await user.click(screen.getByRole('button', { name: /Medium Rare/i }));
+    expect(screen.getByRole('button', { name: /Steak Extras.*Choose 1 more/i })).toHaveAttribute('aria-current', 'step');
+    expect(screen.getByRole('button', { name: /add to order/i })).toBeDisabled();
+    await user.click(tempStep);
+    expect(screen.getByRole('button', { name: /Well Done/i })).toBeVisible();
+  });
+
+  it('consumes the prefix on the next option tap', async () => {
+    const user = userEvent.setup();
+    usePOSStore.setState({ selectedItem: STEAK_ITEM });
+    render(<ProductDialog onClose={vi.fn()} />);
+    for (const name of ['Medium Rare', 'On Side', 'Onion', /Aged Cheddar/i, /add to order/i]) {
+      await user.click(screen.getByRole('button', { name }));
+    }
+    const [parent, child] = usePOSStore.getState().activeOrders;
+    expect(parent.selectedModifiers?.find(m => m.option_code === 'ONION')?.prefix).toBe('On Side');
+    expect(child.modifierPrefix).toBeFalsy();
+  });
+
   it('pre-selects Product Bundle combo defaults, swaps side with upcharge, and sends bundle overrides', async () => {
     const user = userEvent.setup();
     usePOSStore.setState({ selectedItem: COMBO_ITEM });
