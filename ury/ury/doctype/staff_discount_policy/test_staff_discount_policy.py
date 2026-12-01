@@ -61,6 +61,8 @@ class StaffBenefits(unittest.TestCase):
         return [p.name for p in self.records if all(p.get(k) == v for k, v in (filters or {}).items())]
 
     def get_value(self, dt, name, fields, **kw):
+        if dt == "POS Profile":
+            return "Main"
         if dt == "Item":
             return name
         row = self.get_doc(dt, name)
@@ -166,9 +168,10 @@ class StaffBenefits(unittest.TestCase):
             if "tabEmployee" in query:
                 self.assertIn("FOR UPDATE", query.upper())
                 self.assertIn("BEN", values)
+                self.assertIn(invoices._CURRENT_READ, query)
                 return [("BEN",)]
             self.assertEqual(self.api.db.sql.call_count, 2)
-            for term in ("custom_staff_beneficiary","consolidated_invoice","docstatus","posting_date","is_return","FOR UPDATE"):
+            for term in ("custom_staff_beneficiary","docstatus","posting_date","is_return","FOR UPDATE"):
                 self.assertIn(term,query)
             self.assertEqual(values["start"], date(2025,2,13))
             self.assertEqual(values["end"], values["start"])
@@ -251,3 +254,78 @@ class StaffBenefits(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.records = [Policy(self.policy, **changes)]
                 self.assertIsNone(self.resolve())
+
+    def test_usage_cannot_grant_more_than_full_cap(self):
+        self.policy.update(period="Monthly", period_cap=10)
+        self.api.db.sql.side_effect = [[("BEN",)], [(-100,)]]
+        with self.assertRaisesRegex(ValueError, "10"):
+            self.apply()
+
+    def test_partial_overrides_preserve_other_cap(self):
+        self.policy.update(per_transaction_cap=20, period_cap=100)
+        for txn, period, expected in [(None, 70, (20, 70)), (12, 0, (12, 100))]:
+            with self.subTest(txn=txn, period=period):
+                self.policy.exceptions = [Row(employee="BEN", action="Override Cap",
+                                              override_per_transaction_cap=txn, override_period_cap=period)]
+                resolved = self.resolve()
+                self.assertEqual((resolved.per_transaction_cap, resolved.period_cap), expected)
+
+    def test_manual_staff_reason_before_outlet_rollout(self):
+        self.doc.update(custom_staff_beneficiary=None, custom_discount_reason="Staff")
+        self.customer.custom_employee = None
+        self.records = [Policy(self.policy, workflow_state="Draft"), Policy(self.policy, branch="Elsewhere")]
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.apply()
+        self.assertFalse(self.doc.staff_discount_policy)
+        self.doc.custom_staff_beneficiary = "BEN"
+        with self.assertRaises(ValueError):
+            self.apply()
+        self.doc.custom_staff_beneficiary = None
+        self.records.append(Policy(self.policy, branch="Main"))
+        with self.assertRaises(ValueError):
+            invoices.prepare_staff_discount_allocation(self.doc)
+
+    def test_hierarchy_zero_and_excluded_ancestor(self):
+        self.policy.eligible_item_groups = [Row(item_group="Food", discount_percentage=50),
+                                           Row(item_group="Mains", discount_percentage=0),
+                                           Row(item_group="Alcohol", excluded=1),
+                                           Row(item_group="Wine", discount_percentage=90)]
+        self.assertEqual(policies.item_rates(self.policy, ("Steak", "Wine")), {"Steak": 0, "Wine": None})
+
+    def test_profile_branch_used_for_allocation_and_validation(self):
+        self.doc.update(pos_profile="Till", branch=None)
+        self.policy.update(branch="Main", eligible_item_groups=[Row(item_group="Food", discount_percentage=50)])
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.apply()
+        self.assertEqual(self.doc.staff_discount_policy, "Staff")
+        self.assertEqual(self.line.mapped_additional_discount_amount, 1.5)
+
+    def test_vat_inclusive_mapped_discount_and_true_cap(self):
+        # Exercise the installed ERPNext discount distribution and VAT engine.
+        from erpnext.controllers.taxes_and_totals import calculate_taxes_and_totals
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value="Banker's Rounding"))
+        tax = Row(charge_type="On Net Total", account_head="VAT", rate=18,
+                  included_in_print_rate=1, dont_recompute_tax=1)
+        self.doc.update(taxes=[tax], apply_discount_on="Grand Total", additional_discount_percentage=10,
+                        discount_amount=11.8, conversion_rate=1)
+        self.line.update(qty=1, rate=118, amount=118, net_amount=100, discount_amount=0,
+                         distributed_discount_amount=0)
+        self.policy.eligible_item_groups = [Row(item_group="Food", discount_percentage=50)]
+        for row in (self.doc, self.line):
+            row.precision = lambda field: 2
+            row.set = row.__setitem__
+        invoices.prepare_staff_discount_allocation(self.doc)
+        calc = object.__new__(calculate_taxes_and_totals)
+        calc.doc, calc._items, calc.discount_amount_applied = self.doc, [self.line], False
+        calc.apply_mapped_additional_discount()
+        _, vat = calc.get_current_tax_and_net_amount(self.line, tax, {})
+        self.assertEqual(round(self.line.net_amount + vat, 2), 106.20)
+        self.assertEqual(self.doc.discount_amount, 10)
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_discount_amount, 11.80)
+        # Re-saving a mapped check must retain the original guest discount.
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.assertEqual(self.line.mapped_additional_discount_amount, 10)
+        self.policy.per_transaction_cap = 11
+        with self.assertRaisesRegex(ValueError, "11"):
+            self.apply()
