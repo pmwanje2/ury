@@ -51,7 +51,7 @@ def _eligible(policy, employee, customer, day):
 
 
 def item_rates(policy, groups):
-    """An excluded ancestor blocks its entire subtree. Otherwise use the nearest rule, including 0%."""
+    """An excluded ancestor blocks its entire subtree. A zero rate on the nearest rule inherits the policy rate."""
     rules = policy.get("eligible_item_groups") or []
     default = flt(policy.get("discount_percentage"))
     if not rules:
@@ -68,7 +68,7 @@ def item_rates(policy, groups):
             result[group] = None
         elif matches:
             rule = max(matches, key=lambda r: bounds[r.item_group].lft)
-            result[group] = default if rule.discount_percentage in (None, "") else flt(rule.discount_percentage)
+            result[group] = flt(rule.discount_percentage) or default
         else:
             result[group] = None if any(not r.excluded for r in rules) else default
     return result

@@ -366,9 +366,9 @@ class _TaxBasis(NamedTuple):
 
 def _tax_basis(doc, item):
     if item.get("item_tax_template"):
-        from erpnext.stock.get_item_details import _get_item_tax_map
+        from erpnext.stock.get_item_details import get_item_tax_map
 
-        overrides = _get_item_tax_map(doc=doc, tax_template=item.item_tax_template, as_json=False)
+        overrides = get_item_tax_map(doc=doc, tax_template=item.item_tax_template, as_json=False)
     else:
         overrides = item.get("item_tax_rate") or {}
     if isinstance(overrides, str):

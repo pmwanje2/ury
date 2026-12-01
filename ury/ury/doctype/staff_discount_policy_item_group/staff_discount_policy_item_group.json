@@ -23,6 +23,7 @@
    "fieldname": "discount_percentage",
    "fieldtype": "Percent",
    "label": "Discount Percentage",
+   "description": "Leave blank or enter 0 to use the policy percentage. Select Excluded to block discounts.",
    "in_list_view": 1
   },
   {
