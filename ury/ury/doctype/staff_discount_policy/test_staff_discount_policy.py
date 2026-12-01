@@ -1,161 +1,206 @@
-# Copyright (c) 2026, Safwan Erooth and contributors
-# See license.txt
-"""Tests for staff_discount_policy.py (COVERAGE_GAP_ANALYSIS.md: zero test
-file on both the doctype AND its whitelisted `get_applicable_policy`, Top 15
-item #14 -- "a pricing/discount rule with no coverage in either
-direction"). Mocked per this track's read-path convention: the module's own
-private helpers are pure functions over an already-loaded policy doc, and
-`get_applicable_policy` itself is a read-only resolver, no writes.
-"""
-
+"""Exercise the POS enforcement entry point with real Frappe types and isolated storage."""
+import json
+import unittest
+from datetime import date
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
-from frappe.utils import getdate
+from frappe import _dict as Row
 
-from ury.ury.doctype.staff_discount_policy.staff_discount_policy import (
-	_is_within_validity,
-	_matches_eligibility,
-	_matches_item_group,
-	get_applicable_policy,
-)
-
-MODULE = "ury.ury.doctype.staff_discount_policy.staff_discount_policy"
+from ury.ury.doctype.staff_discount_policy import staff_discount_policy as policies
+from ury.ury.hooks import ury_pos_invoice as invoices
 
 
-def _policy(**kwargs):
-	defaults = {
-		"valid_from": None,
-		"valid_to": None,
-		"applies_to": "Role",
-		"role": None,
-		"employee_group": None,
-		"customer_group": None,
-		"eligible_item_groups": [],
-		"branch": None,
-	}
-	defaults.update(kwargs)
-	return frappe._dict(defaults)
+class Policy(Row):
+    def as_dict(self):
+        return Row(self)
 
 
-class TestIsWithinValidity(FrappeTestCase):
-	on_date = getdate("2026-06-15")
+class StaffBenefits(unittest.TestCase):
+    def setUp(self):
+        self.api = MagicMock()
+        self.api.PermissionError = PermissionError
+        self.api.throw.side_effect = lambda msg, exc=ValueError, **kw: self.fail_with(exc, msg)
+        self.api.get_meta.return_value.has_field.return_value = True
+        self.employee = Row(name="BEN", status="Active", department="Kitchen", grade="Senior",
+                            employment_type="Permanent", date_of_joining="2025-01-01")
+        self.customer = Row(customer_group="Staff", custom_employee="BEN")
+        self.tree = {"Food": (1, 8), "Mains": (2, 5), "Steak": (3, 4), "Alcohol": (9, 12), "Wine": (10, 11)}
+        self.policy = Policy(name="Staff", enabled=1, apply_at_pos=1, workflow_state="Approved",
+                             applies_to="Department", employee_group="Kitchen", discount_type="Percentage",
+                             discount_percentage=50, eligible_item_groups=[], exceptions=[])
+        self.records = [self.policy]
+        self.api.get_all.side_effect = self.get_all
+        self.api.get_doc.side_effect = self.get_doc
+        self.api.db.get_value.side_effect = self.get_value
+        self.api.get_cached_value.side_effect = self.get_value
+        self.api.db.sql.return_value = []
+        self.line = Row(item_code="Steak", item_group="Steak", price_list_rate=100, qty=2,
+                        rate=96, discount_amount=4, distributed_discount_amount=3)
+        self.doc = Row(name="INV", posting_date="2025-02-13", custom_staff_beneficiary="BEN",
+                       custom_closing_employee="CASHIER", customer="CUST", branch="Main",
+                       discount_amount=3, items=[self.line])
+        for module in (policies, invoices):
+            self.enterContext(patch.object(module, "frappe", self.api))
 
-	def test_no_dates_is_always_valid(self):
-		self.assertTrue(_is_within_validity(_policy(), self.on_date))
+    @staticmethod
+    def fail_with(exc, msg):
+        raise exc(msg)
 
-	def test_before_valid_from_is_invalid(self):
-		policy = _policy(valid_from="2026-07-01")
-		self.assertFalse(_is_within_validity(policy, self.on_date))
+    def get_doc(self, dt, name):
+        if dt == "Staff Discount Policy":
+            return next(p for p in self.records if p.name == name)
+        return {"Employee": self.employee if name == "BEN" else Row(status="Left"),
+                "Customer": self.customer}[dt]
 
-	def test_after_valid_to_is_invalid(self):
-		policy = _policy(valid_to="2026-06-01")
-		self.assertFalse(_is_within_validity(policy, self.on_date))
+    def get_all(self, dt, filters=None, **kw):
+        if dt == "Item Group":
+            return [Row(name=k, lft=v[0], rgt=v[1]) for k, v in self.tree.items()]
+        return [p.name for p in self.records if all(p.get(k) == v for k, v in (filters or {}).items())]
 
-	def test_within_range_is_valid(self):
-		policy = _policy(valid_from="2026-01-01", valid_to="2026-12-31")
-		self.assertTrue(_is_within_validity(policy, self.on_date))
+    def get_value(self, dt, name, fields, **kw):
+        if dt == "Item":
+            return name
+        row = self.get_doc(dt, name)
+        if isinstance(fields, str):
+            return row.get(fields)
+        return Row({f: row.get(f) for f in fields}) if kw.get("as_dict") else tuple(row.get(f) for f in fields)
 
+    def resolve(self):
+        return policies.get_applicable_policy("CUST", "BEN", "Main", business_date=self.doc.posting_date)
 
-class TestMatchesEligibility(FrappeTestCase):
-	def test_role_match(self):
-		policy = _policy(applies_to="Role", role="Cashier")
-		self.assertTrue(_matches_eligibility(policy, role="Cashier"))
-		self.assertFalse(_matches_eligibility(policy, role="Manager"))
-		self.assertFalse(_matches_eligibility(policy, role=None))
+    def apply(self):
+        invoices.apply_staff_discount_policy(self.doc)
 
-	def test_employee_group_match(self):
-		policy = _policy(applies_to="Employee Group", employee_group="Kitchen")
-		self.assertTrue(_matches_eligibility(policy, department="Kitchen"))
-		self.assertFalse(_matches_eligibility(policy, department="Front of House"))
+    def test_schema(self):
+        folder = Path(__file__).parent
+        def fields(path):
+            return {f["fieldname"]: f for f in json.loads(path.read_text())["fields"]}
+        main = fields(folder / "staff_discount_policy.json")
+        self.assertEqual(main["enabled"]["default"], "0")
+        for key, default in dict(apply_at_pos="1", apply_on_folio="0", apply_on_rooms="0",
+                                 share_cap_with_rooms="0", exclude_probation="0", probation_days="90").items():
+            self.assertEqual(main[key]["default"], default)
+        self.assertEqual(main["custom_supersedes"]["options"], "Staff Discount Policy")
+        self.assertNotIn("Role", main["applies_to"]["options"].splitlines())
+        self.assertEqual(main["exceptions"]["options"], "Staff Discount Policy Exception")
+        ex = fields(folder.parent / "staff_discount_policy_exception/staff_discount_policy_exception.json")
+        self.assertEqual(ex["action"]["options"].splitlines(), ["Exclude", "Override Cap"])
+        self.assertTrue({"employee","override_per_transaction_cap","override_period_cap","valid_from","valid_to","reason"} <= ex.keys())
 
-	def test_customer_group_match(self):
-		policy = _policy(applies_to="Customer Group", customer_group="VIP")
-		self.assertTrue(_matches_eligibility(policy, customer_group="VIP"))
-		self.assertFalse(_matches_eligibility(policy, customer_group="Regular"))
+    def test_permission_before_lookup(self):
+        self.api.has_permission.return_value = False
+        with self.assertRaises(PermissionError):
+            policies.get_applicable_policy(customer="CUST")
+        self.api.db.get_value.assert_not_called()
 
-	def test_unknown_applies_to_never_matches(self):
-		policy = _policy(applies_to="Something Else")
-		self.assertFalse(
-			_matches_eligibility(policy, role="Cashier", department="Kitchen", customer_group="VIP")
-		)
+    def test_precedence_and_workflow(self):
+        for name, branch, start, state in [("A","Main","2025-01-01","Approved"),("Z","Main","2025-01-01","Approved"),
+                                           ("Old","Main","2024-01-01","Approved"),("Draft","Main","2025-02-01","Draft")]:
+            self.records.append(Policy(self.policy, name=name, branch=branch, valid_from=start, workflow_state=state))
+        self.assertEqual(self.resolve().name, "Z")
 
+    def test_targets_active_employee(self):
+        for target, key, value in [("Employment Type","employment_type","Permanent"),("Grade","grade","Senior"),
+                                   ("Customer Group","customer_group","Staff"),("All Active Employees","role",None),
+                                   ("Department","employee_group","Kitchen")]:
+            self.policy.applies_to = target
+            self.policy[key] = value
+            self.assertEqual(self.resolve().name, "Staff")
+        self.employee.status = "Left"
+        self.assertIsNone(self.resolve())
+        self.employee.status = "Active"
+        self.policy.applies_to = "Role"
+        self.assertIsNone(self.resolve())
 
-class TestMatchesItemGroup(FrappeTestCase):
-	def test_no_item_group_requested_always_matches(self):
-		policy = _policy(eligible_item_groups=[frappe._dict(item_group="Beverages")])
-		self.assertTrue(_matches_item_group(policy, item_group=None))
+    def test_probation(self):
+        self.policy.update(exclude_probation=1, probation_days=90)
+        for joined, confirmed, eligible in [("2025-02-01",None,False),("2024-11-15",None,True),
+                                             ("2024-01-01","2025-02-14",False),("2025-02-01","2025-02-13",True)]:
+            self.employee.update(date_of_joining=joined, final_confirmation_date=confirmed)
+            self.assertEqual(bool(self.resolve()), eligible)
 
-	def test_no_restriction_on_policy_always_matches(self):
-		policy = _policy(eligible_item_groups=[])
-		self.assertTrue(_matches_item_group(policy, item_group="Beverages"))
+    def test_exceptions(self):
+        override = Row(employee="BEN", action="Override Cap", valid_from=self.doc.posting_date,
+                       valid_to=self.doc.posting_date, override_per_transaction_cap=18, override_period_cap=55)
+        self.policy.exceptions = [override, Row(employee="BEN", action="Exclude", valid_to="2025-02-12")]
+        policy = self.resolve()
+        self.assertEqual((policy.per_transaction_cap,policy.period_cap),(18,55))
+        self.policy.exceptions.append(Row(employee="BEN",action="Exclude"))
+        self.assertIsNone(self.resolve())
 
-	def test_matching_item_group(self):
-		policy = _policy(eligible_item_groups=[frappe._dict(item_group="Beverages")])
-		self.assertTrue(_matches_item_group(policy, item_group="Beverages"))
+    def test_complaint_generic_and_zero(self):
+        self.doc.custom_staff_beneficiary = None
+        for reason in ("Complaint","Corporate",None):
+            self.doc.custom_discount_reason = reason
+            self.apply()
+            self.assertFalse(self.doc.staff_discount_policy)
+        self.api.get_all.assert_not_called()
+        self.doc.custom_staff_beneficiary = "BEN"
+        self.doc.discount_amount = self.line.discount_amount = 0
+        self.apply()
+        self.assertFalse(self.doc.staff_discount_policy)
 
-	def test_nonmatching_item_group(self):
-		policy = _policy(eligible_item_groups=[frappe._dict(item_group="Beverages")])
-		self.assertFalse(_matches_item_group(policy, item_group="Desserts"))
+    def test_customer_link_and_per_unit_stamp(self):
+        self.doc.custom_staff_beneficiary = None
+        self.doc.custom_discount_reason = "Staff"
+        self.apply()
+        self.assertEqual((self.doc.custom_staff_beneficiary,self.doc.custom_staff_discount_amount),("BEN",11))
 
+    def test_no_cashier_fallback(self):
+        self.doc.custom_staff_beneficiary = self.customer.custom_employee = None
+        self.doc.custom_discount_reason = "Staff"
+        with self.assertRaises(ValueError):
+            self.apply()
 
-class TestGetApplicablePolicy(FrappeTestCase):
-	def test_no_enabled_policies_returns_none(self):
-		with patch(f"{MODULE}.frappe.get_all", return_value=[]):
-			result = get_applicable_policy(branch="Branch A")
-		self.assertIsNone(result)
+    def test_transaction_remaining(self):
+        self.policy.per_transaction_cap = 10
+        with self.assertRaisesRegex(ValueError, "10"):
+            self.apply()
 
-	def test_branch_specific_policy_wins_over_global(self):
-		global_policy = _policy(applies_to="Role", role="Cashier", branch=None)
-		branch_policy = _policy(applies_to="Role", role="Cashier", branch="Branch A")
-		global_policy.as_dict = lambda: {"name": "global", **global_policy}
-		branch_policy.as_dict = lambda: {"name": "branch-specific", **branch_policy}
+    def test_period_lock_and_posting_window(self):
+        self.policy.update(period="Daily",period_cap=20)
+        def sql(query, values, **kw):
+            if "tabEmployee" in query:
+                self.assertIn("FOR UPDATE", query.upper())
+                self.assertIn("BEN", values)
+                return [("BEN",)]
+            self.assertEqual(self.api.db.sql.call_count, 2)
+            for term in ("custom_staff_beneficiary","consolidated_invoice","docstatus","posting_date","is_return","FOR UPDATE"):
+                self.assertIn(term,query)
+            self.assertEqual(values["start"], date(2025,2,13))
+            self.assertEqual(values["end"], values["start"])
+            self.assertEqual(values["employee"], "BEN")
+            return [(13,)]
+        self.api.db.sql.side_effect = sql
+        with self.assertRaisesRegex(ValueError, "7"):
+            self.apply()
 
-		def _get_doc(doctype, name):
-			return {"GLOBAL": global_policy, "BRANCH": branch_policy}[name]
+    def test_return_nets_line_and_header(self):
+        self.doc.update(is_return=1,discount_amount=-3)
+        self.line.qty = -2
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_discount_amount,-11)
 
-		with patch(f"{MODULE}.frappe.get_all", return_value=["GLOBAL", "BRANCH"]), \
-			patch(f"{MODULE}.frappe.get_doc", side_effect=_get_doc), \
-			patch(f"{MODULE}.frappe.get_roles", return_value=["Cashier"]), \
-			patch(f"{MODULE}.frappe.db.get_value", return_value=("user@test.com", None)):
-			result = get_applicable_policy(employee="EMP-0001", branch="Branch A")
+    def test_specific_child_rate_and_excluded_header(self):
+        self.policy.eligible_item_groups = [Row(item_group="Food",discount_percentage=40),
+                                           Row(item_group="Mains",discount_percentage=5),
+                                           Row(item_group="Alcohol",excluded=1)]
+        with self.assertRaises(ValueError):
+            self.apply()  # Steak gets at most 10, including its 3 header share
+        self.doc.discount_amount = self.line.distributed_discount_amount = 2
+        self.apply()
+        wine = Row(self.line,item_code="Wine",item_group="Wine",discount_amount=0,distributed_discount_amount=1)
+        self.doc["items"].append(wine)
+        with self.assertRaises(ValueError):
+            self.apply()
 
-		self.assertEqual(result["name"], "branch-specific")
+    def test_fixed_amount_only_on_eligible_subtotal(self):
+        self.policy.update(discount_type="Amount",discount_amount=300,
+                           eligible_item_groups=[Row(item_group="Food"),Row(item_group="Alcohol",excluded=1)])
+        self.doc["items"].append(Row(self.line,item_code="Wine",item_group="Wine",discount_amount=0,distributed_discount_amount=0))
+        self.doc.discount_amount = self.line.distributed_discount_amount = 195
+        with self.assertRaises(ValueError):
+            self.apply()
 
-	def test_policy_for_other_branch_is_excluded(self):
-		other_branch_policy = _policy(applies_to="Role", role="Cashier", branch="Branch B")
-
-		with patch(f"{MODULE}.frappe.get_all", return_value=["OTHER"]), \
-			patch(f"{MODULE}.frappe.get_doc", return_value=other_branch_policy), \
-			patch(f"{MODULE}.frappe.get_roles", return_value=["Cashier"]), \
-			patch(f"{MODULE}.frappe.db.get_value", return_value=("user@test.com", None)):
-			result = get_applicable_policy(employee="EMP-0001", branch="Branch A")
-
-		self.assertIsNone(result)
-
-	def test_no_matching_role_returns_none(self):
-		policy = _policy(applies_to="Role", role="Manager")
-
-		with patch(f"{MODULE}.frappe.get_all", return_value=["P1"]), \
-			patch(f"{MODULE}.frappe.get_doc", return_value=policy), \
-			patch(f"{MODULE}.frappe.get_roles", return_value=["Cashier"]), \
-			patch(f"{MODULE}.frappe.db.get_value", return_value=("user@test.com", None)):
-			result = get_applicable_policy(employee="EMP-0001")
-
-		self.assertIsNone(result)
-
-	def test_item_group_restriction_excludes_policy(self):
-		policy = _policy(
-			applies_to="Role",
-			role="Cashier",
-			eligible_item_groups=[frappe._dict(item_group="Beverages")],
-		)
-
-		with patch(f"{MODULE}.frappe.get_all", return_value=["P1"]), \
-			patch(f"{MODULE}.frappe.get_doc", return_value=policy), \
-			patch(f"{MODULE}.frappe.get_roles", return_value=["Cashier"]), \
-			patch(f"{MODULE}.frappe.db.get_value", return_value=("user@test.com", None)):
-			result = get_applicable_policy(employee="EMP-0001", item_group="Desserts")
-
-		self.assertIsNone(result)
