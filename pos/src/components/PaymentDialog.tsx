@@ -17,7 +17,6 @@ import { useOrderPreview } from '../lib/use-order-preview';
 import { getPosFxRates, type PaymentModeConfig, type PosFxRateInfo } from '../lib/payment-api';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 import { isConfiguredDefaultCustomer, profileLacksDefaultCustomerConfig } from '@ury/core/default-customer';
-import { isAuthRequiredError } from '../lib/override-api';
 
 const MAX_REF_PATTERN_LENGTH = 128;
 
@@ -244,6 +243,8 @@ function roundToCurrency(amount: number, code?: string | null): number {
 }
 
 type CreditAccount = {
+  credit_hold?: boolean;
+  overdue_blocked?: boolean;
   name: string;
   customer_name: string;
   balance: number;
@@ -688,9 +689,11 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   const accountConversionRate = isFxAccount
     ? Number(order?.conversion_rate || account?.conversion_rate || 0)
     : 1;
-  const proposedInAccountCurrency = isFxAccount && accountConversionRate > 0
-    ? roundToCurrency(shortfall * accountConversionRate, accountCurrency)
-    : roundToCurrency(shortfall, accountCurrency);
+  const proposed = isFxAccount && accountConversionRate > 0 ? shortfall * accountConversionRate : shortfall;
+  const proposedInAccountCurrency = roundToCurrency(proposed, accountCurrency);
+  const projectedBalance = roundToCurrency(Number(account?.balance || 0) + proposed, accountCurrency);
+  const accountLimit = roundToCurrency(Number(account?.limit || 0), accountCurrency);
+  const excess = roundToCurrency(Math.max(0, projectedBalance - accountLimit), accountCurrency);
   const accountTolerance = 0.5 * Math.pow(10, -currencyDecimalPlaces(accountCurrency));
   const onAccountOverLimit = canPayOnAccount && !!account && proposedInAccountCurrency > Number(account.available) + accountTolerance;
 
@@ -1088,8 +1091,22 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     } catch (err) {
       console.error('Payment failed:', err);
       const parsed = parseFrappeError(err, t('errors.payment_failed'));
-      if (canPayOnAccount && (isAuthRequiredError(err) || parsed.includes('POS-CREDIT-004'))) {
-        setActiveApproval('on_account_over_limit');
+      const hardBlock = /\[[A-Z][A-Z0-9]{1,9}-CREDIT-00[256]\]/.test(parsed);
+      if (canPayOnAccount && !hardBlock && /\[[A-Z][A-Z0-9]{1,9}-CREDIT-004\]/.test(parsed)) {
+        // Refresh exposure after a server refusal, including for the bill's original customer.
+        try {
+          const { message } = await call.get<{message: CreditAccount[]}>('ury.ury_pos.api.credit_accounts', {
+            pos_profile: posProfile, query: customer, exact: 1,
+          });
+          const match = message.find(row => row.name === customer);
+          if (match && match.limit > 0 && !match.credit_hold && !match.overdue_blocked) {
+            setAccount(match);
+            setActiveApproval('on_account_over_limit');
+          }
+        } catch (lookupError) {
+          setError(parseFrappeError(lookupError, parsed));
+          return;
+        }
       }
       setError(parsed);
     } finally {
@@ -1146,7 +1163,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     <Dialog open={true} onOpenChange={onClose}>
       <DialogContent variant="xlarge" className="bg-white w-full max-w-4xl max-h-dialog-max-h flex flex-col md:flex-row overflow-y-auto md:overflow-hidden p-0" showCloseButton={false}>
         {/* Left Column - Discount and Payment Mode */}
-        <div className="md:w-1/2 shrink-0 md:shrink md:min-h-0 p-6 border-b md:border-b-0 md:border-e border-border md:overflow-y-auto">
+        <div className="md:w-1/2 shrink-0 md:shrink md:min-h-0 p-6 pb-10 border-b md:border-b-0 md:border-e border-border md:overflow-y-auto">
           <div className="flex justify-between items-center mb-6">
             <h2 className="text-2xl font-bold text-gray-900">{t('payment.title')}</h2>
             <Button
@@ -1403,11 +1420,13 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
               <Input type="search" id="credit-account-search" value={query} disabled={isProcessing}
                 onChange={e => { setAccount(null); setAccounts([]); setQuery(e.target.value); }} />
               {creditStatus && <p role="status">{creditStatus}</p>}
-              {accounts.map(row => <Button type="button" variant="outline" key={row.name} disabled={isProcessing}
+              {accounts.map(row => <Button type="button" variant="outline" key={row.name} disabled={isProcessing || row.credit_hold || row.overdue_blocked}
                 className="w-full h-auto whitespace-normal justify-start text-start" onClick={() => {
                   setAccount(row); setQuery(''); setAccounts([]);
                   if (newPaymentsTotal === balanceDue) setPaymentInputs({});
                 }}>
+                {row.credit_hold && <span className="rounded bg-red-100 px-2 text-red-800">{t('payment.credit_hold')}</span>}
+                {row.overdue_blocked && <span className="rounded bg-red-100 px-2 text-red-800">{t('payment.overdue')}</span>}
                 {row.customer_name} · {row.name} · {t('payment.account_balance')}: {formatCurrency(row.balance,row.currency)} · {t('payment.account_limit')}: {formatCurrency(row.limit,row.currency)} · {t('payment.account_available')}: {formatCurrency(row.available,row.currency)}
               </Button>)}
               {account && <p>{account.customer_name} · {account.name} <Button type="button" variant="ghost" disabled={isProcessing} onClick={() => setAccount(null)}>{t('common.cancel')}</Button></p>}
@@ -1824,10 +1843,12 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
             customer: account?.name || customer,
             company: storePosProfile?.company || '',
             proposed: proposedInAccountCurrency,
-            limit: roundToCurrency(Number(account?.limit || 0), accountCurrency),
+            projected: projectedBalance,
+            limit: accountLimit,
             currency: accountCurrency,
           }}
-          amount={proposedInAccountCurrency}
+          amount={excess}
+          percent={accountLimit > 0 ? excess * 100 / accountLimit : undefined}
           requireReason={true}
           onApproved={handleManagerApproved}
           onCancel={() => setActiveApproval(null)}

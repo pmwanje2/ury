@@ -205,7 +205,7 @@ export default function SettledBills() {
               }}
             >
               <strong>{row.name}</strong> · {row.posting_date} · {row.pos_profile} · {row.status} ·{' '}
-              {row.currency} {row.grand_total}
+              {formatMoneyAmount(row.grand_total, row.currency)}
             </button>
           ))}
           {start > 0 && (
@@ -277,7 +277,7 @@ export default function SettledBills() {
                   <td>{r.item_name}</td>
                   <td>{r.qty}</td>
                   <td>
-                    {bill.currency} {r.amount}
+                    {formatMoneyAmount(r.amount, bill.currency)}
                   </td>
                 </tr>
               ))}
@@ -286,14 +286,14 @@ export default function SettledBills() {
           <h3>{tData('Taxes')}</h3>
           {bill.taxes.map((r, i) => (
             <p key={i}>
-              <span>{r.description}</span>: {bill.currency} {r.tax_amount}
+              <span>{r.description}</span>: {formatMoneyAmount(r.tax_amount, bill.currency)}
             </p>
           ))}
           <p>
-            {tData('Grand total')}: {bill.currency} {bill.grand_total}
+            {tData('Grand total')}: {formatMoneyAmount(bill.grand_total, bill.currency)}
           </p>
           <p>
-            {tData('Rounded total')}: {bill.currency} {bill.rounded_total}
+            {tData('Rounded total')}: {formatMoneyAmount(bill.rounded_total, bill.currency)}
           </p>
           <h3>{tData('Original tenders')}</h3>
           {bill.payments
@@ -301,14 +301,14 @@ export default function SettledBills() {
             .map((r, i) => (
               <p key={i} className="text-sm">
                 <span className="font-medium">{r.mode_of_payment}</span>:{' '}
-                {r.custom_tender_currency && r.custom_tender_amount ? (
+                {r.custom_tender_currency && r.custom_tender_amount != null ? (
                   <span>
-                    {r.custom_tender_currency} {r.custom_tender_amount}
+                    {formatMoneyAmount(r.custom_tender_amount, r.custom_tender_currency)}
                     {r.custom_exchange_rate ? ` @ ${r.custom_exchange_rate}` : ''} ={' '}
                   </span>
                 ) : null}
                 <span>
-                  {bill.currency} {r.amount}
+                  {formatMoneyAmount(r.amount, bill.currency)}
                 </span>
                 {r.reference_no ? (
                   <span className="ms-2 text-xs text-gray-600">
@@ -319,7 +319,7 @@ export default function SettledBills() {
               </p>
             ))}
           <p>
-            {tData('Amount on account / Balance due')}: {bill.currency} {bill.outstanding_amount}
+            {tData('Amount on account / Balance due')}: {formatMoneyAmount(bill.outstanding_amount, bill.currency)}
             {bill.outstanding_amount > 0 && ` · ${bill.customer}`}
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-2">
@@ -422,7 +422,7 @@ export default function SettledBills() {
           title={t('privileged_actions.reprint_bill')}
           summaryLines={[
             `${t('privileged_actions.check_ref')}: ${pendingCopyApproval.bill.name}`,
-            `${pendingCopyApproval.bill.currency} ${pendingCopyApproval.bill.grand_total}`,
+            formatMoneyAmount(pendingCopyApproval.bill.grand_total, pendingCopyApproval.bill.currency),
           ]}
           reference={{ doctype: 'POS Invoice', name: pendingCopyApproval.bill.name }}
           claim={pendingCopyApproval.claim}

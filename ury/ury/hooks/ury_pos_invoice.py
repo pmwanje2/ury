@@ -917,7 +917,7 @@ def validate_credit_and_room_charge_before_submit(doc, method=None):
             doc.get("payments") or [],
         )
 
-    if not getattr(flags, "pos_verified_on_account_checked", False) and profile.get("allow_partial_payment"):
+    if profile.get("allow_partial_payment"):
         precision = doc.precision("outstanding_amount") if callable(getattr(doc, "precision", None)) else 2
         if not isinstance(precision, int) or isinstance(precision, bool):
             precision = 2
@@ -933,6 +933,9 @@ def validate_credit_and_room_charge_before_submit(doc, method=None):
                     "[POS-CREDIT-001] " + frappe._("Select a named customer account."),
                     frappe.ValidationError,
                 )
+            credit.enforce_credit_status(customer, doc.company, frappe.db.get_value("Customer", customer, "disabled"))
+            if getattr(flags, "pos_verified_on_account_checked", False):
+                return
             limit = credit.credit_limit(customer, doc.company)
             if limit <= 0:
                 frappe.throw(
@@ -956,11 +959,10 @@ def validate_credit_and_room_charge_before_submit(doc, method=None):
                 base_precision = 2
             eff_precision = max(base_precision, claim_prec)
             if flt(projected, eff_precision) > flt(limit, eff_precision):
-                approval_key = (customer, round(flt(proposed), claim_prec), round(flt(limit), claim_prec))
+                approval_key = credit.credit_approval_key(customer, proposed, limit, projected, claim_prec)
                 if getattr(flags, "pos_verified_on_account_override", None) != approval_key:
                     frappe.throw(
-                        "[POS-CREDIT-004] "
-                        + frappe._("The charge exceeds the available credit.")
+                        coded_message("CREDIT-004", frappe._("The charge exceeds the available credit."))
                         + " [POS-AUTH-REQUIRED]",
                         frappe.ValidationError,
                     )
