@@ -1,3 +1,4 @@
+import { call } from '@ury/core';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,13 @@ import Header from '../src/components/Header';
 import Footer from '../src/components/Footer';
 import POS from '../src/pages/POS';
 import { PLUKeypad } from '../src/components/PLUKeypad';
-import { previewOrderTotals } from '../src/lib/order-api';
+import { syncOrder, previewOrderTotals } from '../src/lib/order-api';
+
+vi.mock('../src/components/ManagerApproval', () => ({
+  default: ({ claim, onApproved }: any) => <button onClick={() => onApproved({
+    token: JSON.stringify(claim), reason: 'Guest declined',
+  })}>Approve reduction</button>,
+}));
 
 const posState = vi.hoisted(() => ({
   activeOrders: [
@@ -147,6 +154,8 @@ vi.mock('../src/components/TillLogout', () => ({
 describe('Phase 1 POS Register & Cart Layout UX', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    posState.orderId = null;
+    posState.isUpdatingOrder = false;
     posState.activeOrders = [
       {
         id: 'RICE',
@@ -174,6 +183,83 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
       item_taxes: [{ item_code: 'RICE', rate: 10000, net_amount: 8475, tax_amount: 1525 }],
       efris_warnings: [],
     } as any);
+  });
+
+  it('blocks sending on an expired opening entry', () => {
+    posState.posProfile.business_date_state = 'expired';
+    try {
+      render(<OrderPanel />);
+      expect(screen.getByRole('button', {name: /add new order/i})).toBeDisabled();
+    } finally { delete posState.posProfile.business_date_state; }
+  });
+
+  it('protects sent rows while discarding and repeating into the unsent round', () => {
+    const sent = { ...posState.activeOrders[0], invoiceItemName: 'SERVER-ROW', reservationLineKey: 'key' };
+    posState.activeOrders = [sent];
+    posState.orderId = 'CHECK';
+    const { rerender } = render(<OrderPanel />);
+    const list = within(screen.getByTestId('order-items-list'));
+    expect(list.queryByRole('button', { name: '-' })).toBeNull();
+    expect(list.queryByRole('button', { name: 'Discard unsent' })).toBeNull();
+    expect(list.getByRole('button', { name: 'Void…' })).toBeVisible();
+    fireEvent.click(list.getByRole('button', { name: '+' }));
+    expect(posState.updateQuantity).not.toHaveBeenCalled();
+    posState.activeOrders = [sent, { ...sent, invoiceItemName: undefined, uniqueId: 'NEW' }];
+    rerender(<OrderPanel />);
+    fireEvent.click(list.getByRole('button', { name: 'Discard unsent' }));
+    expect(posState.removeFromOrder.mock.calls).toEqual([['NEW']]);
+    expect(posState.clearOrder).not.toHaveBeenCalled();
+  });
+
+  it('voids the exact persisted invoice row immediately using the entered reason', async () => {
+    posState.orderId = 'CHECK';
+    posState.activeOrders[0].invoiceItemName = 'SERVER-ROW';
+    const get = vi.spyOn(call, 'get').mockResolvedValue({message: []});
+    const post = vi.spyOn(call, 'post').mockRejectedValue(new Error('Stopped after recording request'));
+    try {
+      render(<OrderPanel />);
+      fireEvent.click(screen.getByRole('button', {name: 'Void…'}));
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.change(dialog.getByRole('textbox'), {target: {value: 'Guest declined'}});
+      fireEvent.click(dialog.getByRole('button', {name: 'Confirm void'}));
+      await waitFor(() => expect(post).toHaveBeenCalledWith(
+        'ury.ury.api.ury_pos_invoice_qty_reduction.reduce_order_item_qty',
+        expect.objectContaining({invoice_id: 'CHECK', item_row_name: 'SERVER-ROW', new_qty: 0, reason: 'Guest declined'}),
+      ));
+      expect(syncOrder).not.toHaveBeenCalled();
+    } finally { get.mockRestore(); post.mockRestore(); }
+  });
+
+  it('binds supervisor approval to the reduced sent row when the challenge has an empty claim', async () => {
+    posState.orderId = 'CHECK';
+    posState.isUpdatingOrder = true;
+    posState.activeOrders[0].reservationLineKey = 'key';
+    posState.originalSentItems = [{item_code: 'RICE', reservation_line_key: 'key', qty: 2, rate: 10000}];
+    try {
+      vi.mocked(syncOrder).mockRejectedValueOnce(Object.assign(new Error('[POS-AUTH-REQUIRED]'), {
+        pos_auth_challenge: {claim: {}},
+      }));
+      render(<OrderPanel />);
+      fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+      fireEvent.click(await screen.findByText('Approve reduction'));
+      await waitFor(() => expect(syncOrder).toHaveBeenCalledTimes(2));
+      const retry = vi.mocked(syncOrder).mock.calls[1][0];
+      expect(JSON.parse(retry.approval_token!)).toMatchObject({action: 'sync_order_void_sent_item',
+        lines: [{item_code: 'RICE', reservation_line_key: 'key', from_qty: 2, to_qty: 1}], amount: 10000});
+      expect(retry.void_reason).toBe('Guest declined');
+    } finally { posState.originalSentItems = []; }
+  });
+
+  it('resubmits a manager reason challenge with void_reason', async () => {
+    posState.orderId = 'CHECK';
+    posState.isUpdatingOrder = true;
+    vi.mocked(syncOrder).mockRejectedValueOnce(new Error('[POS-AUTH-REASON] Reason required'));
+    render(<OrderPanel />);
+    fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+    const reason = await screen.findByLabelText('Void reason');
+    fireEvent.change(reason, {target: {value: 'Guest declined'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Apply reason'}));
+    await waitFor(() => expect(syncOrder).toHaveBeenLastCalledWith(expect.objectContaining({void_reason: 'Guest declined'})));
   });
 
   it('keeps Order details collapsed by default when cart has items so items stay prominently visible, and expands on 1 tap', () => {

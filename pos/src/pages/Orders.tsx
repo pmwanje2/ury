@@ -8,7 +8,7 @@ import { showToast } from '@ury/ui';
 import { workstation } from '../lib/workstation';
 import OrderStatusSidebar from '../components/OrderStatusSidebar';
 import { useRootStore } from '../store/root-store';
-import { formatCurrency, normalizeFrappeTime } from '@ury/core';
+import { formatCurrency } from '@ury/core';
 import { Spinner } from '@ury/ui';
 import { Textarea } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
@@ -53,7 +53,7 @@ import ReopenAdjustCheckDialog from '../components/ReopenAdjustCheckDialog';
 import { formatMoneyAmount } from '../lib/void-return-api';
 import { parseFrappeError } from '@ury/core';
 import { formatMergedTableLabel } from '../lib/table-utils';
-import { t } from '../i18n';
+import { getActiveLanguage, t } from '../i18n';
 import {
   getPrintWarningState,
   formatFrappeDatetime,
@@ -61,8 +61,7 @@ import {
 } from '../lib/invoice-print-warning';
 import { orderTypeLabel } from '../data/order-types';
 import { useSessionOwner } from '../lib/use-session-owner';
-import BillRequestStrip from '../components/BillRequestStrip';
-import Notifications from '../components/Notifications';
+import BillRequestStrip, { type BillRequest } from '../components/BillRequestStrip';
 import { formatGuestSubtitle, formatStaffDisplayName } from '../lib/order-display';
 import { useStaffNames } from '../lib/use-staff-names';
 import type { OrderStatusType } from '../data/order-types';
@@ -194,6 +193,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     orderSearchQuery
   } = useRootStore();
 
+  const [billRequests, setBillRequests] = React.useState<BillRequest[]>([]);
   const sameOwner = !!owner && owner !== 'Guest' && ordersOwner === owner;
   const orders = sameOwner ? list : [];
   const selectedOrder = sameOwner ? detail : null;
@@ -368,17 +368,28 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
   }, [orderSearchQuery]);
 
 
-  // Function to format the date and time
-  const formatDateTime = (date: string, time: string) => {
-    const formattedDate = new Date(date + ' ' + normalizeFrappeTime(time)).toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      hour12: true
+  const [ageClock, setAgeClock] = React.useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setAgeClock(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  function checkTimes(order: POSInvoice) {
+    const clock = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleTimeString(getActiveLanguage(), {
+      hourCycle: 'h23', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
     });
-    return formattedDate;
-  };
+    const age = order.age_origin_ms === undefined ? order.age_minutes
+      : Math.max(order.age_minutes ?? 0, Math.floor((ageClock - order.age_origin_ms) / 60000));
+    const warning = posStore.posProfile?.check_age_warning_minutes;
+    const critical = posStore.posProfile?.check_age_critical_minutes;
+    const color = age !== undefined && critical && age >= critical ? 'text-red-700'
+      : age !== undefined && warning && age >= warning ? 'text-amber-700' : '';
+    return <>
+      {order.creation && <span className="whitespace-nowrap">{t('floor.opened', { time: clock(order.creation) })}</span>}
+      {age !== undefined && <span className={`whitespace-nowrap ${color}`}>{Math.floor(age / 60)}:{String(age % 60).padStart(2, '0')}</span>}
+      {!!Number(order.invoice_printed) && order.custom_printing_time && <span className="whitespace-nowrap">{t('floor.printed', { time: clock(order.custom_printing_time) })}</span>}
+    </>;
+  }
 
   const handleOrderClick = (order: any) => {
     selectOrder(order);
@@ -980,18 +991,6 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     return selectOrder(invoice);
   }
 
-  async function openNotificationCheck(kotName: string, isCurrentSession: () => boolean) {
-    const kot = await call.get<{ message: { invoice?: string } }>('frappe.client.get', { doctype: 'URY KOT', name: kotName });
-    if (!isCurrentSession() || !kot.message?.invoice) return false;
-    const response = await call.get<{ message: POSInvoice & { branch: string } }>('frappe.client.get', {
-      doctype: 'POS Invoice', name: kot.message.invoice,
-    });
-    if (!isCurrentSession()) return false;
-    const till = await call.get<{ message: string }>('ury.ury_pos.api.getBranch');
-    if (!isCurrentSession() || !till.message || response.message?.branch !== till.message || response.message.name !== kot.message.invoice) return false;
-    return await selectOrder(response.message) && isCurrentSession();
-  }
-
   const menuButton = onRegister && (
     <button className="min-h-11 self-start rounded border bg-background px-3" disabled={!ordersOffline && editLoading} onClick={() => {
       if (!ordersOffline && !error && !selectedOrderError && selectedOrder && isOrderEditable(selectedOrder.status) && !Number(selectedOrder.invoice_printed)) {
@@ -1022,11 +1021,9 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
 
       {/* Middle Section - Order Cards */}
       <div className="flex min-w-0 flex-none flex-col lg:min-h-0 lg:flex-1">
-        {/* Notifications sit beside the cards only once both fit (2xl): at
-            1280px the 14rem rail squeezed every card to ~137px. */}
-        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] gap-4 bg-gray-50 p-4 2xl:grid-cols-[minmax(0,1fr)_14rem] 2xl:grid-rows-1">
-          <div className="min-w-0 overflow-y-auto">
-          <BillRequestStrip ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
+        <div className="min-h-0 flex-1 overflow-y-auto bg-gray-50 p-4">
+          <div className="min-w-0">
+          <BillRequestStrip serverClock={posStore.posProfile?.shift_clock} clockReceivedAt={posStore.posProfile?.shift_clock_received_at} onRequests={setBillRequests} ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
           {error ? (
             <div className="p-4 text-center">
               <p className="font-semibold text-red-600">{t('orders.failed_to_load')}</p>
@@ -1094,6 +1091,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                         </LinkTag>
                       )}
                     </div>
+                    {billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table)) && <span className="rounded-full bg-amber-100 px-2 text-xs text-amber-900">{t('floor.bill_requested')}</span>}
                     {mergedBill && order.custom_merged_pos_invoice && (
                       <p className="mt-2 text-xs text-primary-700">
                         {t('bill_merge.includes_bill', { invoice: order.custom_merged_pos_invoice })}
@@ -1112,8 +1110,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
                         <Clock className="h-3.5 w-3.5 shrink-0" />
-                        <span className="whitespace-nowrap">{formatDateTime(order.posting_date, order.posting_time)}</span>
-                        {order.age_minutes !== undefined && <span className="whitespace-nowrap">{t('order.age_minutes', { count: order.age_minutes })}</span>}
+                        {checkTimes(order)}
                       </div>
                       {waiterName(order, staffNames) && (
                         <p className="min-w-0 break-words text-xs text-gray-500" title={order.waiter || undefined}>
@@ -1161,7 +1158,6 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
             </div>
           )}
           </div>
-          <Notifications title="Notifications" onOpenCheck={openNotificationCheck} />
         </div>
       </div>
 
@@ -1349,7 +1345,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                     </div>
                     <div className="flex items-center gap-3 text-sm">
                       <Clock className="w-4 h-4 shrink-0 text-gray-500" />
-                      <span className="text-gray-600">{formatDateTime(selectedOrder.posting_date, selectedOrder.posting_time)}</span>
+                      {checkTimes(selectedOrder)}
                     </div>
                     <div className="flex min-w-0 items-center gap-3 text-sm">
                       <Utensils className="w-4 h-4 shrink-0 text-gray-500" />

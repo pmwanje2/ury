@@ -1,4 +1,4 @@
-import { call, parseFrappeError } from '@ury/core';
+import { call } from '@ury/core';
 import { assertOfflineActionAllowed } from '../offline/cashier';
 import type { ServiceChargeRule } from './service-charge';
 
@@ -59,14 +59,7 @@ export function extractAuthChallenge(err: unknown): AuthChallenge | null {
   return null;
 }
 
-export function isReasonRequiredError(errorOrMessage: unknown): boolean {
-  const raw =
-    typeof errorOrMessage === 'string'
-      ? errorOrMessage
-      : parseFrappeError(errorOrMessage, '') ||
-        (errorOrMessage instanceof Error ? errorOrMessage.message : String(errorOrMessage ?? ''));
-  return raw.includes('POS-REASON-REQUIRED') || raw.includes('POS-REASON-NOTE-REQUIRED');
-}
+export { isReasonRequiredError } from './override-api';
 
 export async function overrideLinePrice(params: {
   invoice: string;

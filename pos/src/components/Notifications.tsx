@@ -2,7 +2,7 @@ import { floorFetch } from '@ury/core/floor-request';
 import { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { call, getSessionUser } from '@ury/core';
-import { tNotification } from '../i18n';
+import { t, tNotification } from '../i18n';
 import { useRootStore } from '../store/root-store';
 import { getRealtimeSocket } from '../lib/realtime';
 
@@ -15,6 +15,7 @@ interface Notification {
   read: number;
   document_type?: string;
   document_name?: string;
+  source_doctype?: string;
 }
 
 // Notification subjects/content are native rich text, never trusted markup.
@@ -24,10 +25,11 @@ function readableText(value: string | undefined): string {
   return doc.body.textContent || '';
 }
 
-function recordLink(notification: Notification): string | null {
-  const { document_type: type, document_name: name } = notification;
-  if (!type || !/^[A-Za-z][A-Za-z0-9 _-]*$/.test(type) || !name?.trim()) return null;
-  return `/app/${type.toLowerCase().replace(/ /g, '-')}/${encodeURIComponent(name)}`;
+const floorTypes = ['URY Menu', 'URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry'];
+function isFloorAlert(row: Notification) {
+  if (!row.document_type || !floorTypes.includes(row.document_type)) return false;
+  return row.document_type !== 'Payment Entry' || row.source_doctype === 'POS Invoice' ||
+    row.subject.startsWith('Refund required: late phone payment ');
 }
 
 function getRelativeTime(creationDate: string, serverTimeOffset: number | null): string {
@@ -44,7 +46,9 @@ function getRelativeTime(creationDate: string, serverTimeOffset: number | null):
 interface Props {
   title?: string;
   documentType?: string;
+  floorOnly?: boolean;
   onOpenCheck?: (kot: string, isCurrentSession: () => boolean) => Promise<boolean>;
+  onCount?: (count: number) => void;
   onNewUnread?: (unreadCount: number) => void;
 }
 
@@ -53,10 +57,10 @@ export default function Notifications(props: Props) {
   const name = user?.name;
   // A keyed lifetime prevents even one render of the previous user's rows.
   if (!name || name === 'Guest') return null;
-  return <UserNotifications key={`${name}:${props.documentType ?? ''}`} user={name} {...props} />;
+  return <UserNotifications key={`${name}:${props.documentType ?? ''}:${Boolean(props.floorOnly)}`} user={name} {...props} />;
 }
 
-function UserNotifications({ user, title = 'Recent Notifications', documentType, onOpenCheck, onNewUnread }: Props & { user: string }) {
+function UserNotifications({ user, title = 'Recent Notifications', documentType, floorOnly, onOpenCheck, onNewUnread, onCount }: Props & { user: string }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [serverTimeOffset, setServerTimeOffset] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,6 +69,11 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
   const [disconnected, setDisconnected] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const nextOffset = useRef(0);
+  const loadMore = useRef<() => void>(() => {});
+  useEffect(() => onCount?.(unreadTotal), [unreadTotal, onCount]);
   const active = useRef(false);
   const requestId = useRef(0);
   const refreshRef = useRef<() => void>(() => {});
@@ -84,6 +93,8 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
 
     function clearOldSession() {
       setNotifications([]);
+      setUnreadTotal(0);
+      setHasMore(false);
       seenNotificationNames.current.clear();
       hasLoadedNotifications.current = false;
       controller?.abort();
@@ -93,7 +104,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
       socket?.off('connect_error', disconnect);
     }
 
-    async function refresh() {
+    async function fetchPage(offset: number) {
       if (!isCurrentSession()) { clearOldSession(); return; }
       const id = ++requestId.current;
       controller?.abort();
@@ -112,27 +123,51 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         // Same native, permission-filtered list as Dashboard; explicit recipient
         // filtering also prevents Administrator's broader permission from leaking rows.
         const params = new URLSearchParams({
-          doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, ...(documentType ? { document_type: documentType } : {}) }),
-          fields: JSON.stringify(['name', 'for_user', 'subject', 'email_content', 'creation', 'read', 'document_type', 'document_name']),
-          order_by: 'creation desc', limit_page_length: '10',
+          doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, ...(documentType ? { document_type: documentType } : floorOnly ? { document_type: ['in', floorTypes] } : {}) }),
+          fields: JSON.stringify(['name', 'for_user', 'subject', 'email_content', 'creation', 'read', 'document_type', 'document_name', 'source_doctype']),
+          order_by: 'creation desc, name desc', limit_page_length: floorOnly ? '20' : '10', limit_start: String(offset),
         });
+        if (floorOnly && !documentType) {
+          params.set('or_filters', JSON.stringify([
+            ['document_type', 'in', floorTypes.filter(type => type !== 'Payment Entry')],
+            ['source_doctype', '=', 'POS Invoice'],
+            ['subject', 'like', 'Refund required: late phone payment %'],
+          ]));
+        }
         const response = await floorFetch(`/api/method/frappe.client.get_list?${params}`, { signal: controller.signal });
         if (!response.ok) throw new Error('Notifications unavailable');
         const data = await response.json();
         if (!Array.isArray(data.message)) throw new Error('Invalid notification list');
+        const rows: Notification[] = data.message;
+        let total: number | undefined;
+        if (onCount && !offset) {
+          const count = await call.get<{ message: number }>('frappe.client.get_count', {
+            doctype: 'Notification Log',
+            filters: { ...JSON.parse(params.get('filters')!), read: 0 },
+            or_filters: JSON.parse(params.get('or_filters') ?? '[]'),
+          }).catch(() => undefined);
+          if (count) total = Number(count.message);
+        }
         if (!isCurrentSession()) { if (active.current) clearOldSession(); return; }
         if (id !== requestId.current) return;
-        const nextNotifications = data.message.filter((item: Notification) => item.for_user === user && (!documentType || item.document_type === documentType));
+        const nextNotifications = rows.filter((item: Notification) => item.for_user === user && (!floorOnly || isFloorAlert(item)) && (!documentType || item.document_type === documentType));
         const unreadCount = nextNotifications.filter((item: Notification) => !Number(item.read)).length;
         const newUnreadCount = nextNotifications.filter(
           (item: Notification) => !Number(item.read) && !seenNotificationNames.current.has(item.name),
         ).length;
-        if (hasLoadedNotifications.current && newUnreadCount > 0) {
+        if (!offset && hasLoadedNotifications.current && newUnreadCount > 0) {
           onNewUnreadRef.current?.(unreadCount);
         }
         nextNotifications.forEach((item: Notification) => seenNotificationNames.current.add(item.name));
         hasLoadedNotifications.current = true;
-        setNotifications(nextNotifications);
+        nextOffset.current = offset + rows.length;
+        setHasMore(Boolean(floorOnly) && rows.length === 20);
+        if (total !== undefined && Number.isFinite(total)) setUnreadTotal(total);
+        setNotifications(previous => {
+          if (!offset) return nextNotifications;
+          const existing = new Set(previous.map(row => row.name));
+          return [...previous, ...nextNotifications.filter(row => !existing.has(row.name))];
+        });
         setFailed(false);
       } catch {
         if (isCurrentSession() && id === requestId.current) setFailed(true);
@@ -140,6 +175,8 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         if (isCurrentSession() && id === requestId.current) { setLoading(false); setRefreshing(false); }
       }
     }
+    const refresh = () => void fetchPage(0);
+    loadMore.current = () => void fetchPage(nextOffset.current);
     const reconnect = () => { setDisconnected(false); void refresh(); };
     const disconnect = () => setDisconnected(true);
     refreshRef.current = () => void refresh();
@@ -167,7 +204,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
       socket?.off('disconnect', disconnect);
       socket?.off('connect_error', disconnect);
     };
-  }, [user, documentType]);
+  }, [user, documentType, floorOnly, onCount]);
 
   async function markRead(notification: Notification) {
     if (!isCurrentSession()) return;
@@ -179,6 +216,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
       // authoritative, including native read-state changes made in Desk.
       ++requestId.current;
       setRefreshing(false);
+      setUnreadTotal(count => Math.max(0, count - 1));
       setNotifications(rows => rows.map(row => row.name === notification.name ? { ...row, read: 1 } : row));
     } catch {
       if (isCurrentSession()) setMessage('Could not mark notification read');
@@ -213,7 +251,6 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         {!loading && !failed && notifications.length === 0 && <p className="text-sm text-gray-600">No recent notifications.</p>}
         <ul className="divide-y divide-gray-100">
           {notifications.map(notification => {
-            const href = recordLink(notification);
             const unread = !Number(notification.read);
             const subject = tNotification(readableText(notification.subject));
             const headline = subject.length > 96 ? `${subject.slice(0, 96).trimEnd()}…` : subject;
@@ -233,15 +270,14 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
                 <time dateTime={notification.creation.replace(' ', 'T')} title={notification.creation}>{getRelativeTime(notification.creation, serverTimeOffset)}</time>
               </div>
               <div className="flex flex-wrap items-center gap-x-3">
-                {href ? <a className="inline-flex min-h-11 items-center text-blue-700 underline" href={href} target="_blank" rel="noopener noreferrer"
-                  onClick={() => { if (unread) void markRead(notification); }}>Open record</a> : <span>Record link unavailable</span>}
-                {href && onOpenCheck && notification.document_type === 'URY KOT' &&
+                {notification.document_name && onOpenCheck && notification.document_type === 'URY KOT' &&
                   <button className="min-h-11 text-blue-700 underline" disabled={busy !== null} onClick={() => void openCheck(notification)}>Open check</button>}
                 {unread && <button className="min-h-11 text-blue-700 underline" disabled={busy !== null} onClick={() => void markRead(notification)}>Mark read</button>}
               </div>
             </li>;
           })}
         </ul>
+        {hasMore && <button type="button" disabled={refreshing} onClick={() => loadMore.current()}>{t('bill_merge.load_more')}</button>}
       </div>
     </section>
   );

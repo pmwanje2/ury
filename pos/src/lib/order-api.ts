@@ -151,6 +151,7 @@ export interface SyncOrderRequest {
   room?: string;
   approval_token?: string;
   void_reason?: string;
+  void_note?: string;
   pickup_approval_token?: string;
   guest_count_approval_token?: string;
   order_type_approval_token?: string;

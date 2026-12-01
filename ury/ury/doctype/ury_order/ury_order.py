@@ -6417,7 +6417,7 @@ def cancel_order(invoice_id, reason, note=None, is_waste=0, approval_token=None)
                         for user in users:
                             message = f"Invoice {invoice_id} has been cancelled after {minutes_open} minutes"
                             subject = f"Invoice {invoice_id} ({pos_invoice.branch}) is cancelled"
-                            create_system_notification(message, user.get("name"), subject)
+                            create_system_notification(message, user.get("name"), subject, document_type="POS Invoice", document_name=invoice_id)
     except Exception as e:
         frappe.log_error(
             title="Delayed cancellation alert notification failed",

@@ -1361,6 +1361,8 @@ def _alert_managers_late_phone_refund(doc, invoice, pe_name, paid_amount, reason
             note.document_type = "Payment Entry"
             note.document_name = pe_name
             note.subject = subject
+            note.source_doctype = "POS Invoice"
+            note.source_name = invoice.name
             note.email_content = description
             note.insert(ignore_permissions=True)
 

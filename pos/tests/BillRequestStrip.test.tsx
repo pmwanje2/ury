@@ -61,7 +61,7 @@ afterEach(async () => {
   expect(call.post).not.toHaveBeenCalled();
   vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals();
 });
-async function render() { await act(async () => root.render(<Strip ordersBranch="Branch A" selectOrder={select} />)); }
+async function render(clock: { serverClock?: string; clockReceivedAt?: number } = {}) { await act(async () => root.render(<Strip {...clock} ordersBranch="Branch A" selectOrder={select} />)); }
 async function click(label: string) {
   const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes(label));
   expect(button, `Action ${label} must be available`).toBeDefined();
@@ -70,20 +70,36 @@ async function click(label: string) {
 async function pickup() { await click('Table 1'); }
 
 describe('read-only bill-request strip', () => {
-  it('queries only unresolved Bill requests and renders count, table, time, status and native record link', async () => {
-    await render();
+  it('queries only unresolved Bill requests and renders a timed table chip without Desk links', async () => {
+    await render({ serverClock: '2026-10-02 10:07:45', clockReceivedAt: Date.now() });
     expect(call.get).toHaveBeenCalledWith('frappe.client.get_list', {
       doctype: 'URY Service Request',
       filters: [['request_type', '=', 'Bill'], ['status', '!=', 'Resolved'], ['table', 'in', ['Table 1']]],
       fields: ['name', 'table', 'invoice', 'status', 'requested_at'], limit_page_length: 0,
     });
-    for (const text of ['Bill requests: 1 waiting', 'Table 1', 'Pending', '10:05']) expect(container.textContent).toContain(text);
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('/app/ury-service-request/REQ-1');
+    expect(container.textContent).toContain('Table 1 · 2m');
+    expect(container.querySelector('a')).toBeNull();
   });
-  it('renders loading without a fabricated zero', async () => {
+  it('omits age until the server clock is known', async () => {
+    await render();
+    expect(container.textContent).toContain('Table 1');
+    expect(container.textContent).not.toMatch(/· \d+m/);
+  });
+  it('shows a polling failure after an initially empty response', async () => {
+    vi.useFakeTimers();
+    requests = [];
+    await render();
+    vi.mocked(call.get).mockImplementation(async (method: string, args: any) => {
+      if (args?.doctype === 'URY Table') throw Error('Offline');
+      return nativeRead(method, args);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    expect(container.querySelector('[role=status]')?.textContent).toMatch(/refresh failed/i);
+  });
+  it('occupies zero height during the initial read', async () => {
     vi.mocked(call.get).mockImplementation(() => new Promise(() => {}));
     await render();
-    expect(container.textContent).toContain('Loading bill requests');
+    expect(container.childElementCount).toBe(0);
     expect(container.textContent).not.toContain('0 waiting');
   });
   it('renders unavailable on read failure, never zero, then retries with Refresh', async () => {
@@ -95,8 +111,7 @@ describe('read-only bill-request strip', () => {
   });
   it('renders explicit empty after a successful read', async () => {
     requests = []; await render();
-    expect(container.textContent).toContain('Bill requests: 0 waiting');
-    expect(container.textContent).toContain('No bill requests waiting');
+    expect(container.childElementCount).toBe(0);
   });
   it('selects an exact invoice in the loaded queue without searching', async () => {
     search = [queue[0]];
@@ -164,7 +179,7 @@ describe('read-only bill-request strip', () => {
     await render(); await click('REQ-1');
     expect(container.textContent).toContain('Request has no linked table or bill');
     expect(select).not.toHaveBeenCalled(); expect(call.get).toHaveBeenCalledTimes(3);
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('/app/ury-service-request/REQ-1');
+    expect(container.querySelector('a')).toBeNull();
   });
   it('renders the request count and controls in French', async () => {
     await initI18n('fr'); await render();
@@ -200,7 +215,7 @@ describe('read-only bill-request strip', () => {
     await render(); expect(call.get).toHaveBeenCalledTimes(3);
     await act(async () => vi.advanceTimersByTimeAsync(30000)); expect(call.get).toHaveBeenCalledTimes(6);
     requests = []; await act(async () => vi.advanceTimersByTimeAsync(30000));
-    expect(container.textContent).toContain('0 waiting');
+    expect(container.childElementCount).toBe(0);
     await act(async () => root.unmount()); expect(vi.getTimerCount()).toBe(timers);
     await act(async () => vi.advanceTimersByTimeAsync(30000)); expect(call.get).toHaveBeenCalledTimes(9);
     root = createRoot(container);
@@ -220,7 +235,7 @@ describe('read-only bill-request strip', () => {
   it('shows empty without reading requests when the branch has no readable tables', async () => {
     tables = [];
     await render();
-    expect(container.textContent).toContain('No bill requests waiting');
+    expect(container.childElementCount).toBe(0);
     expect(call.get).not.toHaveBeenCalledWith('frappe.client.get_list', expect.objectContaining({ doctype: 'URY Service Request' }));
   });
   it('fails closed without native list reads when the till branch is missing', async () => {

@@ -75,7 +75,7 @@ class URYMenu(Document):
                 continue
             users = get_users_with_role(role_name, branch=self.branch)
             for user in users:
-                create_system_notification(message, user.name, subject)
+                create_system_notification(message, user.name, subject, document_type="URY Menu", document_name=self.name)
 
     def on_update(self):
         """Sync Price List"""

@@ -99,6 +99,11 @@ export function extractAuthErrorCode(errorOrMessage: unknown): AuthRefusalCode |
   return null;
 }
 
+export function isReasonRequiredError(error: unknown): boolean {
+  const raw = typeof error === 'string' ? error : parseFrappeError(error, '');
+  return /POS-(?:AUTH-REASON|REASON-(?:NOTE-)?REQUIRED)/.test(raw);
+}
+
 export function isAuthRequiredError(errorOrMessage: unknown): boolean {
   return extractAuthErrorCode(errorOrMessage) === 'POS-AUTH-REQUIRED';
 }

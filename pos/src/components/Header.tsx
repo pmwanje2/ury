@@ -2,7 +2,7 @@ import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-ses
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
 import { t, tUser } from '../i18n';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Command,
   User,
@@ -31,6 +31,8 @@ import PairTabletDialog from './PairTabletDialog';
 import StaffPinsDialog from './StaffPinsDialog';
 import TillCashDialog from './TillCashDialog';
 import { useApprovalPin } from './ApprovalPinProvider';
+import { useShiftState } from '../lib/shift-state';
+import FloorAlertsBell from './FloorAlertsBell';
 import OutletSwitcher from './OutletSwitcher';
 import TimeclockButton from './TimeclockButton';
 import ShiftReportDialog from './ShiftReportDialog';
@@ -68,6 +70,7 @@ const Header = () => {
   const [showShiftReport, setShowShiftReport] = useState(false);
   const posProfileName = posProfile?.name;
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
+  const shiftState = useShiftState(posProfile);
   const activeBusinessDate = posProfile?.active_business_date || null;
   const shiftReportAvailable = Boolean(posProfile?.shift_report_available);
 
@@ -258,7 +261,12 @@ const Header = () => {
           )}
 
           {/* G44: Operational Business Date badge (hidden when siteops#8609 absent) */}
-          {activeBusinessDate && (
+          {shiftState === 'expired' && <div role="alert" className="rounded bg-red-700 px-2 py-1 text-white">
+            <strong>{t('floor.expired')}</strong> {!outbox.offline && !outbox.replaying && !outbox.rows.length && <Link className="underline" to="/settings#close-shift">{t('header.close_shift')}</Link>}
+          </div>}
+          {shiftState === 'expiring' && <span className="rounded bg-red-100 px-2 py-1 text-red-800">{t('floor.expires', { time: posProfile?.shift_post_until?.slice(11, 16) ?? '' })}</span>}
+          {shiftState === 'lagging' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">{t('floor.day_close')}</span>}
+          {shiftState === 'current' && activeBusinessDate && (
             shiftReportAvailable ? (
               <button
                 type="button"
@@ -314,6 +322,7 @@ const Header = () => {
               <span className="sr-only sm:not-sr-only text-xs sm:text-sm whitespace-nowrap">{t('header.till_cash')}</span>
             </Button>
           )}
+          {user?.name && !outbox.offline && <FloorAlertsBell key={user.name} />}
           {/* Printer status (fail-closed when the watch app is absent) */}
           {!printStatusDisabled && <PrinterStatusButton />}
           {/* User menu */}

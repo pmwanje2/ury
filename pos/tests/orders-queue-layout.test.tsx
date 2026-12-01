@@ -37,7 +37,7 @@ function freshOrder(): Order {
     cashier: 'cashier@example.com', waiter: 'samuel.otieno@domain.example',
     customer: 'Dr. Elena Rostova', customer_name: 'Dr. Elena Rostova',
     custom_guest_label: 'Dr. Elena Rostova (Rm 408)',
-    mobile_number: '', posting_date: '2026-10-02', posting_time: '10:00:00', age_minutes: 45,
+    mobile_number: '', posting_date: '2026-10-02', creation: '2026-10-02 13:01:00', posting_time: '22:34:00', age_minutes: 608,
     order_type: 'Dine In', custom_split_from: '', custom_merged_pos_invoice: '', custom_merged_total: 0,
   };
 }
@@ -250,14 +250,41 @@ describe('U-1 order card header', () => {
     }
   });
 
+  it.each([[{}, ''], [{check_age_warning_minutes: 600}, 'text-amber-700'], [{check_age_critical_minutes: 605}, 'text-red-700']] as const)('uses configured age thresholds %o', async (thresholds, color) => {
+    const original = state.profile;
+    state.profile = { ...original, ...thresholds };
+    try {
+      await renderOrders();
+      const age = onlyElementWithText(orderCard(), '10:08');
+      expect(age.className.match(/text-(amber|red)-700/)?.[0] ?? '').toBe(color);
+    } finally { state.profile = original; }
+  });
+
+  it('updates age and both thresholds on a quiet check without refreshing the queue', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    const original = state.profile;
+    const thresholds = { check_age_warning_minutes: 609, check_age_critical_minutes: 610 };
+    state.profile = { ...original, ...thresholds };
+    state.order.age_origin_ms = Date.now() - 608 * 60000;
+    try {
+      await renderOrders();
+      expect(onlyElementWithText(orderCard(), '10:08').className).not.toMatch(/amber|red/);
+      await act(async () => vi.advanceTimersByTimeAsync(60000));
+      expect(onlyElementWithText(orderCard(), '10:09').className).toContain('text-amber-700');
+      await act(async () => vi.advanceTimersByTimeAsync(60000));
+      expect(onlyElementWithText(orderCard(), '10:10').className).toContain('text-red-700');
+    } finally { state.profile = original; vi.useRealTimers(); }
+  });
+
   it('keeps the date, the time and the age each whole, wrapping between them', async () => {
     // Measured at 1280px: "Nov 23, / 1:45 PM" beside "45 / min".
     await renderOrders();
     const card = orderCard();
-    const age = onlyElementWithText(card, '45 min');
+    const age = onlyElementWithText(card, '10:08');
     const row = age.parentElement!;
     const date = Array.from(row.children).find((child) => child !== age && child.tagName === 'SPAN')!;
-    expect(date.textContent).toMatch(/10:00/);
+    expect(date.textContent).toBe('Opened 13:01');
+    expect(card.textContent).not.toContain('10:34 PM');
     expect(getComputedStyle(row).flexWrap).toBe('wrap');
     for (const part of [date, age]) expect(getComputedStyle(part).whiteSpace).toBe('nowrap');
     expect(getComputedStyle(row.querySelector('svg')!).flexShrink).toBe('0');
@@ -274,19 +301,10 @@ describe('U-1 order queue at the widths a till runs at', () => {
     });
   });
 
-  it.each([1280, 1440])('gives the cards the full width at %ipx and puts Notifications under them', async (width) => {
+  it.each([1024, 1280, 1440, 1536])('leaves the full center grid to the checks at %ipx', async width => {
     await atViewport(width, async () => {
       await renderOrders();
-      const rail = container.querySelector('section[aria-label="Notifications"]')!;
-      expect(getComputedStyle(rail.parentElement!).gridTemplateColumns).not.toMatch(/14rem/);
-    });
-  });
-
-  it('puts Notifications beside the cards once the screen is 2xl wide', async () => {
-    await atViewport(1536, async () => {
-      await renderOrders();
-      const rail = container.querySelector('section[aria-label="Notifications"]')!;
-      expect(getComputedStyle(rail.parentElement!).gridTemplateColumns).toMatch(/14rem/);
+      expect(container.querySelector('section[aria-label="Notifications"]')).toBeNull();
     });
   });
 });

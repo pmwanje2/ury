@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import FloorAlertsBell from '../src/components/FloorAlertsBell';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postcss from 'postcss';
@@ -114,7 +115,7 @@ afterEach(async () => {
 
 async function renderOrders() {
   await act(async () => root.render(
-    <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Orders /></MemoryRouter>,
+    <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Orders /><FloorAlertsBell /></MemoryRouter>,
   ));
   const row = container.querySelector('.sticky.bottom-0');
   expect(row).not.toBeNull();
@@ -186,7 +187,7 @@ describe('Orders visible cashier actions', () => {
     );
     expect(split).toBeDefined();
     await act(async () => split!.click());
-    const dialog = container.querySelector('[role="dialog"]');
+    const dialog = container.querySelector('[role="dialog"]:not([hidden])');
     expect(dialog?.textContent).toContain('Split bill');
     expect(dialog?.textContent).toContain('POS-INV-1');
     expect(dialog?.textContent).toContain('Soup');
@@ -209,7 +210,7 @@ describe('Orders visible cashier actions', () => {
     expect(settle).toBeDefined();
     expect(print).toBeDefined();
     await act(async () => settle!.click());
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"]:not([hidden])')).toBeNull();
     await act(async () => print!.click());
     expect(printOrder).toHaveBeenCalledWith({
       orderId: 'POS-INV-1', posProfile: state.profile, printFormat: 'Bill',
@@ -237,11 +238,20 @@ describe('Outstanding settlement working area', () => {
     await renderOrders();
     const tabs = Array.from(container.querySelectorAll('nav button'));
     expect(tabs[0]?.textContent).toBe('Outstanding');
-    expect(container.textContent).toContain('Bill requests: 0 waiting');
+    expect(container.textContent).not.toContain('Bill requests: 0 waiting');
     const strip = container.querySelector('[aria-label="Bill requests"]');
-    const card = container.querySelector('h3[title="POS-INV-1"]');
-    expect(strip).not.toBeNull();
-    expect(strip!.compareDocumentPosition(card!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(strip).toBeNull();
+  });
+
+  it('badges the exact requested invoice on the check card', async () => {
+    const read = vi.mocked(call.get).getMockImplementation()!;
+    vi.mocked(call.get).mockImplementation(async (method, args: any) => {
+      if (args?.doctype === 'URY Table') return { message: [{name: 'Table 1'}] };
+      if (args?.doctype === 'URY Service Request') return { message: [{name: 'REQ', table: 'Table 1', invoice: state.order.name, requested_at: '2026-10-02 10:00:00'}] };
+      return read(method, args);
+    });
+    await renderOrders();
+    expect(container.querySelector('h3[title="POS-INV-1"]')?.closest('[class*="cursor-pointer"]')?.textContent).toContain('Bill requested');
   });
 
   it.each([0, 1])('shows server age, printed=$printed state, waiter, items and existing split/merge badges', async (printed) => {
@@ -251,7 +261,7 @@ describe('Outstanding settlement working area', () => {
     state.order.custom_merged_total = 10;
     await renderOrders();
     const card = container.querySelector('h3[title="POS-INV-1"]')!.closest('[class*="cursor-pointer"]')!;
-    for (const content of ['42 min', printed ? 'Printed' : 'Not printed', 'Waiter', '2× Soup', 'Dine In', '50', 'Split bill', 'Merged bill']) {
+    for (const content of ['0:42', printed ? 'Printed' : 'Not printed', 'Waiter', '2× Soup', 'Dine In', '50', 'Split bill', 'Merged bill']) {
       expect(card.textContent).toContain(content);
     }
   });
@@ -268,9 +278,9 @@ describe('Outstanding settlement working area', () => {
     vi.spyOn(call, 'post').mockResolvedValue({ message: { new_invoice: 'POS-CHILD' } });
     const row = await renderOrders();
     await act(async () => buttonIn(row, 'Split bill')!.click());
-    const multiCheck = container.querySelector('[role="dialog"]')!;
+    const multiCheck = container.querySelector('[role="dialog"]:not([hidden])')!;
     await act(async () => buttonIn(multiCheck, 'Split to a named check')!.click());
-    const dialog = container.querySelector('[role="dialog"]')!;
+    const dialog = container.querySelector('[role="dialog"]:not([hidden])')!;
     await act(async () => (dialog.querySelector('[role="button"]') as HTMLElement).click());
     await act(async () => dialog.querySelector<HTMLButtonElement>('button:has(svg.lucide-minus)')!.click());
     state.fetchOrders.mockClear();
@@ -283,37 +293,31 @@ describe('Outstanding settlement working area', () => {
   it('keeps the strip available while the invoice queue is unavailable', async () => {
     // Queue failure must not conceal the independently readable native request records.
     state.error = 'Invoice list unavailable';
-    await act(async () => root.render(<MemoryRouter><Orders /></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter><Orders /><FloorAlertsBell /></MemoryRouter>));
     expect(container.textContent).toContain('Invoice list unavailable');
-    expect(container.textContent).toContain('Bill requests: 0 waiting');
-  });
-
-  it('reserves room for the cashier queue and notifications above the detail pane on phones', async () => {
-    await renderOrders();
-    const queue = container.querySelector('[aria-label="Notifications"]')!.parentElement!.parentElement!;
-    expect(getComputedStyle(queue).flexShrink).toBe('0');
+    expect(container.textContent).not.toContain('Bill requests: 0 waiting');
   });
 
   it.each(['normal', 'empty', 'error'])('shows operational notifications alongside the %s queue', async (queue) => {
     state.empty = queue === 'empty';
     state.error = queue === 'error' ? 'Invoice list unavailable' : null;
-    await act(async () => root.render(<MemoryRouter><Orders /></MemoryRouter>));
-    expect(container.querySelector('[aria-label="Notifications"]')?.textContent).toContain('Food ready: Table 1 (KOT-1)');
-    expect(container.textContent).toContain('Bill requests: 0 waiting');
+    await act(async () => root.render(<MemoryRouter><Orders /><FloorAlertsBell /></MemoryRouter>));
+    expect(container.querySelector('section[aria-label="Floor alerts"]')?.textContent).toContain('Food ready: Table 1 (KOT-1)');
+    expect(container.textContent).not.toContain('Bill requests: 0 waiting');
   });
 
   it.each(['Split bill', 'Settle bill'])('refreshes alerts without resetting the check, filter, focus or %s dialog', async (label) => {
     vi.useFakeTimers();
     const row = await renderOrders();
     await act(async () => buttonIn(row, label)!.click());
-    const dialog = container.querySelector('[role="dialog"]')!;
+    const dialog = container.querySelector('[role="dialog"]:not([hidden])')!;
     expect(dialog).not.toBeNull();
     const input = dialog.querySelector<HTMLElement>('input,button')!;
     input.focus();
     const calls = state.fetchOrders.mock.calls.length;
     await act(async () => vi.advanceTimersByTimeAsync(30000));
-    expect(container.querySelector('[aria-label="Notifications"]')?.textContent).toContain('Food ready: Table 1 (KOT-1)');
-    expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(container.querySelector('section[aria-label="Floor alerts"]')?.textContent).toContain('Food ready: Table 1 (KOT-1)');
+    expect(container.querySelector('[role="dialog"]:not([hidden])')).toBe(dialog);
     expect(document.activeElement).toBe(input);
     expect(state.fetchOrders.mock.calls.length).toBe(calls);
     expect(state.setSelectedStatus).not.toHaveBeenCalled();
@@ -329,6 +333,7 @@ describe('Outstanding settlement working area', () => {
       return nativeRead(method, args);
     });
     await renderOrders();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="Floor alerts"]')!.click());
     const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Open check');
     expect(button, 'food-ready should offer its matching check').toBeDefined();
     await act(async () => button!.click());
@@ -348,11 +353,12 @@ describe('Outstanding settlement working area', () => {
     });
     if (failure === 'refused detail') state.selectOrder.mockResolvedValueOnce(false);
     await renderOrders();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="Floor alerts"]')!.click());
     const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Open check');
     expect(button).toBeDefined(); await act(async () => button!.click());
     if (failure !== 'refused detail') expect(state.selectOrder).not.toHaveBeenCalled();
     expect(call.post).not.toHaveBeenCalled();
-    expect(container.querySelector('a[href="/app/ury-kot/KOT-1"]')).not.toBeNull();
+    expect(container.querySelector('a[href^="/app/"]')).toBeNull();
     expect(container.textContent).toContain('Check unavailable');
   });
 });

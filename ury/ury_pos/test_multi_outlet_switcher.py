@@ -311,6 +311,7 @@ def _build_frappe_for_outlets(store: FakeOutletStore, user="staff@example.test",
         flt=lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0),
         get_datetime=lambda v=None: "2026-11-24 10:00:00",
         getdate=lambda v=None: "2026-11-24",
+        now_datetime=lambda: __import__("datetime").datetime(2026, 11, 24, 10),
         nestedset=MagicMock(),
         validate_phone_number=MagicMock(),
     )
@@ -351,6 +352,7 @@ class TestMultiOutletSwitcherAndBusinessDate(unittest.TestCase):
                 {
                     "frappe": frappe,
                     "frappe.utils": utils,
+                    "frappe.model.document": _stub("frappe.model.document", Document=object),
                     "frappe.core": _stub("frappe.core"),
                     "frappe.core.doctype": _stub("frappe.core.doctype"),
                     "frappe.core.doctype.user_permission": _stub("frappe.core.doctype.user_permission"),
@@ -462,6 +464,15 @@ class TestMultiOutletSwitcherAndBusinessDate(unittest.TestCase):
         with self.assertRaises(Refused) as ctx:
             oc.assert_no_conflicting_open_till("Pool Bar POS", user="staff@example.test")
         self.assertIn("[POS-OUTLET-OPEN-TILL-ACTIVE]", str(ctx.exception))
+
+    def test_business_date_lookup_failure_is_logged_and_returns_unknown(self):
+        _, frappe, oc, api, _ = self._env()
+        oc.set_active_outlet("Main Grill POS")
+        with patch.object(oc, "get_business_date_and_report_meta", side_effect=RuntimeError("database unavailable")), \
+             patch.object(frappe, "log_error", create=True) as log:
+            profile = api.getPosProfile()
+        self.assertEqual(profile.get("business_date_state"), "unknown")
+        log.assert_called_once()
 
     def test_g44_business_date_and_shift_x_report_present_and_graceful_absent(self):
         # Present case (siteops#8609 installed)

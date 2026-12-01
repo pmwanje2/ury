@@ -82,10 +82,12 @@ vi.mock("@ury/ui", async () => {
   };
 });
 
-vi.mock("../i18n", () => ({
-  t: (key: string) => key,
+vi.mock("../i18n", async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../i18n')>();
+  return { ...actual, t: (key: string, params?: Record<string, string | number>) =>
+    key.startsWith('floor.') ? actual.t(key, params) : key,
   tUser: (name: string | null | undefined) => name ?? "",
-}));
+}; });
 
 describe("Header", () => {
   beforeEach(() => {
@@ -94,6 +96,33 @@ describe("Header", () => {
     vi.clearAllMocks();
     mockPosProfile.value = null;
     mockIsPrintStatusDisabled.mockReturnValue(false);
+  });
+
+  it("opens floor alerts from the bell and closes on Escape or backdrop click", async () => {
+    render(<BrowserRouter><Header /></BrowserRouter>);
+    const bell = screen.getByRole("button", { name: /floor alerts/i });
+    await userEvent.click(bell);
+    expect(screen.getByRole("dialog", { name: /floor alerts/i })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(bell);
+    await userEvent.click(screen.getByLabelText("Dismiss floor alerts"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([["lagging", "Day close due"], ["expiring", "Shift expires 10:00"], ["expired", "Shift expired"]])("shows the %s shift warning", (state, label) => {
+    mockPosProfile.value = { business_date_state: state, shift_post_until: "2026-12-02 10:00:00" };
+    render(<BrowserRouter><Header /></BrowserRouter>);
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
+  it('localizes the bell and stale business date in French', async () => {
+    const { initI18n } = await import('../i18n');
+    await initI18n('fr');
+    mockPosProfile.value = { business_date_state: 'lagging' };
+    render(<BrowserRouter><Header /></BrowserRouter>);
+    expect(screen.getByText('Clôture de journée requise')).toBeVisible();
+    expect(screen.getByRole('button', { name: /Alertes en salle/ })).toBeVisible();
   });
 
   it("renders the header", () => {

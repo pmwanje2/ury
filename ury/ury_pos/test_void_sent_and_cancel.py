@@ -800,6 +800,9 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
             ]
         )
         result = self.qty_mod.reduce_order_item_qty(inv.name, "ROW-HELD", 1)
+        # No KOT or waste writes follow a held-line save. Its returned revision is final.
+        self.assertEqual(result["modified"], inv.modified)
+        self.assertNotIn((("POS Invoice", inv.name, "modified"), {}), self.h.frappe.db.get_value.call_args_list)
         self.assertEqual(result["new_qty"], 1)
         self.assertEqual(result["cancel_kot_names"], [])
         self.assertEqual(self.h.stock_entries, [])
@@ -827,6 +830,25 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
         self.assertEqual(self.h.stock_entries, [])
 
     # --- 2. Sent item reduction via reduce_order_item_qty (row 6) ---
+
+    def test_reduction_returns_locked_and_final_persisted_versions_and_quantities(self):
+        self.h.frappe.session.user = "manager@example.test"
+        inv = self.h.add_invoice()
+        before = inv.modified
+        persisted = "2026-11-24 10:01:00.123456"
+        db_read = self.h.frappe.db.get_value.side_effect
+
+        def read_after_save(doctype, name=None, field=None, **kwargs):
+            if (doctype, name, field) == ("POS Invoice", inv.name, "modified") and inv.save.called:
+                return persisted
+            return db_read(doctype, name, field, **kwargs)
+
+        # A document hook may write through a second Document instance.
+        self.h.frappe.db.get_value.side_effect = read_after_save
+        result = self.qty_mod.reduce_order_item_qty(inv.name, "ROW-1", 0, reason="VOID-GUEST")
+        self.assertEqual(result["previous_modified"], before)
+        self.assertEqual(result["changed_quantities"], {"ROW-1": 0})
+        self.assertEqual(result["modified"], persisted)
 
     def test_reduce_sent_item_requires_reason_before_mutation(self):
         self.h.frappe.session.user = "manager@example.test"
@@ -1144,6 +1166,16 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
         self.assertEqual(len(self.h.stock_entries), 1)
         self.assertEqual([(r.item_code, r.qty) for r in self.h.stock_entries[0].items], [("STEAK", 2.0)])
         self.assertEqual(cancel_kot.get("custom_waste_stock_entry"), self.h.stock_entries[0].name)
+
+    def test_cancel_delay_notification_links_to_invoice(self):
+        self.h.frappe.session.user = "manager@example.test"
+        inv = self.h.add_invoice()
+        with patch.object(self.order_mod, "get_alert_rule", return_value={"notify_roles": [{"role": "Manager"}]}), \
+             patch.object(self.order_mod, "get_datetime", return_value=datetime(2026, 11, 24, 11)), \
+             patch.object(self.order_mod, "get_users_with_role", return_value=[{"name": "manager@example.test"}]), \
+             patch.object(self.order_mod, "create_system_notification") as notify:
+            self.order_mod.cancel_order(inv.name, "VOID-GUEST")
+        self.assertEqual(notify.call_args.kwargs, {"document_type": "POS Invoice", "document_name": inv.name})
 
     def test_cancel_unsent_all_held_open_check_stays_free_for_check_owner(self):
         self.h.frappe.session.user = "waiter1@example.test"

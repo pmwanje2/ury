@@ -115,7 +115,7 @@ def _check_invoice(inv):
 			continue
 		users = get_users_with_role(role_name, branch=inv.branch)
 		for user in users:
-			create_system_notification(message, user.name, subject)
+			create_system_notification(message, user.name, subject, document_type="POS Invoice", document_name=inv.name)
 
 
 def _already_alerted(subject):
