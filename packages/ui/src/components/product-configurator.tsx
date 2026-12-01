@@ -119,6 +119,11 @@ export function ProductConfigurator({
 }: ProductConfiguratorProps) {
   const [imageFailed, setImageFailed] = useState(false)
   const showImage = Boolean(imageUrl) && !imageFailed
+  const [step, setStep] = useState<string | null>(null)
+  useEffect(() => setStep(null), [itemCode])
+  const stepped = modifierGroups.filter(group => group.required).length > 1
+  const incomplete = modifierGroups.filter(group => group.selectedCount < group.minSelections)
+  const active = modifierGroups.find(group => group.name === step) ?? incomplete[0] ?? modifierGroups[0]
   const hasModifierGroups = modifierGroups.length > 0
 
   useEffect(() => {
@@ -244,7 +249,18 @@ export function ProductConfigurator({
           <div className="mb-6 space-y-5 overflow-y-auto">
             {hasModifierGroups && (
               <div className="space-y-5" data-testid="modifier-groups-section">
-                {modifierGroups.map((group) => {
+                {stepped && (
+                  <nav aria-label="Modifier groups" className="flex flex-wrap gap-2">
+                    {modifierGroups.map(group => (
+                      <button key={group.name} type="button" onClick={() => setStep(group.name)}
+                        aria-current={active === group ? 'step' : undefined}
+                        className="min-h-11 rounded-full border px-3 aria-[current=step]:border-blue-600">
+                        {group.displayTitle}{group.selectedCount < group.minSelections && ` · Choose ${group.minSelections - group.selectedCount} more`}
+                      </button>
+                    ))}
+                  </nav>
+                )}
+                {(stepped ? [active] : modifierGroups).map((group) => {
                   const isMissing = group.required && group.selectedCount < Math.max(1, group.minSelections)
                   return (
                     <section key={group.name} className="space-y-2.5" aria-label={group.displayTitle}>
@@ -333,7 +349,12 @@ export function ProductConfigurator({
                             type="button"
                             disabled={!opt.available}
                             aria-pressed={opt.selected}
-                            onClick={() => onToggleModifierOption?.(group.name, opt.optionCode)}
+                            onClick={() => {
+                              onToggleModifierOption?.(group.name, opt.optionCode)
+                              if (stepped && group.required && group.maxSelections === 1) {
+                                setStep(incomplete.find(candidate => candidate.name !== group.name)?.name ?? group.name)
+                              }
+                            }}
                             className={cn(
                               'flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-start text-sm font-medium transition-colors touch-manipulation',
                               !opt.available

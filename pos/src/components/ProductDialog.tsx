@@ -314,6 +314,7 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
     if (!opt || opt.available === false) return;
 
     const activePrefix = grp.allow_prefixes ? activePrefixByGroup[groupName] || null : null;
+    setActivePrefixByGroup((prev) => ({ ...prev, [groupName]: null }));
     const minReq = Math.max(grp.min_selections || 0, grp.required ? 1 : 0);
     const maxSel = grp.max_selections || 0;
 
