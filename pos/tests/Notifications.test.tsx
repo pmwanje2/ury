@@ -161,6 +161,11 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
     expect(panel().textContent).not.toContain('ERP notice');
     expect(panel().querySelector('a[href^="/app/"]')).toBeNull();
   });
+  it('keeps readable floor alerts available when the separate badge count fails', async () => {
+    vi.mocked(call.get).mockRejectedValue(new Error('Count unavailable'));
+    await act(async () => root.render(<MemoryRouter><FloorAlertsBell /></MemoryRouter>));
+    expect(container.textContent).toContain('Food ready: Table 1 (KOT-1)');
+  });
   it('counts unread floor alerts independently of its bounded history pages', async () => {
     const all = Array.from({ length: 41 }, (_, i) => alert({ name: String(i), subject: 'Notice ' + i }));
     vi.mocked(call.get).mockImplementation(async <T,>(method: string) =>
