@@ -61,6 +61,7 @@ class Credit(unittest.TestCase):
                 return_value=20,
             )
         )
+        self.enterContext(patch("erpnext.selling.doctype.customer.customer.frappe", self.f))
         self.disabled = 0
         self.limit = 150
         self.events = []
@@ -107,6 +108,8 @@ class Credit(unittest.TestCase):
         return bill
 
     def value(self, dt, filters, field=None, **kw):
+        if dt == "Customer" and field == ["on_hold", "release_date"]:
+            return 0, None
         if dt == "Customer":
             return None if isinstance(field, list) else self.disabled
         if dt == "Customer Credit Limit":
