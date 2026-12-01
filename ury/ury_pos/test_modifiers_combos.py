@@ -669,6 +669,22 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 					with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
 						mods.validate_pos_invoice_modifiers(invoice)
 
+	def test_split_child_inherits_grandfathered_line_only_during_server_split(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			row = Row(item_code="RIBEYE", qty=1, reservation_line_key="steak")
+			child = Doc(items=[row], is_new=lambda: True, custom_split_from="SOURCE",
+				branch="Main", company="Maximus Hospitality", selling_price_list="Menu A")
+			saved = Doc(items=[Row(row)])
+			with patch.object(self.framework, "get_doc", return_value=saved):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(child)
+				self.framework.flags.ury_bill_split = True
+				mods.validate_pos_invoice_modifiers(child)
+				child.items = [Row(row, reservation_line_key="fresh")]
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(child)
+
 	def test_sent_line_modifier_change_requires_void_and_rering(self):
 		with patch.dict(sys.modules, self.modules):
 			_, _, _, mods = self._load_engines()
