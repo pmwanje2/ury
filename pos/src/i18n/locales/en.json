@@ -1597,6 +1597,18 @@
     "increase_return_qty": "Increase return quantity for {{item}}"
   },
   "floor": {
+    "closed": "Business date closed by Night Audit",
+    "day_end": "End of business day",
+    "max_duration": "Maximum shift duration reached",
+    "continue_date": "Continue on {{date}}",
+    "close_carry": "Close shift & carry over",
+    "date_unknown": "Business date unavailable — retrying",
+    "audit_pending": "Business date {{date}} · Night Audit pending",
+    "rolled": "Shift business date updated",
+    "roll_failed": "Unable to update the shift business date",
+    "shift_busy": "Shift is busy. Retry payment.",
+    "date_label": "Business date",
+    "carry_summary": "Carry over {{count}} open checks · {{amount}}",
     "alerts": "Floor alerts",
     "unread": "Floor alerts ({{count}} unread)",
     "dismiss": "Dismiss floor alerts",

@@ -211,3 +211,5 @@ test('a pending on-account settlement cannot be submitted twice', async () => {
   expect(post).toHaveBeenCalledOnce();
   await act(async () => finish({ message: { docstatus: 1 } }));
 });
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));

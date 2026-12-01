@@ -18,8 +18,28 @@ export interface PaymentModeMeta {
   halo_max_amount?: number;
 }
 
+export interface BusinessDateSnapshot {
+  active_opening_entry?: string | null;
+  check_age_warning_minutes?: number;
+  check_age_critical_minutes?: number;
+  expected_business_date?: string | null;
+  business_date_state?: 'current' | 'closed' | 'audit_overdue' | 'lagging' | 'expiring' | 'expired' | 'unknown';
+  business_date_lagging_at?: string | null;
+  shift_post_until?: string | null;
+  shift_clock?: string | null;
+  shift_clock_received_at?: number;
+  active_business_date?: string | null;
+  shift_end_reason?: 'night_audit' | 'audit_stuck' | 'business_day_end' | 'max_duration' | null;
+  business_date_closed_by?: {audit: string; completed_at: string} | null;
+  audit_overdue?: boolean;
+  calendar_business_date?: string;
+  business_date_closed?: boolean;
+  shift_has_postings?: boolean;
+  open_checks_count?: number;
+}
+
 // Limited fields response
-export interface PosProfileLimited {
+export interface PosProfileLimited extends BusinessDateSnapshot {
   pos_profile: string;
   branch: string;
   company: string;
@@ -91,16 +111,6 @@ export interface PosProfileLimited {
   available_outlets?: AvailableOutlet[];
   available_outlets_count?: number;
   /** G44: active shift business date & Shift X/Z report availability. */
-  active_opening_entry?: string | null;
-  check_age_warning_minutes?: number;
-  check_age_critical_minutes?: number;
-  expected_business_date?: string | null;
-  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
-  business_date_lagging_at?: string | null;
-  shift_post_until?: string | null;
-  shift_clock?: string | null;
-  shift_clock_received_at?: number;
-  active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
   custom_drawer_pin?: number | string | null;
@@ -129,7 +139,7 @@ interface RolePermission {
 }
 
 // Full POS Profile response
-export interface PosProfileFull extends CoversProfile {
+export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   ury_enable_hold_fire?: number;
   default_fire_delay_minutes?: number;
   fire_time_zone?: string;
@@ -194,16 +204,6 @@ export interface PosProfileFull extends CoversProfile {
   require_clock_in_to_order?: number;
   block_clock_out_with_open_work?: number;
   require_tip_declaration?: number;
-  active_opening_entry?: string | null;
-  check_age_warning_minutes?: number;
-  check_age_critical_minutes?: number;
-  expected_business_date?: string | null;
-  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
-  business_date_lagging_at?: string | null;
-  shift_post_until?: string | null;
-  shift_clock?: string | null;
-  shift_clock_received_at?: number;
-  active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
   custom_allow_fx_rate_override?: number;
@@ -268,16 +268,6 @@ export interface PosProfileCombined extends PosProfileFull {
   block_clock_out_with_open_work?: number;
   require_tip_declaration?: number;
   available_outlets_count?: number;
-  active_opening_entry?: string | null;
-  check_age_warning_minutes?: number;
-  check_age_critical_minutes?: number;
-  expected_business_date?: string | null;
-  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
-  business_date_lagging_at?: string | null;
-  shift_post_until?: string | null;
-  shift_clock?: string | null;
-  shift_clock_received_at?: number;
-  active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
 }
@@ -417,6 +407,13 @@ function combinePosProfiles(
       limitedProfile.active_opening_entry ?? fullProfile.active_opening_entry ?? null,
     check_age_warning_minutes: limitedProfile.check_age_warning_minutes ?? fullProfile.check_age_warning_minutes,
     check_age_critical_minutes: limitedProfile.check_age_critical_minutes ?? fullProfile.check_age_critical_minutes,
+    shift_end_reason: limitedProfile.shift_end_reason ?? fullProfile.shift_end_reason,
+    shift_has_postings: limitedProfile.shift_has_postings ?? fullProfile.shift_has_postings,
+    business_date_closed_by: limitedProfile.business_date_closed_by ?? fullProfile.business_date_closed_by,
+    audit_overdue: limitedProfile.audit_overdue ?? fullProfile.audit_overdue,
+    calendar_business_date: limitedProfile.calendar_business_date ?? fullProfile.calendar_business_date,
+    open_checks_count: limitedProfile.open_checks_count ?? fullProfile.open_checks_count,
+    business_date_closed: limitedProfile.business_date_closed ?? fullProfile.business_date_closed,
     expected_business_date: limitedProfile.expected_business_date ?? fullProfile.expected_business_date,
     business_date_state: limitedProfile.business_date_state ?? fullProfile.business_date_state,
     business_date_lagging_at: limitedProfile.business_date_lagging_at ?? fullProfile.business_date_lagging_at,

@@ -52,6 +52,10 @@ export interface POSOpeningOccupiedEntry {
 }
 
 export interface POSOpeningContext {
+  expected_business_date?: string;
+  business_date_preview?: string;
+  audit_overdue?: boolean;
+  business_date_closed?: boolean;
   company: string;
   company_currency?: string;
   currency_symbol?: string;

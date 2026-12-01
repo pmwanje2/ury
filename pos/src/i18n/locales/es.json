@@ -1370,6 +1370,18 @@
     "increase_return_qty": "Aumentar cantidad a devolver de {{item}}"
   },
   "floor": {
+    "closed": "Fecha de negocio cerrada por la auditoría nocturna",
+    "day_end": "Fin del día de negocio",
+    "max_duration": "Duración máxima del turno alcanzada",
+    "continue_date": "Continuar el {{date}}",
+    "close_carry": "Cerrar turno y trasladar cuentas",
+    "date_unknown": "Fecha de negocio no disponible — reintentando",
+    "audit_pending": "Fecha de negocio {{date}} · Auditoría nocturna pendiente",
+    "rolled": "Fecha del turno actualizada",
+    "roll_failed": "No se pudo actualizar la fecha del turno",
+    "shift_busy": "Turno ocupado. Reintente el pago.",
+    "date_label": "Fecha de negocio",
+    "carry_summary": "Trasladar {{count}} cuentas abiertas · {{amount}}",
     "alerts": "Alertas de sala",
     "unread": "Alertas de sala ({{count}} sin leer)",
     "dismiss": "Cerrar alertas de sala",

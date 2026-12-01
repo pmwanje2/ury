@@ -23,7 +23,8 @@ let root: Root;
 beforeEach(async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.spyOn(call, 'get').mockResolvedValue({ message: [] });
+  vi.spyOn(call, 'get').mockImplementation(async method => method === 'ury.ury_pos.api.get_shift_state'
+    ? { message: {business_date_state: 'current', shift_clock: '2026-12-01 08:00:00'} } : { message: [] });
   vi.stubGlobal('indexedDB', new IDBFactory());
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
   Object.defineProperty(navigator, 'locks', { configurable: true, value: testLocks() });

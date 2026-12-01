@@ -1,3 +1,4 @@
+import { saveOpeningFloat } from '../lib/next-opening-defaults';
 import { revokeConfirmedOpening } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -416,6 +417,14 @@ function buildRows(
   };
 }
 
+interface CloseTokens {
+    overShortToken?: string;
+    overShortReasonOverride?: string;
+    closeOtherToken?: string;
+    closeOtherReasonOverride?: string;
+    carryToken?: string;
+}
+
 const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
   const { posProfile, currency, paymentModes = NO_PAYMENT_MODES, paymentModeDetails = {} } = usePOSStore();
   const tillCurrency = posProfile?.currency || currency;
@@ -451,8 +460,9 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
   const [discardPendingOnForce, setDiscardPendingOnForce] = useState(false);
   const [closeOtherToken, setCloseOtherToken] = useState<string | null>(null);
   const [closeOtherReason, setCloseOtherReason] = useState<string | null>(null);
+  const [carryTokens, setCarryTokens] = useState<CloseTokens>();
   const [pendingCloseApproval, setPendingCloseApproval] = useState<null | {
-    kind: 'over_short_close' | 'close_other_till' | 'force_close';
+    kind: 'over_short_close' | 'close_other_till' | 'force_close' | 'carry_open_checks';
     claimReason: string;
     needsPicker: boolean;
   }>(null);
@@ -817,8 +827,9 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
     [rows, hiddenRows, tillCurrency],
   );
 
+  const carrying = !!closePreview?.open_checks_count && closePreview.open_checks_amount != null;
   const useControlledClose =
-    !isSubCashier && (effectiveTolerance !== null || blindCashCount || isClosingOther);
+    !isSubCashier && (carrying || effectiveTolerance !== null || blindCashCount || isClosingOther);
 
   const requireOverShortReason = Number(posProfile?.require_over_short_reason ?? 0) === 1;
   const overShortTolerance = Number(posProfile?.over_short_reason_tolerance ?? 0) || 0;
@@ -923,15 +934,11 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       void openCloseApproval('over_short_close');
       return;
     }
+    if (carrying) { void executeControlledClose(); return; }
     setShowConfirm(true);
   };
 
-  const executeControlledClose = async (tokens?: {
-    overShortToken?: string;
-    overShortReasonOverride?: string;
-    closeOtherToken?: string;
-    closeOtherReasonOverride?: string;
-  }) => {
+  const executeControlledClose = async (tokens?: CloseTokens) => {
     if (!openingEntry || !posProfile || !user) return;
     if (posProfile.name) {
       try {
@@ -949,6 +956,11 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       }
     }
 
+    if (carrying && closePreview.needs_carry_approval && !tokens?.carryToken) {
+      setCarryTokens(tokens);
+      setPendingCloseApproval({kind: 'carry_open_checks', claimReason: '', needsPicker: false});
+      return;
+    }
     setShowConfirm(false);
     setIsSubmitting(true);
     setSubmitError(null);
@@ -968,7 +980,9 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
               remarks: row.remarks || '',
             }))
           : undefined;
-      await closeTillWithControls({
+      const result = await closeTillWithControls({
+        carry_open_checks: carrying ? 1 : undefined,
+        carry_approval_token: tokens?.carryToken,
         pos_profile: posProfile.name,
         pos_opening_entry: openingEntry.name,
         counted_payments: countedPaymentsPayload,
@@ -979,6 +993,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
         period_end_date: formatDateTime(periodEndDate),
         tip_declarations: tipDeclarationsPayload,
       });
+      if (result?.next_opening_defaults) saveOpeningFloat(posProfile.name, result.next_opening_defaults);
       await revokeConfirmedOpening(user?.name, openingEntry.name);
       setPendingCloseDoc(null);
       setCloseOtherToken(null);
@@ -1209,6 +1224,11 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
     setPendingCloseApproval(null);
     if (!pending || !openingEntry || !posProfile) return;
 
+    if (pending.kind === 'carry_open_checks') {
+      await executeControlledClose({...carryTokens, carryToken: result.token});
+      return;
+    }
+
     if (pending.kind === 'close_other_till') {
       if (cashVarianceInfo.exceeds) {
         setCloseOtherToken(result.token);
@@ -1280,6 +1300,17 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
 
   const closeApprovalProps = useMemo(() => {
     if (!pendingCloseApproval || !openingEntry || !posProfile) return null;
+    if (pendingCloseApproval.kind === 'carry_open_checks' && closePreview) {
+      return {
+        privilege: closePreview.carry_privilege ?? 'carry_open_checks',
+        reference: {doctype: 'POS Opening Entry', name: openingEntry.name},
+        // Settlement validates the exact five-field carry claim.
+        requireReason: false,
+        summaryLines: [t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount ?? 0})],
+        claim: {action: 'carry_open_checks', pos_profile: posProfile.name, pos_opening_entry: openingEntry.name,
+          carried_open_checks: closePreview.open_checks_count, carried_open_checks_amount: closePreview.open_checks_amount},
+      };
+    }
     if (pendingCloseApproval.kind === 'close_other_till') {
       return {
         privilege: 'close_other_till',
@@ -1338,7 +1369,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       },
     };
   }, [
-    pendingCloseApproval,
+    pendingCloseApproval, closePreview,
     openingEntry,
     posProfile,
     cashVarianceInfo.maxAbsDiff,
@@ -1634,6 +1665,10 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
                 </p>
               )}
 
+              {carrying && <section className="rounded bg-amber-50 p-3">
+                <strong>{t('floor.carry_summary', {count: closePreview.open_checks_count, amount: formatCurrency(closePreview.open_checks_amount!, tillCurrency)})}</strong>
+                <ul>{closePreview.open_checks.map(check => <li key={check.name}>{check.name}</li>)}</ul>
+              </section>}
               {closePreview && closePreview.no_sale_count > 0 && (
                 <p className="mt-2 text-xs text-gray-600">
                   {t('pos_closing.no_sale_summary', { count: closePreview.no_sale_count })}
@@ -1806,7 +1841,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
             onClick={handleRequestSubmit}
             disabled={isSubmitting || isLoading || !!loadError || !openingEntry || !hasRows || !validation.isValid}
           >
-            {isSubmitting ? t('pos_closing.submitting') : t('pos_closing.submit')}
+            {isSubmitting ? t('pos_closing.submitting') : t(carrying ? 'floor.close_carry' : 'pos_closing.submit')}
           </Button>
         </DialogFooter>
       </DialogContent>

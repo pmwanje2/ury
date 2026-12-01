@@ -1,3 +1,6 @@
+import { useBusinessDateRefresh } from '../lib/business-date-refresh';
+import { ShiftRecovery } from './ShiftRecovery';
+import { useShiftState } from '../lib/shift-state';
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Coins, Printer, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { usePOSStore } from '../store/pos-store';
@@ -350,6 +353,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     paymentModes,
     paymentModeDetails = {},
     fetchPaymentModes,
+    setShowVoluntaryClosing,
     posProfile: storePosProfile,
     currency: storeCurrency,
   } = usePOSStore();
@@ -712,7 +716,12 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     && (combinedPayments.length > 0 || Boolean(zeroSettlementMode));
   // Both rules hold: a Room Charge waits for a verified room, required payment
   // references / valid FX rates / valid tips must be satisfied, and only a named account may settle short.
-  const paymentDisabled = isProcessing || !roomVerified || tipInvalid || hasRefValidationError || hasStaleFxInput
+  const {data: shift, refresh: refreshShift} = useBusinessDateRefresh(posProfile, storePosProfile?.branch, false);
+  const shiftState = useShiftState(shift ?? null);
+  const [staleOpening, setStaleOpening] = React.useState(false);
+  const recovery = staleOpening || shiftState === 'closed' || shiftState === 'expired';
+  const tenderBlocked = recovery || !shift;
+  const paymentDisabled = tenderBlocked || isProcessing || !roomVerified || tipInvalid || hasRefValidationError || hasStaleFxInput
     || ((combinedPayments.length === 0 || isShort) && !canPayOnAccount && !isZeroBalanceSettlement);
   const settlementPayments = combinedPayments.length === 0 && (canPayOnAccount || isZeroBalanceSettlement) && zeroSettlementMode
     ? [{ mode_of_payment: zeroSettlementMode, amount: 0 }]
@@ -930,7 +939,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     haloApprovalToken?: string;
     haloApprovalReason?: string;
   }) => {
-    if (submittingRef.current) return;
+    if (tenderBlocked || submittingRef.current) return;
     submittingRef.current = true;
     setIsProcessing(true);
     setError(null);
@@ -954,7 +963,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
         return;
       }
 
-      const offlineCapable = canSettleOffline(
+      const offlineCapable = shiftState !== 'unknown' && canSettleOffline(
         storePosProfile ?? { name: posProfile },
         user ?? { name: 'Guest', roles: [] }
       );
@@ -1018,6 +1027,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
         });
       } else {
         const settlement = await submitSettlementOfflineAware({
+          serverOnly: shiftState === 'unknown',
           fiscalReceiptRequested: effectivePrintInvoice ? 1 : 0,
           profile: storePosProfile ?? { name: posProfile }, user: user ?? { name: 'Guest', roles: [] },
           invoice, customer, table, cashier, owner, clientOrderId: order?.ury_client_order_id,
@@ -1091,6 +1101,11 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     } catch (err) {
       console.error('Payment failed:', err);
       const parsed = parseFrappeError(err, t('errors.payment_failed'));
+      if (/POS-SHIFT-002|Outdated POS Opening Entry/i.test(parsed)) {
+        setStaleOpening(true);
+        await refreshShift();
+      }
+      if (/POS-SHIFT-BUSY/i.test(parsed)) { setError(t('floor.shift_busy')); return; }
       const hardBlock = /\[[A-Z][A-Z0-9]{1,9}-CREDIT-00[256]\]/.test(parsed);
       if (canPayOnAccount && !hardBlock && /\[[A-Z][A-Z0-9]{1,9}-CREDIT-004\]/.test(parsed)) {
         // Refresh exposure after a server refusal, including for the bill's original customer.
@@ -1116,6 +1131,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   };
 
   const handlePayment = async () => {
+    if (tenderBlocked) return;
     if (onAccountOverLimit && !onAccountApproval) {
       setActiveApproval('on_account_over_limit');
       return;
@@ -1162,6 +1178,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   return (
     <Dialog open={true} onOpenChange={onClose}>
       <DialogContent variant="xlarge" className="bg-white w-full max-w-4xl max-h-dialog-max-h flex flex-col md:flex-row overflow-y-auto md:overflow-hidden p-0" showCloseButton={false}>
+        {recovery && <ShiftRecovery data={shift} onRolled={onClose} expired={shiftState === 'expired'} close={() => { onClose(); setShowVoluntaryClosing(true); }} />}
         {/* Left Column - Discount and Payment Mode */}
         <div className="md:w-1/2 shrink-0 md:shrink md:min-h-0 p-6 pb-10 border-b md:border-b-0 md:border-e border-border md:overflow-y-auto">
           <div className="flex justify-between items-center mb-6">
@@ -1260,7 +1277,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                           placeholder={fxCurr}
                           className="flex-1"
                           size="sm"
-                          disabled={isProcessing || fxIsStale}
+                          disabled={tenderBlocked || isProcessing || fxIsStale}
                         />
                       ) : (
                         <Input
@@ -1277,7 +1294,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                           placeholder={t('payment.amount_placeholder')}
                           className="flex-1"
                           size="sm"
-                          disabled={isProcessing}
+                          disabled={tenderBlocked || isProcessing}
                         />
                       )}
                     </div>
@@ -1285,7 +1302,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                     {!fxCurr && isCashMode(id) && (
                       <div className="flex flex-wrap gap-1">
                         {layout.keys.flatMap(key => key === 'exact' ? ['exact'] : key === 'cash' ? layout.cash.map(String) : []).map(key =>
-                          <Button key={key} type="button" variant="outline" disabled={isProcessing} onClick={() => {
+                          <Button key={key} type="button" variant="outline" disabled={tenderBlocked || isProcessing} onClick={() => {
                             const other = newPayments.filter(row => row.mode_of_payment !== id &&
                               row.mode_of_payment !== autoFilledDefaultRef.current).reduce((sum, row) => sum + row.amount, 0);
                             clearAutoFilledDefaultIfOther(id);
@@ -1335,7 +1352,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={isProcessing || !(parseFloat(overrideRateDraft[id] || '') > 0)}
+                              disabled={tenderBlocked || isProcessing || !(parseFloat(overrideRateDraft[id] || '') > 0)}
                               onClick={() => {
                                 const parsed = parseFloat(overrideRateDraft[id] || '');
                                 if (parsed > 0) {
@@ -1368,7 +1385,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                           onChange={(e) => setRefInputs((prev) => ({ ...prev, [id]: e.target.value }))}
                           placeholder={detail?.custom_reference_placeholder || t('payment.reference_placeholder_default')}
                           size="sm"
-                          disabled={isProcessing}
+                          disabled={tenderBlocked || isProcessing}
                         />
                         {refDateRequired && (
                           <div className="space-y-1">
@@ -1386,7 +1403,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                               value={refDateInputs[id] || ''}
                               onChange={(e) => setRefDateInputs((prev) => ({ ...prev, [id]: e.target.value }))}
                               size="sm"
-                              disabled={isProcessing}
+                              disabled={tenderBlocked || isProcessing}
                             />
                           </div>
                         )}
@@ -1412,15 +1429,15 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                 placeholder={t('payment.amount_placeholder')}
                 className="flex-1"
                 size="sm"
-                disabled={isProcessing}
+                disabled={tenderBlocked || isProcessing}
               />
             </div>
             {canSelectCredit && <section>
               <label htmlFor="credit-account-search">{t('payment.charge_account')}</label>
-              <Input type="search" id="credit-account-search" value={query} disabled={isProcessing}
+              <Input type="search" id="credit-account-search" value={query} disabled={tenderBlocked || isProcessing}
                 onChange={e => { setAccount(null); setAccounts([]); setQuery(e.target.value); }} />
               {creditStatus && <p role="status">{creditStatus}</p>}
-              {accounts.map(row => <Button type="button" variant="outline" key={row.name} disabled={isProcessing || row.credit_hold || row.overdue_blocked}
+              {accounts.map(row => <Button type="button" variant="outline" key={row.name} disabled={tenderBlocked || isProcessing || row.credit_hold || row.overdue_blocked}
                 className="w-full h-auto whitespace-normal justify-start text-start" onClick={() => {
                   setAccount(row); setQuery(''); setAccounts([]);
                   if (newPaymentsTotal === balanceDue) setPaymentInputs({});
@@ -1429,7 +1446,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                 {row.overdue_blocked && <span className="rounded bg-red-100 px-2 text-red-800">{t('payment.overdue')}</span>}
                 {row.customer_name} · {row.name} · {t('payment.account_balance')}: {formatCurrency(row.balance,row.currency)} · {t('payment.account_limit')}: {formatCurrency(row.limit,row.currency)} · {t('payment.account_available')}: {formatCurrency(row.available,row.currency)}
               </Button>)}
-              {account && <p>{account.customer_name} · {account.name} <Button type="button" variant="ghost" disabled={isProcessing} onClick={() => setAccount(null)}>{t('common.cancel')}</Button></p>}
+              {account && <p>{account.customer_name} · {account.name} <Button type="button" variant="ghost" disabled={tenderBlocked || isProcessing} onClick={() => setAccount(null)}>{t('common.cancel')}</Button></p>}
             </section>}
             {roomChargeUnconfigured && (
               <p
@@ -1453,7 +1470,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                     onChange={e => setRoomNumber(e.target.value)}
                     className="w-full"
                     size="sm"
-                    disabled={isProcessing}
+                    disabled={tenderBlocked || isProcessing}
                   />
                   {roomLookupMethod && (
                     <Button
@@ -1461,7 +1478,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                       variant="outline"
                       size="sm"
                       onClick={handleCheckRoom}
-                      disabled={isProcessing || checkingRoom || !roomNumber.trim()}
+                      disabled={tenderBlocked || isProcessing || checkingRoom || !roomNumber.trim()}
                     >
                       {checkingRoom ? t('payment.checking_room') : t('payment.check_room')}
                     </Button>

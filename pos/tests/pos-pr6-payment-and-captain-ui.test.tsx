@@ -313,3 +313,5 @@ describe('POS-PR-6 UI RED/GREEN: PaymentDialog G25 reference & G22 FX tender + S
     expect(screen.getAllByText(/USD/).length).toBeGreaterThanOrEqual(2);
   });
 });
+
+vi.mock('../src/lib/business-date-refresh', () => import('../src/test/current-shift'));

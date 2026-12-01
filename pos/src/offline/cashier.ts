@@ -123,10 +123,11 @@ export function resolveOfflineTender(
 }
 
 export async function submitSettlementOfflineAware<T>({ profile, user, invoice, customer, table, cashier, owner,
-  clientOrderId, amount, due, modeOfPayment, reference, referenceDate, roomNumber, discount, tip, orderType, fiscalReceiptRequested = 1, onlineSettle }: {
+  clientOrderId, amount, due, modeOfPayment, reference, referenceDate, roomNumber, discount, tip, orderType, fiscalReceiptRequested = 1, serverOnly = false, onlineSettle }: {
   profile: OfflineProfile; user: OfflineUser; invoice: string; customer?: string; table?: string | null;
   cashier?: string; owner?: string; clientOrderId?: string | null; amount: number; due: number; modeOfPayment: string;
   reference?: string; referenceDate?: string; roomNumber?: string; discount?: number; tip?: number; orderType?: string;
+  serverOnly?: boolean;
   fiscalReceiptRequested?: 0 | 1;
   onlineSettle: (ids?: { clientOrderId: string; roundId: string }) => Promise<T>;
 }) {
@@ -140,7 +141,7 @@ export async function submitSettlementOfflineAware<T>({ profile, user, invoice, 
   ) || 0;
   const exceedsHalo = haloLimit > 0 && amount > haloLimit + 1e-6;
   // A short named-account settlement leaves a balance owed and stays online-only.
-  const queueable = !!kind && canSettleOffline(profile, user) && !(discount && discount > 0)
+  const queueable = !serverOnly && !!kind && canSettleOffline(profile, user) && !(discount && discount > 0)
     && !(tip && tip > 0) && !exceedsHalo && Number.isFinite(due) && amount >= due - offlineTolerance(profile.currency);
   if (!queueable) return { offline: false as const, response: await onlineSettle() };
   const existing = clientOrderId

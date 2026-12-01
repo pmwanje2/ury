@@ -1402,6 +1402,18 @@
     "increase_return_qty": "Augmenter la quantité retournée pour {{item}}"
   },
   "floor": {
+    "closed": "Date d’exploitation clôturée par l’audit de nuit",
+    "day_end": "Fin de journée",
+    "max_duration": "Durée maximale du service atteinte",
+    "continue_date": "Continuer le {{date}}",
+    "close_carry": "Clôturer et reporter les additions",
+    "date_unknown": "Date d’exploitation indisponible — nouvel essai",
+    "audit_pending": "Date d’exploitation {{date}} · Audit de nuit en attente",
+    "rolled": "Date du service mise à jour",
+    "roll_failed": "Impossible de modifier la date du service",
+    "shift_busy": "Caisse occupée. Réessayez le paiement.",
+    "date_label": "Date d’exploitation",
+    "carry_summary": "Reporter {{count}} additions ouvertes · {{amount}}",
     "alerts": "Alertes en salle",
     "unread": "Alertes en salle ({{count}} non lues)",
     "dismiss": "Fermer les alertes en salle",

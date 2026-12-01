@@ -605,3 +605,5 @@ it.each([['KWD', 0.997, 1, 0.003], ['USD', 0.99, 1, 0.01], ['UGX', 4999, 5000, 1
     } finally { window.removeEventListener('pos:payment-settled', settled); }
   },
 );
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));

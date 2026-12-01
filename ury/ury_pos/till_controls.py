@@ -1577,12 +1577,9 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		opening_by_mode[row.mode_of_payment] = flt(opening_by_mode.get(row.mode_of_payment, 0) + flt(row.opening_amount), precision)
 
 	expected_cash = _compute_expected_drawer_cash(profile, opening)
-	open_checks = frappe.get_all(
-		"POS Invoice",
-		filters={"pos_profile": profile.name, "docstatus": 0},
-		fields=["name", "customer", "restaurant_table", "grand_total"],
-		limit_page_length=200,
-	)
+	open_checks = _open_checks(profile)
+	state = _carry_shift_state(opening)
+	is_other = (opening.user or "").casefold() != (frappe.session.user or "").casefold()
 	pending_movements = frappe.get_all(
 		"Journal Entry",
 		filters={"custom_pos_opening_entry": opening.name, "docstatus": 0},
@@ -1623,7 +1620,11 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		"pos_opening_entry": opening.name,
 		"opening_user": opening.user,
 		"opening_user_name": _user_full_name(opening.user),
-		"is_other_till": (opening.user or "").casefold() != (frappe.session.user or "").casefold(),
+		"is_other_till": is_other,
+		"business_date_state": state,
+		"needs_carry_approval": bool(open_checks) and (is_other or state not in {"closed", "expired"}),
+		"open_checks_amount": _carry_amount(open_checks),
+		"carry_privilege": _resolve_privilege_code(_load_override_module(), "carry_open_checks", "close_other_till"),
 		"currency": currency,
 		"blind_close": blind,
 		"over_short_tolerance": flt(profile.get("custom_over_short_tolerance"), precision),
@@ -1676,7 +1677,7 @@ def _carry_shift_state(opening):
 
 
 def _open_checks(profile):
-	fields = ["name", "restaurant_table", "grand_total"]
+	fields = ["name", "customer", "restaurant_table", "grand_total"]
 	if frappe.get_meta("POS Invoice").has_field("custom_business_date"):
 		fields.append("custom_business_date")
 	return frappe.get_all("POS Invoice", filters={"pos_profile": profile.name, "docstatus": 0},

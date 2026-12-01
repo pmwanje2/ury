@@ -129,3 +129,5 @@ test('a named account short-settles on a verified Room Charge and posts the room
     payments: [{ mode_of_payment: 'Room Charge', amount: 40 }],
   });
 });
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));

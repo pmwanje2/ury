@@ -71,6 +71,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
     isOrderInteractionDisabled,
     isUpdatingOrder,
     posProfile,
+    latestShift,
     currency: storeCurrency,
     selectedOrderType,
     selectedTable,
@@ -113,8 +114,9 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
     const children = activeOrders.filter(row => item.reservationLineKey && row.parentLineKey === item.reservationLineKey);
     void addConfiguredItems(fresh(item, 1), children.map(row => fresh(row, row.quantity / item.quantity)));
   }
-  const shiftState = useShiftState(posProfile);
-  const shiftExpired = shiftState === 'expired';
+  const shift = latestShift && latestShift.profile === posProfile?.name ? latestShift.data : posProfile;
+  const shiftState = useShiftState(shift);
+  const shiftExpired = shiftState === 'expired' || shiftState === 'closed';
   const activeCurrency = posProfile?.currency || storeCurrency;
   const checkMoney = (amount: number) => formatCurrency(amount, activeCurrency, { fixedPrecision: true });
   const [extraSeatLimit, setExtraSeatLimit] = useState(0);
@@ -1315,7 +1317,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
               <span className="text-lg font-semibold tabular-nums">{checkMoney(displayTotal)}</span>
             </div>
             {shiftState === 'lagging' && <p className="rounded bg-amber-100 px-2 text-amber-900">{t('floor.day_close')}</p>}
-            {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">{t('floor.expires', { time: posProfile?.shift_post_until?.slice(11, 16) ?? '' })}</p>}
+            {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">{t('floor.expires', { time: shift?.shift_post_until?.slice(11, 16) ?? '' })}</p>}
             {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">{t('floor.expired_send')}</p>}
             <div className="grid grid-cols-2 gap-1">
               <Button className="col-span-2 min-h-11" onClick={handleSubmit} disabled={!dirty || actionPending || isInteractionDisabled || shiftExpired}>

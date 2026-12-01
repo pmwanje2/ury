@@ -663,3 +663,5 @@ it.each(["POS", "MAX"].flatMap(prefix => ["002", "005", "006", "004"].map(code =
     }
   },
 );
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));

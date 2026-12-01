@@ -230,3 +230,5 @@ describe('PaymentDialog High Amount Lockout (HALO) per tender', () => {
     );
   });
 });
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
