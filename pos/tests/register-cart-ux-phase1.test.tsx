@@ -178,6 +178,14 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     } as any);
   });
 
+  it('blocks sending on an expired opening entry', () => {
+    posState.posProfile.business_date_state = 'expired';
+    try {
+      render(<OrderPanel />);
+      expect(screen.getByRole('button', {name: /add new order/i})).toBeDisabled();
+    } finally { delete posState.posProfile.business_date_state; }
+  });
+
   it('protects sent rows while discarding and repeating into the unsent round', () => {
     const sent = { ...posState.activeOrders[0], invoiceItemName: 'SERVER-ROW', reservationLineKey: 'key' };
     posState.activeOrders = [sent];

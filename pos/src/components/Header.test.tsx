@@ -108,6 +108,12 @@ describe("Header", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it.each([["lagging", "Day close due"], ["expiring", "Shift expires 10:00"], ["expired", "Shift expired"]])("shows the %s shift warning", (state, label) => {
+    mockPosProfile.value = { business_date_state: state, shift_post_until: "2026-12-02 10:00:00" };
+    render(<BrowserRouter><Header /></BrowserRouter>);
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
   it("renders the header", () => {
     render(
       <BrowserRouter>
