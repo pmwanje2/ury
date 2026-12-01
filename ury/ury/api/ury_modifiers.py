@@ -1216,11 +1216,18 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			saved_doc = None
 
 	saved_choices = _saved_parent_choices(saved_doc.get("items") if saved_doc else [])
+	split_origins = defaultdict(list)
 	if is_new_doc and getattr(frappe.flags, "ury_bill_split", False) and doc.get("custom_split_from"):
 		# split_bill inserts the destination before saving the source. Its original
 		# line identity and quantity can still be checked in the database.
-		source = frappe.get_doc("POS Invoice", getattr(frappe.flags, "ury_split_source_invoice", None) or doc.get("custom_split_from"))
+		source_name = getattr(frappe.flags, "ury_split_source_invoice", None) or doc.get("custom_split_from")
+		source = frappe.get_doc("POS Invoice", source_name)
 		saved_choices = _saved_parent_choices(source.get("items"))
+		# Split copies get fresh child-table names. Rows predating reservation keys
+		# retain their original invoice item across every generation of the split.
+		for key, (row, _choices) in saved_choices.items():
+			if not row.get("reservation_line_key"):
+				split_origins[row.get("custom_origin_invoice_item") or key].append(key)
 	sent_parents = {}
 	saved_children = defaultdict(list)
 	saved_child_qty = defaultdict(float)
@@ -1329,7 +1336,12 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			)
 		linked_children = children_by_parent_key.get(parent_key, [])
 
-		grandfathered = _matches_saved_choices(saved_choices.pop(parent_key, None), parent, linked_children)
+		saved_key = parent_key
+		if not parent.get("reservation_line_key"):
+			origins = split_origins.get(parent.get("custom_origin_invoice_item"))
+			if origins and len(origins) == 1:
+				saved_key = origins[0]
+		grandfathered = _matches_saved_choices(saved_choices.pop(saved_key, None), parent, linked_children)
 
 		selections_by_group = defaultdict(int)
 		combo_counted_keys = set()
