@@ -208,7 +208,7 @@ class TestShiftWindow(unittest.TestCase):
 			if dt == "Night Audit Run":
 				self.assertEqual(args[0]["property"], "Harbour Hotel")
 				self.assertEqual(str(args[0]["business_date"]), "2026-11-23")
-				return frappe._dict(name="AUDIT", modified=datetime(2026, 11, 24, 1))
+				return frappe._dict(name="AUDIT", creation=datetime(2026, 11, 24, 1), modified=datetime(2026, 11, 24, 5))
 			return base_get(dt, *args)
 		self.db.get_value.side_effect = get
 
@@ -216,11 +216,61 @@ class TestShiftWindow(unittest.TestCase):
 		self.configure_completed_audit()
 		self.check_refused("002")
 
-	def test_verified_offline_before_completed_audit(self):
+	def capture_lifecycle(self, replay=False):
+		from ury.ury.hooks import ury_pos_invoice as hooks
+		from ury.ury_pos import business_date
+
 		self.configure_completed_audit()
-		self.invoice.flags = frappe._dict(ury_trusted_offline_capture=True,
-			_ury_offline_posting_dt=datetime(2026, 11, 24, 0, 30))
-		self.check_allowed()
+		capture = datetime(2026, 11, 24, 0, 30)
+		self.invoice.name = "Draft"
+		self.invoice.branch = self.invoice.restaurant = "Harbour"
+		self.invoice.flags = frappe._dict()
+		self.invoice.ury_offline_captured_at = capture
+		prev = frappe._dict(ury_offline_captured_at=capture, custom_transaction_local_time="00:30:00",
+			custom_transaction_weekday="Tuesday")
+		self.enterContext(patch.object(frappe, "flags", frappe._dict()))
+		self.enterContext(patch.object(hooks, "_persisted_invoice_state", return_value=prev))
+		self.enterContext(patch.object(hooks, "_is_privileged_clock_user", return_value=True))
+		self.enterContext(patch.object(hooks, "validate_price_list", return_value=None))
+		self.enterContext(patch.object(hooks, "sync_service_charge_on_before_validate"))
+		self.enterContext(patch.object(hooks, "prepare_staff_discount_allocation"))
+		self.enterContext(patch.object(hooks, "prorate_return_discount"))
+		self.enterContext(patch("ury.ury.api.kitchen_ticket_history.protect_issued_bindings"))
+		self.enterContext(patch.object(CustomPOSInvoice, "_snapshot_authorized_pricing_rows", return_value={}))
+		self.enterContext(patch.object(POSInvoice, "validate", self.invoice.validate_pos_opening_entry))
+		self.invoice.selling_price_list = "Retail"
+		if replay:
+			business_date.mark_verified_replay(self.invoice, capture)
+		hooks.before_validate(self.invoice)
+		self.invoice.validate()
+
+	def test_online_save_of_offline_draft_after_audit(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-002"):
+			self.capture_lifecycle()
+
+	def test_verified_offline_before_completed_audit(self):
+		self.capture_lifecycle(replay=True)
 		self.assertEqual(self.invoice.custom_late_after_audit, 1)
-		self.invoice.flags._ury_offline_posting_dt = datetime(2026, 11, 24, 1)
-		self.check_refused("002")
+
+	def test_audit_rebuild_cannot_extend_capture_window(self):
+		from ury.ury_pos.business_date import done_audit
+
+		self.configure_completed_audit()
+		self.assertEqual(done_audit("Harbour Hotel", "2026-11-23")["completed_at"], datetime(2026, 11, 24, 1))
+
+	def test_submission_lock_rechecks_shift(self):
+		self.invoice.docstatus = 1
+		self.entries.return_value = [self.opening.name]
+		self.opening.update(status="Closed", docstatus=1, pos_profile="Bar")
+		self.db.get_value.return_value = self.opening
+		self.check_refused()
+		self.assertEqual(self.db.get_value.call_args.args[1], self.opening.name)
+		self.assertTrue(self.db.get_value.call_args.kwargs["for_update"])
+
+	def test_submission_conflict_returns_retry_code(self):
+		self.invoice.docstatus = 1
+		self.entries.return_value = [self.opening.name]
+		for code in (1020, 1213):
+			self.db.get_value.side_effect = Exception(code, "concurrent change")
+			with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-BUSY"):
+				self.invoice.validate_pos_opening_entry()
