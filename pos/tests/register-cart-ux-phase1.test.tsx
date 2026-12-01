@@ -122,8 +122,10 @@ vi.mock('../src/lib/use-menu-availability', () => ({
   useMenuAvailability: () => ({ availabilityMap: {}, availabilityStale: false, refetchAll: vi.fn() }),
 }));
 
+const availabilityRights = vi.hoisted(() => ({canMark: false, canRestore: false, canRequestRestoreWithPin: false}));
+
 vi.mock('../src/lib/availability-api', () => ({
-  availabilityPermissions: () => ({ canMark: false, canRestore: false, canRequestRestoreWithPin: false }),
+  availabilityPermissions: () => availabilityRights,
   isUnavailable: () => false,
   setItemAvailability: vi.fn(),
 }));
@@ -154,6 +156,7 @@ vi.mock('../src/components/TillLogout', () => ({
 describe('Phase 1 POS Register & Cart Layout UX', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    availabilityRights.canMark = false;
     posState.orderId = null;
     posState.isUpdatingOrder = false;
     posState.activeOrders = [
@@ -189,8 +192,46 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     posState.posProfile.business_date_state = 'expired';
     try {
       render(<OrderPanel />);
-      expect(screen.getByRole('button', {name: /add new order/i})).toBeDisabled();
+      expect(screen.getByRole('button', {name: /^Send$/})).toBeDisabled();
     } finally { delete posState.posProfile.business_date_state; }
+  });
+
+  it('enables clean-check actions and gates them behind Send after a new line', () => {
+    const saved = {...posState.activeOrders[0], invoiceItemName:'ROW'};
+    const fresh = {...saved, invoiceItemName:undefined, uniqueId:'NEW'};
+    posState.orderId = 'CHECK';
+    posState.originalSentItems = [{invoice_item_name:'ROW',qty:saved.quantity,rate:saved.price,comment:''}];
+    posState.activeOrders = [saved];
+    const action = vi.fn();
+    try {
+      const {rerender} = render(<OrderPanel onCheckAction={action} />);
+      const send = screen.getByRole('button',{name:'Send'});
+      const keys = ['Print check','Pay','Split','Transfer'].map(name => screen.getByRole('button',{name}));
+      expect(send).toBeDisabled();
+      keys.forEach(key => expect(key).toBeEnabled());
+      posState.activeOrders = [saved,fresh];
+      rerender(<OrderPanel onCheckAction={action} />);
+      expect(send).toBeEnabled();
+      for (const key of keys) {
+        expect(key).toBeDisabled();
+        expect(key).toHaveAttribute('title','Send first');
+        fireEvent.click(key);
+      }
+      expect(action).not.toHaveBeenCalled();
+    } finally { posState.originalSentItems = []; }
+  });
+
+  it('announces active 86 mode above the grid and exits it in one tap', () => {
+    availabilityRights.canMark = true;
+    render(<POS />);
+    const toggle = screen.getByRole('button',{name:'86 mode'});
+    fireEvent.click(toggle);
+    const banner = screen.getByRole('status', {name:'86 mode'});
+    expect(banner).toHaveTextContent('86 mode active');
+    expect(banner.compareDocumentPosition(screen.getByText('MenuList')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(banner).getByRole('button',{name:'Exit 86 mode'}));
+    expect(toggle).toHaveAttribute('aria-pressed','false');
+    expect(screen.queryByRole('status',{name:'86 mode'})).toBeNull();
   });
 
   it('protects sent rows while discarding and repeating into the unsent round', () => {
@@ -240,7 +281,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
         pos_auth_challenge: {claim: {}},
       }));
       render(<OrderPanel />);
-      fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+      fireEvent.click(screen.getByRole('button', {name: /^Send$/}));
       fireEvent.click(await screen.findByText('Approve reduction'));
       await waitFor(() => expect(syncOrder).toHaveBeenCalledTimes(2));
       const retry = vi.mocked(syncOrder).mock.calls[1][0];
@@ -255,7 +296,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     posState.isUpdatingOrder = true;
     vi.mocked(syncOrder).mockRejectedValueOnce(new Error('[POS-AUTH-REASON] Reason required'));
     render(<OrderPanel />);
-    fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+    fireEvent.click(screen.getByRole('button', {name: /^Send$/}));
     const reason = await screen.findByLabelText('Void reason');
     fireEvent.change(reason, {target: {value: 'Guest declined'}});
     fireEvent.click(screen.getByRole('button', {name: 'Apply reason'}));
@@ -396,7 +437,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     expect(pluBtn.closest('.overflow-y-hidden')).toBeNull();
   });
 
-  it('gives desktop OrderPanel a scroll fallback and coordinates drawers so Add New Order cannot be clipped on short registers', async () => {
+  it('gives desktop OrderPanel a scroll fallback and coordinates drawers so Send cannot be clipped on short registers', async () => {
     render(<OrderPanel />);
     const panel = screen.getByTestId('order-panel');
     expect(panel.className).toMatch(/\blg:overflow-y-auto\b/);
