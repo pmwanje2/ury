@@ -720,6 +720,8 @@ fixtures = [
                     "POS Invoice-custom_merged_pos_invoice",
                     "POS Invoice-custom_bill_merge_details_section",
                     "POS Invoice-staff_discount_policy",
+                    "POS Invoice-custom_staff_beneficiary",
+                    "POS Invoice-custom_staff_discount_amount",
                     "POS Invoice Item-custom_entered_by_employee",
                     "Sales Invoice-mobile_number",
                     "Sales Invoice-order_info",
