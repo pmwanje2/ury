@@ -32,6 +32,13 @@ describe("CartPage", () => {
     qty: 1,
   }
 
+  it("shows the chosen prep and priced toppings under their dish", () => {
+    const configuration = { parent: {}, children: [], summary: 'No onion · Extra cheese (+50)' };
+    render(<CartPage cartItems={[{ ...sampleItem1, configuration }]} cartCount={2} cartTotal={800}
+      onIncrement={vi.fn()} onDecrement={vi.fn()} onBack={vi.fn()} onCheckout={vi.fn()} />);
+    expect(screen.getByText(configuration.summary)).toBeVisible();
+  });
+
   it("renders empty cart state", () => {
     const onBack = vi.fn()
     const onCheckout = vi.fn()
