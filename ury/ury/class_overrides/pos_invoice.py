@@ -9,7 +9,7 @@ from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
 from frappe import _
 from frappe.utils import cint, flt
 
-from ury.ury_pos.business_date import property_business_date as _property_business_date
+from ury.ury_pos.business_date import posting_deadline, property_business_date as _property_business_date
 
 try:
 	from erpnext.accounts.doctype.pos_invoice.pos_invoice import ProductBundleStockValidationError
@@ -175,23 +175,13 @@ class CustomPOSInvoice(POSInvoice):
 		if len(entries) != 1:
 			frappe.throw(_("POS-SHIFT-001: The POS profile must have exactly one open shift."))
 
-		def business_date(dt):
-			if cutoff is not None and dt.time() < cutoff:
-				return dt.date() - timedelta(days=1)
-			return dt.date()
-
 		opening = entries[0]
 		start = get_datetime(opening.period_start_date)
 		posted = get_datetime(f"{self.posting_date} {self.posting_time or '00:00:00'}")
-		if start <= posted <= start + timedelta(days=1):
-			if posted.date() == start.date():
-				return
-			pinned_date = opening.get("custom_business_date")
-			opening_date = getdate(pinned_date) if pinned_date else business_date(start)
-			hotel_date = hotel_date or _property_business_date(self.pos_profile)
-			posting_business_date = getdate(hotel_date) if hotel_date else business_date(posted)
-			if posting_business_date == opening_date:
-				return
+		deadline = posting_deadline(start, opening.get("custom_business_date"), cutoff,
+			hotel_date or _property_business_date(self.pos_profile))
+		if start <= posted < deadline:
+			return
 
 		frappe.throw(_("POS-SHIFT-001: The posting date and time fall outside the open shift."))
 
