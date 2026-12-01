@@ -454,12 +454,16 @@ def reduce_order_item_qty(
 				approver=approver,
 			)
 
+	modified = pos_invoice.get("modified")
+	if sent_updates:
+		modified = frappe.db.get_value("POS Invoice", invoice_id, "modified")
+
 	return {
 		"invoice": invoice_id,
 		"item_row_name": item_row_name,
 		"item_code": item_code,
 		"previous_qty": current_qty,
-		"modified": str(frappe.db.get_value("POS Invoice", invoice_id, "modified")),
+		"modified": str(modified or ""),
 		"previous_modified": previous_modified,
 		"changed_quantities": {item_row_name: new_qty, **{c.name: qty for c, _, qty in child_updates}},
 		"new_qty": new_qty,
