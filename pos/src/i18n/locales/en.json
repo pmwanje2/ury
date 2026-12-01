@@ -1094,7 +1094,6 @@
     "acknowledged": "Acknowledged"
   },
   "floor_pin": {
-    "refused_provider": "That PIN didn't work. Try again or sign in with {{name}}.",
     "offline_notice": "Offline: the connection is unavailable. Sign in again before taking orders.",
     "title": "Staff sign-in",
     "pin_prompt": "Enter your 4-digit PIN",
@@ -1119,7 +1118,7 @@
     "provider": "Sign in with {{name}}",
     "local_password": "Or sign in with local password",
     "retry_pin": "Try PIN again",
-    "till_closed": "The till shift is closed. Sign in to open the shift, or tap Try PIN again once open.",
+    "till_closed": "The till shift is closed. Sign in on a manager workstation to open the shift, or tap Try PIN again once open.",
     "sso_failed": "Could not start sign-in. Reload and try again.",
     "device_not_paired": "Sign in with username to pair this tablet.",
     "login_failed": "Username sign-in failed. Check your credentials.",

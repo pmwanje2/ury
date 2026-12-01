@@ -20,10 +20,9 @@ import hashlib
 import hmac
 import re
 import secrets
-import time
 from datetime import datetime, timedelta, timezone
 from html import escape
-from urllib.parse import unquote
+from urllib.parse import unquote, urlencode
 
 import frappe
 import frappe.sessions
@@ -154,8 +153,60 @@ def _social_logins():
 		return []
 
 
+PAIRED_SSO_REFUSAL = "Central sign-in is disabled on paired floor tablets. Sign in with a floor PIN or use a workstation."
+
+
+def restrict_floor_login_context(context):
+	"""Remove the native /login provider links before rendering a paired tablet's page."""
+	if context.get("provider_logins") and _device() is not None:
+		context.update(provider_logins=[], social_login=False)
+
+
+def check_social_callback_context():
+	"""Check pairing in a first-party context before a browser exchanges its OAuth code."""
+	request = frappe.request
+	path = request.path.rstrip("/")
+	# Frappe also accepts its native OAuth callbacks through the legacy cmd dispatcher.
+	method = frappe.form_dict.get("cmd") or path.split("/method/", 1)[-1]
+	callback = isinstance(method, str) and method.startswith("frappe.integrations.oauth2_logins.")
+	if not callback and not (path == "/login" and request.method == "GET"):
+		return
+	# A top-level same-site navigation (including an address-bar visit) sends Strict cookies.
+	if request.headers.get("Sec-Fetch-Dest") == "document" and request.headers.get("Sec-Fetch-Site") in (
+		"same-site", "same-origin", "none",
+	):
+		return
+	if _device() is not None:
+		return  # The login template and on_social_login both have the device cookie.
+	probe = "__Host-ury-social-cookie-check"
+	if request.cookies.get(probe) == "1":
+		return  # This Strict cookie arrived, so the Strict pairing cookie could arrive too.
+	if request.method != "GET" or "_ury_cookie_check" in request.args:
+		raise frappe.AuthenticationError(frappe._("Open sign-in in this browser with cookies enabled."))
+
+	# A 302 stays in the IdP's redirect chain. A new HTML document starts a
+	# same-origin navigation, including on already-paired tablets after an upgrade.
+	from werkzeug.exceptions import HTTPException
+	from werkzeug.wrappers import Response
+
+	query = urlencode([*request.args.items(multi=True), ("_ury_cookie_check", "1")])
+	response = Response(
+		f'<!doctype html><meta http-equiv="refresh" content="0;url=?{escape(query)}">',
+		content_type="text/html; charset=utf-8",
+		headers={
+			"Cache-Control": "no-store",
+			"Referrer-Policy": "no-referrer",
+			"Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+		},
+	)
+	response.set_cookie(probe, "1", secure=True, httponly=True, samesite="Strict", max_age=120)
+	raise HTTPException(response=response)
+
+
 def validate_floor_sso_login(user=None, provider=None, claims=None):
 	"""Runs after native OAuth validation, before Frappe creates the login session."""
+	if _device() is not None:
+		_sign_in_refused("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL)
 	state = frappe.form_dict.get("state")
 	key = f"ury_floor_sso_state:{state}"
 	meta = frappe.cache.get_value(key, use_local_cache=False) if state else None
@@ -168,11 +219,9 @@ def validate_floor_sso_login(user=None, provider=None, claims=None):
 	# Only the winner of the Redis deletion can certify this login attempt.
 	if frappe.cache.delete(frappe.cache.make_key(key)) != 1 or meta["provider"] != provider:
 		raise frappe.AuthenticationError(frappe._("Invalid sign-in attempt."))
-	if meta["paired"] or _device():
-		auth_time = claims.get("auth_time") if isinstance(claims, dict) else None
-		if type(auth_time) not in (int, float) or not (meta["started_at"] - 30 <= auth_time <= time.time() + 30):
-			raise frappe.AuthenticationError(frappe._("Fresh sign-in is required on this shared terminal."))
-		frappe.flags.floor_social_method = "floor_sso"
+	# Reject a still-live authorization issued to a tablet before this policy change.
+	if meta.get("paired"):
+		_sign_in_refused("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL)
 	frappe.flags.floor_sso_state = state
 
 
@@ -188,7 +237,7 @@ def get_floor_pad():
 	"""Page context for /pos with optional keypad bounds."""
 	device = _device()
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
-	context["social_logins"] = _social_logins()
+	context["social_logins"] = [] if device is not None else _social_logins()
 	method = frappe.session.data.get("floor_auth_method")
 	if method in ("pin", "floor_sso", "social_unverified"):
 		context["auth_method"] = method

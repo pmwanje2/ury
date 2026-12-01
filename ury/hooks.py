@@ -541,6 +541,8 @@ override_whitelisted_methods = {
 
 # ignore_links_on_delete = ["Communication", "ToDo"]
 
+update_website_context = ["ury.ury_pos.floor_pin.restrict_floor_login_context"]
+
 on_social_login = ["ury.ury_pos.floor_pin.validate_floor_sso_login"]
 
 on_session_creation = [
@@ -557,6 +559,7 @@ website_path_resolver = [
 ]
 # Sets Service-Worker-Allowed + JS content-type for the Serve PWA worker.
 before_request = [
+    "ury.ury_pos.floor_pin.check_social_callback_context",
     "ury.ury_pos.override.scrub_pin_request",
     "ury.ury.controllers.setup_redirect.guard_floor_request_user",
     "ury.ury.api.wa_signature.guard_whatsapp_webhook",

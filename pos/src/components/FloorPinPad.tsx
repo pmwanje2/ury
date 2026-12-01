@@ -76,9 +76,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
           if (refusal?.[0] === 'URY_FLOOR_TILL_CLOSED' || refusal?.[0] === 'URY_FLOOR_DEVICE_NOT_PAIRED') {
             setKeypadRefused(refusal[0]);
           }
-          setError(refusal?.[0] === 'URY_FLOOR_PIN_REFUSED' && !offline && social_logins[0]
-            ? t('floor_pin.refused_provider', { name: social_logins[0].provider_name })
-            : t(refusal?.[1] ?? 'floor_pin.try_again'));
+          setError(t(refusal?.[1] ?? 'floor_pin.try_again'));
         }
       });
     } catch (reason) {
@@ -147,7 +145,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
     }
   };
 
-  const providers = !offline && social_logins.map(provider => (
+  const providers = !paired && !offline && social_logins.map(provider => (
     <Button key={provider.name} type="button" className="w-full" disabled={busy} onClick={async () => {
       if (busyRef.current) return;
       busyRef.current = true;
@@ -217,7 +215,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
           <form className="space-y-6" onSubmit={submitUsername}>
             <h1 className="text-center text-2xl font-semibold text-gray-900">{t('floor_pin.title')}</h1>
             {providers}
-            {!offline && social_logins.length > 0 && <p className="border-t pt-4 text-center text-sm">{t('floor_pin.local_password')}</p>}
+            {providers && providers.length > 0 && <p className="border-t pt-4 text-center text-sm">{t('floor_pin.local_password')}</p>}
             {challenge ? (
               <div>
                 {typeof verification?.prompt === 'string' && <p>{verification.prompt}</p>}

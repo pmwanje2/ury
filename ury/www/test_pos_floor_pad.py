@@ -75,15 +75,30 @@ class TestPosFloorPad(unittest.TestCase):
         from werkzeug.wrappers import Request
         from ury.ury_pos import floor_pin
         path = "/api/method/frappe.integrations.oauth2_logins.custom/id"
-        request = Request(EnvironBuilder(path=path, query_string={"code": "code", "state": "state"},
-            headers={"Sec-Fetch-Site": "cross-site"}).get_environ())
-        with patch.object(floor_pin.frappe, "request", request), patch.object(floor_pin, "_device", return_value=None):
-            with self.assertRaises(HTTPException) as check:
+        params = {"code": "code", "state": "state"}
+        def check_return(path, params, headers):
+            request = Request(EnvironBuilder(path=path, query_string=params, headers=headers).get_environ())
+            with (
+                patch.object(floor_pin.frappe, "request", request),
+                patch.object(floor_pin.frappe, "form_dict", params),
+                patch.object(floor_pin, "_device", return_value=None),
+            ):
                 floor_pin.check_social_callback_context()
-        response = check.exception.get_response()
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("no-store", response.headers["Cache-Control"])
-        self.assertIn("refresh", response.get_data(as_text=True))
+
+        for url, args in [(path, params), ("/", {**params, "cmd": "frappe.integrations.oauth2_logins.login_via_google"})]:
+            with self.subTest(url=url), self.assertRaises(HTTPException) as check:
+                check_return(url, args, {"Sec-Fetch-Site": "cross-site"})
+            response = check.exception.get_response()
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            self.assertIn("SameSite=Strict", response.headers["Set-Cookie"])
+            self.assertIn("code=code&amp;state=state", response.get_data(as_text=True))
+            self.assertIn("_ury_cookie_check=1", response.get_data(as_text=True))
+        returned = {**params, "_ury_cookie_check": "1"}
+        check_return(path, returned, {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "document"})
+        check_return(path, returned, {"Cookie": "__Host-ury-social-cookie-check=1"})
+        with self.assertRaises(frappe.AuthenticationError):
+            check_return(path, returned, {})
 
     def test_sso_start_is_rate_limited(self):
         import inspect

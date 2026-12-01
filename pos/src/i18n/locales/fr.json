@@ -895,7 +895,6 @@
     "till_not_open": "La caisse n’est pas ouverte. Demandez au caissier de l’ouvrir."
   },
   "floor_pin": {
-    "refused_provider": "Ce PIN a été refusé. Réessayez ou connectez-vous avec {{name}}.",
     "enter_staff_pin": "Saisissez votre code PIN personnel",
     "offline_notice": "Hors connexion. Reconnectez-vous avant de prendre des commandes.",
     "title": "Connexion du personnel",
@@ -920,7 +919,7 @@
     "provider": "Se connecter avec {{name}}",
     "local_password": "Ou se connecter avec le mot de passe local",
     "retry_pin": "Réessayer le PIN",
-    "till_closed": "La caisse est fermée. Connectez-vous pour ouvrir la caisse ou réessayez le PIN après son ouverture.",
+    "till_closed": "La caisse est fermée. Connectez-vous sur un poste de responsable pour ouvrir la caisse ou réessayez le PIN après son ouverture.",
     "sso_failed": "Impossible de lancer la connexion. Rechargez la page et réessayez.",
     "device_not_paired": "Connectez-vous avec un identifiant pour appairer cette tablette.",
     "login_failed": "Échec de la connexion. Vérifiez vos identifiants.",

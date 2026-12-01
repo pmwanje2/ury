@@ -880,7 +880,6 @@
     "acknowledged": "Confirmado"
   },
   "floor_pin": {
-    "refused_provider": "Ese PIN no funcionó. Inténtalo de nuevo o inicia sesión con {{name}}.",
     "enter_staff_pin": "Introduce tu PIN de empleado",
     "offline_notice": "Sin conexión. Vuelve a iniciar sesión antes de tomar pedidos.",
     "title": "Acceso del personal",
@@ -905,7 +904,7 @@
     "provider": "Iniciar sesión con {{name}}",
     "local_password": "O inicia sesión con la contraseña local",
     "retry_pin": "Volver a intentar con PIN",
-    "till_closed": "El turno de caja está cerrado. Inicia sesión para abrirlo o vuelve a intentar con PIN cuando esté abierto.",
+    "till_closed": "El turno de caja está cerrado. Inicia sesión en el equipo de un gerente para abrirlo o vuelve a intentar con PIN cuando esté abierto.",
     "sso_failed": "No se pudo iniciar sesión. Recarga la página y vuelve a intentarlo.",
     "device_not_paired": "Inicia sesión con usuario para vincular esta tableta.",
     "login_failed": "No se pudo iniciar sesión. Revisa tus credenciales.",
