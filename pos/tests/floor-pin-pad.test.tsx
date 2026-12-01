@@ -148,11 +148,12 @@ describe('paired floor tablet sign-in', () => {
     expect(localStorage.getItem('ury_floor_sso_pending')).toBeNull();
   });
 
-  it.each(['valid', 'expired', 'other owner', 'other generation', 'surviving cookie', 'other state', 'missing'])(
+  it.each(['valid', 'expired', 'other owner', 'other generation', 'surviving cookie', 'other state', 'other session user', 'missing'])(
     'accepts only a valid single-use SSO return (%s)', async kind => {
-      setFloorPad({ paired: false, till_open: false, sso_state: 'from-server' } as NonNullable<Window['floor_pad']>);
+      setFloorPad({ paired: false, till_open: false, sso_state: 'from-server',
+        sso_user: kind === 'other session user' ? 'other' : 'waiter@example.test' } as NonNullable<Window['floor_pad']>);
       const generation = await beginFloorLogin();
-      history.replaceState(null, '', '/pos?sso_login=1&keep=1');
+      history.replaceState(null, '', '/pos?sso_login=1&keep=1#counter');
       boundary.state.user = { name: 'waiter@example.test', roles: ['URY Captain'] };
       boundary.state.posProfile = {};
       if (kind !== 'missing') sessionStorage.setItem('ury_floor_sso_pending', JSON.stringify({
@@ -173,7 +174,7 @@ describe('paired floor tablet sign-in', () => {
 
   it.each(['pin', 'social_unverified'])('cold boots a surviving %s manager session on a paired tablet', async method => {
     setFloorPad({ paired: true, till_open: true, auth_method: method } as NonNullable<Window['floor_pad']>);
-    boundary.state.user = { name: 'manager', roles: ['URY Manager'] };
+    boundary.state.user = { name: 'waiter@example.test', roles: ['URY Manager'] };
     boundary.state.posProfile = { custom_floor_stay_signed_in_roles: [{ role: 'URY Manager' }] };
     await render();
     expect(boundary.logout).toHaveBeenCalledOnce();

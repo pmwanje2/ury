@@ -22,6 +22,7 @@ import {
   hasFloorSessionMarker,
   hasRecoveryConfirmation,
   isFloorPadActive,
+  getFloorPad,
   isStaySignedIn,
   useFloorIdle,
 } from '../lib/floor-session';
@@ -231,10 +232,14 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   const recovery = needsFloorReconciliation();
 
   // A surviving cookie on a paired tablet must not admit the previous waiter.
-  const coldBoot = Boolean(
-    floorPadActive && user && !user.provisional && posProfile
-      && !hasFloorSessionMarker(user.name) && !logoutFailed && !isStaySignedIn(user, posProfile),
-  );
+  const pad = getFloorPad();
+  const socialUnverified = pad.paired && pad.auth_method === 'social_unverified';
+  const floorCredential = pad.auth_method === 'pin' || pad.auth_method === 'floor_sso';
+  const coldBoot = Boolean(user && !user.provisional && !logoutFailed && (
+    socialUnverified || (!hasFloorSessionMarker(user.name) && (
+      (pad.paired && floorCredential) || (floorPadActive && posProfile && !isStaySignedIn(user, posProfile))
+    ))
+  ));
 
   const showFloorPad = floorPadActive && (!user || user.provisional || coldBoot || logoutFailed);
   useFloorIdle(gate === 'revoked' || showFloorPad || logoutFailed || recovery ? null : user, posProfile);
@@ -371,10 +376,9 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
 };
 
 // Complete the handoff before mounting the ordinary generation and cold-boot guards.
-function SsoReturn({ children }: Props) {
+function SsoReturn() {
   const { user, checkAuth } = useRootStore();
   const [checked, setChecked] = useState(false);
-  const [finished, setFinished] = useState(false);
   const completion = React.useRef<Promise<void> | null>(null);
   useEffect(() => {
     let active = true;
@@ -383,14 +387,20 @@ function SsoReturn({ children }: Props) {
   }, [checkAuth]);
   useEffect(() => {
     if (!checked) return;
-    completion.current ??= finishFloorSso(user?.provisional ? undefined : user?.name);
-    // Expired, superseded or unreadable handoffs go through the ordinary guard.
-    void completion.current.then(() => setFinished(true), () => setFinished(true));
+    if (!completion.current) {
+      // The callback may have booted without the Strict tablet cookie. Both
+      // success and refusal must re-enter the guard on a same-site navigation.
+      const target = new URL(window.location.href);
+      target.searchParams.delete('sso_login');
+      completion.current = finishFloorSso(user?.provisional ? undefined : user?.name)
+        .catch(() => undefined)
+        .then(() => window.location.replace('/pos' + target.search));
+    }
   }, [checked, user]);
-  return finished ? <AuthGuard>{children}</AuthGuard> : <Spinner message={t('common.loading')} />;
+  return <Spinner message={t('common.loading')} />;
 }
 
 export default function PosAuthGuard({ children }: Props) {
   const [returning] = useState(() => new URLSearchParams(window.location.search).get('sso_login') === '1');
-  return returning ? <SsoReturn>{children}</SsoReturn> : <AuthGuard>{children}</AuthGuard>;
+  return returning ? <SsoReturn /> : <AuthGuard>{children}</AuthGuard>;
 }

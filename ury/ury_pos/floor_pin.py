@@ -20,9 +20,10 @@ import hashlib
 import hmac
 import re
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from html import escape
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote
 
 import frappe
 import frappe.sessions
@@ -101,12 +102,22 @@ def _eligible(user, profile):
 
 def _can_hold_pin(user, profile):
 	roles = set(frappe.get_roles(user))
+	pin_roles = {r.role for r in profile.get("custom_floor_pin_roles", [])}
+	privileged_roles = roles & ({"URY Manager"} | {r.role for r in profile.get("custom_floor_stay_signed_in_roles", [])})
 	return (
 		user not in ("Administrator", "Guest")
 		and "System Manager" not in roles
 		and frappe.db.get_value("User", user, "enabled") == 1
-		and bool(roles & {r.role for r in profile.get("custom_floor_pin_roles", [])})
+		and bool(roles & pin_roles)
+		and privileged_roles <= pin_roles
+		and (bool(privileged_roles) or not frappe.has_permission("POS Profile", "write", profile, user=user))
 	)
+
+
+def _issuer_allowed(user, profile):
+	return (user == frappe.session.user or not frappe.has_permission("POS Profile", "write", profile, user=user)
+		or "System Manager" in frappe.get_roles())
+
 
 
 def _device():
@@ -134,41 +145,56 @@ def _till_open(profile):
 	}))
 
 
-def _social_logins(paired):
+def _social_logins():
 	try:
-		from frappe.utils.oauth import get_oauth2_authorize_url
-
 		keys = frappe.get_all("Social Login Key", filters={"enable_social_login": 1},
 			fields=["name", "provider_name"], order_by="name asc")
+		return [{"name": k.name, "provider_name": k.provider_name or k.name} for k in keys]
 	except Exception:
 		return []
 
-	logins = []
-	for key in keys:
-		try:
-			url = get_oauth2_authorize_url(key.name, redirect_to="/pos?sso_login=1")
-			parts = urlsplit(url)
-			if parts.scheme not in ("https", "http") or not parts.hostname:
-				continue
-			if paired:
-				params = parse_qsl(parts.query, keep_blank_values=True)
-				prompts = {p for k, v in params if k == "prompt" for p in v.split()} - {"none"}
-				prompts.add("login")
-				query = [(k, v) for k, v in params if k != "prompt"]
-				query.append(("prompt", " ".join(sorted(prompts))))
-				url = urlunsplit(parts._replace(query=urlencode(query)))
-			logins.append({"name": key.name, "provider_name": key.provider_name or key.name, "auth_url": url})
-		except Exception:
-			# One incomplete provider must not disable the other sign-in options.
-			continue
-	return logins
+
+def validate_floor_sso_login(user=None, provider=None, claims=None):
+	"""Runs after native OAuth validation, before Frappe creates the login session."""
+	state = frappe.form_dict.get("state")
+	key = f"ury_floor_sso_state:{state}"
+	meta = frappe.cache.get_value(key, use_local_cache=False) if state else None
+	# Native social logins have no floor proof. Preserve this fact on the new
+	# session even if the Strict tablet cookie was omitted from the callback.
+	frappe.flags.floor_social_method = "social_unverified"
+	frappe.flags.floor_sso_state = None
+	if meta is None:
+		return
+	# Only the winner of the Redis deletion can certify this login attempt.
+	if frappe.cache.delete(frappe.cache.make_key(key)) != 1 or meta["provider"] != provider:
+		raise frappe.AuthenticationError(frappe._("Invalid sign-in attempt."))
+	if meta["paired"] or _device():
+		auth_time = claims.get("auth_time") if isinstance(claims, dict) else None
+		if type(auth_time) not in (int, float) or not (meta["started_at"] - 30 <= auth_time <= time.time() + 30):
+			raise frappe.AuthenticationError(frappe._("Fresh sign-in is required on this shared terminal."))
+		frappe.flags.floor_social_method = "floor_sso"
+	frappe.flags.floor_sso_state = state
+
+
+def record_floor_social_session(login_manager=None):
+	method = frappe.flags.floor_social_method
+	if method:
+		frappe.session.data.floor_auth_method = method
+		frappe.session.data.floor_sso_state = frappe.flags.floor_sso_state
+		frappe.local.session_obj.update(force=True)
 
 
 def get_floor_pad():
 	"""Page context for /pos with optional keypad bounds."""
 	device = _device()
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
-	context["social_logins"] = _social_logins(bool(device))
+	context["social_logins"] = _social_logins()
+	method = frappe.session.data.get("floor_auth_method")
+	if method in ("pin", "floor_sso", "social_unverified"):
+		context["auth_method"] = method
+		if state := frappe.session.data.get("floor_sso_state"):
+			context["sso_state"] = state
+			context["sso_user"] = frappe.session.user
 	if device:
 		policy = floor_pin_policy(device[0])
 		bounds = {key: policy[key] for key in ("min_length", "max_length")}
@@ -240,6 +266,9 @@ def issue_pin(user, pos_profile):
 			if _enabled(other) and _eligible(user, other):
 				eligible.append(other)
 
+	if not all(_issuer_allowed(user, outlet) for outlet in eligible):
+		_refuse("URY_FLOOR_PIN_TARGET_INELIGIBLE", "Only this manager or a System Manager may issue their PIN.", frappe.PermissionError)
+
 	# One PIN hash is shared by all eligible tablets. Use the longest common length.
 	policies = [floor_pin_policy(profile) for profile in eligible]
 	length = min(policy["max_length"] for policy in policies)
@@ -275,7 +304,7 @@ def pin_staff(pos_profile):
 	for user in candidates:
 		if not _in_outlet_scope(user, profile):
 			continue
-		can_issue = _can_hold_pin(user, profile)
+		can_issue = _can_hold_pin(user, profile) and _issuer_allowed(user, profile)
 		has_pin = bool(frappe.db.get_value("User", user, "custom_floor_pin_hash"))
 		if can_issue or has_pin:
 			roster.append({"user": user, "full_name": get_fullname(user), "has_pin": has_pin, "can_issue": can_issue})
@@ -318,5 +347,7 @@ def _sign_in(pin, expected_user=None):
 		_sign_in_refused("URY_FLOOR_PIN_REFUSED", "That PIN didn't work.")
 	short.add_success_attempt()
 	frappe.local.login_manager.login_as(user, session_end=(datetime.now(timezone.utc) + timedelta(minutes=policy["session_minutes"])).isoformat())
+	frappe.session.data.floor_auth_method = "pin"
+	frappe.local.session_obj.update(force=True)
 	frappe.sessions.clear_sessions(user, keep_current=True)
 	return {"user": user, "full_name": get_fullname(user), "csrf_token": frappe.sessions.get_csrf_token()}

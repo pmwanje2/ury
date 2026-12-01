@@ -3,7 +3,7 @@ import { v4 as uuid } from 'uuid';
 import { readGeneration, writeGeneration, readLogoutMarker, readLogoutOwner, writeLogoutMarker } from './logout-store';
 import { hasWebLocks, queuedOrderOwner, withEmptyOutbox, withOutboxLogin } from '../offline/outbox';
 import { showToast } from '@ury/ui';
-import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedTabUser, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation, setFloorSessionMarker } from './floor-tab';
+import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedByPin, type FloorAuthMethod, confirmedTabUser, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation, setFloorSessionMarker } from './floor-tab';
 export { hasFloorSessionMarker, hasRecoveryConfirmation, needsFloorReconciliation, setFloorSessionMarker } from './floor-tab';
 import { useEffect } from 'react';
 import { call, disconnectQzPrinter, getSessionUser, logout, watchIdle } from '@ury/core';
@@ -16,7 +16,10 @@ const FLOOR_HOME = '/pos';
 const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customerGroups', 'territories'];
 
 export interface FloorPadContext {
-  social_logins?: Array<{ name: string; provider_name: string; auth_url: string }>;
+  social_logins?: Array<{ name: string; provider_name: string }>;
+  auth_method?: 'pin' | 'floor_sso' | 'social_unverified';
+  sso_state?: string;
+  sso_user?: string;
   paired: boolean;
   till_open: boolean;
   min_length?: number;
@@ -24,6 +27,7 @@ export interface FloorPadContext {
 }
 
 interface FloorUser {
+  name?: string;
   roles: string[];
 }
 
@@ -57,14 +61,15 @@ export async function startFloorSso(provider: string, recoveryOwner?: string) {
       message: { auth_url: string; previous_session: string };
     }>('ury.www.pos.start_floor_sso', { provider }));
     const { auth_url, previous_session: previousSession } = result.message;
-    if (!previousSession || !auth_url) throw new Error();
+    const state = new URL(auth_url).searchParams.get('state');
+    if (!previousSession || !state) throw new Error();
     // Observe the attempt without confirming a user. An unsuccessful return on
     // this generation still needs the ordinary cold-boot or recovery check.
     clearTabConfirmation();
     observeTabGeneration(generation);
     if (recoveryOwner || owner) sessionStorage.setItem('ury_floor_reconcile', 'pending');
     sessionStorage.setItem(SSO_PENDING, JSON.stringify({
-      startedAt: Date.now(), generation, recoveryOwner: recoveryOwner ?? owner, previousSession,
+      state, startedAt: Date.now(), generation, recoveryOwner: recoveryOwner ?? owner, previousSession,
     }));
     window.location.assign(auth_url);
   });
@@ -79,8 +84,10 @@ export async function finishFloorSso(user?: string) {
   if (!raw || !user || user === 'Guest') return;
   const pending = JSON.parse(raw);
   const age = Date.now() - pending.startedAt;
+  const pad = getFloorPad();
   // A cancelled IdP visit must never confirm the surviving server cookie.
   if (!Number.isFinite(pending.startedAt) || age < 0 || age > 300_000 ||
+      !pending.state || pending.state !== pad.sso_state || user !== pad.sso_user ||
       typeof pending.generation !== 'string' || !pending.generation ||
       !pending.previousSession || !bootSession() || bootSession() === pending.previousSession ||
       (pending.recoveryOwner !== null && pending.recoveryOwner !== user)) return;
@@ -211,18 +218,21 @@ export async function requestFloorLogin<T>(request: () => Promise<T>): Promise<{
   return { result, generation };
 }
 
-export async function confirmVerifiedLogin(user: string, recovery: boolean, generation: string): Promise<void> {
+export async function confirmVerifiedLogin(user: string, recovery: boolean, generation: string, method: FloorAuthMethod = 'full'): Promise<void> {
   const requireCurrentAttempt = async () => {
     if (generation !== await currentFloorGeneration()) throw new Error('Sign-in was superseded');
   };
   await requireCurrentAttempt();
   await clearFloorLogoutFailureMarker();
   await requireCurrentAttempt();
-  setFloorSessionMarker(user, recovery, generation);
+  setFloorSessionMarker(user, recovery, generation, method);
   announceSessionChange('login', generation);
 }
 
 export function isStaySignedIn(user: FloorUser, profile: unknown): boolean {
+  const pad = getFloorPad();
+  if (confirmedByPin(user.name) || pad.auth_method === 'pin' ||
+      (pad.paired && pad.auth_method === 'social_unverified')) return false;
   const stayRoles = profile && typeof profile === 'object'
     ? ((profile as StayRoleProfile).custom_floor_stay_signed_in_roles ?? [])
     : [];

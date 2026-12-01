@@ -541,7 +541,10 @@ override_whitelisted_methods = {
 
 # ignore_links_on_delete = ["Communication", "ToDo"]
 
+on_social_login = ["ury.ury_pos.floor_pin.validate_floor_sso_login"]
+
 on_session_creation = [
+    "ury.ury_pos.floor_pin.record_floor_social_session",
     "ury.ury.controllers.setup_redirect.on_session_creation"
 ]
 

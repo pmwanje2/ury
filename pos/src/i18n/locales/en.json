@@ -1092,6 +1092,7 @@
     "acknowledged": "Acknowledged"
   },
   "floor_pin": {
+    "refused_provider": "That PIN didn't work. Try again or sign in with {{name}}.",
     "offline_notice": "Offline: the connection is unavailable. Sign in again before taking orders.",
     "title": "Staff sign-in",
     "pin_prompt": "Enter your 4-digit PIN",

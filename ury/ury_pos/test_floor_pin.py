@@ -313,6 +313,20 @@ class TestFloorPin(unittest.TestCase):
 		with self.assertRaises(Unauthenticated):
 			api.validate_floor_sso_login(self.user, "id", {"auth_time": 1000})
 
+	def test_personal_social_login_does_not_require_auth_time_but_keeps_callback_identity(self):
+		api = self.api()
+		self.frappe.session.data = Doc()
+		self.frappe.form_dict["state"] = "personal"
+		self.frappe.cache.get_value.return_value = {"provider": "company", "paired": False, "started_at": 1000}
+		self.frappe.cache.delete.return_value = 1
+		api.validate_floor_sso_login(self.user, "company", {})
+		self.frappe.session.user = self.user
+		api.record_floor_social_session()
+		pad = api.get_floor_pad()
+		self.assertEqual((pad["sso_state"], pad["sso_user"], pad["auth_method"]),
+			("personal", self.user, "social_unverified"))
+		self.frappe.local.session_obj.update.assert_called_once_with(force=True)
+
 	def test_native_social_session_without_floor_state_is_marked_unverified(self):
 		api = self.api()
 		self.frappe.cache.get_value.return_value = None

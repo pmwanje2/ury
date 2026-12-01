@@ -1,13 +1,16 @@
 import json
+import time
 from hashlib import sha256
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import frappe
 import frappe.sessions
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils.telemetry import capture
 
 from ury.brand import get_brand, get_brand_context, get_theme_context, json_for_script
-from ury.ury_pos.floor_pin import get_floor_pad
+from ury.ury_pos.floor_pin import _device, get_floor_pad
 
 no_cache = 1
 
@@ -16,15 +19,31 @@ def _receipt_copy_session(csrf_token):
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-def start_floor_sso(provider):
+@rate_limit(limit=20, seconds=60)
+def start_floor_sso(provider: str):
 	"""Mint fresh OAuth state even when the sign-in screen has been idle for hours."""
-	for option in get_floor_pad()["social_logins"]:
-		if option["name"] == provider:
-			return {
-				"auth_url": option["auth_url"],
-				"previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token()),
-			}
-	frappe.throw(_("This sign-in option is unavailable."), frappe.ValidationError)
+	from frappe.utils.oauth import get_oauth2_authorize_url
+
+	kind = frappe.db.get_value("Social Login Key", {"name": provider, "enable_social_login": 1}, "social_login_provider")
+	if not kind:
+		raise frappe.ValidationError(_("This sign-in option is unavailable."))
+	url = get_oauth2_authorize_url(provider, redirect_to="/pos?sso_login=1")
+	parts = urlsplit(url)
+	loopback = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
+	params = parse_qsl(parts.query, keep_blank_values=True)
+	states = [v for k, v in params if k == "state"]
+	if (not parts.hostname or parts.username is not None or "\\" in url
+			or (parts.scheme != "https" and not loopback) or len(states) != 1 or not states[0]):
+		raise frappe.ValidationError(_("Invalid sign-in provider URL."))
+	paired = bool(_device())
+	if paired and kind in ("Custom", "Keycloak"):
+		prompts = {p for k, v in params if k == "prompt" for p in v.split()} - {"none"}
+		params = [(k, v) for k, v in params if k not in ("prompt", "max_age")]
+		params.extend([("prompt", " ".join(sorted(prompts | {"login"}))), ("max_age", "0")])
+		url = urlunsplit(parts._replace(query=urlencode(params)))
+	frappe.cache.set_value(f"ury_floor_sso_state:{states[0]}",
+		{"provider": provider, "started_at": int(time.time()), "paired": paired}, expires_in_sec=600)
+	return {"auth_url": url, "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
 
 
 @frappe.whitelist(methods=["GET"])

@@ -895,6 +895,7 @@
     "till_not_open": "La caisse n’est pas ouverte. Demandez au caissier de l’ouvrir."
   },
   "floor_pin": {
+    "refused_provider": "Ce PIN a été refusé. Réessayez ou connectez-vous avec {{name}}.",
     "enter_staff_pin": "Saisissez votre code PIN personnel",
     "offline_notice": "Hors connexion. Reconnectez-vous avant de prendre des commandes.",
     "title": "Connexion du personnel",

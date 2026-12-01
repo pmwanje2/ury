@@ -22,12 +22,12 @@ interface Challenge {
   verification: { method?: string; prompt?: string | false; setup?: boolean; token_delivery?: boolean };
 }
 
-async function signedIn(expectedUser: string | undefined, recovery: boolean, generation: string) {
+async function signedIn(expectedUser: string | undefined, recovery: boolean, generation: string, method: 'pin' | 'full' = 'full') {
   const user = await auth.getLoggedInUser();
   if (!user || user === 'Guest' || user !== expectedUser) {
     throw new Error(t('floor_pin.login_failed'));
   }
-  await confirmVerifiedLogin(user, recovery, generation);
+  await confirmVerifiedLogin(user, recovery, generation, method);
   window.location.replace('/pos');
 }
 
@@ -69,16 +69,16 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
           if (result?.message?.csrf_token) window.csrf_token = result.message.csrf_token;
           const user = result?.message?.user;
           if (recoveryOwner && user !== recoveryOwner) throw new Error(t('floor_pin.login_failed'));
-          await signedIn(user, !!recoveryOwner, generation);
+          await signedIn(user, !!recoveryOwner, generation, 'pin');
         } catch (reason) {
           const message = parseFrappeError(reason, '');
           const refusal = REFUSAL_COPY.find(([code]) => message.includes(code));
           if (refusal?.[0] === 'URY_FLOOR_TILL_CLOSED' || refusal?.[0] === 'URY_FLOOR_DEVICE_NOT_PAIRED') {
             setKeypadRefused(refusal[0]);
           }
-          const guidance = refusal?.[0] === 'URY_FLOOR_PIN_REFUSED' && !offline && social_logins[0]
-            ? ' ' + t('floor_pin.provider', { name: social_logins[0].provider_name }) : '';
-          setError(t(refusal?.[1] ?? 'floor_pin.try_again') + guidance);
+          setError(refusal?.[0] === 'URY_FLOOR_PIN_REFUSED' && !offline && social_logins[0]
+            ? t('floor_pin.refused_provider', { name: social_logins[0].provider_name })
+            : t(refusal?.[1] ?? 'floor_pin.try_again'));
         }
       });
     } catch (reason) {
