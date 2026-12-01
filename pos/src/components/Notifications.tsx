@@ -69,7 +69,11 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
   const [disconnected, setDisconnected] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  useEffect(() => onCount?.(notifications.filter(row => !Number(row.read)).length), [notifications, onCount]);
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const nextOffset = useRef(0);
+  const loadMore = useRef<() => void>(() => {});
+  useEffect(() => onCount?.(unreadTotal), [unreadTotal, onCount]);
   const active = useRef(false);
   const requestId = useRef(0);
   const refreshRef = useRef<() => void>(() => {});
@@ -89,6 +93,8 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
 
     function clearOldSession() {
       setNotifications([]);
+      setUnreadTotal(0);
+      setHasMore(false);
       seenNotificationNames.current.clear();
       hasLoadedNotifications.current = false;
       controller?.abort();
@@ -98,7 +104,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
       socket?.off('connect_error', disconnect);
     }
 
-    async function refresh() {
+    async function fetchPage(offset: number) {
       if (!isCurrentSession()) { clearOldSession(); return; }
       const id = ++requestId.current;
       controller?.abort();
@@ -119,7 +125,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         const params = new URLSearchParams({
           doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, ...(documentType ? { document_type: documentType } : floorOnly ? { document_type: ['in', floorTypes] } : {}) }),
           fields: JSON.stringify(['name', 'for_user', 'subject', 'email_content', 'creation', 'read', 'document_type', 'document_name', 'source_doctype']),
-          order_by: 'creation desc', limit_page_length: '10',
+          order_by: 'creation desc, name desc', limit_page_length: floorOnly ? '20' : '10', limit_start: String(offset),
         });
         if (floorOnly && !documentType) {
           params.set('or_filters', JSON.stringify([
@@ -132,17 +138,15 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         if (!response.ok) throw new Error('Notifications unavailable');
         const data = await response.json();
         if (!Array.isArray(data.message)) throw new Error('Invalid notification list');
-        let rows: Notification[] = data.message;
-        // The bell also exposes unread alerts older than the recent-history page.
-        if (onCount && rows.length === 10) {
-          params.set('filters', JSON.stringify({ ...JSON.parse(params.get('filters')!), read: 0 }));
-          params.set('limit_page_length', '0');
-          const unread = await floorFetch(`/api/method/frappe.client.get_list?${params}`, { signal: controller.signal });
-          if (!unread.ok) throw new Error('Unread alerts unavailable');
-          const older = (await unread.json()).message;
-          if (!Array.isArray(older)) throw new Error('Invalid unread list');
-          const recent = new Set(rows.map(row => row.name));
-          rows = [...rows, ...older.filter((row: Notification) => !recent.has(row.name) && !Number(row.read))];
+        const rows: Notification[] = data.message;
+        let total: number | undefined;
+        if (onCount && !offset) {
+          const count = await call.get<{ message: number }>('frappe.client.get_count', {
+            doctype: 'Notification Log',
+            filters: { ...JSON.parse(params.get('filters')!), read: 0 },
+            or_filters: JSON.parse(params.get('or_filters') ?? '[]'),
+          });
+          total = Number(count.message);
         }
         if (!isCurrentSession()) { if (active.current) clearOldSession(); return; }
         if (id !== requestId.current) return;
@@ -151,12 +155,19 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         const newUnreadCount = nextNotifications.filter(
           (item: Notification) => !Number(item.read) && !seenNotificationNames.current.has(item.name),
         ).length;
-        if (hasLoadedNotifications.current && newUnreadCount > 0) {
+        if (!offset && hasLoadedNotifications.current && newUnreadCount > 0) {
           onNewUnreadRef.current?.(unreadCount);
         }
         nextNotifications.forEach((item: Notification) => seenNotificationNames.current.add(item.name));
         hasLoadedNotifications.current = true;
-        setNotifications(nextNotifications);
+        nextOffset.current = offset + rows.length;
+        setHasMore(Boolean(floorOnly) && rows.length === 20);
+        if (total !== undefined && Number.isFinite(total)) setUnreadTotal(total);
+        setNotifications(previous => {
+          if (!offset) return nextNotifications;
+          const existing = new Set(previous.map(row => row.name));
+          return [...previous, ...nextNotifications.filter(row => !existing.has(row.name))];
+        });
         setFailed(false);
       } catch {
         if (isCurrentSession() && id === requestId.current) setFailed(true);
@@ -164,6 +175,8 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         if (isCurrentSession() && id === requestId.current) { setLoading(false); setRefreshing(false); }
       }
     }
+    const refresh = () => void fetchPage(0);
+    loadMore.current = () => void fetchPage(nextOffset.current);
     const reconnect = () => { setDisconnected(false); void refresh(); };
     const disconnect = () => setDisconnected(true);
     refreshRef.current = () => void refresh();
@@ -203,6 +216,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
       // authoritative, including native read-state changes made in Desk.
       ++requestId.current;
       setRefreshing(false);
+      setUnreadTotal(count => Math.max(0, count - 1));
       setNotifications(rows => rows.map(row => row.name === notification.name ? { ...row, read: 1 } : row));
     } catch {
       if (isCurrentSession()) setMessage('Could not mark notification read');
@@ -263,6 +277,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
             </li>;
           })}
         </ul>
+        {hasMore && <button type="button" disabled={refreshing} onClick={() => loadMore.current()}>Load more</button>}
       </div>
     </section>
   );
