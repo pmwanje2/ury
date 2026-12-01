@@ -1029,7 +1029,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                     </div>
 
                     <div className="flex items-center gap-0.5">
-                      {item.invoiceItemName ? <Button disabled={isInteractionDisabled} onClick={() => setVoidLine(item)}>Void…</Button> : <>
+                      {item.invoiceItemName ? <Button disabled={isInteractionDisabled} onClick={() => setVoidLine(item)}>{t('floor.void_item')}</Button> : <>
                       <Button
                         onClick={() => handleEdit(item)}
                         variant="ghost"
@@ -1095,7 +1095,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                 className="w-full text-gray-600 hover:text-gray-800 my-2"
                 disabled={isInteractionDisabled}
               >
-                Discard unsent
+                {t('floor.discard_unsent')}
               </Button>
             )}
           </div>
@@ -1302,9 +1302,9 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
               </div>
               <span className="text-lg font-semibold tabular-nums">{checkMoney(displayTotal)}</span>
             </div>
-            {shiftState === 'lagging' && <p className="rounded bg-amber-100 px-2 text-amber-900">Day close due</p>}
-            {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">Shift expires {posProfile?.shift_post_until?.slice(11, 16)}</p>}
-            {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">Shift expired. Close this shift before sending orders.</p>}
+            {shiftState === 'lagging' && <p className="rounded bg-amber-100 px-2 text-amber-900">{t('floor.day_close')}</p>}
+            {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">{t('floor.expires', { time: posProfile?.shift_post_until?.slice(11, 16) ?? '' })}</p>}
+            {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">{t('floor.expired_send')}</p>}
             <Button
               onClick={handleSubmit}
               variant="default"
@@ -1328,19 +1328,19 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         </>
       )}
 
-      {reasonRequest && <div role="dialog" aria-label="Void reason required" className="fixed inset-0 z-50 grid place-items-center bg-black/40">
+      {reasonRequest && <div role="dialog" aria-label={t('floor.reason_required')} className="fixed inset-0 z-50 grid place-items-center bg-black/40">
         <form className="space-y-3 rounded bg-white p-4" onSubmit={event => {
           event.preventDefault();
           setReasonRequest(null);
           void submitSyncPayload({ ...reasonRequest, void_reason: reason.trim(), void_note: reasonNote.trim() }, true);
         }}>
-          <label>Void reason{reasonChoices.length ? <select required value={reason} onChange={event => setReason(event.target.value)}>
-            <option value="">Select a reason</option>
+          <label>{t('floor.reason')}{reasonChoices.length ? <select required value={reason} onChange={event => setReason(event.target.value)}>
+            <option value="">{t('privileged_actions.select_reason')}</option>
             {reasonChoices.map(row => <option key={row.code} value={row.code}>{row.description}</option>)}
           </select> : <input required value={reason} onChange={event => setReason(event.target.value)} />}</label>
-          {reasonChoices.some(row => row.code === reason && Number(row.requires_note)) && <label>Note<input required value={reasonNote} onChange={event => setReasonNote(event.target.value)} /></label>}
-          <button type="button" onClick={() => setReasonRequest(null)}>Cancel</button>
-          <button disabled={!reason.trim()}>Apply reason</button>
+          {reasonChoices.some(row => row.code === reason && Number(row.requires_note)) && <label>{t('manager_approval.note')}<input required value={reasonNote} onChange={event => setReasonNote(event.target.value)} /></label>}
+          <button type="button" onClick={() => setReasonRequest(null)}>{t('common.cancel')}</button>
+          <button disabled={!reason.trim()}>{t('floor.apply_reason')}</button>
         </form>
       </div>}
       {voidLine?.invoiceItemName && orderId && posProfile && <VoidItemDialog open invoiceId={orderId} posProfile={posProfile.name}

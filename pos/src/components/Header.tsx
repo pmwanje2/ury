@@ -262,10 +262,10 @@ const Header = () => {
 
           {/* G44: Operational Business Date badge (hidden when siteops#8609 absent) */}
           {shiftState === 'expired' && <div role="alert" className="rounded bg-red-700 px-2 py-1 text-white">
-            <strong>Shift expired</strong> {!outbox.offline && !outbox.replaying && !outbox.rows.length && <Link className="underline" to="/settings#close-shift">Close shift</Link>}
+            <strong>{t('floor.expired')}</strong> {!outbox.offline && !outbox.replaying && !outbox.rows.length && <Link className="underline" to="/settings#close-shift">{t('header.close_shift')}</Link>}
           </div>}
-          {shiftState === 'expiring' && <span className="rounded bg-red-100 px-2 py-1 text-red-800">Shift expires {posProfile?.shift_post_until?.slice(11, 16)}</span>}
-          {shiftState === 'lagging' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">Day close due</span>}
+          {shiftState === 'expiring' && <span className="rounded bg-red-100 px-2 py-1 text-red-800">{t('floor.expires', { time: posProfile?.shift_post_until?.slice(11, 16) ?? '' })}</span>}
+          {shiftState === 'lagging' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">{t('floor.day_close')}</span>}
           {shiftState === 'current' && activeBusinessDate && (
             shiftReportAvailable ? (
               <button

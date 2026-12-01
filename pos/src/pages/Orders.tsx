@@ -385,9 +385,9 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     const color = age !== undefined && critical && age >= critical ? 'text-red-700'
       : age !== undefined && warning && age >= warning ? 'text-amber-700' : '';
     return <>
-      {order.creation && <span className="whitespace-nowrap">Opened {clock(order.creation)}</span>}
+      {order.creation && <span className="whitespace-nowrap">{t('floor.opened', { time: clock(order.creation) })}</span>}
       {age !== undefined && <span className={`whitespace-nowrap ${color}`}>{Math.floor(age / 60)}:{String(age % 60).padStart(2, '0')}</span>}
-      {!!Number(order.invoice_printed) && order.custom_printing_time && <span className="whitespace-nowrap">Printed {clock(order.custom_printing_time)}</span>}
+      {!!Number(order.invoice_printed) && order.custom_printing_time && <span className="whitespace-nowrap">{t('floor.printed', { time: clock(order.custom_printing_time) })}</span>}
     </>;
   }
 
@@ -1091,7 +1091,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                         </LinkTag>
                       )}
                     </div>
-                    {billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table)) && <span className="rounded-full bg-amber-100 px-2 text-xs text-amber-900">Bill requested</span>}
+                    {billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table)) && <span className="rounded-full bg-amber-100 px-2 text-xs text-amber-900">{t('floor.bill_requested')}</span>}
                     {mergedBill && order.custom_merged_pos_invoice && (
                       <p className="mt-2 text-xs text-primary-700">
                         {t('bill_merge.includes_bill', { invoice: order.custom_merged_pos_invoice })}

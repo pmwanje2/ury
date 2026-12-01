@@ -2,7 +2,7 @@ import { floorFetch } from '@ury/core/floor-request';
 import { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { call, getSessionUser } from '@ury/core';
-import { tNotification } from '../i18n';
+import { t, tNotification } from '../i18n';
 import { useRootStore } from '../store/root-store';
 import { getRealtimeSocket } from '../lib/realtime';
 
@@ -277,7 +277,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
             </li>;
           })}
         </ul>
-        {hasMore && <button type="button" disabled={refreshing} onClick={() => loadMore.current()}>Load more</button>}
+        {hasMore && <button type="button" disabled={refreshing} onClick={() => loadMore.current()}>{t('bill_merge.load_more')}</button>}
       </div>
     </section>
   );
