@@ -429,13 +429,14 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
       }
       if (allowPromptOnAuthRequired && isUpdatingOrder && orderId && isAuthRequiredError(error)) {
         const voidInfo = buildSyncVoidClaim(orderData);
+        const serverClaim = extractAuthChallenge(error)?.claim;
         if (voidInfo.linesCount > 0) {
           setPendingSyncVoidApproval({
             privilege: 'void_sent_item',
             orderData,
             amount: extractAuthChallenge(error)?.amount ?? undefined,
             linesCount: voidInfo.linesCount,
-            claim: extractAuthChallenge(error)?.claim ?? voidInfo.claim,
+            claim: serverClaim && Object.keys(serverClaim).length ? serverClaim : voidInfo.claim,
             summaryLines: [
               t('manager_approval.void_sent_order_summary', { count: voidInfo.linesCount }),
               t('manager_approval.amount_line', { amount: formatCurrency(voidInfo.amount, activeCurrency) }),
