@@ -95,6 +95,27 @@ it.each([
 });
 
 describe('register check action admission', () => {
+  it('rechecks the cart after loading details and leaves a replacement cart alone', async () => {
+    const toast = vi.spyOn(showToast, 'error').mockImplementation(() => {});
+    document.cookie = 'user_id=cashier';
+    checkState.orderId = 'CHECK';
+    window.history.replaceState({}, '', '/pos/register');
+    try {
+      await act(async () => root.render(createElement(App)));
+      const props = vi.mocked(POS).mock.lastCall![0] as ComponentProps<typeof POS>;
+      vi.mocked(floorFetch).mockResolvedValueOnce(Response.json({
+        message: {name: 'CHECK', branch: 'East', status: 'Draft'},
+      }));
+      checkState.selectOrder.mockImplementationOnce(async () => {
+        checkState.orderId = 'REPLACEMENT';
+        return true;
+      });
+      await act(async () => props.onCheckAction!('pay', 'CHECK'));
+      expect(toast).toHaveBeenCalledExactlyOnceWith('The selected check changed. Reopen the check and try again.');
+      expect(vi.mocked(POS).mock.lastCall![0].checkDetail).toBeNull();
+    } finally {toast.mockRestore(); document.cookie = 'user_id=; Max-Age=0';}
+  });
+
   it.each([
     ['owner', 'Your session changed. Sign in again and reopen the check.'],
     ['handoff', 'Your session changed. Sign in again and reopen the check.'],

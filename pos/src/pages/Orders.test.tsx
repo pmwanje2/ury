@@ -44,7 +44,7 @@ const mockRootStoreState = {
   selectedOrderItems: [],
   selectedOrderTaxes: [],
   selectedOrderLoading: false,
-  selectedOrderError: null,
+  selectedOrderError: null as string | null,
   fetchOrders: vi.fn(),
   setSelectedStatus: vi.fn(),
   goToNextPage: vi.fn(),
@@ -323,7 +323,8 @@ describe("Orders guest label", () => {
     ['Draft',null,'split','checks.split_notice'],
   ] as const)('rejects %s error=%s action=%s with a reason', (status,error,action,reason) => {
     mockRootStoreState.selectedOrder = {...order,status,invoice_printed:0};
-    mockRootStoreState.selectedOrderError = error as typeof mockRootStoreState.selectedOrderError;
+    mockPosStore.posProfile = {name: 'POS-001', enable_payment_without_printing: 0};
+    mockRootStoreState.selectedOrderError = error;
     mockRootStoreState.selectedOrderItems = [];
     const consume = vi.fn();
     try {
@@ -333,6 +334,14 @@ describe("Orders guest label", () => {
       expect(screen.queryByTestId('payment-dialog')).toBeNull();
       expect(screen.queryByTestId('split-dialog')?.getAttribute('data-open')).not.toBe('true');
     } finally { mockRootStoreState.selectedOrderError = null; }
+  });
+
+  it('admits a register Pay request when this till permits payment before printing', () => {
+    mockPosStore.posProfile = {name: 'POS-001', enable_payment_without_printing: 1};
+    mockRootStoreState.selectedOrder = {...order, invoice_printed: 0};
+    render(<Orders intent={{action: 'pay', invoice: order.name}} />);
+    expect(screen.getByTestId('payment-dialog')).toBeVisible();
+    expect(showToast.error).not.toHaveBeenCalled();
   });
 
   it('marks a partial payment and avoids an empty walk-in customer line', () => {
@@ -467,10 +476,11 @@ describe("Orders modifiers edit and void parity (R1 M2)", () => {
 
   it("handleEditOrder preserves modifier and bundle linkage/override fields into the cart", async () => {
     const addToOrder = vi.fn().mockResolvedValue(undefined);
+    const setOrderForUpdate = vi.fn();
     Object.assign(mockPosStore, {
       resetOrderState: vi.fn(),
       setSelectedOrderType: vi.fn(),
-      setOrderForUpdate: vi.fn(),
+      setOrderForUpdate,
       setSelectedTable: vi.fn(),
       setSelectedCustomer: vi.fn(),
       addToOrder,
@@ -537,7 +547,7 @@ describe("Orders modifiers edit and void parity (R1 M2)", () => {
       fireEvent.click(screen.getByRole("button", { name: "orders.edit_order" }));
       await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/register"));
 
-      const snapshot = vi.mocked(mockPosStore.setOrderForUpdate as Function).mock.lastCall![3];
+      const snapshot = setOrderForUpdate.mock.lastCall![3];
       expect(snapshot.map((row:{invoice_item_name:string}) => row.invoice_item_name)).toEqual(['row-rib','row-ch','row-combo']);
       expect(addToOrder).toHaveBeenCalledTimes(3);
       expect(addToOrder.mock.calls[0][0]).toMatchObject({
