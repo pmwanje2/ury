@@ -273,7 +273,7 @@ class StaffBenefits(unittest.TestCase):
     def test_manual_staff_reason_before_outlet_rollout(self):
         self.doc.update(custom_staff_beneficiary=None, custom_discount_reason="Staff")
         self.customer.custom_employee = None
-        self.records = [Policy(self.policy, workflow_state="Draft"), Policy(self.policy, branch="Elsewhere")]
+        self.records = [Policy(self.policy, name="Draft", workflow_state="Draft"), Policy(self.policy, name="Other", branch="Elsewhere")]
         invoices.prepare_staff_discount_allocation(self.doc)
         self.apply()
         self.assertFalse(self.doc.staff_discount_policy)
@@ -329,3 +329,23 @@ class StaffBenefits(unittest.TestCase):
         self.policy.per_transaction_cap = 11
         with self.assertRaisesRegex(ValueError, "11"):
             self.apply()
+
+    def test_flat_grand_total_exclusive_tax_and_item_tax_override(self):
+        self.doc.update(apply_discount_on="Grand Total", discount_amount=59,
+                        taxes=[Row(charge_type="On Net Total", account_head="VAT", rate=20)])
+        self.policy.update(discount_type="Amount", discount_amount=60,
+                           eligible_item_groups=[Row(item_group="Food")])
+        self.line.update(qty=1, rate=100, discount_amount=0, item_tax_rate='{"VAT":18}')
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.assertAlmostEqual(self.line.mapped_additional_discount_amount, 50)
+        self.doc.update(apply_discount_on="Net Total", discount_amount=50)
+        self.line.distributed_discount_amount = 50
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_discount_amount, 59)
+
+    def test_native_unmapped_net_header_counts_vat_benefit(self):
+        self.doc.update(apply_discount_on="Net Total", discount_amount=10,
+                        taxes=[Row(charge_type="On Net Total", rate=18)])
+        self.line.update(qty=1, rate=100, discount_amount=0, distributed_discount_amount=10)
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_discount_amount, 11.80)
