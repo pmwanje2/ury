@@ -669,6 +669,20 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 					with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
 						mods.validate_pos_invoice_modifiers(invoice)
 
+	def test_sent_line_modifier_change_requires_void_and_rering(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			original = Row(item_code="RIBEYE", qty=1, reservation_line_key="steak", ury_held=0,
+				custom_modifiers_json=json.dumps([{"group": "Meat Temperature", "option_code": "MED-RARE"}]))
+			changed = Row(original, custom_modifiers_json=json.dumps([
+				{"group": "Meat Temperature", "option_code": "WELL-DONE"}]))
+			doc = Doc(name="CHECK", items=[changed], branch="Main", company="Maximus Hospitality", selling_price_list="Menu A")
+			with patch.object(self.framework, "get_doc", return_value=Doc(items=[original])):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-SENT-LOCKED"):
+					mods.validate_pos_invoice_modifiers(doc)
+				original.ury_held = 1
+				mods.validate_pos_invoice_modifiers(doc)
+
 	def test_missing_required_modifier_is_refused_with_neutral_pos_code(self):
 		with patch.dict(sys.modules, self.modules):
 			_, _, _, mods = self._load_engines()
