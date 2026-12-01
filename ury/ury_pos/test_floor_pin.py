@@ -254,6 +254,8 @@ class TestFloorPin(unittest.TestCase):
 		oauth = MagicMock()
 		self.frappe.get_all.return_value = [Doc(name="company", provider_name="Company ID"), Doc(name="other")]
 		with patch.dict(sys.modules, {"frappe.utils.oauth": oauth}):
+			self.assertEqual(api.get_floor_pad()["social_logins"], [])
+			self.frappe.request.cookies.clear()
 			self.assertEqual(api.get_floor_pad()["social_logins"], [
 				{"name": "company", "provider_name": "Company ID"}, {"name": "other", "provider_name": "other"}])
 			oauth.get_oauth2_authorize_url.assert_not_called()
@@ -289,29 +291,36 @@ class TestFloorPin(unittest.TestCase):
 		for phrase in ("explicit", "own PIN", "System Manager"):
 			self.assertIn(phrase, help_text)
 
-	def test_callback_consumes_paired_attempt_before_checking_provider_claims(self):
-		api = self.api()
+	def test_paired_tablet_refuses_native_and_pos_social_login(self):
+		api = self.pair()
 		from ury import hooks
 		self.assertIn("ury.ury_pos.floor_pin.validate_floor_sso_login", hooks.on_social_login)
 		self.frappe.form_dict["state"] = "abc"
+		self.frappe.cache.delete.return_value = 1
+		for meta in (None, {"provider": "id", "paired": True, "started_at": 1000}):
+			with self.subTest(meta=meta):
+				self.frappe.cache.get_value.return_value = meta
+				self.refused("URY_FLOOR_SSO_PAIRED_FORBIDDEN", Unauthenticated,
+					lambda: api.validate_floor_sso_login(self.user, "id", {"auth_time": 1000}))
+
+	def test_callback_validates_provider_and_atomically_consumes_workstation_attempt(self):
+		api = self.api()
+		self.frappe.form_dict["state"] = "abc"
 		cache = self.frappe.cache
 		cache.make_key.side_effect = lambda key: key
-		for provider, auth_time, allowed in [("id", 970, True), ("id", 969, False), ("id", None, False),
-				("id", "1000", False), ("id", True, False), ("other", 1000, False)]:
-			with self.subTest(provider=provider, auth_time=auth_time):
-				cache.get_value.return_value = {"provider": "id", "paired": True, "started_at": 1000}
-				cache.delete.return_value = 1
-				cache.delete.reset_mock()
-				claims = {"auth_time": auth_time}
-				if allowed:
-					api.validate_floor_sso_login(self.user, provider, claims)
-				else:
-					with self.assertRaises(Unauthenticated):
-						api.validate_floor_sso_login(self.user, provider, claims)
-				cache.delete.assert_called_once_with("ury_floor_sso_state:abc")
-		cache.delete.return_value = 0
-		with self.assertRaises(Unauthenticated):
-			api.validate_floor_sso_login(self.user, "id", {"auth_time": 1000})
+		for provider, deleted, paired in [("other", 1, False), ("id", 0, False), ("id", 1, True)]:
+			with self.subTest(provider=provider, deleted=deleted, paired=paired):
+				cache.get_value.return_value = {"provider": "id", "paired": paired, "started_at": 1000}
+				cache.delete.return_value = deleted
+				with self.assertRaises(Unauthenticated):
+					api.validate_floor_sso_login(self.user, provider, {"auth_time": 1000})
+				cache.delete.assert_called_with("ury_floor_sso_state:abc")
+
+	def test_native_login_page_hides_providers_on_paired_device(self):
+		api = self.pair()
+		context = {"provider_logins": [{"name": "id"}], "social_login": True}
+		api.restrict_floor_login_context(context)
+		self.assertEqual(context, {"provider_logins": [], "social_login": False})
 
 	def test_personal_social_login_does_not_require_auth_time_but_keeps_callback_identity(self):
 		api = self.api()

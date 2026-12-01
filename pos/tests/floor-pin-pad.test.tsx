@@ -128,9 +128,9 @@ afterEach(async () => {
 });
 
 describe('paired floor tablet sign-in', () => {
-  it.each([null, 'owner@example.test'])('offers the provider on both forms and binds the queued owner (%s)', async owner => {
+  it.each([null, 'owner@example.test'])('offers workstation SSO above the password form and binds the queued owner (%s)', async owner => {
     pendingOwner = owner;
-    const pad = { paired: true, till_open: true, social_logins: [
+    const pad = { paired: false, till_open: false, social_logins: [
       { name: 'company', provider_name: 'Company ID', auth_url: 'https://id.test/auth' },
     ] };
     boundary.callPost.mockResolvedValueOnce({ message: {
@@ -138,8 +138,8 @@ describe('paired floor tablet sign-in', () => {
     } });
     setFloorPad(pad);
     await render();
-    expect(digit('Sign in with Company ID')).toBeDefined();
-    await openUsernameForm();
+    expect(digit('Sign in with Company ID').compareDocumentPosition(container.querySelector('input[type=password]')!)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.textContent).toContain('Or sign in with local password');
     await act(async () => digit('Sign in with Company ID').click());
     expect(boundary.callPost).toHaveBeenCalledWith('ury.www.pos.start_floor_sso', { provider: 'company' });
@@ -190,12 +190,16 @@ describe('paired floor tablet sign-in', () => {
     } finally { disposeFloorRequests(); }
   });
 
-  it('offers provider recovery as a complete sentence after a wrong PIN', async () => {
+  it('keeps SSO off both paired forms and restores the keypad after local sign-in is dismissed', async () => {
     setFloorPad({ paired: true, till_open: true, social_logins: [{ name: 'id', provider_name: 'Company ID' }] } as NonNullable<Window['floor_pad']>);
     boundary.callPost.mockRejectedValueOnce(new Error('URY_FLOOR_PIN_REFUSED'));
     await render();
     await enterPin('1234');
-    expect(container.querySelector('[role=alert]')?.textContent).toContain('Try again or sign in with Company ID.');
+    expect(container.textContent).not.toContain('Company ID');
+    await openUsernameForm();
+    expect(container.textContent).not.toContain('Company ID');
+    await act(async () => digit('Back to PIN').click());
+    expect(digit('1').disabled).toBe(false);
   });
 
   it('shows the PIN pad without redirecting a Guest to native /login', async () => {
@@ -295,7 +299,7 @@ describe('paired floor tablet sign-in', () => {
 
   it.each([
     ['URY_FLOOR_PIN_LOCKED', 'PIN sign-in is paused on this tablet. Ask a manager.'],
-    ['URY_FLOOR_TILL_CLOSED', 'The till shift is closed.'],
+    ['URY_FLOOR_TILL_CLOSED', 'Sign in on a manager workstation to open the shift'],
     ['URY_FLOOR_DEVICE_NOT_PAIRED', 'Sign in with username to pair this tablet.'],
   ])('maps %s to its distinct refusal copy', async (code, copy) => {
     boundary.callPost.mockRejectedValue({ message: `${code}: refusal` });

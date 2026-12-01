@@ -22,15 +22,13 @@ class TestPosFloorPad(unittest.TestCase):
     def test_start_verifies_provider_transport_and_caches_only_selected_state(self):
         controller = importlib.import_module("ury.www.pos")
         from urllib.parse import parse_qs, urlsplit
-        from time import time
         for kind, paired, url, allowed, prompt in [
-            ("Custom", True, "https://id.test/auth?state=s", True, ["login"]),
-            ("Google", True, "https://id.test/auth?state=s", True, None),
             ("Custom", False, "https://id.test/auth?state=s", True, None),
-            ("Custom", True, "http://localhost:9000/auth?state=s", True, ["login"]),
-            ("Custom", True, "http://id.test/auth?state=s", False, None),
-            ("Custom", True, "https://id.test/auth", False, None),
-            (None, True, "https://id.test/auth?state=s", False, None),
+            ("Google", False, "https://id.test/auth?state=s", True, None),
+            ("Custom", False, "http://localhost:9000/auth?state=s", True, None),
+            ("Custom", False, "http://id.test/auth?state=s", False, None),
+            ("Custom", False, "https://id.test/auth", False, None),
+            (None, False, "https://id.test/auth?state=s", False, None),
         ]:
             with (
                 self.subTest(kind=kind, paired=paired, url=url),
@@ -52,14 +50,40 @@ class TestPosFloorPad(unittest.TestCase):
                     args, kwargs = fw.cache.set_value.call_args
                     self.assertEqual((args[0], kwargs), ("ury_floor_sso_state:s", {"expires_in_sec": 600}))
                     self.assertEqual(args[1]["provider"], "company")
-                    self.assertIs(args[1]["paired"], paired)
-                    self.assertLessEqual(abs(args[1]["started_at"] - time()), 2)
                 else:
                     with self.assertRaises(frappe.ValidationError):
                         start("company")
                     fw.cache.set_value.assert_not_called()
                 fw.db.get_value.assert_called_once_with("Social Login Key",
                     {"name": "company", "enable_social_login": 1}, "social_login_provider")
+
+    def test_paired_start_refuses_before_minting_provider_state(self):
+        import inspect
+        controller = importlib.import_module("ury.www.pos")
+        with (
+            patch.object(controller, "_device", return_value=object()),
+            patch.object(controller.frappe, "db", MagicMock()),
+            patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value="https://id.test/?state=s") as authorize,
+        ):
+            with self.assertRaisesRegex(frappe.PermissionError, "URY_FLOOR_SSO_PAIRED_FORBIDDEN"):
+                inspect.unwrap(controller.start_floor_sso)("company")
+            authorize.assert_not_called()
+
+    def test_cross_site_native_callback_rechecks_device_before_code_exchange(self):
+        from werkzeug.exceptions import HTTPException
+        from werkzeug.test import EnvironBuilder
+        from werkzeug.wrappers import Request
+        from ury.ury_pos import floor_pin
+        path = "/api/method/frappe.integrations.oauth2_logins.custom/id"
+        request = Request(EnvironBuilder(path=path, query_string={"code": "code", "state": "state"},
+            headers={"Sec-Fetch-Site": "cross-site"}).get_environ())
+        with patch.object(floor_pin.frappe, "request", request), patch.object(floor_pin, "_device", return_value=None):
+            with self.assertRaises(HTTPException) as check:
+                floor_pin.check_social_callback_context()
+        response = check.exception.get_response()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertIn("refresh", response.get_data(as_text=True))
 
     def test_sso_start_is_rate_limited(self):
         import inspect
