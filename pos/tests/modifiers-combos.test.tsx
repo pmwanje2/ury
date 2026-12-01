@@ -334,6 +334,19 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
     expect(sentItems[1].custom_modifier_prefix).toBe('Extra');
   });
 
+  it('bills a condiment group upcharge on its own linked fee row', async () => {
+    const user = userEvent.setup();
+    const group = STEAK_ITEM.modifier_groups![1];
+    const option = { ...COMBO_ITEM.modifier_groups![0].options[1], replaces_bundle_item: undefined, unit_price: 5000 };
+    usePOSStore.setState({ selectedItem: { ...STEAK_ITEM, modifier_groups: [{ ...group, options: [option] }] } });
+    render(<ProductDialog onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: /Onion Rings/i }));
+    await user.click(screen.getByRole('button', { name: /add to order/i }));
+    const [parent, fee] = usePOSStore.getState().activeOrders;
+    expect(parent.selectedModifiers).toEqual([]);
+    expect(fee).toMatchObject({ item: 'COMBO-UPGRADE-FEE', price: 5000, parentLineKey: parent.reservationLineKey });
+  });
+
   it('pre-selects Product Bundle combo defaults, swaps side with upcharge, and sends bundle overrides', async () => {
     const user = userEvent.setup();
     usePOSStore.setState({ selectedItem: COMBO_ITEM });

@@ -629,6 +629,21 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 			self.assertTrue(combo["has_required_modifiers"])
 			self.assertEqual([d["item_code"] for d in combo["bundle_defaults"]], ["BURGER", "FRIES", "COLA"])
 
+	def test_priced_choices_cannot_be_submitted_as_prep(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			for code in ("EXTRA-CHEESE", "PREMIUM"):
+				self.db.add_option("Steak Extras", option_code="PREMIUM", item="GARLIC-BUTTER",
+					label="Premium", price_mode="Combo Upcharge", upcharge_amount=5000)
+				row = Row(item_code="RIBEYE", qty=1, custom_modifiers_json=json.dumps([
+					{"group": "Meat Temperature", "option_code": "MED-RARE"},
+					{"group": "Steak Extras", "option_code": code},
+				]))
+				with self.subTest(code=code, path="sync"), self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-NOT-ALLOWED"):
+					mods.validate_and_normalize_order_items([row], [], "Menu A", "Menu A", "Main", "Maximus Hospitality")
+				with self.subTest(code=code, path="invoice"), self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-NOT-ALLOWED"):
+					mods.validate_pos_invoice_modifiers(Doc(items=[row], branch="Main", company="Maximus Hospitality", selling_price_list="Menu A"))
+
 	def test_missing_required_modifier_is_refused_with_neutral_pos_code(self):
 		with patch.dict(sys.modules, self.modules):
 			_, _, _, mods = self._load_engines()
