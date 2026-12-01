@@ -195,6 +195,12 @@ const remove = async (entry: OfflineEntry) => {
   membershipChanged();
   changed();
 };
+// A signed-out SSO form cannot ask the IdP for an identity ahead of the redirect.
+// withOutboxLogin rechecks every row under the lock before using this owner.
+export async function queuedOrderOwner(): Promise<string | null> {
+  return (await all())[0]?.owner ?? null;
+}
+
 export async function queuedProfilesFor(user: string): Promise<string[]> {
   const rows = await all();
   return [...new Set(rows.filter((row) => row.owner === user).map((row) => row.profile))];

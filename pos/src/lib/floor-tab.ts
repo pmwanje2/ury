@@ -55,14 +55,25 @@ export function revokeTabConfirmation(): void {
   }
 }
 
-function confirmedUser(key: string): string | undefined {
+export type FloorAuthMethod = 'pin' | 'full';
+
+function confirmedRecord(key: string): { user: string; method?: FloorAuthMethod } | undefined {
   if (window.name === LOCKED_TAB_NAME) return;
   try {
     const record = JSON.parse(sessionStorage.getItem(key) || 'null');
-    if (record?.tabId === currentTabId() && typeof record.user === 'string') return record.user;
+    if (record?.tabId === currentTabId() && typeof record.user === 'string') return record;
   } catch {
     return undefined;
   }
+}
+
+function confirmedUser(key: string) {
+  return confirmedRecord(key)?.user;
+}
+
+export function confirmedByPin(user?: string): boolean {
+  const record = confirmedRecord(FLOOR_SESSION_MARKER) ?? confirmedRecord(RECOVERY_MARKER);
+  return record?.method === 'pin' && record.user === user;
 }
 
 export function confirmedTabUser(): string | undefined {
@@ -81,11 +92,11 @@ export function isFloorSessionConfirmedForTab(user?: string): boolean {
   return !!user && (hasFloorSessionMarker(user) || hasRecoveryConfirmation(user));
 }
 
-export function setFloorSessionMarker(user: string, recovery: boolean, generation = ''): void {
+export function setFloorSessionMarker(user: string, recovery: boolean, generation = '', method: FloorAuthMethod = 'full'): void {
   sessionStorage.removeItem(OBSERVED_GENERATION);
   sessionStorage.removeItem(recovery ? FLOOR_SESSION_MARKER : RECOVERY_MARKER);
   const tabId = window.name === LOCKED_TAB_NAME ? 'ury-floor-tab:' + uuid() : currentTabId();
-  sessionStorage.setItem(recovery ? RECOVERY_MARKER : FLOOR_SESSION_MARKER, JSON.stringify({ user, tabId, generation }));
+  sessionStorage.setItem(recovery ? RECOVERY_MARKER : FLOOR_SESSION_MARKER, JSON.stringify({ user, tabId, generation, method }));
   window.name = tabId;
 }
 

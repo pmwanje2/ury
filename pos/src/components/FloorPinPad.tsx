@@ -4,7 +4,7 @@ import { Button, Input } from '@ury/ui';
 import { t } from '../i18n';
 import { FLOOR_TAB_LOCKED, revokeTabConfirmation } from '../lib/floor-tab';
 import { withOutboxLogin } from '../offline/outbox';
-import { confirmVerifiedLogin, getFloorPad, requestFloorLogin } from '../lib/floor-session';
+import { confirmVerifiedLogin, getFloorPad, requestFloorLogin, startFloorSso } from '../lib/floor-session';
 
 const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -22,21 +22,21 @@ interface Challenge {
   verification: { method?: string; prompt?: string | false; setup?: boolean; token_delivery?: boolean };
 }
 
-async function signedIn(expectedUser: string | undefined, recovery: boolean, generation: string) {
+async function signedIn(expectedUser: string | undefined, recovery: boolean, generation: string, method: 'pin' | 'full' = 'full') {
   const user = await auth.getLoggedInUser();
   if (!user || user === 'Guest' || user !== expectedUser) {
     throw new Error(t('floor_pin.login_failed'));
   }
-  await confirmVerifiedLogin(user, recovery, generation);
+  await confirmVerifiedLogin(user, recovery, generation, method);
   window.location.replace('/pos');
 }
 
 export default function FloorPinPad({ offline = false, usernameOnly = false, recoveryOwner }: { offline?: boolean; usernameOnly?: boolean; recoveryOwner?: string }) {
-  const { min_length: minLength = 4, max_length: maxLength = 4 } = getFloorPad();
+  const { min_length: minLength = 4, max_length: maxLength = 4, social_logins = [], paired, till_open } = getFloorPad();
   const fixedLength = minLength === maxLength;
   const [pin, setPin] = useState('');
   const pinRef = useRef('');
-  const [keypadRefused, setKeypadRefused] = useState(false);
+  const [keypadRefused, setKeypadRefused] = useState<string | null>(null);
   const passwordOnly = usernameOnly || keypadRefused;
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const verification = challenge?.verification;
@@ -69,12 +69,12 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
           if (result?.message?.csrf_token) window.csrf_token = result.message.csrf_token;
           const user = result?.message?.user;
           if (recoveryOwner && user !== recoveryOwner) throw new Error(t('floor_pin.login_failed'));
-          await signedIn(user, !!recoveryOwner, generation);
+          await signedIn(user, !!recoveryOwner, generation, 'pin');
         } catch (reason) {
           const message = parseFrappeError(reason, '');
           const refusal = REFUSAL_COPY.find(([code]) => message.includes(code));
           if (refusal?.[0] === 'URY_FLOOR_TILL_CLOSED' || refusal?.[0] === 'URY_FLOOR_DEVICE_NOT_PAIRED') {
-            setKeypadRefused(true);
+            setKeypadRefused(refusal[0]);
           }
           setError(t(refusal?.[1] ?? 'floor_pin.try_again'));
         }
@@ -145,6 +145,21 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
     }
   };
 
+  const providers = !paired && !offline && social_logins.map(provider => (
+    <Button key={provider.name} type="button" className="w-full" disabled={busy} onClick={async () => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        await startFloorSso(provider.name, recoveryOwner);
+      } catch (reason) {
+        setError(parseFrappeError(reason, t('floor_pin.sso_failed')));
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    }}>{t('floor_pin.provider', { name: provider.provider_name })}</Button>
+  ));
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-gray-50 p-4">
       <div className="w-full max-w-md rounded-lg bg-white px-6 py-8 shadow-md">
@@ -191,13 +206,16 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
               </Button>
             )}
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-            <Button type="button" variant="link" onClick={() => { setUsernameForm(true); clearPin(); setError(''); }}>
+            {providers}
+            <Button type="button" variant={(!providers || !providers.length) && error === t('floor_pin.locked') ? 'default' : 'link'} onClick={() => { setUsernameForm(true); clearPin(); setError(''); }}>
               {t('floor_pin.username_fallback')}
             </Button>
           </div>
         ) : (
           <form className="space-y-6" onSubmit={submitUsername}>
             <h1 className="text-center text-2xl font-semibold text-gray-900">{t('floor_pin.title')}</h1>
+            {providers}
+            {providers && providers.length > 0 && <p className="border-t pt-4 text-center text-sm">{t('floor_pin.local_password')}</p>}
             {challenge ? (
               <div>
                 {typeof verification?.prompt === 'string' && <p>{verification.prompt}</p>}
@@ -228,6 +246,13 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
               onClick={() => { setChallenge(null); setOtp(''); setError(''); }}>
               {t('floor_pin.username_fallback')}
             </Button>}
+            {!challenge && paired && (keypadRefused || !till_open) && <>
+              {!till_open && !error && <p role="status">{t('floor_pin.till_closed')}</p>}
+              <Button type="button" variant="outline" disabled={busy} onClick={() => {
+                if (!till_open || usernameOnly || keypadRefused === 'URY_FLOOR_DEVICE_NOT_PAIRED') window.location.reload();
+                else { setKeypadRefused(null); setUsernameForm(false); setError(''); }
+              }}>{t('floor_pin.retry_pin')}</Button>
+            </>}
             {!challenge && !passwordOnly && <Button disabled={busy} type="button" variant="link" className="w-full" onClick={() => { setUsernameForm(false); setError(''); }}>
               {t('floor_pin.back_to_pin')}
             </Button>}

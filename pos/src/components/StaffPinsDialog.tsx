@@ -1,3 +1,4 @@
+import { getFloorPad } from '../lib/floor-session';
 import { useEffect, useState } from 'react';
 import { call, parseFrappeError } from '@ury/core';
 import {
@@ -93,6 +94,7 @@ const StaffPinsDialog = ({ open, onOpenChange, posProfile }: StaffPinsDialogProp
     }
   };
 
+  const provider = getFloorPad().social_logins?.[0];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent variant="large" onClose={() => onOpenChange(false)}>
@@ -116,7 +118,8 @@ const StaffPinsDialog = ({ open, onOpenChange, posProfile }: StaffPinsDialogProp
           <>
             <DialogHeader>
               <DialogTitle>{t('staff_pins.title')}</DialogTitle>
-              <DialogDescription>{t('staff_pins.description')}</DialogDescription>
+              <DialogDescription>{t('staff_pins.description')} {provider
+                ? t('staff_pins.admin_sso', { name: provider.provider_name }) : t('staff_pins.admin_signin')}</DialogDescription>
             </DialogHeader>
             <div className="space-y-3 px-6 pb-4">
               {loading ? (

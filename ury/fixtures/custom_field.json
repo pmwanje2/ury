@@ -10468,7 +10468,7 @@
   "columns": 0,
   "default": null,
   "depends_on": null,
-  "description": "Roles that may be issued a floor PIN. Stay Signed-in Roles and System Manager never get one.",
+  "description": "Floor PINs require an explicitly listed role. List every stay-signed-in role held by the user and URY Manager if held. Profile writers need a listed manager or stay-signed-in role. They may issue their own PIN, or a System Manager may issue it. System Managers, Administrator and Guest cannot hold a PIN.",
   "docstatus": 0,
   "doctype": "Custom Field",
   "dt": "POS Profile",

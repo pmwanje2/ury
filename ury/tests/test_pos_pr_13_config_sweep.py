@@ -86,7 +86,8 @@ class TestPOSConfigSweep(unittest.TestCase):
         manager = Mock()
         db = Mock()
         db.get_value.return_value = "staff@example.test"
-        fake = SimpleNamespace(db=db, local=SimpleNamespace(login_manager=manager),
+        fake = SimpleNamespace(db=db, session=SimpleNamespace(data=frappe._dict()),
+                               local=SimpleNamespace(login_manager=manager, session_obj=Mock()),
                                sessions=Mock(), AuthenticationError=frappe.AuthenticationError,
                                throw=reject, _=str)
         with (patch.object(floor_pin, "frappe", fake),
@@ -99,7 +100,10 @@ class TestPOSConfigSweep(unittest.TestCase):
               patch.object(floor_pin, "LoginAttemptTracker", tracker)):
             before = datetime.now(timezone.utc)
             floor_pin._sign_in.__wrapped__("012345")
-            self.assertEqual(floor_pin.get_floor_pad()["max_length"], 6)
+            pad = floor_pin.get_floor_pad()
+            self.assertEqual(pad["auth_method"], "pin")
+            self.assertEqual(pad["max_length"], 6)
+            fake.local.session_obj.update.assert_called_once_with(force=True)
         tracker.assert_any_call("ury-floor-short:device", max_consecutive_login_attempts=1,
                                 lock_interval=720)
         tracker.assert_any_call("ury-floor-day:device", max_consecutive_login_attempts=19,

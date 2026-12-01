@@ -240,15 +240,150 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.has_permission.assert_called_with("POS Profile", "write", self.profile)
 		self.assertIn("manager@example.test", str(self.profile.add_comment.call_args))
 
-	def test_get_floor_pad_is_paired_and_till_open_booleans_only(self):
+	def test_get_floor_pad_is_paired_and_till_open_with_no_providers(self):
+		self.frappe.get_all.return_value = []
 		api = self.pair()
-		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": True})
+		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": True, "social_logins": []})
 		self.frappe.db.exists.side_effect = lambda dt, filters: dt != "POS Opening Entry"
-		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": False})
+		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": False, "social_logins": []})
 		self.frappe.request.cookies.clear()
-		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False})
+		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": []})
 
-	def test_selected_outlet_enforces_applicable_users_and_writer_exclusion(self):
+	def test_pad_lists_labels_without_minting_authorizations(self):
+		api = self.pair()
+		oauth = MagicMock()
+		self.frappe.get_all.return_value = [Doc(name="company", provider_name="Company ID"), Doc(name="other")]
+		with patch.dict(sys.modules, {"frappe.utils.oauth": oauth}):
+			self.assertEqual(api.get_floor_pad()["social_logins"], [])
+			self.frappe.request.cookies.clear()
+			self.assertEqual(api.get_floor_pad()["social_logins"], [
+				{"name": "company", "provider_name": "Company ID"}, {"name": "other", "provider_name": "other"}])
+			oauth.get_oauth2_authorize_url.assert_not_called()
+
+	def test_privileged_roles_must_be_explicit(self):
+		api = self.pair()
+		self.frappe.get_roles.return_value = ["URY Captain", "URY Manager"]
+		for stay, writer in [(["URY Manager"], False), ([], True), (["URY Manager", "Supervisor"], False)]:
+			with self.subTest(stay=stay, writer=writer):
+				self.profile.custom_floor_stay_signed_in_roles = [Doc(role=r) for r in stay]
+				self.frappe.get_roles.return_value = ["URY Captain", "URY Manager", "Supervisor"]
+				self.profile.custom_floor_pin_roles = [Doc(role="URY Captain")]
+				if len(stay) == 2:
+					self.profile.custom_floor_pin_roles.append(Doc(role="URY Manager"))
+				self.frappe.has_permission.side_effect = lambda *a, user=None: user is None or writer
+				self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Invalid, lambda: api.issue_pin(self.user, self.profile.name))
+				self.refused("URY_FLOOR_PIN_REFUSED", Unauthenticated, self.sign_in)
+
+	def test_profile_writer_issuance_requires_self_or_system_manager(self):
+		api = self.api()
+		self.profile.custom_floor_pin_roles = [Doc(role="URY Manager")]
+		self.profile.custom_floor_stay_signed_in_roles = []
+		self.frappe.has_permission.side_effect = lambda *a, **kw: True
+		for issuer_roles in (["URY Manager"], ["System Manager"]):
+			self.frappe.get_roles.side_effect = lambda user=None: ["URY Manager"] if user else issuer_roles
+			if "System Manager" in issuer_roles:
+				self.assertIn("pin", api.issue_pin(self.user, self.profile.name))
+			else:
+				self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Denied, lambda: api.issue_pin(self.user, self.profile.name))
+				self.frappe.db.set_value.assert_not_called()
+
+	def test_peer_cannot_issue_pin_to_stay_role_without_profile_write(self):
+		api = self.api()
+		self.profile.custom_floor_pin_roles = [Doc(role="Shift Lead")]
+		self.profile.custom_floor_stay_signed_in_roles = [Doc(role="Shift Lead")]
+		self.frappe.get_roles.side_effect = lambda user=None: ["Shift Lead"] if user == self.user else ["URY Manager"]
+		self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Denied, lambda: api.issue_pin(self.user, self.profile.name))
+		self.frappe.db.set_value.assert_not_called()
+
+	def test_fixture_explains_manager_enrolment(self):
+		help_text = self.fields()["POS Profile-custom_floor_pin_roles"]["description"]
+		for phrase in ("explicit", "own PIN", "System Manager"):
+			self.assertIn(phrase, help_text)
+
+	def test_floor_social_hooks_are_registered(self):
+		from ury import hooks
+		self.assertIn("ury.ury_pos.floor_pin.check_social_callback_context", hooks.before_request)
+		self.assertIn("ury.ury_pos.floor_pin.validate_floor_sso_login", hooks.on_social_login)
+		self.assertIn("ury.ury_pos.floor_pin.restrict_floor_login_context", hooks.update_website_context)
+
+	def test_paired_tablet_refuses_native_and_pos_social_login(self):
+		api = self.pair()
+		self.frappe.form_dict["state"] = "abc"
+		self.frappe.cache.delete.return_value = 1
+		for meta in (None, {"provider": "id", "paired": True, "started_at": 1000}):
+			with self.subTest(meta=meta):
+				self.frappe.cache.get_value.return_value = meta
+				self.refused("URY_FLOOR_SSO_PAIRED_FORBIDDEN", Unauthenticated,
+					lambda: api.validate_floor_sso_login(self.user, "id", {"auth_time": 1000}))
+
+	def test_callback_validates_provider_and_atomically_consumes_workstation_attempt(self):
+		api = self.api()
+		self.frappe.form_dict["state"] = "abc"
+		cache = self.frappe.cache
+		cache.make_key.side_effect = lambda key: key
+		for provider, deleted, paired in [("other", 1, False), ("id", 0, False), ("id", 1, True)]:
+			with self.subTest(provider=provider, deleted=deleted, paired=paired):
+				cache.get_value.return_value = {"provider": "id", "paired": paired, "started_at": 1000}
+				cache.delete.return_value = deleted
+				with self.assertRaises(Unauthenticated):
+					api.validate_floor_sso_login(self.user, provider, {"auth_time": 1000})
+				cache.delete.assert_called_with("ury_floor_sso_state:abc")
+
+	def test_native_login_page_hides_providers_on_paired_device(self):
+		api = self.pair()
+		context = {"provider_logins": [{"name": "id"}], "social_login": True}
+		api.restrict_floor_login_context(context)
+		self.assertEqual(context, {"provider_logins": [], "social_login": False})
+
+	def test_native_login_page_keeps_providers_on_unpaired_device(self):
+		context = {"provider_logins": [{"name": "id"}], "social_login": True}
+		self.api().restrict_floor_login_context(context)
+		self.assertEqual(context, {"provider_logins": [{"name": "id"}], "social_login": True})
+
+	def test_personal_social_login_does_not_require_auth_time_but_keeps_callback_identity(self):
+		api = self.api()
+		self.frappe.session.data = Doc()
+		self.frappe.form_dict["state"] = "personal"
+		self.frappe.cache.get_value.return_value = {"provider": "company", "paired": False, "started_at": 1000}
+		self.frappe.cache.delete.return_value = 1
+		api.validate_floor_sso_login(self.user, "company", {})
+		self.frappe.session.user = self.user
+		api.record_floor_social_session()
+		pad = api.get_floor_pad()
+		self.assertEqual((pad["sso_state"], pad["sso_user"], pad["auth_method"]),
+			("personal", self.user, "social_unverified"))
+		self.frappe.local.session_obj.update.assert_called_once_with(force=True)
+
+	def test_native_social_session_without_floor_state_is_marked_unverified(self):
+		api = self.api()
+		self.frappe.cache.get_value.return_value = None
+		self.frappe.form_dict["state"] = "native"
+		api.validate_floor_sso_login(self.user, "id", {})
+		api.record_floor_social_session()
+		self.assertEqual(self.frappe.session.data.floor_auth_method, "social_unverified")
+
+	def test_configured_manager_can_issue_and_sign_in_with_issued_pin(self):
+		api = self.pair()
+		self.profile.custom_floor_pin_roles = [Doc(role="URY Manager")]
+		self.frappe.get_roles.return_value = ["URY Manager"]
+		self.frappe.has_permission.side_effect = lambda *a, **kw: True
+		self.frappe.session.user = self.user
+		pin = api.issue_pin(self.user, self.profile.name)["pin"]
+		digest = self.frappe.db.set_value.call_args.args[3]
+		def lookup(_doctype, filters, field):
+			if isinstance(filters, dict):
+				return self.user if filters == {"custom_floor_pin_hash": digest, "enabled": 1} else None
+			return int(field == "enabled")
+		self.frappe.db.get_value.side_effect = lookup
+		self.assertEqual(self.sign_in(pin)["user"], self.user)
+		self.assertEqual(self.frappe.local.login_manager.login_as.call_args.args, (self.user,))
+
+	def test_administrator_cannot_use_an_existing_pin(self):
+		self.pair()
+		self.user = "Administrator"
+		self.refused("URY_FLOOR_PIN_REFUSED", Unauthenticated, self.sign_in)
+
+	def test_selected_outlet_enforces_applicable_users_for_writers_too(self):
 		api = self.pair()
 		other = Doc(self.profile, name="Other")
 		profiles = {p.name: p for p in (other, self.profile)}
@@ -262,6 +397,7 @@ class TestFloorPin(unittest.TestCase):
 				self.assertEqual([row["user"] for row in rows], [self.user] if writer else [])
 				if writer:
 					self.assertFalse(rows[0]["can_issue"])
+					continue
 				self.assertEqual(api.pin_staff(other.name)[0]["user"], self.user)
 				self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Invalid, lambda: api.issue_pin(self.user, self.profile.name))
 				self.refused("URY_FLOOR_PIN_REFUSED", Unauthenticated, self.sign_in)
@@ -383,8 +519,8 @@ class TestFloorPin(unittest.TestCase):
 		self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Invalid, lambda: api.issue_pin(self.user, self.profile.name))
 		self.frappe.db.set_value.assert_not_called()
 
-	def test_issue_pin_refuses_stay_signed_in_role_and_system_manager(self):
-		for roles in (["URY Captain", "URY Manager"], ["URY Captain", "System Manager"]):
+	def test_issue_pin_refuses_unconfigured_manager_and_system_manager(self):
+		for roles in (["URY Manager"], ["URY Captain", "System Manager"]):
 			self.frappe.get_roles.return_value = roles
 			self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Invalid, lambda: self.api().issue_pin(self.user, self.profile.name))
 		self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Invalid, lambda: self.api().issue_pin("Administrator", self.profile.name))
@@ -518,10 +654,11 @@ class TestFloorPin(unittest.TestCase):
 		self.refused("URY_FLOOR_DEVICE_NOT_PAIRED", Unauthenticated, self.sign_in)
 
 	def test_sign_in_refuses_after_the_paired_profile_is_disabled(self):
+		self.frappe.get_all.return_value = []
 		api = self.pair()
 		self.profile.disabled = 1
 		self.refused("URY_FLOOR_DEVICE_NOT_PAIRED", Unauthenticated, self.sign_in)
-		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False})
+		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": []})
 		self.frappe.local.login_manager.login_as.assert_not_called()
 
 	def test_sign_in_refuses_when_no_open_pos_opening_entry(self):
@@ -592,9 +729,9 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.get_roles.return_value = ["Kitchen User"]
 		self.refused("URY_FLOOR_PIN_REFUSED", Unauthenticated, self.sign_in)
 
-	def test_sign_in_refuses_stay_signed_in_role_and_system_manager(self):
+	def test_sign_in_refuses_unconfigured_manager_and_system_manager(self):
 		self.pair()
-		for roles in (["URY Captain", "URY Manager"], ["URY Captain", "System Manager"]):
+		for roles in (["URY Manager"], ["URY Captain", "System Manager"]):
 			self.frappe.get_roles.return_value = roles
 			self.refused("URY_FLOOR_PIN_REFUSED", Unauthenticated, self.sign_in)
 

@@ -1,18 +1,44 @@
 import json
 from hashlib import sha256
+from urllib.parse import parse_qsl, urlsplit
 
 import frappe
 import frappe.sessions
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils.telemetry import capture
 
 from ury.brand import get_brand, get_brand_context, get_theme_context, json_for_script
-from ury.ury_pos.floor_pin import get_floor_pad
+from ury.ury_pos.floor_pin import PAIRED_SSO_REFUSAL, _device, get_floor_pad
 
 no_cache = 1
 
 def _receipt_copy_session(csrf_token):
 	return sha256(("receipt-copy:" + csrf_token).encode()).hexdigest()
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=20, seconds=60)
+def start_floor_sso(provider: str):
+	"""Mint fresh OAuth state even when the sign-in screen has been idle for hours."""
+	from frappe.utils.oauth import get_oauth2_authorize_url
+
+	if _device() is not None:
+		raise frappe.PermissionError("URY_FLOOR_SSO_PAIRED_FORBIDDEN: " + _(PAIRED_SSO_REFUSAL))
+	kind = frappe.db.get_value("Social Login Key", {"name": provider, "enable_social_login": 1}, "social_login_provider")
+	if not kind:
+		raise frappe.ValidationError(_("This sign-in option is unavailable."))
+	url = get_oauth2_authorize_url(provider, redirect_to="/pos?sso_login=1")
+	parts = urlsplit(url)
+	loopback = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
+	params = parse_qsl(parts.query, keep_blank_values=True)
+	states = [v for k, v in params if k == "state"]
+	if (not parts.hostname or parts.username is not None or "\\" in url
+			or (parts.scheme != "https" and not loopback) or len(states) != 1 or not states[0]):
+		raise frappe.ValidationError(_("Invalid sign-in provider URL."))
+	frappe.cache.set_value(f"ury_floor_sso_state:{states[0]}",
+		{"provider": provider}, expires_in_sec=600)
+	return {"auth_url": url, "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
 
 
 @frappe.whitelist(methods=["GET"])

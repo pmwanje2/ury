@@ -1,9 +1,10 @@
+import { bindFloorRequestUser, sdkFloorRequestUser, disposeFloorRequests } from '@ury/core/floor-request';
 import { testLocks } from './offline-locks';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../src/i18n';
-import { hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
+import { beginFloorLogin, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
 import AuthGuard from '../src/components/AuthGuard';
 
 // Theme T4 (fork #62): paired floor tablets show an in-app PIN pad while the till is open.
@@ -11,6 +12,7 @@ import AuthGuard from '../src/components/AuthGuard';
 let pendingOwner: string | null = null;
 vi.mock('../src/offline/outbox', async (original) => ({
   ...await original<typeof import('../src/offline/outbox')>(),
+  queuedOrderOwner: async () => pendingOwner,
   withOutboxLogin: async (user: string | null, run: (owner: string | null) => Promise<void>) => {
     if (pendingOwner && user !== pendingOwner) throw new Error('Queued orders belong to another waiter');
     await run(pendingOwner);
@@ -96,6 +98,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   localStorage.clear();
   sessionStorage.clear();
+  vi.stubGlobal('frappe', { boot: { receipt_copy_session: 'current' } });
   boundary.state.user = null;
   boundary.state.posProfile = null;
   boundary.state.hasAccess = true;
@@ -104,7 +107,7 @@ beforeEach(async () => {
   const browserWindow = window;
   vi.stubGlobal('window', new Proxy(browserWindow, {
     get(target, key) {
-      if (key === 'location') return { replace, reload: vi.fn(), href: '/pos/order', pathname: '/pos/order' };
+      if (key === 'location') return { replace, reload: vi.fn(), href: location.href, pathname: location.pathname, search: location.search, assign: replace };
       return Reflect.get(target, key, target);
     },
   }));
@@ -118,11 +121,87 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  document.cookie = 'ury_floor_generation=; Path=/pos; Max-Age=0';
+  history.replaceState(null, '', '/');
   vi.unstubAllGlobals();
   delete (window as Window & { floor_pad?: unknown }).floor_pad;
 });
 
 describe('paired floor tablet sign-in', () => {
+  it.each([null, 'owner@example.test'])('offers workstation SSO above the password form and binds the queued owner (%s)', async owner => {
+    pendingOwner = owner;
+    const pad = { paired: false, till_open: false, social_logins: [
+      { name: 'company', provider_name: 'Company ID', auth_url: 'https://id.test/auth' },
+    ] };
+    boundary.callPost.mockResolvedValueOnce({ message: {
+      auth_url: 'https://id.test/auth?state=fresh', previous_session: 'current',
+    } });
+    setFloorPad(pad);
+    await render();
+    expect(digit('Sign in with Company ID').compareDocumentPosition(container.querySelector('input[type=password]')!)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container.textContent).toContain('Or sign in with local password');
+    await act(async () => digit('Sign in with Company ID').click());
+    expect(boundary.callPost).toHaveBeenCalledWith('ury.www.pos.start_floor_sso', { provider: 'company' });
+    expect(replace).toHaveBeenCalledWith('https://id.test/auth?state=fresh');
+    expect(JSON.parse(sessionStorage.getItem('ury_floor_sso_pending')!)).toMatchObject({ recoveryOwner: owner });
+    expect(localStorage.getItem('ury_floor_sso_pending')).toBeNull();
+  });
+
+  it.each(['valid', 'expired', 'other owner', 'other generation', 'surviving cookie', 'other state', 'other session user', 'missing'])(
+    'accepts only a valid single-use SSO return (%s)', async kind => {
+      setFloorPad({ paired: false, till_open: false, sso_state: 'from-server',
+        sso_user: kind === 'other session user' ? 'other' : 'waiter@example.test' } as NonNullable<Window['floor_pad']>);
+      const generation = await beginFloorLogin();
+      history.replaceState(null, '', '/pos?sso_login=1&keep=1#counter');
+      boundary.state.user = { name: 'waiter@example.test', roles: ['URY Captain'] };
+      boundary.state.posProfile = {};
+      if (kind !== 'missing') sessionStorage.setItem('ury_floor_sso_pending', JSON.stringify({
+        startedAt: Date.now() - (kind === 'expired' ? 300001 : 0),
+        generation: kind === 'other generation' ? 'old' : generation,
+        recoveryOwner: kind === 'other owner' ? 'other' : null,
+        state: kind === 'other state' ? 'unrelated' : 'from-server',
+        previousSession: kind === 'surviving cookie' ? 'current' : 'previous',
+      }));
+      await render();
+      expect(replace).toHaveBeenCalledWith('/pos?keep=1');
+      expect(container.textContent).not.toContain('Captain shell');
+      expect(hasFloorSessionMarker('waiter@example.test')).toBe(kind === 'valid');
+      expect(sessionStorage.getItem('ury_floor_sso_pending')).toBeNull();
+      expect(location.search).toBe('?keep=1');
+    },
+  );
+
+  it.each(['pin', 'social_unverified'])('cold boots a surviving %s manager session on a paired tablet', async method => {
+    setFloorPad({ paired: true, till_open: true, auth_method: method } as NonNullable<Window['floor_pad']>);
+    boundary.state.user = { name: 'waiter@example.test', roles: ['URY Manager'] };
+    boundary.state.posProfile = { custom_floor_stay_signed_in_roles: [{ role: 'URY Manager' }] };
+    await render();
+    expect(boundary.logout).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain('Captain shell');
+  });
+
+  it('permits only the SSO start endpoint from a released SDK admission', () => {
+    const release = bindFloorRequestUser('first', vi.fn());
+    release();
+    try {
+      expect(sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso')).toBeUndefined();
+      expect(() => sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso_extra')).toThrow();
+    } finally { disposeFloorRequests(); }
+  });
+
+  it('keeps SSO off both paired forms and restores the keypad after local sign-in is dismissed', async () => {
+    setFloorPad({ paired: true, till_open: true, social_logins: [{ name: 'id', provider_name: 'Company ID' }] } as NonNullable<Window['floor_pad']>);
+    boundary.callPost.mockRejectedValueOnce(new Error('URY_FLOOR_PIN_REFUSED'));
+    await render();
+    await enterPin('1234');
+    expect(container.textContent).not.toContain('Company ID');
+    await openUsernameForm();
+    expect(container.textContent).not.toContain('Company ID');
+    await act(async () => digit('Back to PIN').click());
+    expect(digit('1').disabled).toBe(false);
+  });
+
   it('shows the PIN pad without redirecting a Guest to native /login', async () => {
     await render();
     expect(container.textContent).toContain('Staff sign-in');
@@ -138,6 +217,7 @@ describe('paired floor tablet sign-in', () => {
     );
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('0527');
     expect(hasFloorSessionMarker('waiter@example.test')).toBe(true);
+    expect(JSON.parse(sessionStorage.getItem('userAuth')!)).toMatchObject({ method: 'pin' });
     expect(replace).toHaveBeenCalledExactlyOnceWith('/pos');
   });
 
@@ -219,7 +299,7 @@ describe('paired floor tablet sign-in', () => {
 
   it.each([
     ['URY_FLOOR_PIN_LOCKED', 'PIN sign-in is paused on this tablet. Ask a manager.'],
-    ['URY_FLOOR_TILL_CLOSED', 'Sign in with username while the till is closed.'],
+    ['URY_FLOOR_TILL_CLOSED', 'Sign in on a manager workstation to open the shift'],
     ['URY_FLOOR_DEVICE_NOT_PAIRED', 'Sign in with username to pair this tablet.'],
   ])('maps %s to its distinct refusal copy', async (code, copy) => {
     boundary.callPost.mockRejectedValue({ message: `${code}: refusal` });
@@ -237,7 +317,10 @@ describe('paired floor tablet sign-in', () => {
       expect(container.querySelector('input[type=password]')).not.toBeNull();
       expect(container.querySelector('[aria-label="4-digit PIN"]')).toBeNull();
       expect(container.textContent).not.toContain('Back to PIN');
-      expect(container.querySelector('[role=alert]')?.textContent).toContain('username');
+      if (code === 'URY_FLOOR_TILL_CLOSED') {
+        await act(async () => digit('Try PIN again').click());
+        expect(digit('1').disabled).toBe(false);
+      }
     },
   );
 

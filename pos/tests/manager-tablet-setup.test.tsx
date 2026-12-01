@@ -318,3 +318,14 @@ describe('manager tablet setup translations', () => {
     }
   });
 });
+
+it('offers Switch waiter for a PIN-authenticated manager with a stay role', async () => {
+  const { setFloorSessionMarker } = await import('../src/lib/floor-session');
+  setFloorSessionMarker(fixtures.root.user.name, false, '', 'pin');
+  window.floor_pad = { paired: true, till_open: true };
+  fixtures.pos.posProfile!.custom_floor_stay_signed_in_roles = [{ role: 'URY Manager' }];
+  try {
+    await openManagerMenu();
+    expect(button(t('header.switch_waiter'))).toBeDefined();
+  } finally { delete window.floor_pad; }
+});

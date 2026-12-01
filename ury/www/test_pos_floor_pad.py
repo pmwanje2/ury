@@ -1,4 +1,4 @@
-"""The /pos page exposes only paired/till_open floor-pad booleans (theme T4, fork #62)."""
+"""Public floor-pad and sign-in context for /pos."""
 
 import importlib
 import json
@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 from jinja2 import Environment
+from werkzeug.exceptions import HTTPException
+from werkzeug.wrappers import Request
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,6 +21,129 @@ def _render(**context):
 
 
 class TestPosFloorPad(unittest.TestCase):
+    def test_start_verifies_provider_transport_and_caches_only_selected_state(self):
+        controller = importlib.import_module("ury.www.pos")
+        from urllib.parse import parse_qs, urlsplit
+        for kind, paired, url, allowed, prompt in [
+            ("Custom", False, "https://id.test/auth?state=s", True, None),
+            ("Google", False, "https://id.test/auth?state=s", True, None),
+            ("Custom", False, "http://localhost:9000/auth?state=s", True, None),
+            ("Custom", False, "http://id.test/auth?state=s", False, None),
+            ("Custom", False, "https://id.test/auth", False, None),
+            (None, False, "https://id.test/auth?state=s", False, None),
+        ]:
+            with (
+                self.subTest(kind=kind, paired=paired, url=url),
+                patch.object(controller, "frappe", autospec=False) as fw,
+                patch.object(controller, "_device", return_value=object() if paired else None, create=True),
+                patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value=url) as authorize,
+            ):
+                fw.ValidationError = frappe.ValidationError
+                fw.throw.side_effect = frappe.ValidationError
+                fw.db.get_value.return_value = kind
+                fw.sessions.get_csrf_token.return_value = "token"
+                import inspect
+                start = inspect.unwrap(controller.start_floor_sso)
+                if allowed:
+                    response = start("company")
+                    self.assertEqual(parse_qs(urlsplit(response["auth_url"]).query).get("prompt"), prompt)
+                    self.assertEqual(response["previous_session"], controller._receipt_copy_session("token"))
+                    authorize.assert_called_once_with("company", redirect_to="/pos?sso_login=1")
+                    args, kwargs = fw.cache.set_value.call_args
+                    self.assertEqual((args[0], kwargs), ("ury_floor_sso_state:s", {"expires_in_sec": 600}))
+                    self.assertEqual(args[1]["provider"], "company")
+                else:
+                    with self.assertRaises(frappe.ValidationError):
+                        start("company")
+                    fw.cache.set_value.assert_not_called()
+                fw.db.get_value.assert_called_once_with("Social Login Key",
+                    {"name": "company", "enable_social_login": 1}, "social_login_provider")
+
+    def test_paired_start_refuses_before_minting_provider_state(self):
+        import inspect
+        controller = importlib.import_module("ury.www.pos")
+        with (
+            patch.object(controller, "_device", return_value=object()),
+            patch.object(controller.frappe, "db", MagicMock()),
+            patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value="https://id.test/?state=s") as authorize,
+        ):
+            with self.assertRaisesRegex(frappe.PermissionError, "URY_FLOOR_SSO_PAIRED_FORBIDDEN"):
+                inspect.unwrap(controller.start_floor_sso)("company")
+            authorize.assert_not_called()
+
+    def check_navigation(self, path, params, site, *, cookie=None, device=None):
+        from ury.ury_pos import floor_pin
+
+        headers = {"Sec-Fetch-Dest": "document", "Sec-Fetch-Site": site}
+        if cookie:
+            headers["Cookie"] = cookie
+        request = Request.from_values(path=path, query_string=params, headers=headers)
+        with (
+            patch.object(floor_pin.frappe, "request", request),
+            patch.object(floor_pin.frappe, "form_dict", params),
+            patch.object(floor_pin, "_device", return_value=device),
+        ):
+            floor_pin.check_social_callback_context()
+
+    def test_callback_requests_cookie_check_regardless_of_fetch_metadata(self):
+        params = {"code": "code", "state": "state"}
+        legacy = {**params, "cmd": "frappe.integrations.oauth2_logins.login_via_google"}
+        routes = [("/api/method/frappe.integrations.oauth2_logins.custom/id", params),
+                  ("/", legacy), ("/login", legacy)]
+        for path, args in routes:
+            for site in ("cross-site", "none", "same-origin", "same-site"):
+                with self.subTest(path=path, site=site):
+                    with self.assertRaises(HTTPException) as check:
+                        self.check_navigation(path, args, site)
+                    response = check.exception.get_response()
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn("no-store", response.headers["Cache-Control"])
+                    self.assertIn("SameSite=Strict", response.headers["Set-Cookie"])
+                    self.assertIn("code=code&amp;state=state", response.get_data(as_text=True))
+                    self.assertIn("_ury_cookie_check=1", response.get_data(as_text=True))
+
+    def test_callback_reentry_requires_device_or_probe(self):
+        path = "/api/method/frappe.integrations.oauth2_logins.custom/id"
+        returned = {"code": "code", "state": "state", "_ury_cookie_check": "1"}
+        self.check_navigation(path, returned, "cross-site", device=object())
+        self.check_navigation(path, returned, "same-origin", cookie="__Host-ury-social-cookie-check=1")
+        with self.assertRaises(frappe.AuthenticationError):
+            self.check_navigation(path, returned, "same-origin")
+
+    def test_non_callback_gets_pass_through_without_setting_cookies(self):
+        from frappe.auth import CookieManager
+        from werkzeug.wrappers import Response
+        from ury.ury_pos import floor_pin
+
+        cases = [
+            ("/api/method/frappe.auth.get_logged_user", {"Sec-Fetch-Dest": "empty", "Sec-Fetch-Site": "same-origin"}),
+            ("/api/resource/POS%20Invoice", {"Authorization": "token test-key:test-secret"}),
+            ("/pos", {"Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "cross-site"}),
+        ]
+        for path, headers in cases:
+            with self.subTest(path=path):
+                request = Request.from_values(path=path, method="GET", headers=headers)
+                cookies = CookieManager()
+                framework = SimpleNamespace(request=request, form_dict={}, local=SimpleNamespace(cookie_manager=cookies))
+                with patch.object(floor_pin, "frappe", framework):
+                    self.assertIsNone(floor_pin.check_social_callback_context())
+                response = Response()
+                cookies.flush_cookies(response)
+                self.assertEqual(response.headers.getlist("Set-Cookie"), [])
+
+    def test_native_login_page_uses_fetch_metadata_for_display(self):
+        for site in ("none", "same-origin", "same-site"):
+            with self.subTest(site=site):
+                self.check_navigation("/login", {}, site)
+        with self.assertRaises(HTTPException) as check:
+            self.check_navigation("/login", {}, "cross-site")
+        self.assertIn("_ury_cookie_check=1", check.exception.get_response().get_data(as_text=True))
+
+    def test_sso_start_is_rate_limited(self):
+        import inspect
+        controller = importlib.import_module("ury.www.pos")
+        self.assertIn("@rate_limit(limit=20, seconds=60)", inspect.getsource(controller.start_floor_sso))
+
     def test_pos_template_defaults_to_unpaired_without_floor_context(self):
         html = _render()
         self.assertIn("window.floor_pad", html)

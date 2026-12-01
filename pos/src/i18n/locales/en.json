@@ -1115,7 +1115,11 @@
     "back_to_pin": "Back to PIN",
     "refused": "That PIN didn't work. Ask a manager for a new PIN.",
     "locked": "PIN sign-in is paused on this tablet. Ask a manager.",
-    "till_closed": "Sign in with username while the till is closed.",
+    "provider": "Sign in with {{name}}",
+    "local_password": "Or sign in with local password",
+    "retry_pin": "Try PIN again",
+    "till_closed": "The till shift is closed. Sign in on a manager workstation to open the shift, or tap Try PIN again once open.",
+    "sso_failed": "Could not start sign-in. Reload and try again.",
     "device_not_paired": "Sign in with username to pair this tablet.",
     "login_failed": "Username sign-in failed. Check your credentials.",
     "try_again": "Could not check the PIN. Try again."
@@ -1133,6 +1137,8 @@
     "login_disabled": "Floor PIN sign-in is off for this POS Profile. Turn it on in the POS Profile first."
   },
   "staff_pins": {
+    "admin_signin": "System Managers use full sign-in.",
+    "admin_sso": "System Managers use single sign-on with {{name}}.",
     "title": "Staff PINs",
     "description": "Issue a floor PIN to an eligible staff member.",
     "shown_once": "This PIN is shown only once. Give it to the staff member privately.",

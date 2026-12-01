@@ -916,7 +916,11 @@
     "back_to_pin": "Retour au PIN",
     "refused": "Ce PIN ne fonctionne pas. Demandez un nouveau PIN à un responsable.",
     "locked": "La connexion par PIN est suspendue sur cette tablette. Demandez à un responsable.",
-    "till_closed": "Connectez-vous avec un identifiant tant que la caisse est fermée.",
+    "provider": "Se connecter avec {{name}}",
+    "local_password": "Ou se connecter avec le mot de passe local",
+    "retry_pin": "Réessayer le PIN",
+    "till_closed": "La caisse est fermée. Connectez-vous sur un poste de responsable pour ouvrir la caisse ou réessayez le PIN après son ouverture.",
+    "sso_failed": "Impossible de lancer la connexion. Rechargez la page et réessayez.",
     "device_not_paired": "Connectez-vous avec un identifiant pour appairer cette tablette.",
     "login_failed": "Échec de la connexion. Vérifiez vos identifiants.",
     "try_again": "Impossible de vérifier le PIN. Réessayez."
@@ -934,6 +938,8 @@
     "login_disabled": "La connexion par PIN de salle est désactivée pour ce profil POS. Activez-la d’abord dans le profil POS."
   },
   "staff_pins": {
+    "admin_signin": "Les administrateurs système utilisent la connexion complète.",
+    "admin_sso": "Les administrateurs système se connectent avec {{name}}.",
     "policy_conflict": "Avant de délivrer un code PIN, harmonisez la longueur du code PIN de salle dans les profils de point de vente auxquels cet employé a accès.",
     "title": "PIN du personnel",
     "description": "Attribuez un PIN de salle à un membre du personnel éligible.",

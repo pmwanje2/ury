@@ -108,6 +108,17 @@ function render(node: React.ReactNode) {
 }
 
 describe('paired floor idle sign-out', () => {
+  it('idle-locks a PIN-authenticated manager even with a stay-signed-in role', async () => {
+    setFloorSessionMarker('waiter@example.com', false, '', 'pin');
+    boundary.auth.user.roles = ['URY Manager'];
+    boundary.auth.posProfile.custom_floor_stay_signed_in_roles = [{ role: 'URY Manager' }];
+    render(<AuthGuard><div>POS</div></AuthGuard>);
+    await act(async () => {});
+    expect(container.textContent).toContain('POS');
+    await act(async () => vi.advanceTimersByTimeAsync(60000));
+    expect(boundary.logout).toHaveBeenCalledOnce();
+  });
+
   it('AuthGuard signs out a non-stay user after the configured idle period', async () => {
     render(<AuthGuard><div>POS</div></AuthGuard>);
     await act(async () => {});
