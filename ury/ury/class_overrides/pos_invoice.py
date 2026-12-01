@@ -1,3 +1,4 @@
+from datetime import timedelta
 from html import escape
 
 import frappe
@@ -8,7 +9,7 @@ from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
 from frappe import _
 from frappe.utils import cint, flt
 
-from ury.ury_pos.business_date import posting_deadline, property_business_date as _property_business_date
+from ury.ury_pos.business_date import business_day, done_audit, hotel_business_date, profile_property, shift_window, verified_replay
 
 try:
 	from erpnext.accounts.doctype.pos_invoice.pos_invoice import ProductBundleStockValidationError
@@ -149,6 +150,10 @@ class CustomPOSInvoice(POSInvoice):
 	def validate_pos_opening_entry(self):
 		from frappe.utils import get_datetime, get_time
 
+		has_late_marker = frappe.get_meta("POS Invoice").has_field("custom_late_after_audit")
+		if has_late_marker:
+			self.custom_late_after_audit = 0
+
 		if not self.posting_date:
 			frappe.throw(_("POS-SHIFT-001: Posting date is required."))
 
@@ -157,32 +162,61 @@ class CustomPOSInvoice(POSInvoice):
 			start_time = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
 		# MariaDB can return midnight as timedelta(0).
 		cutoff = get_time(start_time) if start_time not in (None, "") else None
-		hotel_date = None
-		if cutoff is None:
-			hotel_date = _property_business_date(self.pos_profile)
-			if not hotel_date:
-				return super().validate_pos_opening_entry()
+		prop = profile_property(self.pos_profile)
+		hotel_date = hotel_business_date(prop)
+		if cutoff is None and not hotel_date:
+			return super().validate_pos_opening_entry()
 
 		fields = ["name", "period_start_date"]
 		if frappe.get_meta("POS Opening Entry").has_field("custom_business_date"):
 			fields.append("custom_business_date")
-		entries = frappe.get_all(
-			"POS Opening Entry",
-			fields=fields,
-			filters={"pos_profile": self.pos_profile, "status": "Open", "docstatus": 1},
-		)
-		if len(entries) != 1:
-			frappe.throw(_("POS-SHIFT-001: The POS profile must have exactly one open shift."))
+		filters = {"pos_profile": self.pos_profile, "status": "Open", "docstatus": 1}
+		required = _("POS-SHIFT-001: The POS profile must have exactly one open shift.")
+		if cint(self.get("docstatus")) == 1:
+			names = frappe.get_all("POS Opening Entry", filters=filters, pluck="name", limit_page_length=2)
+			if len(names) != 1:
+				frappe.throw(required)
+			try:
+				opening = frappe.db.get_value("POS Opening Entry", names[0],
+					fields + ["pos_profile", "status", "docstatus"], as_dict=True, for_update=True)
+			except Exception as exc:
+				from ury.ury_pos.till_controls import _is_concurrent_row_change_error
 
-		opening = entries[0]
+				if _is_concurrent_row_change_error(exc):
+					frappe.throw(_("POS-SHIFT-BUSY: The shift changed during payment. Retry the payment."))
+				raise
+			if not opening or opening.status != "Open" or opening.docstatus != 1 or opening.pos_profile != self.pos_profile:
+				frappe.throw(required)
+		else:
+			entries = frappe.get_all("POS Opening Entry", fields=fields, filters=filters)
+			if len(entries) != 1:
+				frappe.throw(required)
+			opening = entries[0]
 		start = get_datetime(opening.period_start_date)
 		posted = get_datetime(f"{self.posting_date} {self.posting_time or '00:00:00'}")
-		deadline = posting_deadline(start, opening.get("custom_business_date"), cutoff,
-			hotel_date or _property_business_date(self.pos_profile))
-		if start <= posted < deadline:
+		day = opening.get("custom_business_date") or business_day(start, cutoff)
+		audit = done_audit(prop, day) if hotel_date else None
+		window = shift_window(start, day, cutoff, hotel_date, audit_done=bool(audit))
+		outside = _("POS-SHIFT-001: The posting date and time fall outside the open shift.")
+		if posted < start:
+			frappe.throw(outside)
+		if window["closed"]:
+			flags = getattr(self, "flags", None)
+			capture = getattr(flags, "_ury_offline_posting_dt", None)
+			if (
+				audit and capture and verified_replay(self, capture)
+				and get_datetime(capture) == posted < get_datetime(audit["completed_at"])
+				and posted <= start + timedelta(days=1)
+			):
+				if has_late_marker:
+					self.custom_late_after_audit = 1
+				return
+		elif posted < window["deadline"]:
 			return
+		elif window["reason"] == "max_duration":
+			frappe.throw(outside)
 
-		frappe.throw(_("POS-SHIFT-001: The posting date and time fall outside the open shift."))
+		frappe.throw(_("POS-SHIFT-002: Business date {0} is closed. Close this shift to continue; open checks carry over.").format(day))
 
 	def _snapshot_authorized_pricing_rows(self):
 		if cint(self.get("is_return")):

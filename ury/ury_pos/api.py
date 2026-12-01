@@ -873,7 +873,7 @@ def getInvoiceForCashier(status, cashier, limit, limit_start):
                 posting_date, rounded_total, order_type 
             FROM `tabPOS Invoice` 
             WHERE branch = %s AND status = %s AND cashier = %s
-            AND (invoice_printed = 0 AND restaurant_table IS NOT NULL)
+            AND (invoice_printed = 0 AND COALESCE(restaurant_table, '') != '')
             ORDER BY modified desc
             LIMIT %s OFFSET %s
             """,
@@ -972,7 +972,7 @@ def getPosInvoice(status, limit, limit_start):
                 additional_discount_percentage, discount_amount, ury_client_order_id{extra_cols}
             FROM `tabPOS Invoice` 
             WHERE branch = %s AND status = %s 
-            AND (invoice_printed = 0 AND restaurant_table IS NOT NULL)
+            AND (invoice_printed = 0 AND COALESCE(restaurant_table, '') != '')
             ORDER BY modified desc
             LIMIT %s OFFSET %s
             """,
@@ -1170,6 +1170,14 @@ def getCashier(room):
             "user",)
     return cashier       
     
+
+@frappe.whitelist(methods=["GET"])
+def get_shift_state(pos_profile: str):
+    from ury.ury_pos.outlet_context import assert_outlet_access, shift_state
+
+    outlet = assert_outlet_access(pos_profile)
+    return shift_state(outlet["pos_profile"])
+
 
 def _profile_business_date_meta(profile_name):
     try:
@@ -2546,7 +2554,12 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
     except Exception:
         user_full_name = None
 
+    meta = _profile_business_date_meta(pos_profile_name) if pos_profile_name else {}
     return {
+        "business_date_preview": meta.get("expected_business_date"),
+        "expected_business_date": meta.get("expected_business_date"),
+        "audit_overdue": meta.get("audit_overdue", False),
+        "business_date_closed": meta.get("business_date_closed", False),
         "user": user,
         "user_full_name": user_full_name,
         "company": company,

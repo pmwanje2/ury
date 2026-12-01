@@ -899,6 +899,11 @@ fixtures = [
                     "POS Closing Entry-custom_over_short_reason",
                     "POS Closing Entry-custom_over_short_approver",
                     "POS Closing Entry-custom_close_approver",
+                    "POS Closing Entry-custom_carried_open_checks",
+                    "POS Closing Entry-custom_carried_open_checks_amount",
+                    "POS Closing Entry-custom_carried_checks",
+                    "POS Opening Entry-custom_business_date_rolled_from",
+                    "POS Invoice-custom_late_after_audit",
                     "POS Closing Entry-custom_force_closed",
                     "POS Closing Entry-custom_force_close_reason",
                     "POS Closing Entry-custom_no_sale_count",
@@ -1045,3 +1050,5 @@ fixtures = [
     {"doctype": "Role Profile", "filters": [["name", "in", ["URY Cashier"]]]},
     {"doctype": "Module Profile", "filters": [["name", "in", ["URY Cashier"]]]},
 ]
+
+kamra_after_business_date_roll = ["ury.ury_pos.business_date.on_business_date_rolled"]

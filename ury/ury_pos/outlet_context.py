@@ -288,7 +288,7 @@ def get_profile_active_shift(pos_profile: str, user: str | None = None) -> dict[
     return own or rows[0]
 
 
-def get_authorized_outlets(user: str | None = None) -> list[dict[str, Any]]:
+def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None = None) -> list[dict[str, Any]]:
     """Return every enabled POS Profile the user is authorized to use, fail-closed."""
     resolved_user = user or getattr(getattr(frappe, "session", None), "user", None)
     if not resolved_user or resolved_user == "Guest":
@@ -300,7 +300,7 @@ def get_authorized_outlets(user: str | None = None) -> list[dict[str, Any]]:
 
     profiles = frappe.get_all(
         "POS Profile",
-        filters={"disabled": 0},
+        filters={"disabled": 0, "name": pos_profile} if pos_profile else {"disabled": 0},
         fields=["name", "branch", "company", "restaurant", "currency"],
         limit_page_length=0,
     )
@@ -403,7 +403,7 @@ def assert_outlet_access(pos_profile: str, user: str | None = None) -> dict[str,
             frappe.ValidationError,
         )
     target = pos_profile.strip()
-    outlets = get_authorized_outlets(resolved_user)
+    outlets = get_authorized_outlets(resolved_user, pos_profile=target)
     matched = next((o for o in outlets if o["pos_profile"] == target), None)
     if not matched:
         frappe.throw(
@@ -567,12 +567,21 @@ def _check_age_thresholds(pos_profile):
 
 def get_business_date_and_report_meta(pos_profile: str, user: str | None = None) -> dict[str, Any]:
     """Return G44 active business date and Shift X/Z report availability (graceful when absent)."""
-    active_shift = get_profile_active_shift(pos_profile, user=user)
-    business_date = None
-    if active_shift and active_shift.get("custom_business_date"):
-        business_date = str(active_shift.get("custom_business_date"))
-    from ury.ury_pos.business_date import business_day, posting_deadline, property_business_date
+    return {
+        **shift_state(pos_profile, user),
+        **_check_age_thresholds(pos_profile),
+        "shift_report_available": _shift_report_installed(user=user),
+        "shift_z_print_format_available": _shift_z_print_format_installed(),
+    }
 
+
+def shift_state(pos_profile, user=None, *, opening=None):
+    from ury.ury_pos.business_date import (
+        business_day, done_audit, profile_property, property_business_date, shift_has_postings, shift_window,
+    )
+
+    active_shift = opening if opening is not None else get_profile_active_shift(pos_profile, user=user)
+    business_date = active_shift and active_shift.get("custom_business_date")
     now = frappe.utils.now_datetime()
     hotel_date = property_business_date(pos_profile)
     cutoff = None
@@ -583,31 +592,39 @@ def get_business_date_and_report_meta(pos_profile: str, user: str | None = None)
     expected = str(hotel_date or business_day(now, cutoff))
     started = active_shift and active_shift.get("period_start_date")
     start = datetime.fromisoformat(str(started)) if started else None
-    deadline = posting_deadline(start, business_date, cutoff, hotel_date) if start else None
-    business_date = business_date or (str(business_day(start, cutoff)) if start else None)
-    lagging_at = None
-    if business_date and not hotel_date:
-        next_day = date.fromisoformat(business_date) + timedelta(days=1)
-        lagging_at = datetime.combine(next_day, cutoff or time.min)
-    if deadline and now >= deadline:
+    business_date = str(business_date or business_day(start, cutoff)) if start else business_date
+    calendar_day = str(business_day(now, (cutoff or time(4)) if hotel_date else cutoff))
+    prop = profile_property(pos_profile) if hotel_date else None
+    audit = done_audit(prop, business_date or expected)
+    window = shift_window(start, business_date, cutoff, hotel_date, bool(audit)) if start else {}
+    deadline = window.get("deadline")
+    overdue = bool(hotel_date and str(hotel_date) < calendar_day)
+    current_audit = audit if not business_date or business_date == expected else done_audit(prop, expected)
+    if window.get("closed") or current_audit:
+        state = "closed"
+    elif deadline and now >= deadline:
         state = "expired"
+    elif overdue:
+        state = "audit_overdue"
     elif deadline and deadline - now < timedelta(hours=1):
         state = "expiring"
-    elif business_date and business_date < expected:
-        state = "lagging"
     else:
         state = "current"
     return {
-        **_check_age_thresholds(pos_profile),
         "expected_business_date": expected,
         "business_date_state": state,
-        "business_date_lagging_at": str(lagging_at) if lagging_at else None,
+        "business_date_lagging_at": None,
+        "business_date_closed_by": audit,
+        "business_date_closed": bool(current_audit),
+        "audit_overdue": overdue,
+        "calendar_business_date": calendar_day,
+        "shift_end_reason": window.get("reason") or ("audit_stuck" if current_audit else None),
+        "shift_has_postings": bool(start and shift_has_postings(pos_profile, start)),
+        "open_checks_count": frappe.db.count("POS Invoice", {"pos_profile": pos_profile, "docstatus": 0}),
         "shift_post_until": str(deadline) if deadline else None,
         "shift_clock": str(now),
         "active_opening_entry": active_shift.get("name") if active_shift else None,
         "active_business_date": business_date,
-        "shift_report_available": _shift_report_installed(user=user),
-        "shift_z_print_format_available": _shift_z_print_format_installed(),
     }
 
 

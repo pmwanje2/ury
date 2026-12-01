@@ -5090,7 +5090,11 @@ def sync_order(
         invoice.set_posting_time = 0
         invoice.posting_date = captured.date()
         invoice.posting_time = captured.time()
-        if getattr(invoice, "flags", None) is not None:
+        if client_order_id and round_id:
+            from ury.ury_pos.business_date import mark_verified_replay
+
+            mark_verified_replay(invoice, captured)
+        elif getattr(invoice, "flags", None) is not None:
             invoice.flags.ury_trusted_offline_capture = True
             invoice.flags._ury_offline_posting_dt = captured
 
@@ -7589,6 +7593,17 @@ def make_invoice(
             consume_token=bool(submit_invoice),
             _frappe=frappe,
         )
+        # A normal settlement can also load a draft with a capture time. Only
+        # replay the acknowledged round after its offline tenders passed policy.
+        if (
+            cint(offline_replay) and existing_invoice and existing_invoice.name == invoice.name
+            and round_id and _is_applied_round(existing_invoice, round_id)
+            and existing_invoice.get("ury_offline_captured_at")
+        ):
+            from ury.ury_pos.business_date import mark_verified_replay
+
+            capture = _offline_capture_time(existing_invoice.ury_offline_captured_at, pos_profile, billing_user=False)
+            mark_verified_replay(invoice, capture)
         rc_outcome = room_charge.enforce_room_charge_settlement(
             invoice,
             pos_prof,

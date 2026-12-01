@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import frappe
@@ -1665,6 +1666,40 @@ def _parse_tip_declarations(raw_rows: Any) -> list[dict[str, Any]]:
 	return out
 
 
+def _carry_shift_state(opening):
+	from ury.ury_pos.outlet_context import shift_state
+
+	pinned = frappe.db.get_value("POS Opening Entry", opening.name, "custom_business_date") if (
+		frappe.get_meta("POS Opening Entry").has_field("custom_business_date")
+	) else None
+	return shift_state(opening.pos_profile, opening={**opening, "custom_business_date": pinned})["business_date_state"]
+
+
+def _open_checks(profile):
+	fields = ["name", "restaurant_table", "grand_total"]
+	if frappe.get_meta("POS Invoice").has_field("custom_business_date"):
+		fields.append("custom_business_date")
+	return frappe.get_all("POS Invoice", filters={"pos_profile": profile.name, "docstatus": 0},
+		fields=fields, limit_page_length=0, order_by="name")
+
+
+def _carry_amount(checks):
+	total = sum(Decimal(str(row.grand_total or 0)) for row in checks)
+	return int(total) if total == int(total) else float(total)
+
+
+def _stamp_carry(closing, checks):
+	meta = frappe.get_meta("POS Closing Entry")
+	if meta.has_field("custom_carried_open_checks"):
+		closing.custom_carried_open_checks = len(checks)
+	if meta.has_field("custom_carried_open_checks_amount"):
+		closing.custom_carried_open_checks_amount = _carry_amount(checks)
+	if meta.has_field("custom_carried_checks"):
+		for row in checks:
+			closing.append("custom_carried_checks", {"pos_invoice": row.name, "grand_total": row.grand_total,
+				"restaurant_table": row.restaurant_table, "business_date": row.get("custom_business_date")})
+
+
 @frappe.whitelist(methods=["POST"])
 def close_till_with_controls(
 	pos_profile: str,
@@ -1676,6 +1711,8 @@ def close_till_with_controls(
 	close_other_reason: str | None = None,
 	period_end_date: str | None = None,
 	tip_declarations: Any = None,
+	carry_open_checks=0,
+	carry_approval_token: str | None = None,
 ) -> dict[str, Any]:
 	"""Close an open till through native POS Closing Entry with Over/Short tolerance PIN,
 	blind-close protection, close-another-till PIN, and FOR UPDATE lock against double-close."""
@@ -1713,6 +1750,18 @@ def close_till_with_controls(
 			)
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
+	checks = _open_checks(profile)
+	needs_carry_approval = False
+	if checks:
+		if not cint(carry_open_checks):
+			frappe.throw(_("POS-TILL-OPEN-CHECKS: Select carry open checks to close a till with draft checks."))
+		needs_carry_approval = is_other_till or _carry_shift_state(opening) not in {"closed", "expired"}
+		if needs_carry_approval and not carry_approval_token:
+			frappe.throw(coded_message("AUTH-REQUIRED", _("A manager must approve this action with their PIN.")),
+				frappe.PermissionError)
+		_stamp_carry(closing, checks)
+		if not needs_carry_approval:
+			closing.flags.pos_carry_open_checks = True
 	for tip_row in _parse_tip_declarations(tip_declarations):
 		closing.append("custom_tip_declarations", tip_row)
 	closing.flags.ignore_permissions = True
@@ -1785,6 +1834,15 @@ def close_till_with_controls(
 			allow_cashier_default=False,
 		)
 
+	if needs_carry_approval:
+		_require_till_privilege(profile, "carry_open_checks", opening.name, {
+			"action": "carry_open_checks", "pos_profile": profile.name, "pos_opening_entry": opening.name,
+			"carried_open_checks": len(checks),
+			"carried_open_checks_amount": _carry_amount(checks),
+		}, token=carry_approval_token, fallback_privilege="close_other_till", require_second_person=True,
+			excluded_approvers={opening.user})
+		closing.flags.pos_carry_open_checks = True
+
 	if clean_os_reason:
 		closing.custom_over_short_reason = clean_os_reason
 	if over_short_approval:
@@ -1814,7 +1872,14 @@ def close_till_with_controls(
 	if deadlocked:
 		_raise_already_closed_on_deadlock(opening.name)
 	closing.reload()
+	from ury.ury_pos.business_date import publish_shift_close
+
+	publish_shift_close(profile)
 	return {
+		"next_opening_defaults": [
+			{"mode_of_payment": row["mode_of_payment"], "opening_amount": row["closing_amount"]}
+			for row in parsed_counts if frappe.get_cached_value("Mode of Payment", row["mode_of_payment"], "type") == "Cash"
+		],
 		"name": closing.name,
 		"pos_opening_entry": opening.name,
 		"docstatus": cint(closing.docstatus),
@@ -2015,6 +2080,10 @@ def force_close_till(
 		)
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
+	checks = _open_checks(profile)
+	_stamp_carry(closing, checks)
+	if checks:
+		closing.flags.pos_carry_open_checks = True
 	closing.custom_force_closed = 1
 	closing.custom_force_close_reason = clean_reason
 	for tip_row in _parse_tip_declarations(tip_declarations):
@@ -2086,12 +2155,7 @@ def force_close_till(
 	)
 	approver = approval.approver if approval else None
 
-	open_checks = frappe.get_all(
-		"POS Invoice",
-		filters={"pos_profile": profile.name, "docstatus": 0},
-		pluck="name",
-		limit_page_length=200,
-	)
+	open_checks = [row.name for row in checks]
 	discarded_names = []
 	if discard_pending:
 		pending_jes = frappe.get_all(
@@ -2131,6 +2195,10 @@ def force_close_till(
 	if deadlocked:
 		_raise_already_closed_on_deadlock(opening.name)
 	closing.reload()
+	from ury.ury_pos.business_date import publish_shift_close
+
+	publish_shift_close(profile)
+
 
 	note_parts = []
 	if discarded_names:

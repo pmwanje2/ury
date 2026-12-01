@@ -369,7 +369,11 @@ class TestMultiOutletSwitcherAndBusinessDate(unittest.TestCase):
             )
         )
         _load_module("ury.brand", "ury/brand.py")
+        import ury.ury_pos as pos_package
+        business_date = _load_module("ury.ury_pos.business_date", "ury/ury_pos/business_date.py")
+        self.enterContext(patch.object(pos_package, "business_date", business_date, create=True))
         oc = _load_module("ury.ury_pos.outlet_context", "ury/ury_pos/outlet_context.py")
+        self.enterContext(patch.object(pos_package, "outlet_context", oc, create=True))
         api = _load_module("ury.ury_pos.api", "ury/ury_pos/api.py")
         return store, frappe, oc, api, query_report_mod
 
