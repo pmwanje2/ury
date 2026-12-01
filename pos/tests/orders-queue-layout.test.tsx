@@ -66,6 +66,7 @@ const SOURCES = [
   'src/pages/Orders.tsx',
   'src/components/OrderStatusSidebar.tsx',
   'src/components/Notifications.tsx',
+  '../packages/ui/src/components/side-pane.tsx',
   '../packages/ui/src/components/button.tsx',
   '../packages/ui/src/components/badge.tsx',
   '../packages/ui/src/components/card.tsx',
@@ -132,11 +133,14 @@ async function renderOrders() {
 }
 
 async function atViewport(width: number, run: () => Promise<void>) {
+  const priorWidth = window.innerWidth;
   const style = await installTailwindUtilities(SOURCES, { viewport: width });
+  window.innerWidth = width;
   try {
     await run();
   } finally {
     style.remove();
+    window.innerWidth = priorWidth;
   }
 }
 
@@ -228,26 +232,23 @@ describe('U-1 order card header', () => {
     await renderOrders();
     const card = orderCard();
     const line = onlyElementWithText(card, /^Table T-14 [·•] Dine In$/);
-    const badge = onlyElementWithText(card, 'Not printed');
+    const badge = onlyElementWithText(card, 'Open');
     expect(isFlexRow(commonAncestor(line, badge))).toBe(false);
     expect(wrapStyle(line)).toEqual(WRAPS);
     expect(line.textContent).toBe('Table T-14 · Dine In');
   });
 
-  it('puts the print and status badges on a wrapping row of their own', async () => {
+  it('shows a single open-state chip on its own wrapping row', async () => {
     await renderOrders();
     const card = orderCard();
-    const printed = onlyElementWithText(card, 'Not printed');
-    const status = onlyElementWithText(card, 'Draft');
-    const row = printed.parentElement!;
-    expect(status.parentElement).toBe(row);
+    const badge = onlyElementWithText(card, 'Open');
+    const row = badge.parentElement!;
+    expect(row.children).toHaveLength(1);
     expect(getComputedStyle(row).flexWrap).toBe('wrap');
     expect(row.textContent).not.toContain('T-14');
     expect(row.textContent).not.toContain('POS-INV-0001');
-    for (const badge of [printed, status]) {
-      expect(getComputedStyle(badge).whiteSpace).toBe('nowrap');
-      expect(getComputedStyle(badge).flexShrink).toBe('0');
-    }
+    expect(getComputedStyle(badge).whiteSpace).toBe('nowrap');
+    expect(getComputedStyle(badge).flexShrink).toBe('0');
   });
 
   it.each([[{}, ''], [{check_age_warning_minutes: 600}, 'text-amber-700'], [{check_age_critical_minutes: 605}, 'text-red-700']] as const)('uses configured age thresholds %o', async (thresholds, color) => {
@@ -444,10 +445,11 @@ describe('Open check details (Simphony check detail area)', () => {
 });
 
 describe('U-5 order status sidebar', () => {
-  it('fills its column instead of holding a fixed width wider than it', async () => {
+  it('starts at the default width with a matching accessible resize value', async () => {
     await renderOrders();
     const sidebar = container.querySelector('nav')!.parentElement!;
-    expect(getComputedStyle(sidebar).width).toBe('100%');
+    expect(getComputedStyle(sidebar).width).toBe('224px');
+    expect(sidebar.querySelector('[role=separator]')).toHaveAttribute('aria-valuenow','224');
     expect(getComputedStyle(sidebar).minWidth).toBe('0px');
     expect(getComputedStyle(sidebar.parentElement!).minWidth).toBe('0px');
   });
@@ -456,19 +458,16 @@ describe('U-5 order status sidebar', () => {
     await atViewport(1280, async () => {
       await renderOrders();
       const nav = container.querySelector('nav')!;
-      const card = nav.firstElementChild!;
-      expect(getComputedStyle(card).minWidth).toBe('0px');
-      expect(getComputedStyle(card).boxSizing).toBe('border-box');
       const pills = Array.from(nav.querySelectorAll('button'));
-      expect(pills.map((pill) => pill.textContent?.trim())).toContain('Outstanding');
+      expect(pills.map((pill) => pill.textContent?.trim())).toContain('All open');
       expect(getComputedStyle(pills[0].parentElement!).flexDirection).toBe('column');
       for (const pill of pills) {
         const style = getComputedStyle(pill);
-        expect({ width: style.width, minWidth: style.minWidth, boxSizing: style.boxSizing })
-          .toEqual({ width: '100%', minWidth: '0px', boxSizing: 'border-box' });
+        expect(style.minWidth).toBe('0px');
+        expect(style.boxSizing).toBe('border-box');
         const label = onlyElementWithText(pill, pill.textContent!.trim());
         expect(wrapStyle(label)).toEqual(WRAPS);
-        expect(getComputedStyle(pill.querySelector('svg')!).flexShrink).toBe('0');
+        expect(getComputedStyle(pill.querySelector('svg')!.parentElement!).flexShrink).toBe('0');
       }
     });
   });
@@ -489,12 +488,13 @@ describe('U-5 order status sidebar', () => {
     await renderOrders();
     const nav = container.querySelector('nav')!;
     const pill = (label: string) => Array.from(nav.querySelectorAll('button')).find((b) => b.textContent?.includes(label))!;
-    onlyElementWithText(pill('Outstanding'), '7');
-    onlyElementWithText(pill('Unbilled'), '3');
-    onlyElementWithText(pill('Draft'), '4');
-    for (const closed of ['Recently Paid', 'Paid', 'Consolidated', 'Return']) {
+    onlyElementWithText(pill('All open'), '7');
+    onlyElementWithText(pill('Open'), '3');
+    onlyElementWithText(pill('Printed'), '4');
+    for (const closed of ['Closed today', 'Paid', 'Consolidated', 'Return']) {
       const found = pill(closed);
-      if (found) expect(found.textContent).not.toMatch(/\d/);
+      expect(found).toBeDefined();
+      expect(found.textContent).not.toMatch(/\d/);
     }
   });
 

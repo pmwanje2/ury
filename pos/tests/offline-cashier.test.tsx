@@ -58,7 +58,7 @@ test('the real cashier submit persists offline before clearing its cart without 
   vi.spyOn(call, 'post').mockRejectedValue(new TypeError('Network Error'));
   vi.spyOn(window, 'open').mockImplementation(() => ({ document: { write() {}, close() {} }, focus() {}, print() {} }) as any);
   await act(async () => root.render(<OrderPanel />));
-  await act(async () => { button(/^Add New Order$/).click(); await vi.waitFor(() => expect(usePOSStore.getState().activeOrders).toEqual([])); });
+  await act(async () => { button(/^Send$/).click(); await vi.waitFor(() => expect(usePOSStore.getState().activeOrders).toEqual([])); });
   expect(call.post).not.toHaveBeenCalled();
   expect(await new OfflineOutbox({ profile: usePOSStore.getState().posProfile!, user: useRootStore.getState().user! }).list()).toHaveLength(1);
 });
@@ -75,7 +75,7 @@ test.each([false, true])('a held round stays in the cart without an offline tick
   const refused = vi.spyOn(showToast, 'error');
   const saved = vi.spyOn(showToast, 'success');
   await act(async () => root.render(<OrderPanel />));
-  await act(async () => { button(/^Add New Order$/).click(); await vi.waitFor(() => expect(refused.mock.calls.length + saved.mock.calls.length).toBeGreaterThan(0)); });
+  await act(async () => { button(/^Send$/).click(); await vi.waitFor(() => expect(refused.mock.calls.length + saved.mock.calls.length).toBeGreaterThan(0)); });
   expect(post).toHaveBeenCalledTimes(online ? 1 : 0);
   expect(refused).toHaveBeenCalledWith(expect.stringMatching(/hold.*(online|offline)/i));
   expect(usePOSStore.getState().activeOrders).toEqual([held]);
@@ -128,7 +128,7 @@ test('the cashier can submit a positive extra round to a queued order with a cum
   let select: HTMLSelectElement | null = null;
   await vi.waitFor(async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); select = container.querySelector('[data-testid="offline-round-target"]'); expect(select?.options.length).toBe(2); });
   await act(async () => { select!.value = row.client_order_id; select!.dispatchEvent(new Event('change', { bubbles: true })); });
-  await act(async () => { button(/^Add New Order$/).click(); await vi.waitFor(async () => expect((await q.list())[0].rounds).toHaveLength(2)); });
+  await act(async () => { button(/^Send$/).click(); await vi.waitFor(async () => expect((await q.list())[0].rounds).toHaveLength(2)); });
   const stored = (await q.list())[0];
   expect(stored.client_order_id).toBe(row.client_order_id);
   expect(stored.rounds[1].expected_total).toBe(200);
@@ -144,7 +144,7 @@ test('an extra round uses the captured customer even after the new-order cart ha
   let select: HTMLSelectElement | null = null;
   await vi.waitFor(async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); select = container.querySelector('[data-testid="offline-round-target"]'); expect(select?.options.length).toBe(2); });
   await act(async () => { select!.value = row.client_order_id; select!.dispatchEvent(new Event('change', { bubbles: true })); });
-  await act(async () => { button(/^Add New Order$/).click(); await vi.waitFor(async () => expect((await q.list())[0].rounds).toHaveLength(2)); });
+  await act(async () => { button(/^Send$/).click(); await vi.waitFor(async () => expect((await q.list())[0].rounds).toHaveLength(2)); });
   expect((await q.list())[0].order.customer).toBe('Walk In');
 });
 
@@ -232,7 +232,7 @@ test.each([false, true])('fresh carts replay the same dish as distinct lines aft
     await usePOSStore.getState().addToOrder({ id: 'Tea', name: 'Tea', price: 100, quantity: 1 } as any);
   };
   await act(async () => { await addTea(); root.render(<OrderPanel />); });
-  await act(async () => { button(/^Add New Order$/).click(); await vi.waitFor(() => expect(usePOSStore.getState().activeOrders).toEqual([])); });
+  await act(async () => { button(/^Send$/).click(); await vi.waitFor(() => expect(usePOSStore.getState().activeOrders).toEqual([])); });
   const requests: Array<{ round_id: string; items: { reservation_line_key?: string }[] }> = [];
   const queue = new OfflineOutbox({ profile, user, request: async (url, init) => {
     if (String(url).endsWith('get_logged_user')) return Response.json({ message: user.name });
@@ -244,7 +244,7 @@ test.each([false, true])('fresh carts replay the same dish as distinct lines aft
   await act(async () => { await addTea(); });
   const select = container.querySelector<HTMLSelectElement>('[data-testid="offline-round-target"]')!;
   await act(async () => { select.value = first.client_order_id; select.dispatchEvent(new Event('change', { bubbles: true })); });
-  await act(async () => { button(/^Add New Order$/).click(); await vi.waitFor(async () => expect((await queue.list())[0].rounds).toHaveLength(2)); });
+  await act(async () => { button(/^Send$/).click(); await vi.waitFor(async () => expect((await queue.list())[0].rounds).toHaveLength(2)); });
   await act(async () => { await queue.replay(); await queue.replay(); });
   expect(requests).toHaveLength(3);
   expect(requests[2]).toEqual(requests[1]);
@@ -282,7 +282,7 @@ test.each(['Take Away', 'Dine In'])('new offline %s orders use the profile nativ
   vi.spyOn(window, 'open').mockImplementation(() => ({ document: { write() {}, close() {} }, focus() {}, print() {} }) as any);
   await act(async () => root.render(<OrderPanel />));
   const q = new OfflineOutbox({ profile: usePOSStore.getState().posProfile!, user: useRootStore.getState().user! });
-  await act(async () => { button(/^Add New Order$/).click(); await vi.waitFor(async () => expect(await q.list()).toHaveLength(1)); });
+  await act(async () => { button(/^Send$/).click(); await vi.waitFor(async () => expect(await q.list()).toHaveLength(1)); });
   const rows = await q.list();
   expect(rows[0].order.customer).toBe('Native Walk In');
   expect(usePOSStore.getState().activeOrders).toEqual([]);
@@ -295,7 +295,7 @@ test.each(['Take Away', 'Dine In'])('anonymous offline %s without a profile cust
   const post = vi.spyOn(call, 'post');
   const warning = vi.spyOn(showToast, 'error');
   await act(async () => root.render(<OrderPanel />));
-  await act(async () => button(/^Add New Order$/).click());
+  await act(async () => button(/^Send$/).click());
   expect(warning).toHaveBeenCalledWith(expect.stringMatching(/select a customer/i));
   expect(post).not.toHaveBeenCalled();
   const q = new OfflineOutbox({ profile: usePOSStore.getState().posProfile!, user: useRootStore.getState().user! });
@@ -304,5 +304,5 @@ test.each(['Take Away', 'Dine In'])('anonymous offline %s without a profile cust
     expect.objectContaining({ id: 'Tea', quantity: 1 }),
   ]);
   expect(container.textContent).toContain('Tea');
-  expect(button(/^Add New Order$/).disabled).toBe(false);
+  expect(button(/^Send$/).disabled).toBe(false);
 });

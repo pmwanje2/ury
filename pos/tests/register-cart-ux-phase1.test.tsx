@@ -189,7 +189,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     posState.posProfile.business_date_state = 'expired';
     try {
       render(<OrderPanel />);
-      expect(screen.getByRole('button', {name: /add new order/i})).toBeDisabled();
+      expect(screen.getByRole('button', {name: /^Send$/})).toBeDisabled();
     } finally { delete posState.posProfile.business_date_state; }
   });
 
@@ -240,7 +240,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
         pos_auth_challenge: {claim: {}},
       }));
       render(<OrderPanel />);
-      fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+      fireEvent.click(screen.getByRole('button', {name: /^Send$/}));
       fireEvent.click(await screen.findByText('Approve reduction'));
       await waitFor(() => expect(syncOrder).toHaveBeenCalledTimes(2));
       const retry = vi.mocked(syncOrder).mock.calls[1][0];
@@ -255,7 +255,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     posState.isUpdatingOrder = true;
     vi.mocked(syncOrder).mockRejectedValueOnce(new Error('[POS-AUTH-REASON] Reason required'));
     render(<OrderPanel />);
-    fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+    fireEvent.click(screen.getByRole('button', {name: /^Send$/}));
     const reason = await screen.findByLabelText('Void reason');
     fireEvent.change(reason, {target: {value: 'Guest declined'}});
     fireEvent.click(screen.getByRole('button', {name: 'Apply reason'}));
@@ -396,7 +396,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     expect(pluBtn.closest('.overflow-y-hidden')).toBeNull();
   });
 
-  it('gives desktop OrderPanel a scroll fallback and coordinates drawers so Add New Order cannot be clipped on short registers', async () => {
+  it('gives desktop OrderPanel a scroll fallback and coordinates drawers so Send cannot be clipped on short registers', async () => {
     render(<OrderPanel />);
     const panel = screen.getByTestId('order-panel');
     expect(panel.className).toMatch(/\blg:overflow-y-auto\b/);

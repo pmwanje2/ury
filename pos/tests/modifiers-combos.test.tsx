@@ -324,7 +324,7 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
     expect(usePOSStore.getState().activeOrders.find((o) => o.uniqueId === child.uniqueId)?.quantity).toBe(2);
 
     // Sync sends parent-child linkage fields cleanly
-    await user.click(screen.getByRole('button', { name: /add new order/i }));
+    await user.click(screen.getByRole('button', { name: /^Send$/ }));
     await waitFor(() => expect(mockSyncOrder).toHaveBeenCalledTimes(1));
     const sentItems = mockSyncOrder.mock.calls[0][0].items;
     expect(sentItems).toHaveLength(2);

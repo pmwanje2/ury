@@ -45,7 +45,7 @@ afterEach(async () => {
 test.each([
   [1280, 800],
   [412, 800],
-])('Add New Order stays on screen at %ix%i instead of the desktop wall or a viewport-tall panel', async (width, height) => {
+])('Send stays on screen at %ix%i instead of the desktop wall or a viewport-tall panel', async (width, height) => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
   await act(async () => root.render(
@@ -54,12 +54,12 @@ test.each([
     </ScreenSizeProvider>,
   ));
   expect(container.textContent).not.toContain('Desktop Only');
-  expect(container.textContent).toContain('Add New Order');
+  expect(container.textContent).toContain('Send');
   const panel = container.querySelector('[data-testid="order-panel"]');
   expect(panel, 'the order panel must be a bounded till column').toBeTruthy();
   expect(panel?.className || '').not.toMatch(/100vh/);
   expect(panel?.className || '').toMatch(/inset-y-0|h-full/);
-  const button = Array.from(container.querySelectorAll('button')).find((node) => node.textContent === 'Add New Order');
+  const button = Array.from(container.querySelectorAll('button')).find((node) => node.textContent === 'Send');
   expect(button).toBeTruthy();
 });
 
@@ -90,7 +90,7 @@ test('the phone menu can add a cart line below the offline banner without reserv
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(within(cart).getByRole('heading', { name: 'Tea' })).toBeVisible();
-    expect(within(cart).getByRole('button', { name: 'Add New Order' })).toBeEnabled();
+    expect(within(cart).getByRole('button', { name: 'Send' })).toBeEnabled();
   } finally {
     vi.useRealTimers();
   }

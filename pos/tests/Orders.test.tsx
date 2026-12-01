@@ -234,10 +234,10 @@ describe('Orders visible cashier actions', () => {
 describe('Outstanding settlement working area', () => {
   beforeEach(() => { state.selectedStatus = 'Outstanding'; });
 
-  it('renders Outstanding first and the bill-request strip above the cards', async () => {
+  it('renders All open first and the bill-request strip above the cards', async () => {
     await renderOrders();
     const tabs = Array.from(container.querySelectorAll('nav button'));
-    expect(tabs[0]?.textContent).toBe('Outstanding');
+    expect(tabs[0]?.textContent).toBe('All open');
     expect(container.textContent).not.toContain('Bill requests: 0 waiting');
     const strip = container.querySelector('[aria-label="Bill requests"]');
     expect(strip).toBeNull();
@@ -261,7 +261,7 @@ describe('Outstanding settlement working area', () => {
     state.order.custom_merged_total = 10;
     await renderOrders();
     const card = container.querySelector('h3[title="POS-INV-1"]')!.closest('[class*="cursor-pointer"]')!;
-    for (const content of ['0:42', printed ? 'Printed' : 'Not printed', 'Waiter', '2× Soup', 'Dine In', '50', 'Split bill', 'Merged bill']) {
+    for (const content of ['0:42', printed ? 'Printed' : 'Open', 'Waiter', '2× Soup', 'Dine In', '50', 'Split bill', 'Merged bill']) {
       expect(card.textContent).toContain(content);
     }
   });
