@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../src/i18n';
-import { hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
+import { beginFloorLogin, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
 import AuthGuard from '../src/components/AuthGuard';
 
 // Theme T4 (fork #62): paired floor tablets show an in-app PIN pad while the till is open.
@@ -96,6 +96,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   localStorage.clear();
   sessionStorage.clear();
+  vi.stubGlobal('frappe', { boot: { receipt_copy_session: 'current' } });
   boundary.state.user = null;
   boundary.state.posProfile = null;
   boundary.state.hasAccess = true;
@@ -104,7 +105,7 @@ beforeEach(async () => {
   const browserWindow = window;
   vi.stubGlobal('window', new Proxy(browserWindow, {
     get(target, key) {
-      if (key === 'location') return { replace, reload: vi.fn(), href: '/pos/order', pathname: '/pos/order' };
+      if (key === 'location') return { replace, reload: vi.fn(), href: location.href, pathname: location.pathname, search: location.search, assign: replace };
       return Reflect.get(target, key, target);
     },
   }));
@@ -118,11 +119,53 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  document.cookie = 'ury_floor_generation=; Path=/pos; Max-Age=0';
+  history.replaceState(null, '', '/');
   vi.unstubAllGlobals();
   delete (window as Window & { floor_pad?: unknown }).floor_pad;
 });
 
 describe('paired floor tablet sign-in', () => {
+  it('offers the configured provider on both forms and records a same-tab handoff', async () => {
+    const pad = { paired: true, till_open: true, social_logins: [
+      { name: 'company', provider_name: 'Company ID', auth_url: 'https://id.test/auth' },
+    ] };
+    setFloorPad(pad);
+    await render();
+    expect(digit('Sign in with Company ID')).toBeDefined();
+    await openUsernameForm();
+    expect(container.textContent).toContain('Or sign in with local password');
+    await act(async () => digit('Sign in with Company ID').click());
+    expect(replace).toHaveBeenCalledWith('https://id.test/auth');
+    expect(sessionStorage.getItem('ury_floor_sso_pending')).toBeTruthy();
+    expect(localStorage.getItem('ury_floor_sso_pending')).toBeNull();
+  });
+
+  it.each(['valid', 'expired', 'other owner', 'other generation', 'surviving cookie', 'missing'])(
+    'accepts only a valid single-use SSO return (%s)', async kind => {
+      const generation = await beginFloorLogin();
+      history.replaceState(null, '', '/pos?sso_login=1&keep=1');
+      boundary.state.user = { name: 'waiter@example.test', roles: ['URY Captain'] };
+      boundary.state.posProfile = {};
+      if (kind !== 'missing') sessionStorage.setItem('ury_floor_sso_pending', JSON.stringify({
+        startedAt: Date.now() - (kind === 'expired' ? 300001 : 0),
+        generation: kind === 'other generation' ? 'old' : generation,
+        recoveryOwner: kind === 'other owner' ? 'other' : null,
+        previousSession: kind === 'surviving cookie' ? 'current' : 'previous',
+      }));
+      await render();
+      if (kind === 'valid') {
+        expect(container.textContent).toContain('Captain shell');
+        expect(boundary.logout).not.toHaveBeenCalled();
+      } else {
+        expect(container.textContent).not.toContain('Captain shell');
+        expect(boundary.logout).toHaveBeenCalled();
+      }
+      expect(sessionStorage.getItem('ury_floor_sso_pending')).toBeNull();
+      expect(location.search).toBe('?keep=1');
+    },
+  );
+
   it('shows the PIN pad without redirecting a Guest to native /login', async () => {
     await render();
     expect(container.textContent).toContain('Staff sign-in');
@@ -219,7 +262,7 @@ describe('paired floor tablet sign-in', () => {
 
   it.each([
     ['URY_FLOOR_PIN_LOCKED', 'PIN sign-in is paused on this tablet. Ask a manager.'],
-    ['URY_FLOOR_TILL_CLOSED', 'Sign in with username while the till is closed.'],
+    ['URY_FLOOR_TILL_CLOSED', 'The till shift is closed.'],
     ['URY_FLOOR_DEVICE_NOT_PAIRED', 'Sign in with username to pair this tablet.'],
   ])('maps %s to its distinct refusal copy', async (code, copy) => {
     boundary.callPost.mockRejectedValue({ message: `${code}: refusal` });
@@ -237,7 +280,10 @@ describe('paired floor tablet sign-in', () => {
       expect(container.querySelector('input[type=password]')).not.toBeNull();
       expect(container.querySelector('[aria-label="4-digit PIN"]')).toBeNull();
       expect(container.textContent).not.toContain('Back to PIN');
-      expect(container.querySelector('[role=alert]')?.textContent).toContain('username');
+      if (code === 'URY_FLOOR_TILL_CLOSED') {
+        await act(async () => digit('Try PIN again').click());
+        expect(digit('1').disabled).toBe(false);
+      }
     },
   );
 
