@@ -1071,7 +1071,7 @@ def _kitchen_choices(parent, children):
 		choices("custom_bundle_overrides_json", ("group", "slot_item", "chosen_item", "qty")),
 		sorted(tuple(str(child.get(key) or "") for key in (
 			"item_code", "custom_modifier_group", "custom_modifier_option", "custom_modifier_prefix"
-		)) for child in children),
+		)) + (round(flt(child.get("qty")) / flt(parent.get("qty")), 9),) for child in children),
 	)
 
 
