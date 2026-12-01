@@ -97,6 +97,7 @@ it.each([
 describe('register check action admission', () => {
   it.each([
     ['owner', 'Your session changed. Sign in again and reopen the check.'],
+    ['handoff', 'Your session changed. Sign in again and reopen the check.'],
     ['status', 'This check is no longer open. Choose an open check in Orders.'],
     ['branch', 'This check belongs to another branch. Reopen a check for this till.'],
     ['cart', 'The selected check changed. Reopen the check and try again.'],
@@ -112,6 +113,10 @@ describe('register check action admission', () => {
       const props = vi.mocked(POS).mock.lastCall?.[0] as ComponentProps<typeof POS>;
       expect(props.onCheckAction).toBeTypeOf('function');
       vi.mocked(floorFetch).mockImplementationOnce(async () => {
+        if (change === 'handoff') {
+          document.cookie = 'user_id=replacement';
+          throw new Error('URY_FLOOR_SESSION_MISMATCH');
+        }
         if (change === 'owner') document.cookie = 'user_id=replacement';
         if (change === 'cart') checkState.orderId = 'OTHER';
         return Response.json({message:{name:change === 'invoice' ? 'OTHER' : 'CHECK',

@@ -98,10 +98,12 @@ vi.mock('../src/store/pos-store', () => ({
   usePOSStore: () => posState,
 }));
 
+const cashierRoles = vi.hoisted(() => ['Cashier']);
+
 vi.mock('../src/store/root-store', () => ({
   useRootStore: (selector?: (s: any) => any) => {
     const rootState = {
-      user: { name: 'paul@example.com', full_name: 'Paul Mwanje', roles: ['Cashier'] },
+      user: { name: 'paul@example.com', full_name: 'Paul Mwanje', roles: cashierRoles },
       orderSearchQuery: '',
       setOrderSearchQuery: vi.fn(),
     };
@@ -122,10 +124,7 @@ vi.mock('../src/lib/use-menu-availability', () => ({
   useMenuAvailability: () => ({ availabilityMap: {}, availabilityStale: false, refetchAll: vi.fn() }),
 }));
 
-const availabilityRights = vi.hoisted(() => ({canMark: false, canRestore: false, canRequestRestoreWithPin: false}));
-
 vi.mock('../src/lib/availability-api', () => ({
-  availabilityPermissions: () => availabilityRights,
   isUnavailable: () => false,
   setItemAvailability: vi.fn(),
 }));
@@ -156,7 +155,7 @@ vi.mock('../src/components/TillLogout', () => ({
 describe('Phase 1 POS Register & Cart Layout UX', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    availabilityRights.canMark = false;
+    cashierRoles.splice(0, cashierRoles.length, 'Cashier');
     posState.orderId = null;
     posState.isUpdatingOrder = false;
     posState.activeOrders = [
@@ -222,7 +221,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
   });
 
   it('announces active 86 mode above the grid and exits it in one tap', () => {
-    availabilityRights.canMark = true;
+    cashierRoles.push('URY Cashier');
     render(<POS />);
     const toggle = screen.getByRole('button',{name:'86 mode'});
     fireEvent.click(toggle);
