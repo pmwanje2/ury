@@ -94,3 +94,15 @@ describe("Mosaic guest label", () => {
     expect(wrapper.text()).toContain("Guest: Susan");
   });
 });
+
+it("groups billed children and highlights individual prep instructions", async () => {
+  server.kots = [ticket({ kot_items: [
+    { name: "child", item_name: "Cheese", qty: 1, parent_line_key: "line", is_modifier: 1 },
+    { name: "parent", item_name: "Steak", qty: 1, reservation_line_key: "ref:STEAK:line",
+      modifier_summary: "Medium Rare · No Onion · Peanut allergy" },
+  ] })];
+  await board();
+  expect(wrapper.findAll(".kot-dish").map(node => node.text())).toEqual(["Steak", "Cheese"]);
+  expect(wrapper.get(".kot-modifier-child").text()).toContain("Cheese");
+  expect(wrapper.findAll(".kot-prep-alert").map(node => node.text())).toEqual(["No Onion", "Peanut allergy"]);
+});
