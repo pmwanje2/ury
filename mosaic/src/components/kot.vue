@@ -452,15 +452,15 @@
                     </div>
                     <div>
                       <ul v-if="kotitem.modifier_summary" class="ms-5 text-sm">
-                        <li v-for="(prep, index) in kotitem.modifier_summary.split(/[·\n]/).map(s => s.trim()).filter(Boolean)"
+                        <li v-for="(prep, index) in prepLines(kotitem.modifier_summary)"
                           :key="index" :class="{ 'kot-prep-alert': /(^no\s|\ballerg)/i.test(prep) }">{{ prep }}</li>
                       </ul>
                       <p
-                        v-show="kotitem.comments"
+                        v-if="itemNote(kotitem, kot)"
                         class="kot-note"
                       >
                         <span class="kot-note-label">{{ kot.type === 'Cancelled' || kot.type === 'Partially cancelled' ? __("Cancellation remarks") : __("Special request") }}</span>
-                        {{ kotitem.comments }}
+                        {{ itemNote(kotitem, kot) }}
                       </p>
                       <!-- Cancellation disposition: return-to-stock vs waste -->
                       <div
@@ -1173,6 +1173,14 @@ export default {
       if (status === "Served") return { background: "var(--gr-t)", color: "var(--gr)", borderColor: "var(--gr-b)" };
       if (status === "Preparing") return { background: "var(--am-t)", color: "var(--am)", borderColor: "var(--am-b)" };
       return { background: "var(--rd-t)", color: "var(--rd)", borderColor: "var(--rd-b)" };
+    },
+    prepLines(summary) {
+      return (summary || "").split(/[·\n]/).map(line => line.trim()).filter(Boolean);
+    },
+    itemNote(item, kot) {
+      if (!item.modifier_summary || kot.type === "Cancelled" || kot.type === "Partially cancelled") return item.comments;
+      const prep = new Set(this.prepLines(item.modifier_summary));
+      return this.prepLines(item.comments).filter(line => !prep.has(line)).join(" · ");
     },
     groupedKotItems(kot) {
       const sorted = [...(kot?.kot_items || [])].sort(
