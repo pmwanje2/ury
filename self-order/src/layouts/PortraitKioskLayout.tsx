@@ -404,7 +404,7 @@ function PortraitKioskLayout({ initialContext }: LayoutProps) {
                       </button>
                       {entry.qty}
                       <button
-                        onClick={() => addToCart(entry.item, { comment: entry.comment })}
+                        onClick={() => addToCart(entry.item, { comment: entry.comment, ...(entry.configuration ? { configuration: entry.configuration } : {}) })}
                         className="h-8 w-8 rounded-full border text-base leading-none"
                         aria-label={t('cart.add_one', { name: entry.item.item_name })}
                       >

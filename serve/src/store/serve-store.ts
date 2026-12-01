@@ -1,3 +1,4 @@
+import { modifierFields, type ModifierLineFields } from '@ury/ui'
 import { coversLimit, normalizeCovers } from '@ury/core/covers'
 import { create } from 'zustand'
 import { storage, siteCurrencyCode } from '@ury/core'
@@ -65,7 +66,7 @@ export interface Customer {
  */
 export type CustomerSource = 'auto' | 'manual' | 'order'
 
-export interface OrderItem extends MenuItem {
+export interface OrderItem extends MenuItem, ModifierLineFields {
   quantity: number
   comment?: string
 }
@@ -469,6 +470,7 @@ export const useServeStore = create<ServeState>((set, get) => ({
             tax_rate: 0,
             comment: item.comment || '',
             invoiceItemName: item.name,
+            ...modifierFields(item),
           }
           // Prefer the persisted server key so identity survives round-trips.
           // Legacy unkeyed rows fall back to a local uniqueId (server adopts it).

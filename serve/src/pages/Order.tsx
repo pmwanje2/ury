@@ -1,3 +1,4 @@
+import { modifierFields } from '@ury/ui'
 import { coversLimit } from '@ury/core/covers'
 import { apiErrorMessage } from '../lib/api-error'
 import { useEffect, useRef, useState } from 'react'
@@ -353,6 +354,7 @@ export default function OrderPage() {
           qty: item.quantity,
           comment: item.comment || undefined,
           // Same string the cart holds — never regenerate or derive from row name.
+          ...modifierFields(item),
           reservation_line_key: item.reservationLineKey || item.uniqueId,
         })),
         no_of_pax: Number(noOfPax),

@@ -1,6 +1,7 @@
+import type { ModifierLineFields } from '@ury/ui'
 import { call } from '@ury/core';
 
-export interface POSInvoiceItem {
+export interface POSInvoiceItem extends ModifierLineFields {
   name: string;
   item_code: string;
   item_name: string;

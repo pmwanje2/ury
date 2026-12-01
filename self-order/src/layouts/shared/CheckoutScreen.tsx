@@ -105,7 +105,7 @@ function CheckoutScreen({
               <span>
                 {entry.item.item_name} × {entry.qty}
               </span>
-              <span>{entry.qty * entry.item.rate}</span>
+              <span>{entry.qty * (entry.item.rate + (entry.configuration?.children.reduce((sum, c) => sum + c.price * c.qty, 0) || 0))}</span>
             </li>
           ))}
         </ul>

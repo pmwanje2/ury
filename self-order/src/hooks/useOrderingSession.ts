@@ -1,3 +1,4 @@
+import type { ModifierConfiguration } from '@ury/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { parseFrappeError, clientMessage } from '@ury/core'
 import {
@@ -74,6 +75,7 @@ const CONTEXT_KEY = 'ury_order_context'
 // field `add_customer_items` accepts; `variant` is display-only. Selected
 // add-ons become their own priced lines (see addToCart), never a hidden extra.
 export interface CartEntry {
+  configuration?: ModifierConfiguration
   key?: string
   item: MenuItem
   qty: number
@@ -95,13 +97,14 @@ function lineKey(itemCode: string, note: string): string {
   return note ? JSON.stringify([itemCode, note]) : itemCode
 }
 
-function addLine(cart: Cart, item: MenuItem, note: string, variant?: string): Cart {
-  const key = lineKey(item.item, note)
+function addLine(cart: Cart, item: MenuItem, note: string, variant?: string, configuration?: ModifierConfiguration): Cart {
+  const key = configuration ? JSON.stringify([item.item, note, configuration]) : lineKey(item.item, note)
   const existing = cart[key]
   return {
     ...cart,
     [key]: {
       key,
+      configuration,
       item,
       qty: (existing?.qty ?? 0) + 1,
       comment: note || undefined,
@@ -298,9 +301,13 @@ export function useOrderingSession(initialContext?: OrderingContext) {
 
   function addToCart(
     item: MenuItem,
-    options?: { comment?: string; variant?: string; addons?: string[] },
+    options?: { configuration?: ModifierConfiguration; comment?: string; variant?: string; addons?: string[] },
   ) {
     if (item.disabled || !hasPrice(item) || isUnavailable(availability[item.item])) return
+    if ((item.has_required_modifiers || item.prompt_on_add) && !options?.configuration) {
+      goToDetail(item.item)
+      return
+    }
     const note = context?.capabilities.item_notes_enabled
       ? (options?.comment ?? '').trim().slice(0, MAX_NOTE_LENGTH)
       : ''
@@ -311,7 +318,7 @@ export function useOrderingSession(initialContext?: OrderingContext) {
       .filter((addon): addon is MenuItem =>
         !!addon && !addon.disabled && hasPrice(addon) && !isUnavailable(availability[addon.item]))
     setCart((prev) => {
-      let next = addLine(prev, item, note, options?.variant)
+      let next = addLine(prev, item, note, options?.variant, options?.configuration)
       for (const addon of addons) next = addLine(next, addon, '')
       return next
     })
@@ -371,7 +378,7 @@ export function useOrderingSession(initialContext?: OrderingContext) {
 
   const cartItems = Object.values(cart)
   const cartCount = cartItems.reduce((sum, entry) => sum + entry.qty, 0)
-  const cartTotal = cartItems.reduce((sum, entry) => sum + entry.qty * entry.item.rate, 0)
+  const cartTotal = cartItems.reduce((sum, entry) => sum + entry.qty * (entry.item.rate + (entry.configuration?.children.reduce((sum, c) => sum + c.price * c.qty, 0) || 0)), 0)
 
   // Returns whether the order actually reached the backend, so callers can
   // gate post-submit navigation (e.g. to the status screen) on real success
@@ -404,6 +411,7 @@ export function useOrderingSession(initialContext?: OrderingContext) {
       const payload = cartItems.map((entry) => ({
         item: entry.item.item,
         qty: entry.qty,
+        ...(entry.configuration ? { ...entry.configuration.parent, modifier_children: entry.configuration.children.map(({ custom_modifier_group, custom_modifier_option, custom_modifier_prefix }) => ({ custom_modifier_group, custom_modifier_option, custom_modifier_prefix })) } : {}),
         ...(notesEnabled && entry.comment ? { comment: entry.comment } : {}),
       }))
       const updated = await addItems(context.session, payload, ...(tip === undefined ? [] : [tip]))

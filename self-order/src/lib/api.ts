@@ -1,3 +1,4 @@
+import type { ModifierLineFields, MenuModifierFields } from '@ury/ui'
 import { call } from '@ury/core'
 import type { MenuAvailability } from './availability'
 
@@ -36,7 +37,7 @@ export interface OrderingContext {
   session_idle_timeout_minutes: number
 }
 
-export interface MenuItem {
+export interface MenuItem extends MenuModifierFields {
   item: string
   item_name: string
   rate: number
@@ -188,7 +189,7 @@ export async function getCurrentOrder(session: string): Promise<CustomerOrder> {
 
 export async function addItems(
   session: string,
-  items: { item: string; qty: number; comment?: string }[],
+  items: (ModifierLineFields & { item: string; qty: number; comment?: string; modifier_children?: ModifierLineFields[] })[],
   tip?: string,
 ): Promise<CustomerOrder> {
   const response = await call.post<FrappeResponse<CustomerOrder>>(`${M}.add_customer_items`, {
@@ -208,7 +209,7 @@ export interface ProductOption {
   rate: number | null
 }
 
-export interface ProductDetail {
+export interface ProductDetail extends MenuModifierFields {
   item_code: string
   item_name: string
   // Null when the profile's `show_item_descriptions` capability is off.
