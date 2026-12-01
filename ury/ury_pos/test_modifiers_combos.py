@@ -699,6 +699,21 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 				original.ury_held = 1
 				mods.validate_pos_invoice_modifiers(doc)
 
+	def test_sent_child_portion_change_requires_void_and_rering(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			parent = Row(item_code="RIBEYE", qty=2, reservation_line_key="steak",
+				custom_modifiers_json=json.dumps([{"group":"Meat Temperature", "option_code":"MED-RARE"}]))
+			child = Row(item_code="EXTRA-CHEESE", qty=2, rate=3000, custom_is_modifier=1,
+				custom_parent_line_key="steak", custom_modifier_option="EXTRA-CHEESE", custom_modifier_group="Steak Extras")
+			doc = Doc(name="CHECK", branch="Main", company="Maximus Hospitality", selling_price_list="Menu A",
+				items=[parent, Row(child, qty=1)])
+			with patch.object(self.framework, "get_doc", return_value=Doc(items=[parent, child])):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-SENT-LOCKED"):
+					mods.validate_pos_invoice_modifiers(doc)
+				doc.items = [Row(parent, qty=3), Row(child, qty=3)]
+				mods.validate_pos_invoice_modifiers(doc)
+
 	def test_missing_required_modifier_is_refused_with_neutral_pos_code(self):
 		with patch.dict(sys.modules, self.modules):
 			_, _, _, mods = self._load_engines()
