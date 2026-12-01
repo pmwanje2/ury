@@ -166,20 +166,19 @@ function OwnerRequests({ owner, ordersBranch, selectOrder, onRequests, serverClo
   }
 
   function requestAge(requestedAt: string) {
-    const siteTime = serverClock && clockReceivedAt
-      ? Date.parse(serverClock.replace(' ', 'T') + 'Z') + Date.now() - clockReceivedAt
-      : Date.now();
-    const requested = Date.parse(requestedAt.replace(' ', 'T') + (serverClock && clockReceivedAt ? 'Z' : ''));
+    if (!serverClock || clockReceivedAt == null) return '';
+    const siteTime = Date.parse(serverClock.replace(' ', 'T') + 'Z') + Date.now() - clockReceivedAt;
+    const requested = Date.parse(requestedAt.replace(' ', 'T') + 'Z');
     const minutes = Math.floor((siteTime - requested) / 60000);
     return Number.isFinite(minutes) ? ` · ${Math.max(0, minutes)}m` : '';
   }
 
-  if (!loading && !unavailable && !requests.length) return null;
+  if (loading || (!unavailable && !refreshFailed && !requests.length)) return null;
   return (
     <section aria-label={t('bill_requests.title')} className="mb-1 flex flex-wrap items-center gap-2 rounded bg-amber-50 px-2">
-      <div className={loading || unavailable ? "flex items-center gap-2" : "sr-only focus-within:not-sr-only"}>
+      <div className={unavailable || refreshFailed ? "flex items-center gap-2" : "sr-only focus-within:not-sr-only"}>
         <h2 className="font-semibold" aria-live="polite">
-          {loading ? t('bill_requests.loading') : unavailable ? t('bill_requests.unavailable')
+          {unavailable ? t('bill_requests.unavailable')
             : t('bill_requests.waiting', { count: requests.length })}
         </h2>
         <Button variant="outline" className="min-h-11" disabled={refreshing} onClick={() => void refresh()}>
