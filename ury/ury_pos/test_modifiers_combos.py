@@ -874,6 +874,24 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 					self.assertEqual(norm[1]["custom_modifier_prefix"], "Extra")
 					self.assertEqual(norm[1]["custom_inherit_parent_routing"], 1)
 
+	def test_combo_choice_menu_item_price_counts_linked_child_once(self):
+		self.db.add_option("Choose Side", option_code="CHEESE", item="EXTRA-CHEESE",
+			price_mode="Menu Item Price", replaces_bundle_item="FRIES", label="Cheese")
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			parent = Row(item_code="BURGER-COMBO", qty=1, reservation_line_key="burger",
+				custom_bundle_overrides_json=json.dumps([
+					{"group": "Choose Side", "slot_item": "FRIES", "chosen_item": "EXTRA-CHEESE", "option_code": "CHEESE"},
+					{"group": "Choose Drink", "slot_item": "COLA", "chosen_item": "COLA"},
+				]))
+			child = Row(item_code="EXTRA-CHEESE", qty=1, rate=3000, custom_is_modifier=1,
+				reservation_line_key="side", custom_parent_line_key="burger",
+				custom_modifier_group="Choose Side", custom_modifier_option="CHEESE")
+			_, prices = mods.validate_and_normalize_order_items([parent, child], [], "Menu A", "Menu A", "Main", "Maximus Hospitality")
+			self.assertEqual(prices["side"]["rate"], 3000)
+			mods.validate_pos_invoice_modifiers(Doc(items=[parent, child], branch="Main",
+				company="Maximus Hospitality", selling_price_list="Menu A"))
+
 	def test_combo_meal_choices_upcharge_pricing_and_86_refusal(self):
 		with patch.dict(sys.modules, self.modules):
 			_, _, _, mods = self._load_engines()
