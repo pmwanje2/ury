@@ -300,11 +300,17 @@ def _period_window(period, posting_date):
     return get_first_day(day), get_last_day(day)
 
 
+# MariaDB 11.6+ enables snapshot isolation by default. A waiting checkout
+# needs the latest committed version for these locking reads (error 1020
+# otherwise). Scope the setting to one statement, leaving the session intact.
+_CURRENT_READ = "/*M!110600 SET STATEMENT innodb_snapshot_isolation=OFF FOR */ "
+
+
 def _period_usage(policy, doc, employee):
     start, end = _period_window(policy.period, doc.posting_date)
     # Locking reads see a waiting submitter's committed spend even under
     # InnoDB REPEATABLE READ. The employee lock also covers an empty period.
-    result = frappe.db.sql("""
+    result = frappe.db.sql(_CURRENT_READ + """
         SELECT COALESCE(SUM(CASE WHEN is_return = 1 THEN -ABS(custom_staff_discount_amount)
                                  ELSE custom_staff_discount_amount END), 0)
           FROM `tabPOS Invoice`
@@ -420,7 +426,7 @@ def _attribute_staff_return(doc):
     credit = round(credit, _precision(doc))
     employee = source.custom_staff_beneficiary
     frappe.db.sql("SELECT name FROM `tabEmployee` WHERE name = %s FOR UPDATE", (employee,))
-    prior = frappe.db.sql("""
+    prior = frappe.db.sql(_CURRENT_READ + """
         SELECT COALESCE(SUM(ABS(custom_staff_discount_amount)), 0) FROM `tabPOS Invoice`
          WHERE return_against = %s AND docstatus = 1 AND is_return = 1 AND name != %s FOR UPDATE
     """, (doc.return_against, doc.name or ""))
