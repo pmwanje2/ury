@@ -1,3 +1,4 @@
+import { useShiftState } from '../lib/shift-state';
 import { hasTillRole } from '../lib/home-route';
 import { coversLimit } from '@ury/core/covers';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -100,6 +101,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     const children = activeOrders.filter(row => item.reservationLineKey && row.parentLineKey === item.reservationLineKey);
     void addConfiguredItems(fresh(item, 1), children.map(row => fresh(row, row.quantity / item.quantity)));
   }
+  const shiftExpired = useShiftState(posProfile) === 'expired';
   const activeCurrency = posProfile?.currency || storeCurrency;
   const checkMoney = (amount: number) => formatCurrency(amount, activeCurrency, { fixedPrecision: true });
   const [extraSeatLimit, setExtraSeatLimit] = useState(0);
@@ -364,7 +366,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
   };
 
   const submitSyncPayload = async (orderData: SyncOrderRequest, allowPromptOnAuthRequired: boolean) => {
-    if (!posProfile || !user?.name) return;
+    if (!posProfile || !user?.name || shiftExpired) return;
     setIsSubmitting(true);
     try {
       const submission = await submitOrderOfflineAware({
@@ -1298,12 +1300,13 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
               </div>
               <span className="text-lg font-semibold tabular-nums">{checkMoney(displayTotal)}</span>
             </div>
+            {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">Shift expired. Close this shift before sending orders.</p>}
             <Button
               onClick={handleSubmit}
               variant="default"
               size="default"
               className="w-full"
-              disabled={isInteractionDisabled}
+              disabled={isInteractionDisabled || shiftExpired}
             >
               {isSubmitting ? (
                 <div className="flex items-center">

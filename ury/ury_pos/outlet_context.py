@@ -15,6 +15,7 @@ Design invariants:
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 import frappe
@@ -573,8 +574,37 @@ def get_business_date_and_report_meta(pos_profile: str, user: str | None = None)
     business_date = None
     if active_shift and active_shift.get("custom_business_date"):
         business_date = str(active_shift.get("custom_business_date"))
+    from ury.ury_pos.business_date import property_business_date
+
+    now = frappe.utils.now_datetime()
+    expected = property_business_date(pos_profile)
+    cutoff = None
+    if frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
+        value = frappe.db.get_value("POS Profile", pos_profile, "custom_business_day_start")
+        if value not in (None, ""):
+            cutoff = frappe.utils.get_time(value)
+    def business_day(value):
+        return value.date() - timedelta(days=int(cutoff is not None and value.time() < cutoff))
+
+    expected = str(expected or business_day(now))
+    started = active_shift and active_shift.get("period_start_date")
+    start = datetime.fromisoformat(str(started)) if started else None
+    deadline = start + timedelta(days=1) if start else None
+    business_date = business_date or (str(business_day(start)) if start else None)
+    if deadline and now > deadline:
+        state = "expired"
+    elif deadline and deadline - now < timedelta(hours=1):
+        state = "expiring"
+    elif business_date and business_date < expected:
+        state = "lagging"
+    else:
+        state = "current"
     return {
         **_check_age_thresholds(pos_profile),
+        "expected_business_date": expected,
+        "business_date_state": state,
+        "shift_post_until": str(deadline) if deadline else None,
+        "shift_clock": str(now),
         "active_opening_entry": active_shift.get("name") if active_shift else None,
         "active_business_date": business_date,
         "shift_report_available": _shift_report_installed(user=user),

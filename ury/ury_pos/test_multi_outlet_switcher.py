@@ -311,6 +311,7 @@ def _build_frappe_for_outlets(store: FakeOutletStore, user="staff@example.test",
         flt=lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0),
         get_datetime=lambda v=None: "2026-11-24 10:00:00",
         getdate=lambda v=None: "2026-11-24",
+        now_datetime=lambda: __import__("datetime").datetime(2026, 11, 24, 10),
         nestedset=MagicMock(),
         validate_phone_number=MagicMock(),
     )

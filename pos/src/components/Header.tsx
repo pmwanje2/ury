@@ -31,6 +31,7 @@ import PairTabletDialog from './PairTabletDialog';
 import StaffPinsDialog from './StaffPinsDialog';
 import TillCashDialog from './TillCashDialog';
 import { useApprovalPin } from './ApprovalPinProvider';
+import { useShiftState } from '../lib/shift-state';
 import FloorAlertsBell from './FloorAlertsBell';
 import OutletSwitcher from './OutletSwitcher';
 import TimeclockButton from './TimeclockButton';
@@ -69,6 +70,7 @@ const Header = () => {
   const [showShiftReport, setShowShiftReport] = useState(false);
   const posProfileName = posProfile?.name;
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
+  const shiftState = useShiftState(posProfile);
   const activeBusinessDate = posProfile?.active_business_date || null;
   const shiftReportAvailable = Boolean(posProfile?.shift_report_available);
 
@@ -259,7 +261,12 @@ const Header = () => {
           )}
 
           {/* G44: Operational Business Date badge (hidden when siteops#8609 absent) */}
-          {activeBusinessDate && (
+          {shiftState === 'expired' && <div role="alert" className="rounded bg-red-700 px-2 py-1 text-white">
+            <strong>Shift expired</strong> <button disabled={outbox.offline || outbox.replaying || outbox.rows.length > 0} onClick={handleCloseShift}>Close shift</button>
+          </div>}
+          {shiftState === 'expiring' && <span className="rounded bg-red-100 px-2 py-1 text-red-800">Shift expires {posProfile?.shift_post_until?.slice(11, 16)}</span>}
+          {shiftState === 'lagging' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">Day close due</span>}
+          {shiftState === 'current' && activeBusinessDate && (
             shiftReportAvailable ? (
               <button
                 type="button"

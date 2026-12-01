@@ -66,17 +66,7 @@ except ImportError:
 _COPY_RENDER_MARKER = object()
 
 
-def _property_business_date(pos_profile):
-	name = pos_profile
-	for doctype, field in (
-		("POS Profile", "branch"),
-		("Branch", "custom_property"),
-		("Property", "business_date"),
-	):
-		if not name or not frappe.db.exists("DocType", doctype) or not frappe.get_meta(doctype).has_field(field):
-			return None
-		name = frappe.db.get_value(doctype, name, field)
-	return name
+from ury.ury_pos.business_date import property_business_date as _property_business_date
 
 
 class CustomPOSInvoice(POSInvoice):

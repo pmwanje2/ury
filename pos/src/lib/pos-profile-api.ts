@@ -94,6 +94,11 @@ export interface PosProfileLimited {
   active_opening_entry?: string | null;
   check_age_warning_minutes?: number;
   check_age_critical_minutes?: number;
+  expected_business_date?: string | null;
+  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired';
+  shift_post_until?: string | null;
+  shift_clock?: string | null;
+  shift_clock_received_at?: number;
   active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
@@ -191,6 +196,11 @@ export interface PosProfileFull extends CoversProfile {
   active_opening_entry?: string | null;
   check_age_warning_minutes?: number;
   check_age_critical_minutes?: number;
+  expected_business_date?: string | null;
+  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired';
+  shift_post_until?: string | null;
+  shift_clock?: string | null;
+  shift_clock_received_at?: number;
   active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
@@ -259,6 +269,11 @@ export interface PosProfileCombined extends PosProfileFull {
   active_opening_entry?: string | null;
   check_age_warning_minutes?: number;
   check_age_critical_minutes?: number;
+  expected_business_date?: string | null;
+  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired';
+  shift_post_until?: string | null;
+  shift_clock?: string | null;
+  shift_clock_received_at?: number;
   active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
@@ -399,6 +414,11 @@ function combinePosProfiles(
       limitedProfile.active_opening_entry ?? fullProfile.active_opening_entry ?? null,
     check_age_warning_minutes: limitedProfile.check_age_warning_minutes ?? fullProfile.check_age_warning_minutes,
     check_age_critical_minutes: limitedProfile.check_age_critical_minutes ?? fullProfile.check_age_critical_minutes,
+    expected_business_date: limitedProfile.expected_business_date ?? fullProfile.expected_business_date,
+    business_date_state: limitedProfile.business_date_state ?? fullProfile.business_date_state,
+    shift_post_until: limitedProfile.shift_post_until ?? fullProfile.shift_post_until,
+    shift_clock: limitedProfile.shift_clock ?? fullProfile.shift_clock,
+    shift_clock_received_at: Date.now(),
     active_business_date:
       limitedProfile.active_business_date ?? fullProfile.active_business_date ?? null,
     shift_report_available: Boolean(
