@@ -384,6 +384,7 @@ describe("POS On-Account over-limit opens ManagerApproval (on_account_over_limit
         expect.objectContaining({
           pos_profile: "Till A",
           privilege: "on_account_over_limit",
+          claim: expect.objectContaining({ projected: 1400, limit: 1000 }),
           approver: "fin@hotel.test",
         }),
       ),
@@ -533,6 +534,7 @@ describe("POS On-Account over-limit opens ManagerApproval (on_account_over_limit
             customer: "R1H Credit Corp",
             company: "Hotel Co",
             proposed: 74000,
+            projected: 74000,
             limit: 50000,
             currency: "UGX",
           }),
@@ -635,3 +637,29 @@ describe("POS On-Account over-limit opens ManagerApproval (on_account_over_limit
     );
   });
 });
+
+it.each(["POS", "MAX"].flatMap(prefix => ["002", "005", "006", "004"].map(code => [prefix, code])))(
+  "routes %s-CREDIT-%s at named-customer settlement", async (prefix, code) => {
+    setProfile({room_charge_modes: [], room_lookup_method: ""});
+    store.state = {...store.state, paymentModes: ["Cash"]};
+    const message = `[${prefix}-CREDIT-${code}]` + (code === "004" ? "" : " [POS-CREDIT-004]");
+    vi.mocked(call.post).mockRejectedValue(new Error(message));
+    vi.mocked(call.get).mockImplementation(async method => ({message: method.endsWith("credit_accounts")
+      ? [{name: "Corporate", customer_name: "Corporate", limit: 1000, balance: 900, available: 100, currency: "UGX"}]
+      : []}));
+    renderDialog({customer: "Corporate", grandTotal: 500, roundedTotal: 500});
+    const cash = screen.getByRole("spinbutton");
+    expect(cash.closest(".pb-10")).toBeTruthy();
+    fireEvent.change(cash, {target: {value: "0"}});
+    fireEvent.click(screen.getByRole("button", {name: /^Pay /}));
+    await screen.findByText(message);
+    if (code === "004") {
+      await screen.findByText(/manager authorisation required/i);
+      await waitFor(() => expect(call.get).toHaveBeenCalledWith(
+        "ury.ury_pos.override.privilege_policy", expect.objectContaining({amount: 400, percent: 40})
+      ));
+    } else {
+      expect(screen.queryByText(/manager authorisation required/i)).toBeNull();
+    }
+  },
+);

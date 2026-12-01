@@ -2206,8 +2206,22 @@ class TestOverrideContract(unittest.TestCase):
         with patch.dict(sys.modules, {setup_utils.__name__: setup_utils}):
             self.assert_capped_claim("open_item", {"rate": 25, "qty": 2, "amount": 50}, name="NEW")
 
-    def test_on_account_issuance_caps_company_currency_proposed_charge(self):
-        self.assert_capped_claim("on_account_over_limit", {"proposed": 185000, "currency": "UGX", "limit": 100000})
+    def test_on_account_caps_apply_to_total_excess(self):
+        api = self.prepare_foreign_approval("on_account_over_limit")
+        rule = next(row for row in self.store.privilege_rules
+                    if row.privilege == "on_account_over_limit" and row.role == "URY Manager")
+        def authorise(proposed, projected, limit):
+            return api.authorise(
+                "Main Till", rule.privilege, "manager@example.test", "2468", "POS Invoice", "POS-INV-100",
+                {"proposed": proposed, "projected": projected, "limit": limit, "currency": "UGX",
+                 "reason": "Other: Corporate meal"},
+            )
+        for amount_cap, percent_cap in [(100000, 0), (0, 10)]:
+            with self.subTest(amount_cap=amount_cap, percent_cap=percent_cap):
+                rule.update(max_amount=amount_cap, max_percent=percent_cap)
+                self.refused("POS-AUTH-NOT-ELIGIBLE", Denied, lambda: authorise(50000, 3050000, 1000000))
+        rule.update(max_amount=5000, max_percent=10)
+        self.assertTrue(authorise(105000, 105000, 100000)["token"])
 
     def test_room_charge_issuance_converts_foreign_claim_amount(self):
         self.assert_capped_claim("room_charge_over_limit", {"amount": 50, "currency": "USD"})

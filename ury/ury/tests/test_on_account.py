@@ -22,6 +22,8 @@ class Credit(unittest.TestCase):
         self.enterContext(patch.object(api, "getBranch", return_value="West"))
         self.f.PermissionError = PermissionError
         self.f.ValidationError = ValueError
+        self.f._ = lambda msg: msg
+        self.f.db.get_single_value.return_value = 0
         self.f.throw.side_effect = lambda msg, exc=ValueError, **kw: self.fail_with(
             exc, msg
         )
@@ -59,6 +61,7 @@ class Credit(unittest.TestCase):
                 return_value=20,
             )
         )
+        self.enterContext(patch("erpnext.selling.doctype.customer.customer.frappe", self.f))
         self.disabled = 0
         self.limit = 150
         self.events = []
@@ -105,8 +108,10 @@ class Credit(unittest.TestCase):
         return bill
 
     def value(self, dt, filters, field=None, **kw):
+        if dt == "Customer" and field == ["on_hold", "release_date"]:
+            return 0, None
         if dt == "Customer":
-            return self.disabled
+            return None if isinstance(field, list) else self.disabled
         if dt == "Customer Credit Limit":
             self.assertEqual(filters["parenttype"], "Customer")
             self.assertEqual(filters["company"], "Hotel")
@@ -208,6 +213,8 @@ class Credit(unittest.TestCase):
         self.assertEqual([p.amount for p in self.target.payments], [0])
 
     def test_fractional_company_currency_at_credit_limit(self):
+        self.invoice.currency = self.profile.currency = "USD"
+        self.f.get_cached_value.return_value = "USD"
         self.gl.return_value = 0.1
         self.invoice.rounded_total = self.invoice.grand_total = 0.2
         self.limit = 0.29

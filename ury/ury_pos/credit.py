@@ -1,7 +1,11 @@
 """Trade receivables for POS settlement, in the company's currency."""
 
+from importlib import import_module
+
 import frappe
-from frappe.utils import flt
+from frappe.utils import cint, flt
+
+from ury.brand import coded_message
 
 
 CUSTOMER_CREDIT_LIMIT_ORDER = "idx asc, name asc"
@@ -35,7 +39,46 @@ def require_credit_access(profile):
         )
 
 
-def credit_limit(customer, company):
+def is_credit_held(customer):
+    from erpnext.selling.doctype.customer.customer import is_customer_blocked
+
+    return cint(frappe.db.get_value("Customer", customer, "is_frozen")) == 1 or is_customer_blocked(customer)
+
+
+def overdue_limit_exceeded(customer, company):
+    field = "enable_overdue_billing_threshold"
+    if not frappe.get_meta("Accounts Settings").has_field(field):
+        return False, 0.0, 0.0
+    if cint(frappe.db.get_single_value("Accounts Settings", field)) != 1:
+        return False, 0.0, 0.0
+
+    from erpnext.selling.doctype.customer.customer import get_customer_overdue_amount, get_overdue_billing_threshold
+
+    threshold = flt(get_overdue_billing_threshold(customer, company))
+    if threshold <= 0:
+        return False, 0.0, threshold
+    amount = flt(get_customer_overdue_amount(customer, company))
+    return amount > threshold, amount, threshold
+
+
+def enforce_credit_status(customer, company, disabled):
+    if cint(disabled):
+        frappe.throw(coded_message("CREDIT-002", frappe._("This customer is inactive.")), frappe.ValidationError)
+    if is_credit_held(customer):
+        frappe.throw(coded_message("CREDIT-005", frappe._("This customer account is on credit hold.")), frappe.ValidationError)
+    if overdue_limit_exceeded(customer, company)[0]:
+        frappe.throw(
+            coded_message("CREDIT-006", frappe._("This customer account has overdue invoices exceeding the allowed overdue limit.")),
+            frappe.ValidationError,
+        )
+
+
+def credit_approval_key(customer, proposed, limit, projected, precision):
+    # The POS rounds positive claim amounts half up, including FX conversions.
+    return (customer, *(flt(value, precision, "Commercial Rounding") for value in (proposed, limit, projected)))
+
+
+def credit_limit(customer, company, *, for_update: bool = True):
     limit = flt(
         frappe.db.get_value(
             "Customer Credit Limit",
@@ -48,7 +91,7 @@ def credit_limit(customer, company):
             },
             "credit_limit",
             order_by=CUSTOMER_CREDIT_LIMIT_ORDER,
-            for_update=True,
+            for_update=for_update,
         )
     )
     if limit > 0:
@@ -65,6 +108,7 @@ def credit_limit(customer, company):
                     "company": company,
                 },
                 "credit_limit",
+                for_update=for_update,
             )
         )
     return limit
@@ -126,8 +170,23 @@ def _committed_exposure(customer, company, exclude=""):
                 pass
 
 
+def _in_house_exposure(customer, company):
+    if "kamra" not in (frappe.get_installed_apps() or []):
+        return 0.0
+    try:
+        module = import_module("kamra.credit")
+    except ModuleNotFoundError as exc:
+        if exc.name == "kamra.credit":
+            return 0.0
+        raise
+    helper = getattr(module, "customer_in_house_exposure", None)
+    return flt(helper(customer, company)) if helper is not None else 0.0
+
+
 def balance(customer, company, exclude="", *, current=False):
     from erpnext.selling.doctype.customer.customer import get_customer_outstanding
+
+    in_house = _in_house_exposure(customer, company)
 
     # Native POS clamps a return's outstanding to zero. Only its unrefunded
     # portion offsets AR; a cash-refunded return has no receivable effect.
@@ -148,11 +207,11 @@ def balance(customer, company, exclude="", *, current=False):
             raise
         committed = _committed_exposure(customer, company, exclude)
         if committed is not None:
-            return committed
+            return committed + in_house
         raise
 
     if current:
         committed = _committed_exposure(customer, company, exclude)
         if committed is not None:
-            return max(in_txn_total, committed)
-    return in_txn_total
+            return max(in_txn_total, committed) + in_house
+    return in_txn_total + in_house

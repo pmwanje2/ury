@@ -124,6 +124,7 @@ describe("Sidebar", () => {
     render(<Sidebar disabled={true} />);
     
     const sidebar = screen.getByTestId("sidebar");
+    expect(sidebar).toHaveClass("xl:w-56");
     expect(sidebar).toHaveAttribute("data-disabled", "true");
   });
 

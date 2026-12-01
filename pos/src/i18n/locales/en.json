@@ -245,6 +245,8 @@
   "payment": {
     "account_amount": "On account: {{amount}}",
     "charge_account": "Charge to account",
+    "credit_hold": "Credit hold",
+    "overdue": "Overdue",
     "account_balance": "Balance",
     "account_limit": "Credit limit",
     "account_available": "Available credit",
