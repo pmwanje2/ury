@@ -1,3 +1,4 @@
+import { v4 as uuid } from 'uuid'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
 import { ProductConfigurator, useMenuModifiers, cn, Spinner } from '@ury/ui'
@@ -25,11 +26,11 @@ function isPositiveQty(value: string): boolean {
 }
 
 function sumItemQty(orders: OrderItem[], itemCode: string): number {
-  return orders.reduce((sum, row) => (row.item === itemCode ? sum + row.quantity : sum), 0)
+  return orders.reduce((sum, row) => (!row.custom_parent_line_key && row.item === itemCode ? sum + row.quantity : sum), 0)
 }
 
 function linesForItem(orders: OrderItem[], itemCode: string): OrderItem[] {
-  return orders.filter((row) => row.item === itemCode && row.uniqueId)
+  return orders.filter((row) => !row.custom_parent_line_key && row.item === itemCode && row.uniqueId)
 }
 
 /** Prefer reducing the newest draft line; fall back to confirmed when allowed. */
@@ -238,7 +239,7 @@ export default function ServeMenu({
     if (isUnavailable(availabilityMap[selectedItem.item]) ||
       selectedAddons.some((addon) => isUnavailable(availabilityMap[addon.id]))) return
     if (modifiers.incomplete) return
-    const parentKey = modifiers.views.length ? crypto.randomUUID() : undefined
+    const parentKey = modifiers.views.length ? uuid() : undefined
     const qty = Number(quantity)
     void addToOrder({
       ...selectedItem,
@@ -248,7 +249,7 @@ export default function ServeMenu({
     } as OrderItem)
     for (const child of modifiers.configuration.children) {
       void addToOrder({ ...selectedItem, ...child, id: child.item, name: child.label, item_name: child.label,
-        custom_parent_line_key: parentKey, quantity: child.qty * qty, uniqueId: crypto.randomUUID() })
+        custom_parent_line_key: parentKey, quantity: child.qty * qty, uniqueId: uuid() })
     }
     selectedAddons.forEach((addon) => {
       const menuAddon = menuItems.find((m) => m.item === addon.id)

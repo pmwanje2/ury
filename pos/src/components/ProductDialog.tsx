@@ -375,6 +375,7 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
           } else if (opt.price_mode === 'Combo Upcharge') {
             const { fee } = buildComboChoice(grp, opt, numericQuantity, selectedItem.course, sel.prefix);
             if (fee) childRows.push({ ...fee, parentLineKey: parentKey });
+            else if (Number(opt.unit_price ?? opt.upcharge_amount) === 0) unpricedMods.push(prepChoice(grp, opt, sel.prefix));
           }
           if (opt.price_mode === 'Menu Item Price') {
             childRows.push({

@@ -52,8 +52,9 @@ export interface ModifierConfiguration {
 }
 type Pick = { code: string; prefix: string }
 export function useMenuModifiers(groups: Group[] = [], format = String as (amount: number) => string) {
-  const [picked, setPicked] = useState<Record<string, Pick[]>>({})
-  const [prefixes, setPrefixes] = useState<Record<string, string>>({})
+  const [{ picked, prefixes }, setSelection] = useState<{
+    picked: Record<string, Pick[]>; prefixes: Record<string, string>
+  }>({ picked: {}, prefixes: {} })
   const configuration: ModifierConfiguration = { parent: {}, children: [] }
   const prep: Record<string, unknown>[] = []
   const overrides: Record<string, unknown>[] = []
@@ -71,7 +72,7 @@ export function useMenuModifiers(groups: Group[] = [], format = String as (amoun
         const bundle = group.group_type === 'Combo Choice' || option.replaces_bundle_item
         if (bundle) overrides.push({ ...choice, slot_item: option.replaces_bundle_item,
           chosen_item: option.item || option.option_code, qty: option.qty || 1 })
-        if (!bundle && option.price_mode === 'Unpriced Prep') prep.push(choice)
+        if (!bundle && (option.price_mode === 'Unpriced Prep' || (option.price_mode === 'Combo Upcharge' && option.unit_price === 0))) prep.push(choice)
         if (option.price_mode === 'Menu Item Price' || (option.price_mode === 'Combo Upcharge' && price > 0)) {
           configuration.children.push({ item: option.upcharge_item || option.item || option.option_code,
             label: option.label, price, qty: option.qty || 1, custom_is_modifier: 1,
@@ -93,18 +94,22 @@ export function useMenuModifiers(groups: Group[] = [], format = String as (amoun
   function toggle(name: string, code: string) {
     const group = views.find(g => g.name === name)
     if (!group?.options.some(o => o.optionCode === code && o.available)) return
-    const values = group.options.filter(o => o.selected).map(o => ({ code: o.optionCode, prefix: o.prefix || '' }))
-    const choice = { code, prefix: prefixes[name] || '' }
-    let next = values.filter(c => c.code !== code)
-    if (!values.some(c => c.code === code && c.prefix === choice.prefix)) {
-      if (group.maxSelections === 1) next = []
-      if (group.maxSelections && next.length >= group.maxSelections) return
-      next.push(choice)
-    }
-    setPicked({ ...picked, [name]: next })
-    setPrefixes({ ...prefixes, [name]: '' })
+    setSelection(previous => {
+      const current = previous.picked[name] ?? group.options.filter(o => o.isDefault && o.available)
+        .map(o => ({ code: o.optionCode, prefix: '' }))
+      const choice = { code, prefix: previous.prefixes[name] || '' }
+      let next = current.filter(c => c.code !== code)
+      if (!current.some(c => c.code === code && c.prefix === choice.prefix)) {
+        if (group.maxSelections === 1) next = []
+        if (group.maxSelections && next.length >= group.maxSelections) return previous
+        next.push(choice)
+      }
+      return { picked: { ...previous.picked, [name]: next }, prefixes: { ...previous.prefixes, [name]: '' } }
+    })
   }
   return { views, configuration, toggle, incomplete: views.some(g => g.selectedCount < g.minSelections),
-    prefix: (name: string, value: string | null) => setPrefixes({ ...prefixes, [name]: value || '' }),
-    reset: () => { setPicked({}); setPrefixes({}) } }
+    prefix: (name: string, value: string | null) => setSelection(previous => ({
+      ...previous, prefixes: { ...previous.prefixes, [name]: value || '' },
+    })),
+    reset: () => setSelection({ picked: {}, prefixes: {} }) }
 }
