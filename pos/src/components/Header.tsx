@@ -31,6 +31,7 @@ import PairTabletDialog from './PairTabletDialog';
 import StaffPinsDialog from './StaffPinsDialog';
 import TillCashDialog from './TillCashDialog';
 import { useApprovalPin } from './ApprovalPinProvider';
+import FloorAlertsBell from './FloorAlertsBell';
 import OutletSwitcher from './OutletSwitcher';
 import TimeclockButton from './TimeclockButton';
 import ShiftReportDialog from './ShiftReportDialog';
@@ -314,6 +315,7 @@ const Header = () => {
               <span className="sr-only sm:not-sr-only text-xs sm:text-sm whitespace-nowrap">{t('header.till_cash')}</span>
             </Button>
           )}
+          {user?.name && <FloorAlertsBell key={user.name} />}
           {/* Printer status (fail-closed when the watch app is absent) */}
           {!printStatusDisabled && <PrinterStatusButton />}
           {/* User menu */}

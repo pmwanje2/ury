@@ -62,7 +62,6 @@ import {
 import { orderTypeLabel } from '../data/order-types';
 import { useSessionOwner } from '../lib/use-session-owner';
 import BillRequestStrip, { type BillRequest } from '../components/BillRequestStrip';
-import Notifications from '../components/Notifications';
 import { formatGuestSubtitle, formatStaffDisplayName } from '../lib/order-display';
 import { useStaffNames } from '../lib/use-staff-names';
 import type { OrderStatusType } from '../data/order-types';
@@ -194,7 +193,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     orderSearchQuery
   } = useRootStore();
 
-  const [billRequests, setBillRequests] = useState<BillRequest[]>([]);
+  const [billRequests, setBillRequests] = React.useState<BillRequest[]>([]);
   const sameOwner = !!owner && owner !== 'Guest' && ordersOwner === owner;
   const orders = sameOwner ? list : [];
   const selectedOrder = sameOwner ? detail : null;
@@ -981,18 +980,6 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     return selectOrder(invoice);
   }
 
-  async function openNotificationCheck(kotName: string, isCurrentSession: () => boolean) {
-    const kot = await call.get<{ message: { invoice?: string } }>('frappe.client.get', { doctype: 'URY KOT', name: kotName });
-    if (!isCurrentSession() || !kot.message?.invoice) return false;
-    const response = await call.get<{ message: POSInvoice & { branch: string } }>('frappe.client.get', {
-      doctype: 'POS Invoice', name: kot.message.invoice,
-    });
-    if (!isCurrentSession()) return false;
-    const till = await call.get<{ message: string }>('ury.ury_pos.api.getBranch');
-    if (!isCurrentSession() || !till.message || response.message?.branch !== till.message || response.message.name !== kot.message.invoice) return false;
-    return await selectOrder(response.message) && isCurrentSession();
-  }
-
   const menuButton = onRegister && (
     <button className="min-h-11 self-start rounded border bg-background px-3" disabled={!ordersOffline && editLoading} onClick={() => {
       if (!ordersOffline && !error && !selectedOrderError && selectedOrder && isOrderEditable(selectedOrder.status) && !Number(selectedOrder.invoice_printed)) {
@@ -1023,10 +1010,8 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
 
       {/* Middle Section - Order Cards */}
       <div className="flex min-w-0 flex-none flex-col lg:min-h-0 lg:flex-1">
-        {/* Notifications sit beside the cards only once both fit (2xl): at
-            1280px the 14rem rail squeezed every card to ~137px. */}
-        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] gap-4 bg-gray-50 p-4 2xl:grid-cols-[minmax(0,1fr)_14rem] 2xl:grid-rows-1">
-          <div className="min-w-0 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-gray-50 p-4">
+          <div className="min-w-0">
           <BillRequestStrip onRequests={setBillRequests} ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
           {error ? (
             <div className="p-4 text-center">
@@ -1163,7 +1148,6 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
             </div>
           )}
           </div>
-          <Notifications title="Notifications" onOpenCheck={openNotificationCheck} />
         </div>
       </div>
 

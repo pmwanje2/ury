@@ -136,7 +136,7 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
     expect(panel().textContent).not.toContain('Private manager alert');
   });
   it('shows readable text, time and read/unread without injecting notification HTML', async () => {
-    rows.push(alert({ name: 'SHIFT', subject: 'Shift opened', document_type: 'POS Opening Entry', document_name: 'OPEN-1', read: 1 }));
+    rows.push(alert({ name: 'SHIFT', subject: 'Shift opened', document_type: 'POS Invoice', document_name: 'OPEN-1', read: 1 }));
     await render();
     expect(panel().textContent).toContain('Food ready: Table 1 (KOT-1)');
     expect(panel().textContent).not.toContain('<b>');
@@ -186,7 +186,7 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
   });
   it('retains stale rows and focus during refresh, then recovers after reconnect', async () => {
     await render();
-    const link = panel().querySelector<HTMLAnchorElement>('a')!;
+    const link = panel().querySelector<HTMLElement>('summary')!;
     expect(link).not.toBeNull(); link.focus();
     fetchAlerts.mockRejectedValue(new Error('Offline')); await emit('notification');
     expect(panel().textContent).toContain('Food ready'); expect(panel().textContent).toContain('may be out of date');

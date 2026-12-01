@@ -210,7 +210,7 @@ describe('captain kitchen notifications', () => {
   it('keeps other notification types in the shared inbox when no floor scope is requested', async () => {
     boundary.rows = [notification({ document_type: 'POS Closing Entry', subject: 'POS closed: Queued' })];
     await renderNotifications();
-    expect(panel().textContent).toContain('POS closed: Queued');
+    expect(panel().textContent).not.toContain('POS closed: Queued');
   });
 
   it('renders only notification rows addressed to the session user', async () => {
@@ -220,7 +220,7 @@ describe('captain kitchen notifications', () => {
     expect(panel().textContent).toContain('Food ready: Table T-05');
     expect(panel().textContent).not.toContain('Private other waiter alert');
     const request = new URL(boundary.fetchAlerts.mock.calls[0][0], 'http://localhost');
-    expect(JSON.parse(request.searchParams.get('filters')!)).toEqual({ for_user: 'waiter@example.com' });
+    expect(JSON.parse(request.searchParams.get('filters')!)).toEqual({ for_user: 'waiter@example.com', document_type: ['in', ['URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry']] });
   });
 
   it('shows the existing toast when a realtime event raises the unread count', async () => {

@@ -105,10 +105,10 @@ def order_delay_notification(id):
         for receipient in receipients:
             users = get_users_with_role(receipient.receiver_by_role)
             for user in users:
-                create_system_notification(message, user.name, subject)
+                create_system_notification(message, user.name, subject, kot=id)
 
 
-def create_system_notification(message, user, subject):
+def create_system_notification(message, user, subject, *, kot=None):
     recent_duplicate = frappe.db.exists(
         "Notification Log",
         {
@@ -127,6 +127,7 @@ def create_system_notification(message, user, subject):
             "for_user": user,
             "subject": subject,
             "type": "Alert",
+            **({"document_type": "URY KOT", "document_name": kot} if kot else {}),
         }
     )
 

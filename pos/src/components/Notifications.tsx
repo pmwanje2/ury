@@ -24,10 +24,11 @@ function readableText(value: string | undefined): string {
   return doc.body.textContent || '';
 }
 
-function recordLink(notification: Notification): string | null {
-  const { document_type: type, document_name: name } = notification;
-  if (!type || !/^[A-Za-z][A-Za-z0-9 _-]*$/.test(type) || !name?.trim()) return null;
-  return `/app/${type.toLowerCase().replace(/ /g, '-')}/${encodeURIComponent(name)}`;
+const floorTypes = ['URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry'];
+function isFloorAlert(row: Notification) {
+  if (!row.document_type || !floorTypes.includes(row.document_type)) return false;
+  return row.document_type !== 'Payment Entry' || row.email_content?.includes('<!--ury:late-phone-refund-->') ||
+    row.subject.startsWith('Refund required: late phone payment ');
 }
 
 function getRelativeTime(creationDate: string, serverTimeOffset: number | null): string {
@@ -45,6 +46,7 @@ interface Props {
   title?: string;
   documentType?: string;
   onOpenCheck?: (kot: string, isCurrentSession: () => boolean) => Promise<boolean>;
+  onCount?: (count: number) => void;
   onNewUnread?: (unreadCount: number) => void;
 }
 
@@ -56,7 +58,7 @@ export default function Notifications(props: Props) {
   return <UserNotifications key={`${name}:${props.documentType ?? ''}`} user={name} {...props} />;
 }
 
-function UserNotifications({ user, title = 'Recent Notifications', documentType, onOpenCheck, onNewUnread }: Props & { user: string }) {
+function UserNotifications({ user, title = 'Recent Notifications', documentType, onOpenCheck, onNewUnread, onCount }: Props & { user: string }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [serverTimeOffset, setServerTimeOffset] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,6 +67,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
   const [disconnected, setDisconnected] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => onCount?.(notifications.filter(row => !Number(row.read)).length), [notifications, onCount]);
   const active = useRef(false);
   const requestId = useRef(0);
   const refreshRef = useRef<() => void>(() => {});
@@ -112,7 +115,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         // Same native, permission-filtered list as Dashboard; explicit recipient
         // filtering also prevents Administrator's broader permission from leaking rows.
         const params = new URLSearchParams({
-          doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, ...(documentType ? { document_type: documentType } : {}) }),
+          doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, document_type: documentType ?? ['in', floorTypes] }),
           fields: JSON.stringify(['name', 'for_user', 'subject', 'email_content', 'creation', 'read', 'document_type', 'document_name']),
           order_by: 'creation desc', limit_page_length: '10',
         });
@@ -122,7 +125,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         if (!Array.isArray(data.message)) throw new Error('Invalid notification list');
         if (!isCurrentSession()) { if (active.current) clearOldSession(); return; }
         if (id !== requestId.current) return;
-        const nextNotifications = data.message.filter((item: Notification) => item.for_user === user && (!documentType || item.document_type === documentType));
+        const nextNotifications = data.message.filter((item: Notification) => item.for_user === user && isFloorAlert(item) && (!documentType || item.document_type === documentType));
         const unreadCount = nextNotifications.filter((item: Notification) => !Number(item.read)).length;
         const newUnreadCount = nextNotifications.filter(
           (item: Notification) => !Number(item.read) && !seenNotificationNames.current.has(item.name),
@@ -213,7 +216,6 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         {!loading && !failed && notifications.length === 0 && <p className="text-sm text-gray-600">No recent notifications.</p>}
         <ul className="divide-y divide-gray-100">
           {notifications.map(notification => {
-            const href = recordLink(notification);
             const unread = !Number(notification.read);
             const subject = tNotification(readableText(notification.subject));
             const headline = subject.length > 96 ? `${subject.slice(0, 96).trimEnd()}…` : subject;
@@ -233,9 +235,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
                 <time dateTime={notification.creation.replace(' ', 'T')} title={notification.creation}>{getRelativeTime(notification.creation, serverTimeOffset)}</time>
               </div>
               <div className="flex flex-wrap items-center gap-x-3">
-                {href ? <a className="inline-flex min-h-11 items-center text-blue-700 underline" href={href} target="_blank" rel="noopener noreferrer"
-                  onClick={() => { if (unread) void markRead(notification); }}>Open record</a> : <span>Record link unavailable</span>}
-                {href && onOpenCheck && notification.document_type === 'URY KOT' &&
+                {notification.document_name && onOpenCheck && notification.document_type === 'URY KOT' &&
                   <button className="min-h-11 text-blue-700 underline" disabled={busy !== null} onClick={() => void openCheck(notification)}>Open check</button>}
                 {unread && <button className="min-h-11 text-blue-700 underline" disabled={busy !== null} onClick={() => void markRead(notification)}>Mark read</button>}
               </div>

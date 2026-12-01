@@ -1361,7 +1361,7 @@ def _alert_managers_late_phone_refund(doc, invoice, pe_name, paid_amount, reason
             note.document_type = "Payment Entry"
             note.document_name = pe_name
             note.subject = subject
-            note.email_content = description
+            note.email_content = "<!--ury:late-phone-refund-->" + description
             note.insert(ignore_permissions=True)
 
 
