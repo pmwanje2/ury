@@ -709,8 +709,7 @@ def add_customer_items(session, items, tip=None):
         parent_key = uuid4().hex
         clean_items.append({"item": item_code, "item_name": item_name, "qty": qty, "comment": comment,
                             "reservation_line_key": parent_key,
-                            "custom_modifiers_json": raw.get("custom_modifiers_json"),
-                            "custom_bundle_overrides_json": raw.get("custom_bundle_overrides_json")})
+                            **{key: raw[key] for key in ("custom_modifiers_json", "custom_bundle_overrides_json") if raw.get(key)}})
         groups = {g["name"]: g for g in menu_rows[item_code].get("modifier_groups") or []}
         children = raw.get("modifier_children") or []
         if not isinstance(children, list) or len(clean_items) + len(children) > MAX_ITEMS_PER_REQUEST:
@@ -772,15 +771,19 @@ def add_customer_items(session, items, tip=None):
         if session.device:
             invoice.custom_ordering_device = session.device
 
-        from ury.ury.api.ury_modifiers import validate_and_normalize_order_items
         menu = frappe.db.get_value("URY Menu", {"branch": invoice.branch}, "name")
-        clean_items, modifier_prices = validate_and_normalize_order_items(
-            clean_items, [], menu, invoice.selling_price_list, invoice.branch, invoice.company,
-            posting_date=invoice_pricing_date(invoice), customer=invoice.customer, currency_precision=None,
-        )
-        for line in clean_items:
-            if line.get("custom_is_modifier") and line["reservation_line_key"] not in modifier_prices:
-                frappe.throw(_("[POS-MODIFIER-NOT-ALLOWED] Invalid modifier selection."), frappe.ValidationError)
+        modifier_prices = {}
+        if any(menu_rows.get(line["item"], {}).get("modifier_groups") or line.get("custom_is_modifier")
+               or line.get("custom_modifiers_json") or line.get("custom_bundle_overrides_json") for line in clean_items):
+            from ury.ury.api.ury_modifiers import validate_and_normalize_order_items
+
+            clean_items, modifier_prices = validate_and_normalize_order_items(
+                clean_items, [], menu, invoice.selling_price_list, invoice.branch, invoice.company,
+                posting_date=invoice_pricing_date(invoice), customer=invoice.customer, currency_precision=None,
+            )
+            for line in clean_items:
+                if line.get("custom_is_modifier") and line["reservation_line_key"] not in modifier_prices:
+                    frappe.throw(_("[POS-MODIFIER-NOT-ALLOWED] Invalid modifier selection."), frappe.ValidationError)
         past_kitchen = _kitchen_snapshot(invoice.items)
         past_item = [dict(item_code=row.item_code, qty=row.qty, comments=row.get("comment") or "",
                           reservation_line_key=row.get("reservation_line_key")) for row in invoice.items]

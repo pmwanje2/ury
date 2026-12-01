@@ -329,12 +329,12 @@ class InteropHarness:
             ),
         }
         self.modifier_options = [
-            Row(parent="Cooking Temperature", option_code="MED-RARE", label="Medium Rare", item="", price_mode="Unpriced", upcharge_amount=0, upcharge_item="", replaces_bundle_item="", qty=1, is_default=0, sort_order=1, disabled=0),
+            Row(parent="Cooking Temperature", option_code="MED-RARE", label="Medium Rare", item="", price_mode="Unpriced Prep", upcharge_amount=0, upcharge_item="", replaces_bundle_item="", qty=1, is_default=0, sort_order=1, disabled=0),
             Row(parent="Steak Extras", option_code="EXTRA-CHEESE", label="Aged Cheddar", item="EXTRA-CHEESE", price_mode="Menu Item Price", upcharge_amount=0, upcharge_item="", replaces_bundle_item="", qty=1, is_default=0, sort_order=1, disabled=0),
             Row(parent="Steak Extras", option_code="EXTRA-BACON", label="Smoked Bacon", item="EXTRA-BACON", price_mode="Menu Item Price", upcharge_amount=0, upcharge_item="", replaces_bundle_item="", qty=1, is_default=0, sort_order=2, disabled=0),
-            Row(parent="Burger Side", option_code="FRIES", label="French Fries", item="FRIES", price_mode="Unpriced", upcharge_amount=0, upcharge_item="", replaces_bundle_item="FRIES", qty=1, is_default=1, sort_order=1, disabled=0),
+            Row(parent="Burger Side", option_code="FRIES", label="French Fries", item="FRIES", price_mode="Unpriced Prep", upcharge_amount=0, upcharge_item="", replaces_bundle_item="FRIES", qty=1, is_default=1, sort_order=1, disabled=0),
             Row(parent="Burger Side", option_code="ONION-RINGS", label="Onion Rings", item="ONION-RINGS", price_mode="Combo Upcharge", upcharge_amount=3000, upcharge_item="COMBO-UPGRADE-FEE", replaces_bundle_item="FRIES", qty=1, is_default=0, sort_order=2, disabled=0),
-            Row(parent="Burger Drink", option_code="COLA", label="Cola", item="COLA", price_mode="Unpriced", upcharge_amount=0, upcharge_item="", replaces_bundle_item="COLA", qty=1, is_default=1, sort_order=1, disabled=0),
+            Row(parent="Burger Drink", option_code="COLA", label="Cola", item="COLA", price_mode="Unpriced Prep", upcharge_amount=0, upcharge_item="", replaces_bundle_item="COLA", qty=1, is_default=1, sort_order=1, disabled=0),
             Row(parent="Burger Drink", option_code="MANGO-JUICE", label="Fresh Mango Juice", item="MANGO-JUICE", price_mode="Combo Upcharge", upcharge_amount=2000, upcharge_item="COMBO-DRINK-FEE", replaces_bundle_item="COLA", qty=1, is_default=0, sort_order=2, disabled=0),
         ]
         self.item_modifier_links = [
@@ -617,7 +617,7 @@ class InteropHarness:
                 return [k.get(pluck) if pluck else k for k in h.kots]
             return []
 
-        def _sql(query, params=None, as_dict=False):
+        def _sql(query, params=None, as_dict=False, pluck=False):
             q = " ".join(str(query).lower().split())
             orig_name = params[0] if isinstance(params, (list, tuple)) and params else params
             if "from `tabpos invoice`" in q and "return_against" in q:
@@ -627,6 +627,8 @@ class InteropHarness:
                     and int(inv.get("is_return") or 0) == 1
                     and int(inv.get("docstatus") or 0) == 1
                 ]
+                if pluck:
+                    return [m.name for m in matches]
                 return [{"name": m.name} for m in matches] if as_dict else [(m.name,) for m in matches]
             return []
 
@@ -840,6 +842,7 @@ class TestR4InteropModifiersVoidReturnReopen(unittest.TestCase):
                     for r in items
                     if int(r.get("ury_held") or 0) == 0
                 ],
+                _validate_split_share_quantities=MagicMock(),
                 _previous_line_snapshot=lambda items: [],
                 release_merge_cluster_tables=MagicMock(),
             ),
@@ -1275,6 +1278,7 @@ class TestR4InteropModifiersVoidReturnReopen(unittest.TestCase):
                 enforce_remove_discount_auth=MagicMock(),
                 get_check_discounts=MagicMock(),
                 list_discount_options=MagicMock(),
+                persisted_full_discount=MagicMock(return_value=False),
                 parse_discount_request=MagicMock(),
                 user_discount_limit=MagicMock(),
                 with_currency_precision=MagicMock(),
