@@ -19,16 +19,52 @@ def _render(**context):
 
 
 class TestPosFloorPad(unittest.TestCase):
-    def test_sso_start_returns_selected_provider_and_session_fingerprint(self):
+    def test_start_verifies_provider_transport_and_caches_only_selected_state(self):
         controller = importlib.import_module("ury.www.pos")
-        option = {"name": "company", "provider_name": "Company ID", "auth_url": "https://id.test/?state=fresh"}
-        with (
-            patch.object(controller, "get_floor_pad", return_value={"social_logins": [option]}),
-            patch.object(controller.frappe.sessions, "get_csrf_token", return_value="token"),
-        ):
-            self.assertEqual(controller.start_floor_sso("company"), {
-                "auth_url": option["auth_url"], "previous_session": controller._receipt_copy_session("token"),
-            })
+        from urllib.parse import parse_qs, urlsplit
+        from time import time
+        for kind, paired, url, allowed, prompt in [
+            ("Custom", True, "https://id.test/auth?state=s", True, ["login"]),
+            ("Google", True, "https://id.test/auth?state=s", True, None),
+            ("Custom", False, "https://id.test/auth?state=s", True, None),
+            ("Custom", True, "http://localhost:9000/auth?state=s", True, ["login"]),
+            ("Custom", True, "http://id.test/auth?state=s", False, None),
+            ("Custom", True, "https://id.test/auth", False, None),
+            (None, True, "https://id.test/auth?state=s", False, None),
+        ]:
+            with (
+                self.subTest(kind=kind, paired=paired, url=url),
+                patch.object(controller, "frappe", autospec=False) as fw,
+                patch.object(controller, "_device", return_value=object() if paired else None, create=True),
+                patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value=url) as authorize,
+            ):
+                fw.ValidationError = frappe.ValidationError
+                fw.throw.side_effect = frappe.ValidationError
+                fw.db.get_value.return_value = kind
+                fw.sessions.get_csrf_token.return_value = "token"
+                import inspect
+                start = inspect.unwrap(controller.start_floor_sso)
+                if allowed:
+                    response = start("company")
+                    self.assertEqual(parse_qs(urlsplit(response["auth_url"]).query).get("prompt"), prompt)
+                    self.assertEqual(response["previous_session"], controller._receipt_copy_session("token"))
+                    authorize.assert_called_once_with("company", redirect_to="/pos?sso_login=1")
+                    args, kwargs = fw.cache.set_value.call_args
+                    self.assertEqual((args[0], kwargs), ("ury_floor_sso_state:s", {"expires_in_sec": 600}))
+                    self.assertEqual(args[1]["provider"], "company")
+                    self.assertIs(args[1]["paired"], paired)
+                    self.assertLessEqual(abs(args[1]["started_at"] - time()), 2)
+                else:
+                    with self.assertRaises(frappe.ValidationError):
+                        start("company")
+                    fw.cache.set_value.assert_not_called()
+                fw.db.get_value.assert_called_once_with("Social Login Key",
+                    {"name": "company", "enable_social_login": 1}, "social_login_provider")
+
+    def test_sso_start_is_rate_limited(self):
+        import inspect
+        controller = importlib.import_module("ury.www.pos")
+        self.assertIn("@rate_limit(limit=20, seconds=60)", inspect.getsource(controller.start_floor_sso))
 
     def test_pos_template_defaults_to_unpaired_without_floor_context(self):
         html = _render()

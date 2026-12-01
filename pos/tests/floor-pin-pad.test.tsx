@@ -1,3 +1,4 @@
+import { bindFloorRequestUser, sdkFloorRequestUser, disposeFloorRequests } from '@ury/core/floor-request';
 import { testLocks } from './offline-locks';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -147,8 +148,9 @@ describe('paired floor tablet sign-in', () => {
     expect(localStorage.getItem('ury_floor_sso_pending')).toBeNull();
   });
 
-  it.each(['valid', 'expired', 'other owner', 'other generation', 'surviving cookie', 'missing'])(
+  it.each(['valid', 'expired', 'other owner', 'other generation', 'surviving cookie', 'other state', 'missing'])(
     'accepts only a valid single-use SSO return (%s)', async kind => {
+      setFloorPad({ paired: false, till_open: false, sso_state: 'from-server' } as NonNullable<Window['floor_pad']>);
       const generation = await beginFloorLogin();
       history.replaceState(null, '', '/pos?sso_login=1&keep=1');
       boundary.state.user = { name: 'waiter@example.test', roles: ['URY Captain'] };
@@ -157,20 +159,43 @@ describe('paired floor tablet sign-in', () => {
         startedAt: Date.now() - (kind === 'expired' ? 300001 : 0),
         generation: kind === 'other generation' ? 'old' : generation,
         recoveryOwner: kind === 'other owner' ? 'other' : null,
+        state: kind === 'other state' ? 'unrelated' : 'from-server',
         previousSession: kind === 'surviving cookie' ? 'current' : 'previous',
       }));
       await render();
-      if (kind === 'valid') {
-        expect(container.textContent).toContain('Captain shell');
-        expect(boundary.logout).not.toHaveBeenCalled();
-      } else {
-        expect(container.textContent).not.toContain('Captain shell');
-        expect(boundary.logout).toHaveBeenCalled();
-      }
+      expect(replace).toHaveBeenCalledWith('/pos?keep=1');
+      expect(container.textContent).not.toContain('Captain shell');
+      expect(hasFloorSessionMarker('waiter@example.test')).toBe(kind === 'valid');
       expect(sessionStorage.getItem('ury_floor_sso_pending')).toBeNull();
       expect(location.search).toBe('?keep=1');
     },
   );
+
+  it.each(['pin', 'social_unverified'])('cold boots a surviving %s manager session on a paired tablet', async method => {
+    setFloorPad({ paired: true, till_open: true, auth_method: method } as NonNullable<Window['floor_pad']>);
+    boundary.state.user = { name: 'manager', roles: ['URY Manager'] };
+    boundary.state.posProfile = { custom_floor_stay_signed_in_roles: [{ role: 'URY Manager' }] };
+    await render();
+    expect(boundary.logout).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain('Captain shell');
+  });
+
+  it('permits only the SSO start endpoint from a released SDK admission', () => {
+    const release = bindFloorRequestUser('first', vi.fn());
+    release();
+    try {
+      expect(sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso')).toBeUndefined();
+      expect(() => sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso_extra')).toThrow();
+    } finally { disposeFloorRequests(); }
+  });
+
+  it('offers provider recovery as a complete sentence after a wrong PIN', async () => {
+    setFloorPad({ paired: true, till_open: true, social_logins: [{ name: 'id', provider_name: 'Company ID' }] } as NonNullable<Window['floor_pad']>);
+    boundary.callPost.mockRejectedValueOnce(new Error('URY_FLOOR_PIN_REFUSED'));
+    await render();
+    await enterPin('1234');
+    expect(container.querySelector('[role=alert]')?.textContent).toContain('Try again or sign in with Company ID.');
+  });
 
   it('shows the PIN pad without redirecting a Guest to native /login', async () => {
     await render();
@@ -187,6 +212,7 @@ describe('paired floor tablet sign-in', () => {
     );
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('0527');
     expect(hasFloorSessionMarker('waiter@example.test')).toBe(true);
+    expect(JSON.parse(sessionStorage.getItem('userAuth')!)).toMatchObject({ method: 'pin' });
     expect(replace).toHaveBeenCalledExactlyOnceWith('/pos');
   });
 

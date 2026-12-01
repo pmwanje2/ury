@@ -389,10 +389,12 @@ test.each(['capture', 'settle', 'gateway settlement', 'reprint'])('%s honors the
 
 test('serializes login with capture and allows pending orders only for their exact owner', async () => {
   const q = await outbox();
-  const { withOutboxLogin } = await import('../src/offline/outbox');
+  const { withOutboxLogin, queuedOrderOwner } = await import('../src/offline/outbox');
   const login = vi.fn();
+  expect(await queuedOrderOwner()).toBeNull();
   await withOutboxLogin(null, login);
   await q.capture(data, 100);
+  expect(await queuedOrderOwner()).toBe(user.name);
   for (const other of [null, 'another@example.com']) {
     await expect(withOutboxLogin(other, login)).rejects.toThrow();
   }
