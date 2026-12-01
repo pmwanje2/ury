@@ -5,7 +5,7 @@ import { Button } from '@ury/ui';
 import { getSplitGroup, mapSplitGroupInvoiceToPOSInvoice, outstandingFields, type POSInvoice } from '../lib/invoice-api';
 import { t } from '../i18n';
 
-interface BillRequest {
+export interface BillRequest {
   name: string;
   table: string | null;
   invoice: string | null;
@@ -19,6 +19,7 @@ function isOpen(invoice: POSInvoice & { docstatus?: number }) {
 }
 
 interface Props {
+  onRequests?: (rows: BillRequest[]) => void;
   ordersBranch: string | null;
   selectOrder: (invoice: POSInvoice) => Promise<boolean>;
 }
@@ -29,7 +30,7 @@ export default function BillRequestStrip(props: Props) {
   return <OwnerRequests key={JSON.stringify([owner, props.ordersBranch])} {...props} owner={owner} />;
 }
 
-function OwnerRequests({ owner, ordersBranch, selectOrder }: Props & { owner: string }) {
+function OwnerRequests({ owner, ordersBranch, selectOrder, onRequests }: Props & { owner: string }) {
   const [requests, setRequests] = useState<BillRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
@@ -108,6 +109,11 @@ function OwnerRequests({ owner, ordersBranch, selectOrder }: Props & { owner: st
     if (!opened && current()) setMessage(t('bill_requests.lookup_unavailable'));
   }
 
+  useEffect(() => {
+    onRequests?.(requests);
+    return () => onRequests?.([]);
+  }, [requests, onRequests]);
+
   async function pickUp(request: BillRequest) {
     const scope = branch.current;
     const valid = () => current() && !!scope && scope === branch.current;
@@ -157,9 +163,10 @@ function OwnerRequests({ owner, ordersBranch, selectOrder }: Props & { owner: st
     }
   }
 
+  if (!loading && !unavailable && !requests.length) return null;
   return (
-    <section aria-label={t('bill_requests.title')} className="mb-4 rounded-lg border bg-white p-3">
-      <div className="flex items-center justify-between gap-2">
+    <section aria-label={t('bill_requests.title')} className="mb-1 flex flex-wrap items-center gap-2 rounded bg-amber-50 px-2">
+      <div className={loading || unavailable ? "flex items-center gap-2" : "sr-only focus-within:not-sr-only"}>
         <h2 className="font-semibold" aria-live="polite">
           {loading ? t('bill_requests.loading') : unavailable ? t('bill_requests.unavailable')
             : t('bill_requests.waiting', { count: requests.length })}
@@ -171,17 +178,14 @@ function OwnerRequests({ owner, ordersBranch, selectOrder }: Props & { owner: st
       {refreshFailed && <p role="status" className="mt-2 text-sm text-gray-500">{t('bill_requests.refresh_failed')}</p>}
       {!loading && !unavailable && (requests.length === 0
         ? <p className="mt-2 text-sm text-gray-500">{t('bill_requests.empty')}</p>
-        : <ul className="mt-2 space-y-2">
+        : <ul className="flex min-w-0 flex-nowrap gap-2 overflow-x-auto">
           {requests.map(request => (
             <li key={request.name} className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" className="min-h-11 h-auto whitespace-normal" disabled={lookupLoading}
+              <Button variant="outline" className="min-h-11 whitespace-nowrap rounded-full border-amber-300 bg-amber-100" disabled={lookupLoading}
                 onClick={() => void pickUp(request)}>
-                {request.table || request.name} {request.invoice && `· ${request.invoice}`} · {request.requested_at} · {request.status}
+                <span className="sr-only">{request.invoice} </span>{request.table || request.name} · {Math.max(0, Math.floor((Date.now() - new Date(request.requested_at.replace(' ', 'T')).getTime()) / 60000))}m
               </Button>
-              <a className="inline-flex min-h-11 items-center text-sm text-blue-600 underline"
-                href={`/app/ury-service-request/${encodeURIComponent(request.name)}`}>
-                {t('bill_requests.open_record')}
-              </a>
+
             </li>
           ))}
         </ul>)}

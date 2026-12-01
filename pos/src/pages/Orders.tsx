@@ -61,7 +61,7 @@ import {
 } from '../lib/invoice-print-warning';
 import { orderTypeLabel } from '../data/order-types';
 import { useSessionOwner } from '../lib/use-session-owner';
-import BillRequestStrip from '../components/BillRequestStrip';
+import BillRequestStrip, { type BillRequest } from '../components/BillRequestStrip';
 import Notifications from '../components/Notifications';
 import { formatGuestSubtitle, formatStaffDisplayName } from '../lib/order-display';
 import { useStaffNames } from '../lib/use-staff-names';
@@ -194,6 +194,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     orderSearchQuery
   } = useRootStore();
 
+  const [billRequests, setBillRequests] = useState<BillRequest[]>([]);
   const sameOwner = !!owner && owner !== 'Guest' && ordersOwner === owner;
   const orders = sameOwner ? list : [];
   const selectedOrder = sameOwner ? detail : null;
@@ -1026,7 +1027,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
             1280px the 14rem rail squeezed every card to ~137px. */}
         <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] gap-4 bg-gray-50 p-4 2xl:grid-cols-[minmax(0,1fr)_14rem] 2xl:grid-rows-1">
           <div className="min-w-0 overflow-y-auto">
-          <BillRequestStrip ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
+          <BillRequestStrip onRequests={setBillRequests} ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
           {error ? (
             <div className="p-4 text-center">
               <p className="font-semibold text-red-600">{t('orders.failed_to_load')}</p>
@@ -1094,6 +1095,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                         </LinkTag>
                       )}
                     </div>
+                    {billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table)) && <span className="rounded-full bg-amber-100 px-2 text-xs text-amber-900">Bill requested</span>}
                     {mergedBill && order.custom_merged_pos_invoice && (
                       <p className="mt-2 text-xs text-primary-700">
                         {t('bill_merge.includes_bill', { invoice: order.custom_merged_pos_invoice })}
