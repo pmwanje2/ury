@@ -26,3 +26,16 @@ it.each([0,40])('selects the unique approved ID and sends only actual tender %s'
   expect(get).toHaveBeenCalledWith('ury.ury_pos.api.credit_accounts',{pos_profile:'Till',query:'Acme'});
 });
 it('captains cannot see balances or settle a short named bill',()=>{show('URY Captain','Named'); fireEvent.change(screen.getByRole('spinbutton'),{target:{value:'40'}}); expect(screen.queryByRole('searchbox')).toBeNull();expect(screen.getByRole('button',{name:/^Pay /})).toBeDisabled();});
+
+it.each([['credit_hold', 'Credit hold'], ['overdue_blocked', 'Overdue']])(
+  'shows the reason and prevents selection for %s accounts', async (flag, label) => {
+    vi.spyOn(call, 'get').mockResolvedValue({message: [{
+      name: 'AC-1', customer_name: 'Acme', balance: 0, limit: 500, available: 500, currency: 'UGX', [flag]: true,
+    }]});
+    show('URY Cashier');
+    fireEvent.change(screen.getByRole('searchbox'), {target: {value: 'Acme'}});
+    const result = await screen.findByRole('button', {name: /AC-1/});
+    expect(result).toHaveTextContent(label);
+    expect(result).toBeDisabled();
+  },
+);

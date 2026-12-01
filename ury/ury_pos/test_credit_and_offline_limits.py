@@ -260,6 +260,28 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
             return self.db.execute(query.replace("%s", "?").replace("FOR UPDATE", ""), args).fetchall()
         return [("INV-1",)]
 
+    def test_hold_blocks_order_even_with_manager_approval(self):
+        self.limit = 500
+        original = self.f.db.get_value.side_effect
+        self.f.db.get_value.side_effect = lambda dt, name, field, **kw: (
+            frappe._dict(is_frozen=1, on_hold=0, release_date=None)
+            if dt == "Customer" and isinstance(field, list) else original(dt, name, field, **kw)
+        )
+        with self.assertRaisesRegex(ValueError, "POS-CREDIT-005"):
+            order._enforce_on_account(self.invoice, self.profile, 0, on_account_approval="token")
+
+    def test_group_threshold_blocks_only_above_limit(self):
+        self.f.db.get_single_value.return_value = 1
+        self.f.get_cached_value.side_effect = None
+        self.f.get_cached_value.return_value = "Trade"
+        self.f.db.get_value.side_effect = lambda dt, filters, field: (
+            50 if filters["parenttype"] == "Customer Group" else 0
+        )
+        with patch("erpnext.selling.doctype.customer.customer.get_customer_overdue_amount", return_value=51) as overdue:
+            self.assertEqual(credit.overdue_limit_exceeded("AC-1", "Hotel"), (True, 51, 50))
+            overdue.return_value = 50
+            self.assertEqual(credit.overdue_limit_exceeded("AC-1", "Hotel"), (False, 50, 50))
+
     def test_bypass_credit_limit_check_and_credit_controller_never_silently_bypass(self):
         # Exposure: GL 80 + bill 100 = 180 > limit 150
         self.bypass_flag = 1
