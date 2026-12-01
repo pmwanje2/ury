@@ -62,7 +62,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
     setLinePlacement,
     removeFromOrder, 
     updateQuantity, 
-    addConfiguredItems, 
+    addConfiguredItems,
     setSelectedItem,
     orderLoading,
     isOrderInteractionDisabled,
@@ -361,7 +361,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
         action: 'sync_order_void_sent_item',
         lines,
         amount: roundedAmount,
-        reason: '',
+        reason: orderData.void_reason || '',
       },
     };
   };
@@ -435,7 +435,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
             orderData,
             amount: extractAuthChallenge(error)?.amount ?? undefined,
             linesCount: voidInfo.linesCount,
-            claim: voidInfo.claim,
+            claim: extractAuthChallenge(error)?.claim ?? voidInfo.claim,
             summaryLines: [
               t('manager_approval.void_sent_order_summary', { count: voidInfo.linesCount }),
               t('manager_approval.amount_line', { amount: formatCurrency(voidInfo.amount, activeCurrency) }),
@@ -533,7 +533,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
           ? { order_type_approval_token: res.token, privilege_reason: res.reason, privilege_reason_note: res.note }
           : pending.privilege === 'pickup_other_check'
             ? { pickup_approval_token: res.token, privilege_reason: res.reason, privilege_reason_note: res.note }
-            : { approval_token: res.token, void_reason: res.reason };
+            : { approval_token: res.token, void_reason: pending.orderData.void_reason || res.reason, void_note: pending.orderData.void_note || res.note };
     await submitSyncPayload(
       {
         ...pending.orderData,

@@ -12,4 +12,3 @@ def property_business_date(pos_profile):
 			return None
 		name = frappe.db.get_value(doctype, name, field)
 	return name
-
