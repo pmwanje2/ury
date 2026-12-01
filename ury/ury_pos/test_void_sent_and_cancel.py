@@ -800,6 +800,9 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
             ]
         )
         result = self.qty_mod.reduce_order_item_qty(inv.name, "ROW-HELD", 1)
+        # No KOT or waste writes follow a held-line save. Its returned revision is final.
+        self.assertEqual(result["modified"], inv.modified)
+        self.assertNotIn((("POS Invoice", inv.name, "modified"), {}), self.h.frappe.db.get_value.call_args_list)
         self.assertEqual(result["new_qty"], 1)
         self.assertEqual(result["cancel_kot_names"], [])
         self.assertEqual(self.h.stock_entries, [])
