@@ -51,7 +51,7 @@ def _eligible(policy, employee, customer, day):
 
 
 def item_rates(policy, groups):
-    """Resolve the nearest configured ancestor once per distinct invoice group."""
+    """An excluded ancestor blocks its entire subtree. Otherwise use the nearest rule, including 0%."""
     rules = policy.get("eligible_item_groups") or []
     default = flt(policy.get("discount_percentage"))
     if not rules:
@@ -64,15 +64,27 @@ def item_rates(policy, groups):
         node = bounds.get(group)
         matches = [r for r in rules if node and r.item_group in bounds
                    and bounds[r.item_group].lft <= node.lft and node.rgt <= bounds[r.item_group].rgt]
-        if matches:
+        if any(r.excluded for r in matches):
+            result[group] = None
+        elif matches:
             rule = max(matches, key=lambda r: bounds[r.item_group].lft)
-            result[group] = None if rule.excluded else flt(rule.discount_percentage or default)
+            result[group] = default if rule.discount_percentage in (None, "") else flt(rule.discount_percentage)
         else:
             result[group] = None if any(not r.excluded for r in rules) else default
     return result
 
 
-def resolve_policy(customer, employee, branch, item_group, business_date):
+def outlet_policies(branch):
+    filters = {"enabled": 1, "apply_at_pos": 1}
+    if frappe.get_meta("Staff Discount Policy").has_field("workflow_state"):
+        filters["workflow_state"] = "Approved"
+    for name in frappe.get_all("Staff Discount Policy", filters=filters, pluck="name"):
+        policy = frappe.get_doc("Staff Discount Policy", name)
+        if not policy.branch or policy.branch == branch:
+            yield policy
+
+
+def resolve_policy(customer, employee, branch, item_group, business_date, candidates=None):
     employee = employee or customer_employee(customer)
     if not employee:
         return
@@ -80,13 +92,9 @@ def resolve_policy(customer, employee, branch, item_group, business_date):
     if beneficiary.status != "Active":
         return
     day = getdate(business_date or today())
-    filters = {"enabled": 1, "apply_at_pos": 1}
-    if frappe.get_meta("Staff Discount Policy").has_field("workflow_state"):
-        filters["workflow_state"] = "Approved"
     matches = []
-    for name in frappe.get_all("Staff Discount Policy", filters=filters, pluck="name"):
-        policy = frappe.get_doc("Staff Discount Policy", name)
-        if policy.branch and policy.branch != branch or not _valid(policy, day):
+    for policy in outlet_policies(branch) if candidates is None else candidates:
+        if not _valid(policy, day):
             continue
         if _eligible(policy, beneficiary, customer, day):
             matches.append(policy)
@@ -103,8 +111,9 @@ def resolve_policy(customer, employee, branch, item_group, business_date):
             return
         if row.action == "Override Cap":
             for field in ("per_transaction_cap", "period_cap"):
-                result[field] = row.get("override_" + field)
-            result["employee_cap_override"] = True
+                override = flt(row.get("override_" + field))
+                if override > 0:
+                    result[field] = override
     return result
 
 

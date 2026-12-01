@@ -29,6 +29,7 @@
    "fieldname": "excluded",
    "fieldtype": "Check",
    "label": "Excluded",
+   "description": "Excludes this group and all its descendants, including groups with their own percentage rule.",
    "default": "0",
    "in_list_view": 1
   }
