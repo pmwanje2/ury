@@ -774,6 +774,24 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 				Doc(items=[Row(row, qty=2)] if key == "INTERMEDIATE" else [])):
 				mods.validate_pos_invoice_modifiers(destination)
 
+	def test_split_legacy_row_without_reservation_key_uses_trusted_source_origin(self):
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			original = Row(name="intermediate-row", item_code="RIBEYE", qty=2,
+				custom_origin_invoice_item="root-row")
+			moved = Row(original, name="destination-row", qty=1)
+			destination = Doc(items=[moved], is_new=lambda: True, custom_split_from="ROOT",
+				branch="Main", company="Maximus Hospitality", selling_price_list="Menu A")
+			with patch.object(self.framework, "get_doc", return_value=Doc(items=[original])):
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(destination)
+				self.framework.flags.ury_bill_split = True
+				self.framework.flags.ury_split_source_invoice = "INTERMEDIATE"
+				mods.validate_pos_invoice_modifiers(destination)
+				destination.items.append(Row(moved, name="copied-again"))
+				with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+					mods.validate_pos_invoice_modifiers(destination)
+
 	def test_review_zero_upcharge_condiment_is_included(self):
 		self.db.add_option("Steak Extras", option_code="INCLUDED", label="Side", item="GARLIC-BUTTER",
 			price_mode="Combo Upcharge", upcharge_amount=0)
