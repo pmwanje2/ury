@@ -715,6 +715,22 @@ describe('Order page flow', () => {
     expect(screen.getByRole('button', { name: 'Split' })).toBeDisabled()
   })
 
+  it('sends a linked modifier outside the standalone menu with its parent prep', async () => {
+    resetFixtures({ customer: { id: 'guest', name: 'Guest', phone: '' } })
+    const parent = { ...cartItem, reservationLineKey: 'soup', custom_modifiers_json: '[{"option_code":"MILD"}]' }
+    const fee = { ...cartItem, item: 'CREAM', id: 'CREAM', name: 'Cream', uniqueId: 'fee',
+      reservationLineKey: 'fee', custom_parent_line_key: 'soup', custom_is_modifier: 1, custom_modifier_option: 'CREAM' }
+    store.activeOrders = [parent, fee]
+    syncOrder.mockResolvedValue({ message: { name: 'INV-1', status: 'Draft' } })
+    render(<OrderPage />)
+    await userEvent.click(screen.getByRole('button', { name: 'Review Order' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Send Order' }))
+    expect(syncOrder).toHaveBeenCalledWith(expect.objectContaining({ items: [
+      expect.objectContaining({ custom_modifiers_json: parent.custom_modifiers_json, reservation_line_key: 'soup' }),
+      expect.objectContaining({ custom_parent_line_key: 'soup', custom_modifier_option: 'CREAM' }),
+    ] }))
+  })
+
   it('aborts submit when a new cart line is disabled on the menu (T4)', async () => {
     const user = userEvent.setup()
     resetFixtures({
