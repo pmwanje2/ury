@@ -495,8 +495,8 @@ def get_customer_product(session, item_code):
         # U12: a guest session must only be able to fetch metadata for an
         # Item that's actually on its active menu -- not any arbitrary Item
         # in the system.
-        menu_item_codes = {row.get("item") for row in (menu.get("items") or [])}
-        if item_code not in menu_item_codes:
+        menu_row = next((row for row in menu.get("items", []) if row.get("item") == item_code), None)
+        if not menu_row:
             frappe.throw(_("Item not found"), frappe.DoesNotExistError)
 
         item = frappe.db.get_value(
@@ -521,6 +521,9 @@ def get_customer_product(session, item_code):
         "item_name": item.item_name,
         "description": item.description if profile.show_item_descriptions else None,
         "image": item.image if profile.show_item_images else None,
+        "modifier_groups": menu_row.get("modifier_groups") or [],
+        "has_required_modifiers": bool(menu_row.get("has_required_modifiers")),
+        "prompt_on_add": bool(menu_row.get("prompt_on_add")),
         "variants": variants,
         "addons": addons,
     }
@@ -674,8 +677,8 @@ def add_customer_items(session, items, tip=None):
         frappe.throw(_("Too many items in a single request"), frappe.ValidationError)
 
     with _elevated():
-        menu_names = {
-            m.get("item")
+        menu_rows = {
+            m.get("item"): m
             for m in resolve_restaurant_menu(
                 branch=profile.branch,
                 room=None,
@@ -690,7 +693,7 @@ def add_customer_items(session, items, tip=None):
         qty = raw.get("qty")
         comment = (raw.get("comment") or "")[:MAX_COMMENT_LEN]
 
-        if not item_code or item_code not in menu_names:
+        if not item_code or item_code not in menu_rows:
             frappe.throw(_("Item {0} is not available on this menu").format(item_code), frappe.ValidationError)
         if not _catalog_gate(item_code):
             frappe.throw(_("This item is currently unavailable and cannot be added to the order."), frappe.ValidationError)
@@ -703,8 +706,25 @@ def add_customer_items(session, items, tip=None):
 
         # The check line, KOT and guest view name the dish as staff lines do; never the client's text.
         item_name = frappe.db.get_value("Item", item_code, "item_name")
+        parent_key = uuid4().hex
         clean_items.append({"item": item_code, "item_name": item_name, "qty": qty, "comment": comment,
-                            "reservation_line_key": uuid4().hex})
+                            "reservation_line_key": parent_key,
+                            "custom_modifiers_json": raw.get("custom_modifiers_json"),
+                            "custom_bundle_overrides_json": raw.get("custom_bundle_overrides_json")})
+        groups = {g["name"]: g for g in menu_rows[item_code].get("modifier_groups") or []}
+        children = raw.get("modifier_children") or []
+        if not isinstance(children, list) or len(clean_items) + len(children) > MAX_ITEMS_PER_REQUEST:
+            frappe.throw(_("Too many items in a single request"), frappe.ValidationError)
+        for choice in children:
+            group = groups.get(choice.get("custom_modifier_group")) if isinstance(choice, dict) else None
+            option = next((o for o in group["options"] if o["option_code"] == choice.get("custom_modifier_option")), None) if group else None
+            if not option or option["price_mode"] not in ("Menu Item Price", "Combo Upcharge"):
+                frappe.throw(_("[POS-MODIFIER-NOT-ALLOWED] Invalid modifier selection."), frappe.ValidationError)
+            code = (option.get("upcharge_item") if option["price_mode"] == "Combo Upcharge" else None) or option.get("item")
+            clean_items.append({"item": code, "item_name": option["label"], "qty": qty * (option.get("qty") or 1),
+                                "custom_parent_line_key": parent_key, "custom_is_modifier": 1,
+                                "custom_modifier_group": group["name"], "custom_modifier_option": option["option_code"],
+                                "custom_modifier_prefix": choice.get("custom_modifier_prefix"), "reservation_line_key": uuid4().hex})
 
     order_type = "Dine In" if session.table else "Take Away"
 
@@ -752,6 +772,15 @@ def add_customer_items(session, items, tip=None):
         if session.device:
             invoice.custom_ordering_device = session.device
 
+        from ury.ury.api.ury_modifiers import validate_and_normalize_order_items
+        menu = frappe.db.get_value("URY Menu", {"branch": invoice.branch}, "name")
+        clean_items, modifier_prices = validate_and_normalize_order_items(
+            clean_items, [], menu, invoice.selling_price_list, invoice.branch, invoice.company,
+            posting_date=invoice_pricing_date(invoice), customer=invoice.customer, currency_precision=None,
+        )
+        for line in clean_items:
+            if line.get("custom_is_modifier") and line["reservation_line_key"] not in modifier_prices:
+                frappe.throw(_("[POS-MODIFIER-NOT-ALLOWED] Invalid modifier selection."), frappe.ValidationError)
         past_kitchen = _kitchen_snapshot(invoice.items)
         past_item = [dict(item_code=row.item_code, qty=row.qty, comments=row.get("comment") or "",
                           reservation_line_key=row.get("reservation_line_key")) for row in invoice.items]
@@ -782,10 +811,10 @@ def add_customer_items(session, items, tip=None):
                 actor=frappe.session.user,
             )
 
-        menu = frappe.db.get_value("URY Menu", {"branch": invoice.branch}, "name")
         priced_items = price_items_for_invoice(
             clean_items, invoice.selling_price_list, profile.pos_profile, invoice.branch, menu,
             posting_date=invoice_pricing_date(invoice), customer=invoice.customer,
+            **({"price_overrides": modifier_prices} if modifier_prices else {}),
         )
         if tip is not None:
             from decimal import Decimal
