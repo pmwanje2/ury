@@ -79,3 +79,15 @@ it.each([en,fr,es,ar])('provides pane controls and check actions', catalog => {
     expect(flatten(catalog as Tree)[key]).toBeTruthy();
   }
 });
+
+it.each([['en', en], ['fr', fr], ['es', es], ['ar', ar]] as const)(
+  'explains check action refusals and 86 mode in %s', (_locale, catalog) => {
+    const strings = flatten(catalog as Tree);
+    for (const key of [
+      'session_notice', 'closed_notice', 'branch_notice', 'cart_notice', 'load_notice',
+      'split_notice', 'mode86_active', 'exit86', 'confirm_sold_out',
+    ]) {
+      expect(strings[`checks.${key}`]?.trim(), key).toBeTruthy();
+    }
+  },
+);
