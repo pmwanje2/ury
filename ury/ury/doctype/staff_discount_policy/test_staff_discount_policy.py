@@ -349,3 +349,23 @@ class StaffBenefits(unittest.TestCase):
         self.line.update(qty=1, rate=100, discount_amount=0, distributed_discount_amount=10)
         self.apply()
         self.assertEqual(self.doc.custom_staff_discount_amount, 11.80)
+
+    def test_selects_tax_template_before_header_allocation(self):
+        self.policy.eligible_item_groups = [Row(item_group="Food", discount_percentage=50)]
+        self.doc.update(apply_discount_on="Grand Total", taxes_and_charges="VAT template", discount_amount=11.8)
+        self.doc.set_taxes = lambda: self.doc.update(taxes=[Row(charge_type="On Net Total", account_head="VAT",
+                                                                 rate=18, included_in_print_rate=1)])
+        self.line.update(qty=1, rate=118, discount_amount=0)
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.assertAlmostEqual(self.line.mapped_additional_discount_amount, 10)
+
+    def test_next_save_uses_erpnext_rounded_net_total(self):
+        # Each line rounds to 0.02 net. The unrounded sum is 0.050847...
+        self.policy.eligible_item_groups = [Row(item_group="Food", discount_percentage=50)]
+        self.doc.update(apply_discount_on="Net Total", discount_amount=0.06,
+                        taxes=[Row(charge_type="On Net Total", account_head="VAT", rate=18, included_in_print_rate=1)])
+        self.line.update(qty=1, rate=118, discount_amount=0, distributed_discount_amount=0.02,
+                         mapped_additional_discount_amount=0.02 / 1.18)
+        self.doc["items"] = [Row(self.line) for _ in range(3)]
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.assertEqual([round(i.mapped_additional_discount_amount, 8) for i in self.doc["items"]], [0.02]*3)
