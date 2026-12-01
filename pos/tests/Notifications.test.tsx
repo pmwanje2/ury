@@ -2,6 +2,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call } from '@ury/core';
+import { MemoryRouter } from 'react-router-dom';
+import FloorAlertsBell from '../src/components/FloorAlertsBell';
 import Dashboard from '../src/pages/Dashboard';
 
 const session = vi.hoisted(() => ({ user: 'cashier@example.com' as string | null }));
@@ -130,15 +132,16 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
     await render();
     const url = new URL(fetchAlerts.mock.calls[0][0], 'http://localhost');
     expect(url.pathname).toBe('/api/method/frappe.client.get_list');
-    expect(JSON.parse(url.searchParams.get('filters')!)).toEqual({ for_user: 'Administrator', document_type: ['in', ['URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry']] });
+    expect(JSON.parse(url.searchParams.get('filters')!)).toEqual({ for_user: 'Administrator' });
     expect(JSON.parse(url.searchParams.get('fields')!)).toEqual(expect.arrayContaining(['read', 'document_type', 'document_name', 'for_user']));
     expect(url.searchParams.get('limit_page_length')).toBe('10');
     expect(panel().textContent).not.toContain('Private manager alert');
   });
   it('shows readable text, time and read/unread without injecting notification HTML', async () => {
-    rows.push(alert({ name: 'SHIFT', subject: 'Shift opened', document_type: 'POS Invoice', document_name: 'OPEN-1', read: 1 }));
+    rows.push(alert({ name: 'SHIFT', subject: 'Shift opened', document_type: 'POS Opening Entry', document_name: 'OPEN-1', read: 1 }));
     await render();
     expect(panel().textContent).toContain('Food ready: Table 1 (KOT-1)');
+    expect(panel().textContent).toContain('Shift opened');
     expect(panel().textContent).not.toContain('<b>');
     expect(panel().textContent).toContain('Collect soup');
     expect(panel().textContent).not.toContain('bad()');
@@ -149,7 +152,11 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
   it('keeps ERP governance and general payments outside POS and offers no Desk links', async () => {
     for (const type of ['Transaction Code', 'Branch', 'Payment Entry']) rows.push(alert({ name: type, document_type: type, subject: 'ERP notice' }));
     rows.push(alert({ name: 'REFUND', document_type: 'Payment Entry', source_doctype: 'POS Invoice', subject: 'POS refund' }));
-    await render();
+    const floorTypes = ['URY Menu', 'URY KOT', 'URY Service Request', 'POS Invoice'];
+    for (const type of floorTypes) rows.push(alert({ name: type, document_type: type, subject: type }));
+    await act(async () => root.render(<MemoryRouter><FloorAlertsBell /></MemoryRouter>));
+    await act(async () => container.querySelector('button')!.click());
+    for (const type of floorTypes) expect(panel().textContent).toContain(type);
     expect(panel().textContent).toContain('POS refund');
     expect(panel().textContent).not.toContain('ERP notice');
     expect(panel().querySelector('a[href^="/app/"]')).toBeNull();

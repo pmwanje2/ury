@@ -1145,6 +1145,16 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
         self.assertEqual([(r.item_code, r.qty) for r in self.h.stock_entries[0].items], [("STEAK", 2.0)])
         self.assertEqual(cancel_kot.get("custom_waste_stock_entry"), self.h.stock_entries[0].name)
 
+    def test_cancel_delay_notification_links_to_invoice(self):
+        self.h.frappe.session.user = "manager@example.test"
+        inv = self.h.add_invoice()
+        with patch.object(self.order_mod, "get_alert_rule", return_value={"notify_roles": [{"role": "Manager"}]}), \
+             patch.object(self.order_mod, "get_datetime", return_value=datetime(2026, 11, 24, 11)), \
+             patch.object(self.order_mod, "get_users_with_role", return_value=[{"name": "manager@example.test"}]), \
+             patch.object(self.order_mod, "create_system_notification") as notify:
+            self.order_mod.cancel_order(inv.name, "VOID-GUEST")
+        self.assertEqual(notify.call_args.kwargs, {"document_type": "POS Invoice", "document_name": inv.name})
+
     def test_cancel_unsent_all_held_open_check_stays_free_for_check_owner(self):
         self.h.frappe.session.user = "waiter1@example.test"
         inv = self.h.add_invoice(

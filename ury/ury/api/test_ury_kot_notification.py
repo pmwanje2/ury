@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -36,6 +39,27 @@ class TestCreateSystemNotification(FrappeTestCase):
         create_system_notification("Delayed", TEST_USER, TEST_SUBJECT, kot="KOT-17")
         row = frappe.db.get_value("Notification Log", {"subject": TEST_SUBJECT}, ["document_type", "document_name"])
         self.assertEqual(tuple(row), ("URY KOT", "KOT-17"))
+
+    def test_product_block_links_to_menu(self):
+        from ury.ury.doctype.ury_menu import ury_menu as menu
+        with patch.object(menu, "get_alert_rule", return_value={"notify_roles": ["Manager"]}), \
+             patch.object(menu, "get_users_with_role", return_value=[SimpleNamespace(name=TEST_USER)]):
+            menu.URYMenu._send_product_block_notification(SimpleNamespace(name="_Test Menu", branch="A"), ["Soup"])
+        row = frappe.db.get_value("Notification Log", {"subject": "Item(s) Blocked - _Test Menu"}, ["document_type", "document_name"])
+        self.assertEqual(row, ("URY Menu", "_Test Menu"))
+
+    def test_food_cost_links_to_invoice(self):
+        from ury.ury.services import food_cost_alerts as cost
+        inv = SimpleNamespace(name="INV-FC", pos_profile="Till", branch="A", items=[SimpleNamespace(item_code="X", item_name="Tea")])
+        with patch.object(cost.frappe.db, "get_value", side_effect=[10, "Buying"]), \
+             patch.object(cost, "_already_alerted", return_value=False), \
+             patch.object(cost, "get_alert_rule", return_value={"notify_roles": ["Manager"]}), \
+             patch.object(cost, "get_users_with_role", return_value=[SimpleNamespace(name=TEST_USER)]), \
+             patch.object(cost.frappe, "get_doc", return_value=inv), \
+             patch.object(cost, "resolve_item_cost", return_value={"cost": 11}), \
+             patch.object(cost, "create_system_notification") as notify:
+            cost._check_invoice(inv)
+        self.assertEqual(notify.call_args.kwargs, {"document_type": "POS Invoice", "document_name": inv.name})
 
     def test_different_subject_is_not_deduped(self):
         create_system_notification("<p>first</p>", TEST_USER, TEST_SUBJECT)
