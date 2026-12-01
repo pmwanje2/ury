@@ -285,12 +285,40 @@ class StaffBenefits(unittest.TestCase):
         with self.assertRaises(ValueError):
             invoices.prepare_staff_discount_allocation(self.doc)
 
-    def test_hierarchy_zero_and_excluded_ancestor(self):
-        self.policy.eligible_item_groups = [Row(item_group="Food", discount_percentage=50),
-                                           Row(item_group="Mains", discount_percentage=0),
-                                           Row(item_group="Alcohol", excluded=1),
-                                           Row(item_group="Wine", discount_percentage=90)]
-        self.assertEqual(policies.item_rates(self.policy, ("Steak", "Wine")), {"Steak": 0, "Wine": None})
+    def test_stored_zero_inherits_header_and_excluded_ancestor_blocks_descendants(self):
+        self.tree.update(Liquor=(9, 12))
+        self.policy.discount_percentage = 20
+        self.policy.eligible_item_groups = [
+            Row(item_group="Food", discount_percentage=0.0, excluded=0),
+            Row(item_group="Liquor", discount_percentage=0.0, excluded=1),
+            Row(item_group="Wine", discount_percentage=90, excluded=0),
+        ]
+        self.assertEqual(policies.item_rates(self.policy, ("Steak", "Liquor", "Wine")),
+                         {"Steak": 20, "Liquor": None, "Wine": None})
+
+    def test_item_tax_template_on_allocation_and_cap_validation(self):
+        # Use the installed ERPNext tax-map implementation. Isolate only the
+        # site data and permission lookup normally provided by the bench.
+        import erpnext
+
+        self.doc.update(company="Restaurant", apply_discount_on="Grand Total", discount_amount=11.8,
+                        taxes=[Row(charge_type="On Net Total", account_head="VAT", rate=5)])
+        self.policy.eligible_item_groups = [Row(item_group="Food", discount_percentage=50)]
+        self.line.update(item_tax_template="Food VAT", qty=1, rate=100, discount_amount=0)
+        template = Row(taxes=[Row(tax_type="VAT", tax_rate=18)])
+        self.enterContext(patch.object(frappe, "get_cached_doc", return_value=template))
+        self.enterContext(patch.object(frappe, "get_cached_value", return_value="Restaurant"))
+        self.enterContext(patch.object(erpnext, "require_permission", create=True))
+
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.assertAlmostEqual(self.line.mapped_additional_discount_amount, 10)
+        self.doc.update(apply_discount_on="Net Total", discount_amount=10)
+        self.line.distributed_discount_amount = 10
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_discount_amount, 11.8)
+        self.policy.per_transaction_cap = 11
+        with self.assertRaisesRegex(ValueError, "11"):
+            self.apply()
 
     def test_profile_branch_used_for_allocation_and_validation(self):
         self.doc.update(pos_profile="Till", branch=None)
