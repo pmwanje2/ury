@@ -1171,6 +1171,24 @@ def getCashier(room):
     return cashier       
     
 
+def _profile_business_date_meta(profile_name):
+    try:
+        from ury.ury_pos import outlet_context
+
+        return outlet_context.get_business_date_and_report_meta(
+            profile_name, user=frappe.session.user
+        )
+    except Exception:
+        frappe.log_error(title="POS business date unavailable")
+        return {
+            "business_date_state": "unknown",
+            "active_opening_entry": None,
+            "active_business_date": None,
+            "shift_report_available": False,
+            "shift_z_print_format_available": False,
+        }
+
+
 @frappe.whitelist()
 def getPosProfile(pos_profile=None):
     authorized_outlets = []
@@ -1317,19 +1335,7 @@ def getPosProfile(pos_profile=None):
         approval_conversion_rate = float(quote) if quote is not None else None
 
 
-    try:
-        from ury.ury_pos import outlet_context
-
-        business_date_meta = outlet_context.get_business_date_and_report_meta(
-            pos_profile_name, user=frappe.session.user
-        )
-    except Exception:
-        business_date_meta = {
-            "active_opening_entry": None,
-            "active_business_date": None,
-            "shift_report_available": False,
-            "shift_z_print_format_available": False,
-        }
+    business_date_meta = _profile_business_date_meta(pos_profile_name)
 
     raw_block_open = pos_profiles.get("custom_block_clock_out_with_open_work")
     block_clock_out_with_open_work = 1 if raw_block_open in (None, "") else cint(raw_block_open)
@@ -1477,19 +1483,7 @@ def getPosProfileFull(pos_profile):
     if profile.branch != branch_name:
         frappe.throw(frappe._("Not permitted to view this POS Profile"), frappe.PermissionError)
 
-    try:
-        from ury.ury_pos import outlet_context
-
-        business_date_meta = outlet_context.get_business_date_and_report_meta(
-            profile.name, user=frappe.session.user
-        )
-    except Exception:
-        business_date_meta = {
-            "active_opening_entry": None,
-            "active_business_date": None,
-            "shift_report_available": False,
-            "shift_z_print_format_available": False,
-        }
+    business_date_meta = _profile_business_date_meta(profile.name)
 
     current_user = frappe.session.user if frappe.session else None
     raw_block_open = profile.get("custom_block_clock_out_with_open_work")

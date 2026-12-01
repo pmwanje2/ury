@@ -95,7 +95,7 @@ export interface PosProfileLimited {
   check_age_warning_minutes?: number;
   check_age_critical_minutes?: number;
   expected_business_date?: string | null;
-  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired';
+  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
@@ -197,7 +197,7 @@ export interface PosProfileFull extends CoversProfile {
   check_age_warning_minutes?: number;
   check_age_critical_minutes?: number;
   expected_business_date?: string | null;
-  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired';
+  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
@@ -270,7 +270,7 @@ export interface PosProfileCombined extends PosProfileFull {
   check_age_warning_minutes?: number;
   check_age_critical_minutes?: number;
   expected_business_date?: string | null;
-  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired';
+  business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
