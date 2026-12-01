@@ -393,7 +393,7 @@ function PortraitKioskLayout({ initialContext }: LayoutProps) {
               <ul className="space-y-2 text-base">
                 {cartItems.map((entry) => (
                   <li key={entry.key ?? entry.item.item} className="flex items-center justify-between">
-                    <span>{entry.item.item_name}</span>
+                    <span>{entry.item.item_name}{entry.configuration?.summary && <small className="block text-muted-foreground">{entry.configuration.summary}</small>}</span>
                     <span className="flex items-center gap-3">
                       <button
                         onClick={() => decrementCart(entry.key ?? entry.item.item)}

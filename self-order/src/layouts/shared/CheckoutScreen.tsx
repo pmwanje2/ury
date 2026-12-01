@@ -103,7 +103,7 @@ function CheckoutScreen({
           {cartItems.map((entry) => (
             <li key={entry.key ?? entry.item.item} className="flex justify-between">
               <span>
-                {entry.item.item_name} × {entry.qty}
+                {entry.item.item_name} × {entry.qty}{entry.configuration?.summary && <small className="block text-muted-foreground">{entry.configuration.summary}</small>}
               </span>
               <span>{entry.qty * (entry.item.rate + (entry.configuration?.children.reduce((sum, c) => sum + c.price * c.qty, 0) || 0))}</span>
             </li>

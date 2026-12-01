@@ -46,6 +46,7 @@ export function modifierFields(row: ModifierLineFields): ModifierLineFields {
     custom_modifier_group, custom_modifier_option, custom_modifier_prefix, custom_line_role }
 }
 export interface ModifierConfiguration {
+  summary?: string
   parent: ModifierLineFields
   children: (ModifierLineFields & { item: string; label: string; price: number; qty: number })[]
 }
@@ -57,6 +58,7 @@ export function useMenuModifiers(groups: Group[] = [], format = String as (amoun
   const prep: Record<string, unknown>[] = []
   const overrides: Record<string, unknown>[] = []
   const views: ModifierGroupView[] = []
+  const labels: string[] = []
   for (const group of groups) {
     const choices = picked[group.name] ?? group.options.filter(o => o.is_default && o.available !== false)
       .map(o => ({ code: o.option_code, prefix: '' }))
@@ -64,6 +66,7 @@ export function useMenuModifiers(groups: Group[] = [], format = String as (amoun
       const selection = choices.find(c => c.code === option.option_code)
       const price = option.unit_price ?? 0
       if (selection) {
+        labels.push([selection.prefix, option.label, price ? `(+${format(price)})` : null].filter(Boolean).join(" "))
         const choice = { group: group.name, option_code: option.option_code, label: option.label, prefix: selection.prefix }
         const bundle = group.group_type === 'Combo Choice' || option.replaces_bundle_item
         if (bundle) overrides.push({ ...choice, slot_item: option.replaces_bundle_item,
@@ -84,6 +87,7 @@ export function useMenuModifiers(groups: Group[] = [], format = String as (amoun
       maxSelections: group.max_selections || 0, allowPrefixes: !!group.allow_prefixes, allowedPrefixes: group.allowed_prefixes || [],
       activePrefix: prefixes[group.name], selectedCount: choices.length, options })
   }
+  configuration.summary = labels.join(' · ')
   if (prep.length) configuration.parent.custom_modifiers_json = JSON.stringify(prep)
   if (overrides.length) configuration.parent.custom_bundle_overrides_json = JSON.stringify(overrides)
   function toggle(name: string, code: string) {

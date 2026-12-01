@@ -65,7 +65,7 @@ function CartPage({
             {cartItems.map((entry) => (
               <li key={entry.key ?? entry.item.item} className="rounded-lg border p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="flex-1 font-medium">{entry.item.item_name}</span>
+                  <span className="flex-1 font-medium">{entry.item.item_name}{entry.configuration?.summary && <small className="block text-muted-foreground">{entry.configuration.summary}</small>}</span>
                   <span className="flex items-center gap-2">
                     <button
                       onClick={() => onDecrement(entry.key ?? entry.item.item)}

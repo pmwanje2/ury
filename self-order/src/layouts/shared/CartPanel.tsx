@@ -79,7 +79,7 @@ function CartPanel({
               {cartItems.map((entry) => (
                 <li key={entry.key ?? entry.item.item} className="flex items-center justify-between gap-2">
                   <span className="flex-1">
-                    {entry.item.item_name}
+                    {entry.item.item_name}{entry.configuration?.summary && <small className="block text-muted-foreground">{entry.configuration.summary}</small>}
                     {context?.capabilities.item_notes_enabled && entry.comment && (
                       <span className="block text-xs text-muted-foreground">{t('cart.note', { note: entry.comment })}</span>
                     )}
