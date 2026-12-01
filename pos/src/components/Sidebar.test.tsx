@@ -22,15 +22,6 @@ vi.mock("../i18n", () => ({
   tData: (s: string) => s,
 }));
 
-vi.mock("@ury/ui", () => ({
-  SidebarContainer: ({ children, disabled, className }: any) => <div className={className} data-testid="sidebar" data-disabled={disabled}>{children}</div>,
-  SidebarCard: ({ children }: any) => <div>{children}</div>,
-  SidebarActiveIndicator: () => <div data-testid="active-indicator" />,
-  Button: ({ children, disabled, ...props }: any) => <button {...props} disabled={disabled}>{children}</button>,
-  Badge: ({ children, className }: any) => <div className={className}>{children}</div>,
-  sidebarItemVariants: ({ active }: any) => active ? "active-sidebar-item" : "sidebar-item",
-}));
-
 describe("Sidebar", () => {
   beforeEach(() => {
     mockUsePOSStore.mockReturnValue({
@@ -54,7 +45,7 @@ describe("Sidebar", () => {
     const state = { ...mockUsePOSStore(), selectedCategory: "Desserts", menuLoading: false };
     mockUsePOSStore.mockReturnValue(state);
     const { rerender } = render(<Sidebar />);
-    expect(screen.getByTitle("Desserts")).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(screen.getByTitle("Desserts")).toHaveClass("whitespace-normal", "break-words");
     expect(state.setSelectedCategory).not.toHaveBeenCalled();
 
     const menuItems = state.menuItems.slice(0, 2);
@@ -66,7 +57,7 @@ describe("Sidebar", () => {
     rerender(<Sidebar />);
     expect(state.setSelectedCategory).toHaveBeenCalledExactlyOnceWith("");
     expect(screen.queryByTitle("Desserts")).toBeNull();
-    expect(screen.getByTestId("sidebar")).toHaveClass("w-48");
+    expect(screen.getByRole("complementary")).toHaveAttribute("id", "pos-categories");
     expect(within(screen.getByRole("button", { name: /Main Course/ })).getByText("2")).toHaveClass("shrink-0");
     expect(screen.getByTitle("pos_sidebar.all_items")).toBeInTheDocument();
   });
@@ -74,7 +65,7 @@ describe("Sidebar", () => {
   it("renders sidebar container", () => {
     render(<Sidebar />);
     
-    expect(screen.getByTestId("sidebar")).toBeInTheDocument();
+    expect(screen.getByRole("complementary")).toBeInTheDocument();
   });
 
   it("displays categories", () => {
@@ -123,9 +114,9 @@ describe("Sidebar", () => {
   it("respects disabled prop", () => {
     render(<Sidebar disabled={true} />);
     
-    const sidebar = screen.getByTestId("sidebar");
-    expect(sidebar).toHaveClass("xl:w-56");
-    expect(sidebar).toHaveAttribute("data-disabled", "true");
+    const sidebar = screen.getByRole("complementary");
+    expect(within(sidebar).getByRole("separator")).toBeInTheDocument();
+    expect(screen.getByRole("button", {name:/Main Course/})).toBeDisabled();
   });
 
   it("renders category names", () => {

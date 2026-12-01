@@ -1,7 +1,8 @@
 import { Grid3X3 } from 'lucide-react';
 import { CategoryIcon } from '../lib/category-icons';
 import { usePOSStore } from '../store/pos-store';
-import { SidebarContainer, SidebarCard, SidebarActiveIndicator, sidebarItemVariants, Button, Badge } from '@ury/ui';
+import { SidePane, SidePaneItem } from '@ury/ui';
+import { getSessionUser } from '@ury/core';
 import CommentDialog from './CommentDialog';
 import { useEffect, useMemo, useState } from 'react';
 import { t, tData } from '../i18n';
@@ -33,72 +34,19 @@ const Sidebar = ({ disabled }: SidebarProps) => {
   };
 
   return (
-    <SidebarContainer className="w-48 xl:w-56" disabled={disabled}>
-      {/* Categories List */}
-      <nav className="flex-1 p-2 overflow-y-auto">
-        <SidebarCard className="p-2">
-          {/* Section Title */}
-          <h2 className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-3 px-1">
-            {t('pos_sidebar.categories')}
-          </h2>
-          
-          {/* All Items */}
-          <Button
-            onClick={() => setSelectedCategory('')}
-            variant="ghost"
-            className={sidebarItemVariants({ active: selectedCategory === '' }) + ' mb-1'}
-            disabled={disabled}
-          >
-            {/* Active indicator bar */}
-            {selectedCategory === '' && <SidebarActiveIndicator />}
-            
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <Grid3X3 className="w-4 h-4 text-gray-500" />
-              <span className="min-w-0 flex-1 truncate" title={t('pos_sidebar.all_items')}>{t('pos_sidebar.all_items')}</span>
-            </div>
-            
-            <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
-              {menuItems.length}
-            </Badge>
-          </Button>
-
-          {/* Divider */}
-          <div className="h-px bg-gray-200 my-3 mx-1" />
-
-          {/* Category Items */}
-          <div className="space-y-1">
-            {categories.map((category) => {
-              const count = counts.get(category.name) ?? 0;
-              const isActive = selectedCategory === category.name;
-              if (count === 0) return null;
-              return (
-                <Button
-                  key={category.name}
-                  onClick={() => setSelectedCategory(category.name)}
-                  variant="ghost"
-                  className={sidebarItemVariants({ active: isActive })}
-                  disabled={disabled}
-                >
-                  {/* Active indicator bar */}
-                  {isActive && <SidebarActiveIndicator />}
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <CategoryIcon
-                      name={category.icon}
-                      courseName={category.name}
-                      className="w-4 h-4 text-gray-500 flex-shrink-0"
-                    />
-                    <span className="min-w-0 flex-1 truncate text-start" title={tData(category.label)}>{tData(category.label)}</span>
-                  </div>
-                  <Badge variant="secondary" size="sm" className="shrink-0 text-xs text-gray-500 bg-gray-100 min-w-[24px] text-center">
-                    {count}
-                  </Badge>
-                </Button>
-              );
-            })}
-          </div>
-        </SidebarCard>
-      </nav>
-
+    <SidePane id="pos-categories" title={t('pos_sidebar.categories')} user={getSessionUser()} disabled={disabled}
+      labels={{collapse:t('side_pane.collapse'), expand:t('side_pane.expand'), resize:t('side_pane.resize')}}>
+      <SidePaneItem icon={<Grid3X3 size={16} />} label={t('pos_sidebar.all_items')} count={menuItems.length}
+        active={!selectedCategory} onClick={() => setSelectedCategory('')} />
+      {categories.map(category => {
+        const count = counts.get(category.name);
+        if (!count) return null;
+        const label = tData(category.label);
+        return <SidePaneItem key={category.name} label={label} count={count} active={selectedCategory === category.name}
+          onClick={() => setSelectedCategory(category.name)}
+          icon={<CategoryIcon name={category.icon} courseName={category.name} className="size-4"
+            fallback={<span className="text-xs font-bold">{Array.from(label).slice(0,2).join('').toLocaleUpperCase()}</span>} />} />;
+      })}
       {/* Comment Dialog is rendered from sidebar but triggered from order panel, to not mount it on every order panel render */}
       <CommentDialog
         isOpen={showCommentDialog}
@@ -106,7 +54,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
         onSave={handleCommentSave}
         initialComment={orderComment}
       />
-    </SidebarContainer>
+    </SidePane>
   );
 };
 

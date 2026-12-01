@@ -4,7 +4,7 @@ import { StateCreator } from 'zustand';
 import { OrderType, OrderStatusType } from '../../data/order-types';
 import { isLinkDown, call } from '@ury/core';
 import { getTillBranch, getPOSInvoices, getPOSInvoiceItems, getSplitGroup, mapSplitGroupInvoiceToPOSInvoice, POSInvoiceItem, POSInvoicePayment, POSInvoiceTax } from '../../lib/invoice-api';
-import { searchPosInvoice } from '../../lib/invoice-api';
+import type { QueueSort } from '../../lib/invoice-api';
 import { getCheckDiscounts, type CheckDiscountSummary } from '../../lib/discount-api';
 
 export interface POSInvoice {
@@ -71,6 +71,8 @@ export interface OrdersState {
   selectedOrderLoading: boolean;
   selectedOrderError: string | null;
   orderSearchQuery: string;
+  queueSort: QueueSort;
+  mineOnly: boolean;
 }
 
 export interface OrdersActions {
@@ -81,6 +83,7 @@ export interface OrdersActions {
   setSelectedStatus: (status: OrderStatusType) => Promise<void>;
   selectOrder: (order: POSInvoice) => Promise<boolean>;
   clearSelectedOrder: () => void;
+  setQueueView: (sort:QueueSort, mine:boolean) => Promise<void>;
   setOrderSearchQuery: (query: string) => void;
 }
 
@@ -122,7 +125,8 @@ export const createOrdersSlice: StateCreator<
     selectedOrderDiscounts: null,
     selectedOrderLoading: false,
     selectedOrderError: null,
-    orderSearchQuery: '',
+    orderSearchQuery: '', queueSort:'opened', mineOnly:false,
+    setQueueView: async (queueSort,mineOnly) => { set({queueSort,mineOnly}); await get().fetchOrders(1); },
 
     // Actions
     fetchOrders: async (page = 1) => {
@@ -148,35 +152,20 @@ export const createOrdersSlice: StateCreator<
         const paidLimit = profile?.paid_limit;
 
         if (!owner || owner === 'Guest') throw new Error('Till session unavailable');
-        if (selectedStatus === 'Outstanding') {
+        if (selectedStatus !== 'Recently Paid') {
           branch = await getTillBranch();
           if (!current()) return;
           if (get().ordersBranch !== branch) {
-            // Register can select its acknowledged invoice before the first queue page loads.
-            if (get().selectedOrder?.branch === branch && !get().ordersBranch) set({ ordersBranch: branch });
-            else clearQueue(owner, branch);
+            if (get().selectedOrder?.branch === branch && !get().ordersBranch) set({ ordersBranch:branch });
+            else clearQueue(owner,branch);
           }
-        }
-        if (orderSearchQuery && orderSearchQuery.trim()) {
-          // Use search API
-          const res = await searchPosInvoice(orderSearchQuery, selectedStatus, branch);
-          if (!current()) return;
-          set({
-            orders: res.data || [],
-            pagination: {
-              currentPage: 1,
-              hasNextPage: false,
-              itemsPerPage: ITEMS_PER_PAGE,
-            },
-            orderLoading: false
-          });
-          return;
         }
         // Default fetch
         const limitStart = (page - 1) * ITEMS_PER_PAGE;
         const status = selectedStatus;
         const { invoices, hasMore } = await getPOSInvoices({
           status,
+          queue:{sort:get().queueSort, waiter:get().mineOnly ? owner : undefined, query:orderSearchQuery, businessDate:profile?.active_business_date},
           limit: ITEMS_PER_PAGE,
           limit_start: limitStart,
           branch, paid_limit: paidLimit

@@ -27,6 +27,7 @@ export interface POSInvoice {
   efris_status?: string | null;
   invoice_printed: number;
   custom_printing_time?: string | null;
+  paid_amount?: number;
   grand_total: number;
   restaurant_table: string | null;
   cashier: string;
@@ -144,7 +145,12 @@ interface GetPOSInvoicesResponse {
   };
 }
 
+export const queueSortFields = {opened:'creation asc', table:'restaurant_table asc', server:'waiter asc', amount:'grand_total desc', printed:'custom_printing_time desc'} as const;
+export type QueueSort = keyof typeof queueSortFields;
+interface QueueOptions {sort:QueueSort; waiter?:string; query?:string; businessDate?:string}
+
 interface GetPOSInvoicesParams {
+  queue?: QueueOptions;
   status: OrderStatusType;
   limit?: number;
   limit_start?: number;
@@ -157,7 +163,7 @@ interface GetPOSInvoiceItemsResponse {
 }
 
 export const outstandingFields = [
-  'docstatus', 'name', 'pos_profile', 'currency', 'creation', 'invoice_printed', 'custom_printing_time', 'grand_total', 'restaurant_table',
+  'docstatus', 'name', 'pos_profile', 'currency', 'creation', 'invoice_printed', 'custom_printing_time', 'grand_total', 'paid_amount', 'restaurant_table',
   'custom_merged_tables', 'cashier', 'waiter', 'net_total', 'posting_time', 'total_taxes_and_charges',
   'customer', 'customer_name', 'status', 'mobile_number', 'posting_date', 'rounded_total', 'order_type',
   'custom_split_group', 'custom_split_from', 'custom_guest_label', 'custom_merged_pos_invoice',
@@ -203,21 +209,40 @@ async function enrichOpenChecks<T extends POSInvoice>(invoices: T[]): Promise<T[
 /** The queues that list open (unsettled) checks, which carry an age. */
 const isOpenCheckQueue = (status: string) => status === 'Draft' || status === 'Unbilled';
 
-async function outstandingChecks(limit: number, offset: number, query?: string, resolvedBranch?: string) {
+async function outstandingChecks(limit:number, offset:number, query?:string, resolvedBranch?:string, status:OrderStatusType='Outstanding', queue?:QueueOptions) {
   const branch = resolvedBranch || await getTillBranch();
-  const { message: rows } = await call.get<{ message: (POSInvoice & { creation: string })[] }>('frappe.client.get_list', {
-    doctype: 'POS Invoice', filters: { branch, docstatus: 0, status: 'Draft' }, fields: outstandingFields,
-    ...(query ? { or_filters: ['name', 'customer', 'customer_name', 'mobile_number'].map(field => [field, 'like', `%${query}%`]) } : {}),
-    order_by: 'creation asc, name asc', limit_start: offset, limit_page_length: limit + 1,
+  const open = status === 'Outstanding' || isOpenCheckQueue(status);
+  const filters: Record<string,unknown> = {branch, status:open ? 'Draft' : status === 'Recently Paid' ? 'Paid' : status};
+  if (open) filters.docstatus = 0;
+  if (status === 'Draft' || status === 'Unbilled') filters.invoice_printed = status === 'Draft' ? 1 : 0;
+  if (queue?.waiter) filters.waiter = queue.waiter;
+  const term = query?.trim();
+  const orFilters: unknown[][] = [];
+  if (term) {
+    for (const field of ['name','customer','customer_name','mobile_number','restaurant_table','custom_guest_label','waiter']) {
+      orFilters.push([field,'like','%'+term+'%']);
+    }
+    try {
+      const {message: staff} = await call.get<{message:{name:string}[]}>('frappe.client.get_list', {
+        doctype:'User', fields:['name'], filters:[['full_name','like','%'+term+'%']], limit_page_length:100,
+      });
+      if (staff.length) orFilters.push(['waiter','in',staff.map(row => row.name)]);
+    } catch { /* Staff lookup is optional for cashiers without User read permission. */ }
+  }
+  const sort = queueSortFields[queue?.sort || 'opened'];
+  const {message:rows} = await call.get<{message:POSInvoice[]}>('frappe.client.get_list',{
+    doctype:'POS Invoice', fields:outstandingFields, filters, ...(term ? {or_filters:orFilters} : {}),
+    order_by:sort+', name asc', limit_start:offset, limit_page_length:limit+1,
   });
-  const invoices = await enrichOpenChecks(rows.slice(0, limit));
+  const page = rows.slice(0,limit);
+  const invoices = open ? await enrichOpenChecks(page) : page;
   return { invoices, hasMore: rows.length > limit };
 }
 
 /**
  * Open checks per open queue for the till's branch, as the order status rail
  * shows them. Outstanding is every open check; Unbilled is the unprinted ones
- * on a table; Draft is the rest, as getPosInvoice splits them.
+ * regardless of table; Draft counts printed open checks.
  */
 export async function getOpenCheckCounts(resolvedBranch?: string | null): Promise<Partial<Record<OrderStatusType, number>>> {
   const branch = resolvedBranch || await getTillBranch();
@@ -229,7 +254,7 @@ export async function getOpenCheckCounts(resolvedBranch?: string | null): Promis
   };
   const [outstanding, unbilled] = await Promise.all([
     count(open),
-    count({ ...open, invoice_printed: 0, restaurant_table: ['is', 'set'] }),
+    count({ ...open, invoice_printed: 0 }),
   ]);
   return { Outstanding: outstanding, Draft: Math.max(0, outstanding - unbilled), Unbilled: unbilled };
 }
@@ -238,9 +263,10 @@ export async function getPOSInvoices({
   status,
   limit,
   limit_start,
-  paid_limit, branch
+  paid_limit, branch, queue
 }: GetPOSInvoicesParams) {
   try {
+    if (queue && status !== 'Recently Paid') return await outstandingChecks(limit ?? 20, limit_start ?? 0, queue.query, branch, status, queue);
     if (status === 'Outstanding') return await outstandingChecks(limit ?? 20, limit_start ?? 0, undefined, branch);
     // Use paid_limit as the limit for Recently Paid status
     const actualLimit = status === 'Recently Paid' && paid_limit ? paid_limit : limit;
@@ -254,6 +280,21 @@ export async function getPOSInvoices({
       }
     );
 
+    if (queue && status === 'Recently Paid') {
+      const rows = response.message.data;
+      // The endpoint applies the operator's configured limit before returning the list.
+      const date = queue.businessDate || (rows.some(row => row.posting_date)
+        ? (await call.get<{message:string}>('ury.ury.api.ury_server_time.get_server_time')).message.slice(0,10) : undefined);
+      const term = queue.query?.trim().toLocaleLowerCase();
+      const invoices = rows.filter(row => (!date || row.posting_date === date) && (!queue.waiter || row.waiter === queue.waiter) &&
+        (!term || [row.name,row.customer,row.customer_name,row.restaurant_table,row.custom_guest_label,row.waiter,row.waiter_name]
+          .some(value => value?.toLocaleLowerCase().includes(term))));
+      const field = {opened:'creation', table:'restaurant_table', server:'waiter', printed:'custom_printing_time'} as const;
+      const sort = queue.sort;
+      invoices.sort((a,b) => sort === 'amount' ? b.grand_total-a.grand_total :
+        String(a[field[sort]] || '').localeCompare(String(b[field[sort]] || ''),undefined,{numeric:true}) * (sort === 'printed' ? -1 : 1));
+      return {invoices, hasMore:false};
+    }
     const invoices = isOpenCheckQueue(status)
       ? await enrichOpenChecks(response.message.data)
       : response.message.data;
@@ -344,7 +385,7 @@ export function getOrdersTabForInvoice(
     if (options?.viewAllStatus === 1) return 'Paid';
     return 'Recently Paid';
   }
-  if (inv.invoice_printed === 0 && inv.restaurant_table) return 'Unbilled';
+  if (Number(inv.invoice_printed) === 0) return 'Unbilled';
   return 'Draft';
 }
 

@@ -1,6 +1,6 @@
 import { useShiftState } from '../lib/shift-state';
 import { hasTillRole } from '../lib/home-route';
-import { coversLimit } from '@ury/core/covers';
+import { coversLimit, normalizeCovers } from '@ury/core/covers';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2, Edit, FrownIcon, Plus, Loader2, MessageSquare, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
 import { usePOSStore, type OrderItem } from '../store/pos-store';
@@ -48,7 +48,10 @@ const KOT_BADGE: Record<KotItemState, { label: string; variant: 'cancelled' | 'w
 
 const EMPTY_AVAILABILITY: MenuAvailability = {};
 
-const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availabilityByItem = EMPTY_AVAILABILITY }: {
+export type RegisterAction = 'print' | 'pay' | 'split' | 'transfer';
+
+const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMap: availabilityByItem = EMPTY_AVAILABILITY }: {
+  onCheckAction?: (action: RegisterAction, invoice: string) => Promise<void>;
   onCashierCheck?: (invoice: SavedInvoice) => void;
   onRoundSent?: (invoice: string, round: OrderItem[]) => void;
   availabilityMap?: MenuAvailability;
@@ -93,6 +96,15 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
   const [reason, setReason] = useState('');
   const [reasonNote, setReasonNote] = useState('');
   const unsent = activeOrders.filter(row => !row.invoiceItemName);
+  const [actionPending, setActionPending] = useState(false);
+  const loaded = tableOrder?.message?.name === orderId ? tableOrder?.message : null;
+  const dirty = unsent.length > 0 || activeOrders.length !== originalSentItems.length ||
+    originalSentItems.some(sent => {
+      const row = activeOrders.find(item => item.invoiceItemName === sent.invoice_item_name);
+      return !row || row.quantity !== sent.qty || row.price !== sent.rate || (row.comment || '') !== sent.comment;
+    }) || !!Object.keys(dirtySeatNames).length || Boolean(loaded && (
+      (guestLabel || '') !== (loaded.custom_guest_label || '') || (orderComment || '') !== (loaded.custom_comments || '') ||
+      noOfPax !== normalizeCovers(loaded.no_of_pax) || selectedOrderType !== loaded.order_type || selectedCustomer?.id !== loaded.customer));
   function repeatSent(item: OrderItem) {
     const fresh = (row: OrderItem, quantity: number) => ({
       ...row, quantity, invoiceItemName: undefined, reservationLineKey: undefined,
@@ -858,7 +870,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
       {orderLoading ? (
         <LoadingOrderUI />
       ) : activeOrders.length === 0 ? (
-        <EmptyCartUI />
+        <><EmptyCartUI /><Button disabled>{t('checks.send')}</Button></>
       ) : (
         <>
           <div data-testid="order-items-list" className="min-h-[220px] flex-1 overflow-y-auto px-4">
@@ -1123,13 +1135,13 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                   <button
                     type="button"
                     onClick={() => setShowServiceChargeDialog(true)}
-                    className="min-w-0 truncate text-start text-blue-700 hover:underline"
+                    className="min-w-0 break-words text-start text-blue-700 hover:underline"
                   >
                     {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
                     {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
                   </button>
                 ) : (
-                  <span className="min-w-0 truncate">
+                  <span className="min-w-0 break-words">
                     {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
                     {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
                   </span>
@@ -1151,12 +1163,12 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                     <button
                       type="button"
                       onClick={() => setShowServiceChargeDialog(true)}
-                      className="min-w-0 truncate pe-2 text-start text-blue-700 hover:underline"
+                      className="min-w-0 break-words pe-2 text-start text-blue-700 hover:underline"
                     >
                       {rowLabel}
                     </button>
                   ) : (
-                    <span className="truncate pe-2">{rowLabel}</span>
+                    <span className="break-words pe-2">{rowLabel}</span>
                   )}
                   <span className="shrink-0 font-medium">{checkMoney(scRow.tax_amount)}</span>
                 </div>
@@ -1179,18 +1191,18 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                   }}
                   className="min-h-11 w-full flex items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50/80 px-2.5 py-1.5 text-start text-xs hover:bg-gray-100/80"
                 >
-                  <div className="min-w-0 flex-1 truncate text-gray-600 tabular-nums">
+                  <div className="flex min-w-0 flex-1 flex-col items-start gap-1 break-words text-gray-600 tabular-nums">
                     <span>
                       {t(hasServerPreview ? 'payment.subtotal' : 'privileged_actions.sc_summary_net')}: {checkMoney(summarySubtotal)}
                     </span>
                     {hasServerPreview && orderPreview && Number(orderPreview.discount_amount || 0) > 0 && (
                       <span className="text-emerald-700">
-                        {' '}· {t('cart.discount')}: -{checkMoney(orderPreview.discount_amount)}
+                        {t('cart.discount')}: -{checkMoney(orderPreview.discount_amount)}
                       </span>
                     )}
                     {hasServerPreview && orderPreview && nonServiceChargeTaxRows.map((taxRow, idx) => (
                       <span key={`${taxRow.description}-${idx}`}>
-                        {' '}· {formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'))}: {checkMoney(taxRow.tax_amount)}
+                        {formatPreviewTaxLabel(taxRow, orderPreview.net_total, t('cart.tax'))}: {checkMoney(taxRow.tax_amount)}
                       </span>
                     ))}
                   </div>
@@ -1213,7 +1225,7 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                     )}
                     {showClientServiceChargeEstimate && activeServiceChargeRule && (
                       <div className="flex items-center justify-between gap-2 text-gray-700">
-                        <span className="min-w-0 truncate">
+                        <span className="min-w-0 break-words">
                           {activeServiceChargeRule.description || t('privileged_actions.service_charge')}
                           {serviceChargeMeta ? ` (${serviceChargeMeta})` : ''}
                         </span>
@@ -1248,12 +1260,12 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
                             <button
                               type="button"
                               onClick={() => setShowServiceChargeDialog(true)}
-                              className="min-w-0 truncate text-start text-blue-700 hover:underline"
+                              className="min-w-0 break-words text-start text-blue-700 hover:underline"
                             >
                               {rowLabel}
                             </button>
                           ) : (
-                            <span className="min-w-0 truncate">{rowLabel}</span>
+                            <span className="min-w-0 break-words">{rowLabel}</span>
                           )}
                           <span className="shrink-0">{checkMoney(taxRow.tax_amount)}</span>
                         </div>
@@ -1305,25 +1317,23 @@ const OrderPanel = ({ onCashierCheck, onRoundSent, availabilityMap: availability
             {shiftState === 'lagging' && <p className="rounded bg-amber-100 px-2 text-amber-900">{t('floor.day_close')}</p>}
             {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">{t('floor.expires', { time: posProfile?.shift_post_until?.slice(11, 16) ?? '' })}</p>}
             {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">{t('floor.expired_send')}</p>}
-            <Button
-              onClick={handleSubmit}
-              variant="default"
-              size="default"
-              className="w-full"
-              disabled={isInteractionDisabled || shiftExpired}
-            >
-              {isSubmitting ? (
-                <div className="flex items-center">
-                  <Loader2 className="w-4 h-4 me-2 animate-spin" />
-
-                  {isUpdatingOrder ? t('cart.updating_order') : t('cart.processing_order')}
-                </div>
-              ) : isUpdatingOrder ? (
-                t('cart.update_order')
-              ) : (
-                t('cart.add_new_order')
-              )}
-            </Button>
+            <div className="grid grid-cols-2 gap-1">
+              <Button className="col-span-2 min-h-11" onClick={handleSubmit} disabled={!dirty || actionPending || isInteractionDisabled || shiftExpired}>
+                {isSubmitting && <Loader2 className="me-2 size-4 animate-spin" />}
+                {t('checks.send')}
+              </Button>
+              {(['print','pay','split','transfer'] as const).map(action => <Button key={action} variant="outline"
+                title={dirty ? t('checks.send_first') : undefined}
+                disabled={dirty || !orderId || !onCheckAction || !hasTillRole(user,posProfile) || outbox.offline || isInteractionDisabled || actionPending || (action === 'transfer' && !selectedTable)}
+                onClick={async () => {
+                  if (!orderId || !onCheckAction) return;
+                  setActionPending(true);
+                  try { await onCheckAction(action,orderId); }
+                  catch (error) { showToast.error(overrideActionErrorMessage(error)); }
+                  finally { setActionPending(false); }
+                }}>{t('checks.'+action)}</Button>)}
+              {dirty && <span className="col-span-2 text-xs text-gray-600">{t('checks.send_first')}</span>}
+            </div>
           </div>
         </>
       )}

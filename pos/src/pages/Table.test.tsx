@@ -160,6 +160,18 @@ describe("Table View", () => {
     ]);
   });
 
+  it('refuses a register transfer when the occupied table now holds another invoice', async () => {
+    const {getTableOrder,tableTransfer} = await import('../lib/order-api');
+    const {getVacantTablesForBranch} = await import('../lib/table-api');
+    const {showToast} = await import('@ury/ui');
+    vi.mocked(getTableOrder).mockResolvedValueOnce({message:{name:'REPLACEMENT',invoice_printed:0}} as Awaited<ReturnType<typeof getTableOrder>>);
+    render(<Table transfer={{table:'T2',room:'Main Hall',invoice:'EXPECTED'}} />);
+    await waitFor(() => expect(showToast.error).toHaveBeenCalledWith('tables.no_active_order'));
+    expect(getTableOrder).toHaveBeenCalledWith('T2');
+    expect(getVacantTablesForBranch).not.toHaveBeenCalled();
+    expect(tableTransfer).not.toHaveBeenCalled();
+  });
+
   it("refreshes a cached room without its section after upgrade", async () => {
     const key = 'ury_rooms_Kozhikode';
     sessionStorage.setItem(key, JSON.stringify([{name: 'Main Hall', branch: 'Kozhikode'}]));

@@ -57,3 +57,15 @@
 @font-face { font-family: 'Almarai'; font-weight: 700; font-style: normal; font-display: swap; src: url('./fonts/almarai-700.woff2') format('woff2'); }
 html[dir='rtl'], html[dir='rtl'] body, html[dir='rtl'] button, html[dir='rtl'] input, html[dir='rtl'] select, html[dir='rtl'] textarea { font-family: 'Almarai', system-ui, sans-serif; }
 
+
+@media (prefers-reduced-motion: no-preference) {
+  .order-detail-pane {
+    --detail-start: 1rem;
+    animation: open-order-detail 180ms ease-out;
+  }
+  [dir='rtl'] .order-detail-pane { --detail-start: -1rem; }
+  @keyframes open-order-detail {
+    from { opacity: 0; transform: translateX(var(--detail-start)); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+}

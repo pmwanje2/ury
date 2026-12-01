@@ -58,7 +58,7 @@ const box = () => document.querySelector<HTMLInputElement>('input[name="guest_la
 
 async function submit() {
   render(<OrderPanel />);
-  const button = screen.getAllByRole("button").find((b) => /Add New Order|Update Order/.test(b.textContent || ""))!;
+  const button = screen.getByRole("button", {name:"Send"});
   fireEvent.click(button);
   await waitFor(() => expect(syncOrder).toHaveBeenCalled());
   return vi.mocked(syncOrder).mock.calls[0][0] as unknown as Record<string, unknown>;

@@ -51,14 +51,13 @@ describe("OrderStatusSidebar", () => {
       />
     );
 
-    const buttons = screen.getAllByRole("button");
-    await userEvent.click(buttons[0]);
+    await userEvent.click(screen.getByRole("button", {name:/order_status_types.outstanding/}));
     expect(setSelectedStatus).toHaveBeenCalled();
   });
 
   it("applies disabled state when disabled prop is true", () => {
     const setSelectedStatus = vi.fn();
-    const { container } = render(
+    render(
       <OrderStatusSidebar
         selectedStatus="Draft"
         setSelectedStatus={setSelectedStatus}
@@ -66,8 +65,8 @@ describe("OrderStatusSidebar", () => {
       />
     );
 
-    const sidebar = container.querySelector(".opacity-50");
-    expect(sidebar).toBeInTheDocument();
+    expect(screen.getByRole("button", {name:/order_status_types.draft/})).toBeDisabled();
+    expect(screen.getByRole("button", {name:"side_pane.collapse"})).toBeEnabled();
   });
 
   it("highlights the selected status", () => {
@@ -81,7 +80,7 @@ describe("OrderStatusSidebar", () => {
 
     const buttons = screen.getAllByRole("button");
     const activeButton = buttons.find((btn) =>
-      btn.classList.contains("bg-white")
+      btn.getAttribute("aria-current") === "true"
     );
     expect(activeButton).toBeInTheDocument();
   });

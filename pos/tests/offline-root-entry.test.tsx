@@ -141,7 +141,7 @@ beforeEach(async () => {
   localStorage.setItem('currencySymbol', '$');
   useRootStore.setState({
     user: null, isLoading: false, error: null, posProfile: null, hasAccess: false,
-    // This fixture exercises getPosInvoice (the original Draft queue).
+    // Printed checks use the branch-scoped POS Invoice list.
     selectedStatus: 'Draft', allowedRoles: [], orders: [], orderLoading: false, ordersOffline: false,
   });
   usePOSStore.setState({ posProfile: null, isInitializing: true, error: null, paymentModes: [], loading: false } as never);
@@ -224,7 +224,7 @@ test.each(['network', 502] as const)(
     mode = outage === 'network' ? 'network' : 'gateway';
     if (outage !== 'network') gatewayStatus = outage;
     await openRoot('/pos/orders', (text) => text.includes('Access Denied') || text.includes('Orders are unavailable while the link is down.'));
-    expect(hits, hits.join('\n')).toEqual(expect.arrayContaining([expect.stringContaining('getPosInvoice')]));
+    expect(hits, hits.join('\n')).toEqual(expect.arrayContaining([expect.stringContaining('ury.ury_pos.api.getBranch')]));
     const text = container.textContent || '';
     expect(window.location.pathname).toBe('/pos/orders');
     expect(text, text).not.toContain('Access Denied');
@@ -241,7 +241,7 @@ test.each([401, 403])('HTTP %i on the invoice list is still Access Denied', asyn
   expect(hits, hits.join('\n')).toEqual(expect.arrayContaining([expect.stringContaining('denied')]));
   const text = container.textContent || '';
   expect(text, text.slice(0, 500) + ' PATH ' + window.location.pathname + '\n' + hits.join('\n')).toContain('Access Denied');
-  expect(hits, hits.join('\n')).toEqual(expect.arrayContaining([expect.stringContaining('getPosInvoice')]));
+  expect(hits, hits.join('\n')).toEqual(expect.arrayContaining([expect.stringMatching(/frappe\.client\.get_list\?.*doctype=POS\+Invoice(?:&|$)/)]));
   expect(text).toContain('Failed to fetch POS invoices');
   expect(text).not.toContain('Orders are unavailable while the link is down.');
 });

@@ -88,3 +88,9 @@ describe("CategoryIcon", () => {
     expect(svg).toBeTruthy();
   });
 });
+
+it('recognizes Mains and accepts a custom fallback', () => {
+  expect(fuzzyMatchIcon('Mains')).toBe('Utensils');
+  render(<CategoryIcon courseName="House specials" fallback={<span>HS</span>} />);
+  expect(screen.getByText('HS')).toBeInTheDocument();
+});

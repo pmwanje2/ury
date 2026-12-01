@@ -1,4 +1,36 @@
 {
+  "side_pane": {
+    "collapse": "Réduire",
+    "expand": "Développer",
+    "resize": "Redimensionner"
+  },
+  "checks": {
+    "session_notice": "Votre session a changé. Reconnectez-vous et rouvrez l’addition.",
+    "closed_notice": "Cette addition est clôturée. Choisissez une addition ouverte dans les commandes.",
+    "branch_notice": "Cette addition appartient à un autre établissement. Rouvrez une addition de cette caisse.",
+    "cart_notice": "L’addition sélectionnée a changé. Rouvrez-la et réessayez.",
+    "load_notice": "Impossible de charger l’addition. Rouvrez-la dans les commandes et réessayez.",
+    "split_notice": "Cette addition ne peut pas être divisée. Choisissez une addition contenant des articles à répartir.",
+    "mode86_active": "Mode 86 actif — touchez un article pour le signaler en rupture.",
+    "exit86": "Quitter le mode 86",
+    "confirm_sold_out": "Confirmer la rupture",
+    "sort": "Trier les notes",
+    "opened": "Ouverture",
+    "table": "Table",
+    "server": "Serveur",
+    "amount": "Montant",
+    "printed": "Impression",
+    "mine": "Mes notes",
+    "all": "Toutes",
+    "mode86": "Mode rupture",
+    "send": "Envoyer",
+    "print": "Imprimer la note",
+    "pay": "Encaisser",
+    "split": "Diviser",
+    "transfer": "Transférer",
+    "send_first": "Envoyer d’abord",
+    "part_paid": "Partiellement réglée"
+  },
   "receipt": {
     "density": "Densité de mise en page",
     "compact": "Compacte",
@@ -88,7 +120,7 @@
   },
   "header": {
     "search_placeholder_default": "Rechercher commandes, articles ou clients...",
-    "search_placeholder_orders": "Rechercher des commandes",
+    "search_placeholder_orders": "N° de note, table, client ou serveur",
     "search_placeholder_menu": "Rechercher dans le menu",
     "clear_cache": "Vider le cache",
     "logout": "Déconnexion",
@@ -660,13 +692,13 @@
     "aggregators": "Agrégateurs"
   },
   "order_status_types": {
-    "draft": "Brouillon",
-    "unbilled": "Non facturé",
-    "recently_paid": "Payé récemment",
+    "draft": "Imprimée",
+    "unbilled": "Ouverte",
+    "recently_paid": "Clôturées aujourd’hui",
     "paid": "Payé",
     "consolidated": "Consolidé",
     "return": "Retour",
-    "outstanding": "À régler"
+    "outstanding": "Toutes les notes ouvertes"
   },
   "settings": {
     "title": "Paramètres",

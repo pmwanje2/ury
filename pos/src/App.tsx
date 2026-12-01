@@ -1,4 +1,8 @@
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { floorFetch } from '@ury/core/floor-request';
+import { getSessionUser } from '@ury/core';
+import type { POSInvoice } from './lib/invoice-api';
+import type { RegisterAction } from './components/OrderPanel';
+import { BrowserRouter as Router, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import AppLayout from './components/AppLayout';
 import Orders from './pages/Orders';
 import POS from './pages/POS';
@@ -15,13 +19,13 @@ import { PrinterWatchProvider } from './components/PrinterWatch';
 import CaptainRouteGuard from './captain/components/CaptainRouteGuard';
 import CaptainTables from './captain/pages/CaptainTables';
 import CaptainOrder from './captain/pages/CaptainOrder';
-import { ToastProvider } from '@ury/ui';
+import { showToast, ToastProvider } from '@ury/ui';
 import { homePath } from './lib/home-route';
 import { useRootStore } from './store/root-store';
 import { usePOSStore, type OrderItem } from './store/pos-store';
 import { useEffect, useRef, useState } from 'react';
 import { installDrawerKickListener } from './lib/drawer-kick';
-import { getActiveLanguage, getActiveDirection } from './i18n';
+import { t, getActiveLanguage, getActiveDirection } from './i18n';
 import { ActiveReportProvider } from './components/chat/ActiveReportContext';
 import ChatWidget, {
   ChatWidgetRefProvider,
@@ -75,11 +79,59 @@ function RegisterRoute() {
 function RegisterWorkstation() {
   const [round, setRound] = useState<{ invoice: string; lines: OrderItem[] }>();
   const [check, setCheck] = useState(false);
-  const detail = check ? <Orders onRegister={() => setCheck(false)} /> : null;
+  const navigate = useNavigate();
+  const [intent, setIntent] = useState<{action:RegisterAction; invoice:string}>();
+  const detail = check ? <Orders intent={intent} consumeIntent={() => setIntent(undefined)} onRegister={() => setCheck(false)} /> : null;
   return (
     <POS
       checkDetail={detail}
       lastRound={round}
+      onCheckAction={async (action, invoice) => {
+        const owner = getSessionUser();
+        if (!owner || owner === 'Guest') {
+          showToast.error(t('checks.session_notice'));
+          return;
+        }
+        let message: POSInvoice;
+        try {
+          const response = await floorFetch(
+            '/api/method/frappe.client.get?doctype=POS+Invoice&name=' + encodeURIComponent(invoice),
+            undefined, owner,
+          );
+          if (!response.ok) throw new Error(t('checks.load_notice'));
+          message = (await response.json()).message;
+        } catch (error) {
+          const handoff = owner !== getSessionUser() || (error instanceof Error && error.message === 'URY_FLOOR_SESSION_MISMATCH');
+          showToast.error(t(handoff ? 'checks.session_notice' : 'checks.load_notice'));
+          return;
+        }
+
+        function refusal() {
+          const cart = usePOSStore.getState();
+          if (owner !== getSessionUser()) return 'checks.session_notice';
+          if (!message) return 'checks.load_notice';
+          if (message.name !== invoice || cart.orderId !== invoice) return 'checks.cart_notice';
+          if (message.status !== 'Draft') return 'checks.closed_notice';
+          if (!message.branch || message.branch !== cart.posProfile?.branch) return 'checks.branch_notice';
+        }
+        const reason = refusal();
+        if (reason) {
+          showToast.error(t(reason));
+          return;
+        }
+        if (action === 'transfer') {
+          navigate('/tables', {state:{transfer:{table:message.restaurant_table,room:usePOSStore.getState().selectedRoom,invoice}}});
+          return;
+        }
+        const loaded = await useRootStore.getState().selectOrder(message);
+        const afterLoad = refusal();
+        if (afterLoad || !loaded) {
+          showToast.error(t(afterLoad ?? 'checks.load_notice'));
+          return;
+        }
+        setIntent({action,invoice});
+        setCheck(true);
+      }}
       onRoundSent={(invoice, lines) => setRound({ invoice, lines })}
       onCashierCheck={invoice => {
         setCheck(true);
@@ -87,6 +139,10 @@ function RegisterWorkstation() {
       }}
     />
   );
+}
+
+function TableRoute() {
+  return <Table transfer={useLocation().state?.transfer} />;
 }
 
 function App() {
@@ -156,8 +212,8 @@ function App() {
                         <Route index element={<Navigate to={provisional ? "/register" : homePath(user, posProfile)} replace />} />
                         <Route path="/dashboard" element={<Dashboard />} />
                         <Route path="/register" element={<RegisterRoute />} />
-                        <Route path="/tables" element={<Table />} />
-                        <Route path="/table" element={<Table />} />
+                        <Route path="/tables" element={<TableRoute />} />
+                        <Route path="/table" element={<TableRoute />} />
                         <Route path="/orders" element={<Orders />} />
                         <Route path="/orders/settled" element={<Orders />} />
                         <Route path="/reservations" element={<Reservations />} />

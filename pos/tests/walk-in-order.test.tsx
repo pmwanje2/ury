@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { within } from '@testing-library/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { showToast } from '@ury/ui';
@@ -50,8 +51,7 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function render() { await act(async () => root.render(<OrderPanel />)); }
 function submitButton() {
-  const button = [...host.querySelectorAll('button')].find(button => /Add New Order|Update Order|Processing|Updating/i.test(button.textContent || ''));
-  expect(button).toBeDefined(); return button!;
+  return within(host).getByRole<HTMLButtonElement>('button', { name: 'Send' });
 }
 async function submit() { await render(); await act(async () => submitButton().click()); }
 

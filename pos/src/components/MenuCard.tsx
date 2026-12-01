@@ -1,9 +1,9 @@
-import type { FC } from 'react';
-import { AvailabilityActionMenu, MenuItemCard, type AvailabilityActions } from '@ury/ui';
+import { useEffect, useState, type FC } from 'react';
+import { createPortal } from 'react-dom';
+import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, MenuItemCard, type AvailabilityActions } from '@ury/ui';
 import { formatCurrency } from '@ury/core';
 import { t } from '../i18n';
 import { categoryAccentForCourse } from '../lib/category-accent';
-import { availabilityActionLabels } from '../lib/availability-labels';
 import {
   getAvailabilityMessage,
   isUnavailable,
@@ -20,6 +20,8 @@ interface MenuCardProps {
   daypartLabel?: string | null;
   item_image: string | null;
   course?: string;
+  hideCourse?: boolean;
+  manageAvailability?: boolean;
   item: string;
   onClick?: () => void;
   disabled?: boolean;
@@ -38,7 +40,7 @@ const MenuCard: FC<MenuCardProps> = ({
   unavailableDaypart = false,
   daypartLabel,
   item_image,
-  course,
+  course, hideCourse, manageAvailability,
   onClick,
   disabled,
   availability,
@@ -97,7 +99,31 @@ const MenuCard: FC<MenuCardProps> = ({
     ? (daypartLabel || t('menu.daypart_available'))
     : null;
 
-  const card = (
+  const [updating, setUpdating] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const managing = manageAvailability && !!availabilityActions;
+  const manual = availability?.manual_status === 'Sold Out' || availability?.reason_code === 'SOLD_OUT_MANUAL';
+  const canMarkSoldOut = managing && !disabled && !manual;
+  useEffect(() => {
+    if (!canMarkSoldOut) setConfirming(false);
+  }, [canMarkSoldOut]);
+
+  async function updateAvailability(status: 'Available' | 'Sold Out') {
+    if (!managing || disabled || updating) return;
+    if (status === 'Available' ? !manual || !availabilityActions.canRestore : manual) return;
+    setConfirming(false);
+    setUpdating(true);
+    try {
+      await availabilityActions.update({ status });
+    } catch { /* The register displays the API error or approval prompt. */ }
+    finally { setUpdating(false); }
+  }
+  function requestAvailabilityChange() {
+    if (manual) void updateAvailability('Available');
+    else setConfirming(true);
+  }
+
+  const tile = (
     <MenuItemCard
       name={name}
       priceLabel={effectivePriceLabel}
@@ -107,22 +133,34 @@ const MenuCard: FC<MenuCardProps> = ({
       imageUrl={item_image}
       compactWhenNoImage
       categoryAccentClassName={categoryAccentForCourse(course)}
-      hasTopEndAction={Boolean(availabilityActions)}
-      course={course}
-      onClick={unavailableDaypart ? undefined : onClick}
-      disabled={disabled || unavailable || unavailableDaypart}
+      course={hideCourse ? undefined : course}
+      className={managing ? 'h-full border-2 border-amber-500' : undefined}
+      onClick={managing ? requestAvailabilityChange : onClick}
+      disabled={disabled || (managing ? updating || (manual && !availabilityActions.canRestore) : unavailable || unavailableDaypart)}
       availabilityTag={availabilityTag}
     />
   );
-  if (!availabilityActions) return card;
-  return <div className="relative">
-    {card}
-    <div className="pointer-events-auto absolute end-1 top-1 z-10">
-      <AvailabilityActionMenu actions={availabilityActions} labels={availabilityActionLabels()}
-        manualSoldOut={availability?.manual_status === 'Sold Out' || availability?.reason_code === 'SOLD_OUT_MANUAL'}
-        dailyLimit={availability?.daily_limit} autoReset={availability?.auto_reset_on_open} />
+
+  if (!managing) return tile;
+  return (
+    <div className="flex flex-col rounded-lg bg-amber-100">
+      <span aria-hidden="true" className="self-start px-2 text-xs font-bold text-amber-950">86</span>
+      {tile}
+      {confirming && canMarkSoldOut && createPortal(
+        <Dialog open onOpenChange={setConfirming}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>{t('menu.mark_sold_out')}</DialogTitle></DialogHeader>
+            <p className="break-words py-3">{name}</p>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
+              <Button onClick={() => void updateAvailability('Sold Out')}>{t('checks.confirm_sold_out')}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>,
+        document.body,
+      )}
     </div>
-  </div>;
+  );
 };
 
 export default MenuCard;

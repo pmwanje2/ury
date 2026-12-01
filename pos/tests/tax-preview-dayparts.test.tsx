@@ -486,7 +486,7 @@ describe('POS-PR-7: Header status strip, MenuCard daypart/promo, OrderPanel & Pa
     expect(breakdown).toHaveTextContent('18%');
   });
 
-  it('MenuCard places promoBadge clear of AvailabilityActionMenu top-right controls with truncation', () => {
+  it('MenuCard keeps the promo badge inside the image area and truncates long labels', () => {
     render(
       <MenuCard
         id="KH-BURGER-18"
@@ -508,7 +508,7 @@ describe('POS-PR-7: Header status strip, MenuCard daypart/promo, OrderPanel & Pa
     const badge = screen.getByText('Daypart Special -20%');
     expect(badge).toHaveAttribute('title', 'Daypart Special -20%');
     expect(badge.className).toMatch(/\btruncate\b/);
-    // Placed along the bottom of the image slot so top-right AvailabilityActionMenu ("...") never clips it
+    // The promo label stays along the bottom of the image slot.
     expect(badge.className).toMatch(/\bbottom-/);
     expect(badge.className).not.toMatch(/\btop-1\b/);
   });

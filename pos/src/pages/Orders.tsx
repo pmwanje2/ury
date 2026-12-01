@@ -13,7 +13,7 @@ import { Spinner } from '@ury/ui';
 import { Textarea } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
 import SettledBills from './SettledBills';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import PaymentDialog from '../components/PaymentDialog';
 import DiscountPanel from '../components/DiscountPanel';
 import BillSplitDialog, { type MultiSplitRequest } from '../components/BillSplitDialog';
@@ -164,14 +164,15 @@ function LinkTag({ icon: Icon, children }: { icon: React.ComponentType<{ classNa
   );
 }
 
-export default function Orders({ onRegister }: { onRegister?: () => void } = {}) {
+type OrdersProps = {onRegister?:()=>void; intent?:{action:import('../components/OrderPanel').RegisterAction;invoice:string}; consumeIntent?:()=>void};
+export default function Orders({ onRegister, intent, consumeIntent }: OrdersProps = {}) {
   const owner = useSessionOwner();
   const { pathname } = useLocation();
   if (pathname.replace(/\/$/, '') === '/orders/settled') return <SettledBills key={owner} />;
-  return <OwnerOrders key={owner} owner={owner} onRegister={onRegister} />;
+  return <OwnerOrders key={owner} owner={owner} onRegister={onRegister} intent={intent} consumeIntent={consumeIntent} />;
 }
 
-function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?: () => void }) {
+function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps & {owner:string | null}) {
   const { 
     orders: list, ordersOwner, ordersBranch, ordersOffline,
     orderLoading,
@@ -190,7 +191,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     goToPreviousPage,
     selectOrder,
     clearSelectedOrder,
-    orderSearchQuery
+    orderSearchQuery, queueSort:sort = 'opened', mineOnly:mine = false, setQueueView
   } = useRootStore();
 
   const [billRequests, setBillRequests] = React.useState<BillRequest[]>([]);
@@ -198,6 +199,14 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
   const orders = sameOwner ? list : [];
   const selectedOrder = sameOwner ? detail : null;
   const staffNames = useStaffNames([...orders.map((order) => order.waiter), selectedOrder?.waiter]);
+  useEffect(() => {
+    if (!selectedOrder || onRegister) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) clearSelectedOrder();
+    };
+    window.addEventListener('keydown',close);
+    return () => window.removeEventListener('keydown',close);
+  },[selectedOrder,onRegister,clearSelectedOrder]);
   const openCheckCounts = useOpenCheckCounts(
     sameOwner,
     ordersBranch,
@@ -374,10 +383,21 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     return () => clearInterval(timer);
   }, []);
 
-  function checkTimes(order: POSInvoice) {
-    const clock = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleTimeString(getActiveLanguage(), {
+  const clock = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleTimeString(getActiveLanguage(), {
       hourCycle: 'h23', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
     });
+  function printStateLabel(order: POSInvoice) {
+    if (!Number(order.invoice_printed)) return t('order.not_printed');
+    return order.custom_printing_time ? t('floor.printed', {time: clock(order.custom_printing_time)}) : t('order.printed');
+  }
+  function cardStatus(order: POSInvoice) {
+    if (!isOrderEditable(order.status)) return t('order_status_types.'+order.status.toLowerCase().replace(/ /g,'_'));
+    if (billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table))) return t('floor.bill_requested');
+    if (order.paid_amount && order.paid_amount < order.grand_total) return t('checks.part_paid');
+    if (Number(order.invoice_printed)) return printStateLabel(order);
+    return t('order_status_types.unbilled');
+  }
+  function checkTimes(order: POSInvoice, includePrinted=true) {
     const age = order.age_origin_ms === undefined ? order.age_minutes
       : Math.max(order.age_minutes ?? 0, Math.floor((ageClock - order.age_origin_ms) / 60000));
     const warning = posStore.posProfile?.check_age_warning_minutes;
@@ -387,7 +407,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     return <>
       {order.creation && <span className="whitespace-nowrap">{t('floor.opened', { time: clock(order.creation) })}</span>}
       {age !== undefined && <span className={`whitespace-nowrap ${color}`}>{Math.floor(age / 60)}:{String(age % 60).padStart(2, '0')}</span>}
-      {!!Number(order.invoice_printed) && order.custom_printing_time && <span className="whitespace-nowrap">{t('floor.printed', { time: clock(order.custom_printing_time) })}</span>}
+      {includePrinted && !!Number(order.invoice_printed) && order.custom_printing_time && <span className="whitespace-nowrap">{t('floor.printed', { time: clock(order.custom_printing_time) })}</span>}
     </>;
   }
 
@@ -582,7 +602,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
         order.name,
         order.customer,
         order.modified,
-        (order.items || []).map((item: any) => ({
+        (order.items || []).filter((item:any) => Number(item.qty) > 0 && !item.is_disposable).map((item: any) => ({
           invoice_item_name: item.name,
           item_code: item.item_code,
           item_name: item.item_name,
@@ -592,6 +612,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
           comment: item.comment || '',
           ury_held: Number(item.ury_held || 0),
         })),
+        {message: order},
       );
       if (order.order_type === 'Aggregators') {
         const customer = order.custom_aggregator_id || order.customer;
@@ -991,6 +1012,28 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
     return selectOrder(invoice);
   }
 
+  const handledIntent = useRef<typeof intent>(undefined);
+  useEffect(() => {
+    if (!intent || handledIntent.current === intent || selectedOrderLoading || !selectedOrder || selectedOrder.name !== intent.invoice) return;
+    handledIntent.current = intent;
+    consumeIntent?.();
+    if (selectedOrderError || !isOrderEditable(selectedOrder.status)) {
+      showToast.error(t(selectedOrderError ? 'checks.load_notice' : 'checks.closed_notice'));
+      return;
+    }
+    if (intent.action === 'print') void handlePrintOrder();
+    if (intent.action === 'split') {
+      if (canSplitBill) setShowSplitDialog(true);
+      else showToast.error(t('checks.split_notice'));
+    }
+    if (intent.action === 'pay') {
+      if (!Number(selectedOrder.invoice_printed) && !Number(posStore.posProfile?.enable_payment_without_printing) &&
+        !Number((posStore.posProfile as any)?.custom_enable_payment_without_printing)) showToast.error(t('errors.please_print_first'));
+      else setShowPaymentDialog(true);
+    }
+  },[intent,selectedOrder,selectedOrderLoading,selectedOrderError,canSplitBill,consumeIntent]);
+  const detailStatus = selectedOrder && cardStatus(selectedOrder);
+  const detailPrintState = selectedOrder && printStateLabel(selectedOrder);
   const menuButton = onRegister && (
     <button className="min-h-11 self-start rounded border bg-background px-3" disabled={!ordersOffline && editLoading} onClick={() => {
       if (!ordersOffline && !error && !selectedOrderError && selectedOrder && isOrderEditable(selectedOrder.status) && !Number(selectedOrder.invoice_printed)) {
@@ -1006,13 +1049,12 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
   }
 
   return (
-    <div className={onRegister ? "flex h-full flex-col overflow-y-auto p-2" : "flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 lg:flex-row lg:overflow-hidden lg:[&>div:first-child]:w-48"}>
+    <div className={onRegister ? "flex h-full flex-col overflow-y-auto p-2" : "flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 lg:flex-row lg:overflow-hidden"}>
       {menuButton}
       {!onRegister && <>
       {/* Left Sidebar - Order Types */}
-      <div className="flex min-w-0 flex-col bg-white">
-      <Link className="p-3 text-blue-700 underline" to="/orders/settled">{t('orders.settled_closed')}</Link>
-      <OrderStatusSidebar
+      <div className="flex min-w-0 flex-col bg-white lg:shrink-0">
+      <OrderStatusSidebar settledHref="/orders/settled"
         selectedStatus={selectedStatus}
         setSelectedStatus={setSelectedStatus}
         getStatusCount={(status) => openCheckCounts[status]}
@@ -1023,6 +1065,13 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
       <div className="flex min-w-0 flex-none flex-col lg:min-h-0 lg:flex-1">
         <div className="min-h-0 flex-1 overflow-y-auto bg-gray-50 p-4">
           <div className="min-w-0">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <select className="min-h-11 rounded border px-2" aria-label={t('checks.sort')} value={sort} onChange={e => setQueueView(e.target.value as typeof sort,mine)}>
+              {['opened','table','server','amount','printed'].map(key => <option key={key} value={key}>{t('checks.'+key)}</option>)}
+            </select>
+            {['mine','all'].map(key => <button key={key} type="button" className={`min-h-11 rounded border px-3 ${mine === (key === 'mine') ? 'bg-blue-50' : ''}`}
+              aria-pressed={mine === (key === 'mine')} onClick={() => setQueueView(sort,key === 'mine')}>{t('checks.'+key)}</button>)}
+          </div>
           <BillRequestStrip serverClock={posStore.posProfile?.shift_clock} clockReceivedAt={posStore.posProfile?.shift_clock_received_at} onRequests={setBillRequests} ordersBranch={sameOwner ? ordersBranch : null} selectOrder={selectBillRequest} />
           {error ? (
             <div className="p-4 text-center">
@@ -1042,6 +1091,9 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
             // number stays readable whatever the screen and the rails beside it.
             <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-4">
               {orders.map((order) => {
+                const walkIn = /^\*?walk[ -]?in(?: guest)?$/i.test((order.customer_name || order.customer || '').trim());
+                const customerLine = walkIn && (order.restaurant_table || order.custom_guest_label)
+                  ? order.custom_guest_label : checkName(order);
                 const splitBill = isSplitBill(order);
                 const mergedBill = isMergedBill(order);
                 const cardTotal = mergedBill
@@ -1072,12 +1124,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                       {tableAndOrderType(order)}
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline" className="shrink-0">
-                        {t(String(order.invoice_printed) === '1' ? 'order.printed' : 'order.not_printed')}
-                      </Badge>
-                      <Badge variant={getBadgeVariant(order.status)} className="shrink-0">
-                        {t(`order_status_types.${order.status.toLowerCase().replace(/ /g, '_')}`)}
-                      </Badge>
+                      <Badge variant={getBadgeVariant(order.status)} className="shrink-0">{cardStatus(order)}</Badge>
                       {renderPrintWarning(order)}
                       {mergedBill && <LinkTag icon={GitMerge}>{t('bill_merge.merged_bill')}</LinkTag>}
                       {splitBill && (
@@ -1091,7 +1138,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                         </LinkTag>
                       )}
                     </div>
-                    {billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table)) && <span className="rounded-full bg-amber-100 px-2 text-xs text-amber-900">{t('floor.bill_requested')}</span>}
+
                     {mergedBill && order.custom_merged_pos_invoice && (
                       <p className="mt-2 text-xs text-primary-700">
                         {t('bill_merge.includes_bill', { invoice: order.custom_merged_pos_invoice })}
@@ -1106,11 +1153,11 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
 
                     {/* Content section - matches MenuCard padding and structure */}
                     <div className="flex-1 p-3 flex flex-col">
-                      <p className="min-w-0 break-words text-sm text-gray-900">{checkName(order)}</p>
+                      {customerLine && <p className="min-w-0 break-words text-sm text-gray-900">{customerLine}</p>}
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
                         <Clock className="h-3.5 w-3.5 shrink-0" />
-                        {checkTimes(order)}
+                        {checkTimes(order,false)}
                       </div>
                       {waiterName(order, staffNames) && (
                         <p className="min-w-0 break-words text-xs text-gray-500" title={order.waiter || undefined}>
@@ -1163,7 +1210,8 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
 
       </>}
       {/* Right Section - Order Details */}
-      <div className="flex min-h-96 min-w-0 flex-col rounded-lg border border-border bg-white lg:min-h-0 lg:w-[38%]" style={onRegister ? {flex: 1, width: "100%"} : undefined}>
+      {(selectedOrder || onRegister) && <div className="flex min-h-96 min-w-0 flex-col rounded-lg border border-border bg-white lg:min-h-0 lg:w-[38%] order-detail-pane" style={onRegister ? {flex: 1, width: "100%"} : undefined}>
+        {!onRegister && <button className="min-h-11 self-end px-3" aria-label={t('common.close')} onClick={clearSelectedOrder}><X size={18}/></button>}
         {!selectedOrder ? (
           <div className="text-center h-full flex flex-col items-center justify-center text-gray-500 p-6">
             <p className="text-lg font-medium mb-2">{t('order.select_to_view')}</p>
@@ -1240,15 +1288,13 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                     </>
                   )}
                   <Badge variant={getBadgeVariant(selectedOrder.status)}>
-                    {t(`order_status_types.${selectedOrder.status.toLowerCase().replace(/ /g, '_')}`)}
+                    {detailStatus}
                   </Badge>
                 </div>
               </div>
               {/* Print state, then split/merge links, on their own row so the check number keeps its line. */}
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Badge variant="outline">
-                  {t(String(selectedOrder.invoice_printed) === '1' ? 'order.printed' : 'order.not_printed')}
-                </Badge>
+                {detailPrintState !== detailStatus && <Badge variant="outline">{detailPrintState}</Badge>}
                 {(selectedOrder.split_total ?? 0) >= 2 || isSplitBill(selectedOrder) ? (
                   <LinkTag icon={GitBranch}>
                     {(selectedOrder.split_total ?? 0) >= 2
@@ -1779,7 +1825,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
             </div>
           </>
         )}
-      </div>
+      </div>}
       {showPaymentDialog && selectedOrder && (
         <PaymentDialog
           order={selectedOrder}

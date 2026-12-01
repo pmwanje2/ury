@@ -28,25 +28,23 @@ describe('MenuCard availability gating', () => {
     const update = vi.fn().mockResolvedValue(undefined);
     const onClick = vi.fn();
     render(<MenuCard {...baseProps} onClick={onClick} availability={entry({})}
-      availabilityActions={{ canRestore: false, update }} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Manage availability' }));
-    expect(screen.queryByRole('button', { name: 'Set count' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Mark sold out' }));
-    expect(update).toHaveBeenCalledWith({ status: 'Sold Out' });
+      manageAvailability availabilityActions={{ canRestore: false, update }} />);
+    expect(screen.queryByRole('button', {name:'Manage availability'})).toBeNull();
+    await userEvent.click(screen.getByRole('button',{name:baseProps.name}));
+    expect(screen.getByText('86')).toBeVisible();
+    expect(update).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', {name:'Confirm sold out'}));
+    expect(update).toHaveBeenCalledExactlyOnceWith({ status: 'Sold Out' });
     expect(onClick).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toMatch(/\b(?:URY|Frappe|ERPNext|Kamra)\b/i);
   });
 
-  it('lets a manager restore and set a count on a blocked card', async () => {
+  it('lets a manager restore a manually blocked card', async () => {
     const update = vi.fn().mockResolvedValue(undefined);
     render(<MenuCard {...baseProps} availability={entry({ sellable: false, reason_code: 'SOLD_OUT_MANUAL' })}
-      availabilityActions={{ canRestore: true, update }} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Manage availability' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Available again' }));
+      manageAvailability availabilityActions={{ canRestore: true, update }} />);
+    await userEvent.click(screen.getByRole('button',{name:baseProps.name}));
     expect(update).toHaveBeenCalledWith({ status: 'Available' });
-    await userEvent.type(screen.getByLabelText('Daily count'), '7');
-    await userEvent.click(screen.getByRole('button', { name: 'Set count' }));
-    expect(update).toHaveBeenCalledWith({ count: 7, reset_policy: 'Start of business day' });
   });
   it('keeps an unconstrained native item clickable with no chip', async () => {
     const onClick = vi.fn();
@@ -70,4 +68,28 @@ describe('MenuCard availability gating', () => {
     await userEvent.click(screen.getByText('Chicken Biryani'));
     expect(onClick).not.toHaveBeenCalled();
   });
+});
+
+it.each([false,true])('keeps a manually sold-out tile blocked without restore permission (sellable=%s)', async sellable => {
+  const update = vi.fn();
+  const add = vi.fn();
+  render(<MenuCard {...baseProps} manageAvailability availability={entry({sellable,manual_status:'Sold Out'})}
+    availabilityActions={{canRestore:false,update}} onClick={add} />);
+  const tile = screen.getByRole('button',{name:baseProps.name});
+  expect(tile).toHaveAttribute('aria-disabled','true');
+  await userEvent.click(tile);
+  expect(update).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
+});
+
+it('cancels the sold-out confirmation without updating or adding an item', async () => {
+  const update = vi.fn();
+  const add = vi.fn();
+  render(<MenuCard {...baseProps} manageAvailability availabilityActions={{canRestore:false,update}} onClick={add} />);
+  await userEvent.click(screen.getByRole('button',{name:baseProps.name}));
+  expect(screen.getByRole('dialog')).toHaveTextContent(baseProps.name);
+  await userEvent.click(screen.getByRole('button',{name:'Cancel'}));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(update).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
 });

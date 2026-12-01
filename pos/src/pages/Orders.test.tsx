@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { showToast } from "@ury/ui";
 import Orders from "./Orders";
@@ -44,7 +44,7 @@ const mockRootStoreState = {
   selectedOrderItems: [],
   selectedOrderTaxes: [],
   selectedOrderLoading: false,
-  selectedOrderError: null,
+  selectedOrderError: null as string | null,
   fetchOrders: vi.fn(),
   setSelectedStatus: vi.fn(),
   goToNextPage: vi.fn(),
@@ -144,8 +144,8 @@ vi.mock("../components/PaymentDialog", () => ({
 }));
 
 vi.mock("../components/BillSplitDialog", () => ({
-  default: ({ onConfirm }: React.ComponentProps<typeof import("../components/BillSplitDialog").default>) => (
-    <button data-testid="split-dialog" onClick={() => onConfirm({
+  default: ({ open, onConfirm }: React.ComponentProps<typeof import("../components/BillSplitDialog").default>) => (
+    <button data-testid="split-dialog" data-open={open} onClick={() => onConfirm({
       itemsToMove: [{ name: "row-2", qty: 1 }, { name: "row-10", qty: 2 }],
     })}>Confirm split</button>
   ),
@@ -230,7 +230,8 @@ describe("Orders Page", () => {
     mockRootStoreState.selectedOrder = null;
     render(<Orders />);
 
-    expect(screen.getByText(/order.select_to_view/i).closest(".fixed")).toBeNull();
+    expect(screen.queryByText("order.select_to_view")).toBeNull();
+    expect(screen.getByRole("combobox", {name:"checks.sort"})).toBeInTheDocument();
   });
 
   it("shows only the outage notice instead of the detail pane that covers phone navigation", () => {
@@ -243,7 +244,7 @@ describe("Orders Page", () => {
 
     mockRootStoreState.ordersOffline = false;
     rerender(<Orders />);
-    expect(screen.getByText("order.select_to_view")).toBeInTheDocument();
+    expect(screen.queryByText("order.select_to_view")).toBeNull();
   });
 
   it("displays pagination controls", () => {
@@ -311,7 +312,64 @@ describe("Orders guest label", () => {
 
   it("names the check on its card and in the bill detail, ahead of the walk-in customer", () => {
     render(<Orders />);
-    expect(screen.getAllByText("Susan · Walk In")).toHaveLength(2);
+    expect(screen.getByText("Susan")).toBeInTheDocument();
+    expect(screen.getByText("Susan · Walk In")).toBeInTheDocument();
+  });
+
+  it.each([
+    ['Paid',null,'pay','checks.closed_notice'],
+    ['Draft','Read failed','pay','checks.load_notice'],
+    ['Draft',null,'pay','errors.please_print_first'],
+    ['Draft',null,'split','checks.split_notice'],
+  ] as const)('rejects %s error=%s action=%s with a reason', (status,error,action,reason) => {
+    mockRootStoreState.selectedOrder = {...order,status,invoice_printed:0};
+    mockPosStore.posProfile = {name: 'POS-001', enable_payment_without_printing: 0};
+    mockRootStoreState.selectedOrderError = error;
+    mockRootStoreState.selectedOrderItems = [];
+    const consume = vi.fn();
+    try {
+      render(<Orders onRegister={() => {}} intent={{action,invoice:order.name}} consumeIntent={consume} />);
+      expect(consume).toHaveBeenCalledOnce();
+      expect(showToast.error).toHaveBeenCalledExactlyOnceWith(reason);
+      expect(screen.queryByTestId('payment-dialog')).toBeNull();
+      expect(screen.queryByTestId('split-dialog')?.getAttribute('data-open')).not.toBe('true');
+    } finally { mockRootStoreState.selectedOrderError = null; }
+  });
+
+  it('admits a register Pay request when this till permits payment before printing', () => {
+    mockPosStore.posProfile = {name: 'POS-001', enable_payment_without_printing: 1};
+    mockRootStoreState.selectedOrder = {...order, invoice_printed: 0};
+    render(<Orders intent={{action: 'pay', invoice: order.name}} />);
+    expect(screen.getByTestId('payment-dialog')).toBeVisible();
+    expect(showToast.error).not.toHaveBeenCalled();
+  });
+
+  it('marks a partial payment and avoids an empty walk-in customer line', () => {
+    const check = {...order,grand_total:100,paid_amount:25,custom_guest_label:'',restaurant_table:'T2'};
+    mockRootStoreState.orders = [check] as never;
+    render(<Orders />);
+    const card = screen.getByTestId('card');
+    expect(within(card).getByText('checks.part_paid')).toBeVisible();
+    expect(card).not.toHaveTextContent('Walk In');
+    expect(card.querySelector('p:empty')).toBeNull();
+  });
+
+  it('shows the printed state beside the selected check number', () => {
+    render(<Orders />);
+    const heading = screen.getAllByText(order.name).find(node => !node.closest('[data-testid="card"]'))!;
+    const header = heading.closest('.justify-between')!;
+    expect(within(header as HTMLElement).getByText('order.printed')).toBeVisible();
+    expect(within(header as HTMLElement).queryByText('order_status_types.unbilled')).toBeNull();
+  });
+
+  it('closes the selected detail on Escape', () => {
+    const {rerender} = render(<Orders />);
+    expect(screen.getByRole('button',{name:'common.close'})).toBeVisible();
+    fireEvent.keyDown(window,{key:'Escape'});
+    expect(mockRootStoreState.clearSelectedOrder).toHaveBeenCalledOnce();
+    mockRootStoreState.selectedOrder = null;
+    rerender(<Orders />);
+    expect(screen.queryByRole('button',{name:'common.close'})).toBeNull();
   });
 
   it("reports a reduction without a kitchen dispatch when no cancel ticket was created", async () => {
@@ -389,7 +447,7 @@ describe("Orders guest label", () => {
     render(<Orders />);
     fireEvent.click(screen.getByRole("button", { name: "orders.edit_order" }));
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/register"));
-    expect(mockPosStore.setOrderForUpdate).toHaveBeenCalledWith(order.name, order.customer, order.modified, []);
+    expect(mockPosStore.setOrderForUpdate).toHaveBeenCalledWith(order.name, order.customer, order.modified, [], {message:{...order,items:[]}});
     expect(setGuestLabel).toHaveBeenCalledWith("Susan");
     vi.unstubAllGlobals();
   });
@@ -418,16 +476,19 @@ describe("Orders modifiers edit and void parity (R1 M2)", () => {
 
   it("handleEditOrder preserves modifier and bundle linkage/override fields into the cart", async () => {
     const addToOrder = vi.fn().mockResolvedValue(undefined);
+    const setOrderForUpdate = vi.fn();
     Object.assign(mockPosStore, {
       resetOrderState: vi.fn(),
       setSelectedOrderType: vi.fn(),
-      setOrderForUpdate: vi.fn(),
+      setOrderForUpdate,
       setSelectedTable: vi.fn(),
       setSelectedCustomer: vi.fn(),
       addToOrder,
       setGuestLabel: vi.fn(),
     });
     const serverItems = [
+      {name:'voided',item_code:'OLD',qty:0},
+      {name:'packaging',item_code:'BAG',qty:1,is_disposable:1},
       {
         name: "row-rib",
         item_code: "RIBEYE",
@@ -486,6 +547,8 @@ describe("Orders modifiers edit and void parity (R1 M2)", () => {
       fireEvent.click(screen.getByRole("button", { name: "orders.edit_order" }));
       await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/register"));
 
+      const snapshot = setOrderForUpdate.mock.lastCall![3];
+      expect(snapshot.map((row:{invoice_item_name:string}) => row.invoice_item_name)).toEqual(['row-rib','row-ch','row-combo']);
       expect(addToOrder).toHaveBeenCalledTimes(3);
       expect(addToOrder.mock.calls[0][0]).toMatchObject({
         id: "RIBEYE",

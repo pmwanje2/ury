@@ -1,4 +1,36 @@
 {
+  "side_pane": {
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "resize": "Resize"
+  },
+  "checks": {
+    "session_notice": "Your session changed. Sign in again and reopen the check.",
+    "closed_notice": "This check is no longer open. Choose an open check in Orders.",
+    "branch_notice": "This check belongs to another branch. Reopen a check for this till.",
+    "cart_notice": "The selected check changed. Reopen the check and try again.",
+    "load_notice": "The check could not be loaded. Reopen it in Orders and try again.",
+    "split_notice": "This check cannot be split. Choose a check with items that can be divided.",
+    "mode86_active": "86 mode active — tap an item to mark it sold out.",
+    "exit86": "Exit 86 mode",
+    "confirm_sold_out": "Confirm sold out",
+    "sort": "Sort checks",
+    "opened": "Opened",
+    "table": "Table",
+    "server": "Server",
+    "amount": "Amount",
+    "printed": "Printed",
+    "mine": "Mine",
+    "all": "All",
+    "mode86": "86 mode",
+    "send": "Send",
+    "print": "Print check",
+    "pay": "Pay",
+    "split": "Split",
+    "transfer": "Transfer",
+    "send_first": "Send first",
+    "part_paid": "Part-paid"
+  },
   "receipt": {
     "density": "Layout Density",
     "compact": "Compact",
@@ -133,7 +165,7 @@
   },
   "header": {
     "search_placeholder_default": "Search orders, menu items, or customers...",
-    "search_placeholder_orders": "Search Orders",
+    "search_placeholder_orders": "Check #, table, guest or server",
     "search_placeholder_menu": "Search Menu",
     "clear_cache": "Clear Cache",
     "logout": "Logout",
@@ -788,13 +820,13 @@
     "aggregators": "Aggregators"
   },
   "order_status_types": {
-    "draft": "Draft",
-    "unbilled": "Unbilled",
-    "recently_paid": "Recently Paid",
+    "draft": "Printed",
+    "unbilled": "Open",
+    "recently_paid": "Closed today",
     "paid": "Paid",
     "consolidated": "Consolidated",
     "return": "Return",
-    "outstanding": "Outstanding"
+    "outstanding": "All open"
   },
   "settings": {
     "title": "Settings",

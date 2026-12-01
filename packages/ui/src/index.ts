@@ -51,3 +51,4 @@ export * from './components/segmented-control';
 export * from './components/chat-markdown';
 export * from './components/searchable-select';
 export * from './components/menu-modifiers'
+export * from './components/side-pane';

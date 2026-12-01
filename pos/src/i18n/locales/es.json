@@ -1,4 +1,36 @@
 {
+  "side_pane": {
+    "collapse": "Contraer",
+    "expand": "Expandir",
+    "resize": "Cambiar tamaño"
+  },
+  "checks": {
+    "session_notice": "La sesión ha cambiado. Vuelve a iniciar sesión y abre la cuenta de nuevo.",
+    "closed_notice": "Esta cuenta ya está cerrada. Elige una cuenta abierta en Pedidos.",
+    "branch_notice": "Esta cuenta pertenece a otra sucursal. Abre una cuenta de esta caja.",
+    "cart_notice": "La cuenta seleccionada ha cambiado. Vuelve a abrirla e inténtalo de nuevo.",
+    "load_notice": "No se pudo cargar la cuenta. Vuelve a abrirla en Pedidos e inténtalo de nuevo.",
+    "split_notice": "Esta cuenta no se puede dividir. Elige una cuenta que contenga artículos que se puedan repartir.",
+    "mode86_active": "Modo 86 activo — toca un artículo para marcarlo como agotado.",
+    "exit86": "Salir del modo 86",
+    "confirm_sold_out": "Confirmar agotado",
+    "sort": "Ordenar cuentas",
+    "opened": "Apertura",
+    "table": "Mesa",
+    "server": "Camarero",
+    "amount": "Importe",
+    "printed": "Impresión",
+    "mine": "Mías",
+    "all": "Todas",
+    "mode86": "Modo agotados",
+    "send": "Enviar",
+    "print": "Imprimir cuenta",
+    "pay": "Cobrar",
+    "split": "Dividir",
+    "transfer": "Transferir",
+    "send_first": "Enviar primero",
+    "part_paid": "Pago parcial"
+  },
   "captain": {
     "send_new": "Enviar nuevos ({{count}})",
     "send_kitchen": "Enviar a cocina"
@@ -87,7 +119,7 @@
   },
   "header": {
     "search_placeholder_default": "Buscar pedidos, menú o clientes...",
-    "search_placeholder_orders": "Buscar pedidos",
+    "search_placeholder_orders": "N.º de cuenta, mesa, cliente o camarero",
     "search_placeholder_menu": "Buscar menú",
     "clear_cache": "Limpiar caché",
     "logout": "Cerrar sesión",
@@ -733,13 +765,13 @@
     "aggregators": "Agregadores"
   },
   "order_status_types": {
-    "draft": "Borrador",
-    "unbilled": "Sin facturar",
-    "recently_paid": "Pagado reciente",
+    "draft": "Impresa",
+    "unbilled": "Abierta",
+    "recently_paid": "Cerradas hoy",
     "paid": "Pagado",
     "consolidated": "Consolidado",
     "return": "Devolución",
-    "outstanding": "Pendiente"
+    "outstanding": "Todas las abiertas"
   },
   "settings": {
     "title": "Configuración",

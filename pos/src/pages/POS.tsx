@@ -48,7 +48,7 @@ function repeatedLine(row: OrderItem, price: number, catalog?: MenuItem): OrderI
   };
 }
 
-export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetail }: React.ComponentProps<typeof OrderPanel> & { checkDetail?: React.ReactNode; lastRound?: { invoice: string; lines: OrderItem[] } }) {
+export default function POS({ onCheckAction, onRoundSent, onCashierCheck, lastRound, checkDetail }: React.ComponentProps<typeof OrderPanel> & { checkDetail?: React.ReactNode; lastRound?: { invoice: string; lines: OrderItem[] } }) {
   const {
     categories, searchQuery, selectedCategory, setSelectedCategory, isOrderInteractionDisabled,
     quickFilter,
@@ -70,6 +70,7 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
     loadTableOrder,
   } = usePOSStore();
   const layout = useMemo(() => workstation(posProfile?.custom_workstation_layout, currency || ''), [posProfile, currency]);
+  const [manageAvailability, setManageAvailability] = useState(false);
   const [page, setPage] = useState('');
   const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(false);
   const searching = Boolean(searchQuery?.trim());
@@ -340,7 +341,7 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col overflow-hidden lg:flex-row">
       {canShowCategories && (
-        <div className={cn("min-h-0 max-h-[35%] overflow-auto lg:block lg:max-h-none lg:shrink-0", !showMobileCategories && "hidden")}>
+        <div className={cn("min-h-0 max-h-[35%] overflow-auto lg:overflow-visible lg:block lg:max-h-none lg:shrink-0", !showMobileCategories && "hidden")}>
           <Sidebar disabled={isMenuInteractionDisabled()} />
         </div>
       )}
@@ -368,7 +369,7 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
                 {t('pos_sidebar.categories')}
               </button>}
               {canShowCategories && selectedCategory && <button type="button" onClick={() => setSelectedCategory('')}
-                className="min-h-11 shrink-0 rounded-full bg-muted px-3">
+                className="min-h-11 shrink-0 rounded-full bg-muted px-3 lg:hidden">
                 {selectedCategoryLabel} <span aria-hidden="true">×</span>
               </button>}
               <QuickFilterButton filter="all" icon={Star} label={t('common.all')} />
@@ -394,6 +395,8 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
                   {t('privileged_actions.open_item')}
                 </button>
               )}
+              {branch && company && itemAvailabilityActions && <button type="button" aria-pressed={manageAvailability}
+                className={cn("min-h-11 shrink-0 rounded-full border px-3", manageAvailability && "border-amber-500 bg-amber-100 text-amber-950")} onClick={() => setManageAvailability(value => !value)}>{t('checks.mode86')}</button>}
               {branch && company && itemAvailabilityActions && <SoldOutSheet key={branch}
                 branch={branch} company={company} availability={availabilityMap} actions={itemAvailabilityActions} />}
               {layout.pages.length > 0 && <div className="flex gap-1 overflow-x-auto">
@@ -406,11 +409,19 @@ export default function POS({ onRoundSent, onCashierCheck, lastRound, checkDetai
           </div>
         </div>
 
-        <MenuList pageItems={layout.pages.length ? (activePage?.items ?? menuItems?.map(row => row.item)) : undefined} onItemClick={handleItemClick} availabilityMap={availabilityMap} availabilityStale={availabilityStale}
+        {manageAvailability && branch && company && itemAvailabilityActions && (
+          <div role="status" aria-label={t('checks.mode86')}
+            className="flex items-center justify-between gap-3 border-y border-amber-400 bg-amber-100 px-4 py-2 text-sm font-semibold text-amber-950">
+            <span>{t('checks.mode86_active')}</span>
+            <button type="button" className="min-h-11 shrink-0 rounded-md border border-amber-700 px-3"
+              onClick={() => setManageAvailability(false)}>{t('checks.exit86')}</button>
+          </div>
+        )}
+        <MenuList manageAvailability={manageAvailability && Boolean(branch && company && itemAvailabilityActions)} pageItems={layout.pages.length ? (activePage?.items ?? menuItems?.map(row => row.item)) : undefined} onItemClick={handleItemClick} availabilityMap={availabilityMap} availabilityStale={availabilityStale}
           itemAvailabilityActions={itemAvailabilityActions} />
       </div>
       {checkDetail ? <section className="h-full w-full overflow-y-auto bg-background lg:w-1/2">{checkDetail}</section>
-        : <OrderPanel onRoundSent={onRoundSent} onCashierCheck={onCashierCheck} availabilityMap={availabilityMap} />}
+        : <OrderPanel onCheckAction={onCheckAction} onRoundSent={onRoundSent} onCashierCheck={onCashierCheck} availabilityMap={availabilityMap} />}
       {noSale && <TillCashDialog initialTab="No Sale" open onOpenChange={setNoSale} />}
       {isDialogOpen && <ProductDialog initialQuantity={dialogQuantity} onClose={() => setIsDialogOpen(false)} />}
       {pendingRound && pendingRound.invoice === orderId && (
