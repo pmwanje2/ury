@@ -33,10 +33,10 @@ const Sidebar = ({ disabled }: SidebarProps) => {
   };
 
   return (
-    <SidebarContainer className="w-48" disabled={disabled}>
+    <SidebarContainer className="w-48 xl:w-56" disabled={disabled}>
       {/* Categories List */}
-      <nav className="flex-1 p-3 overflow-y-auto">
-        <SidebarCard className="p-3">
+      <nav className="flex-1 p-2 overflow-y-auto">
+        <SidebarCard className="p-2">
           {/* Section Title */}
           <h2 className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-3 px-1">
             {t('pos_sidebar.categories')}
@@ -52,7 +52,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
             {/* Active indicator bar */}
             {selectedCategory === '' && <SidebarActiveIndicator />}
             
-            <div className="flex min-w-0 flex-1 items-center gap-3 ms-1">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <Grid3X3 className="w-4 h-4 text-gray-500" />
               <span className="min-w-0 flex-1 truncate" title={t('pos_sidebar.all_items')}>{t('pos_sidebar.all_items')}</span>
             </div>
@@ -81,7 +81,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
                 >
                   {/* Active indicator bar */}
                   {isActive && <SidebarActiveIndicator />}
-                  <div className="flex min-w-0 flex-1 items-center gap-3 ms-1">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <CategoryIcon
                       name={category.icon}
                       courseName={category.name}

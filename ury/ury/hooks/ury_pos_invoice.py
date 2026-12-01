@@ -917,7 +917,7 @@ def validate_credit_and_room_charge_before_submit(doc, method=None):
             doc.get("payments") or [],
         )
 
-    if not getattr(flags, "pos_verified_on_account_checked", False) and profile.get("allow_partial_payment"):
+    if profile.get("allow_partial_payment"):
         precision = doc.precision("outstanding_amount") if callable(getattr(doc, "precision", None)) else 2
         if not isinstance(precision, int) or isinstance(precision, bool):
             precision = 2
@@ -933,6 +933,9 @@ def validate_credit_and_room_charge_before_submit(doc, method=None):
                     "[POS-CREDIT-001] " + frappe._("Select a named customer account."),
                     frappe.ValidationError,
                 )
+            credit.enforce_credit_status(customer, doc.company, frappe.db.get_value("Customer", customer, "disabled"))
+            if getattr(flags, "pos_verified_on_account_checked", False):
+                return
             limit = credit.credit_limit(customer, doc.company)
             if limit <= 0:
                 frappe.throw(

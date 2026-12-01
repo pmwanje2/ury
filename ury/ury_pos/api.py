@@ -4472,7 +4472,7 @@ def process_pending_fiscal_reprints():
 def credit_accounts(pos_profile: str, query: str):
     from pypika.terms import ExistsCriterion
 
-    from ury.ury_pos.credit import CUSTOMER_CREDIT_LIMIT_ORDER, balance, default_accounts, require_credit_access
+    from ury.ury_pos.credit import CUSTOMER_CREDIT_LIMIT_ORDER, balance, credit_limit, default_accounts, is_credit_held, overdue_limit_exceeded, require_credit_access
 
     profile = frappe.get_doc('POS Profile', pos_profile)
     require_credit_access(profile)
@@ -4485,8 +4485,9 @@ def credit_accounts(pos_profile: str, query: str):
     customer = frappe.qb.DocType('Customer')
     credit_row = frappe.qb.DocType('Customer Credit Limit')
     eligible = frappe.qb.from_(credit_row).select(credit_row.name).where(
-        (credit_row.parenttype == 'Customer') & (credit_row.parentfield == 'credit_limits')
-        & (credit_row.parent == customer.name) & (credit_row.company == profile.company)
+        (((credit_row.parenttype == 'Customer') & (credit_row.parent == customer.name))
+         | ((credit_row.parenttype == 'Customer Group') & (credit_row.parent == customer.customer_group)))
+        & (credit_row.parentfield == 'credit_limits') & (credit_row.company == profile.company)
         & (credit_row.credit_limit > 0)
     )
     accounts = frappe.qb.get_query(
@@ -4527,13 +4528,14 @@ def credit_accounts(pos_profile: str, query: str):
             ) or 0.0
     result = []
     for row in accounts:
-        if row.name not in by_customer:
+        limit = by_customer.get(row.name) or credit_limit(row.name, profile.company)
+        if limit <= 0:
             continue
-        limit = by_customer[row.name]
         outstanding = balance(row.name, profile.company)
         result.append(dict(name=row.name, customer_name=row.customer_name, balance=outstanding,
                            limit=limit, available=frappe.utils.flt(limit)-outstanding,
-                           currency=currency, conversion_rate=conversion_rate))
+                           currency=currency, conversion_rate=conversion_rate,
+                           credit_hold=is_credit_held(row.name), overdue_blocked=overdue_limit_exceeded(row.name, profile.company)[0]))
     return result
 
 

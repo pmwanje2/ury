@@ -22,6 +22,8 @@ class Credit(unittest.TestCase):
         self.enterContext(patch.object(api, "getBranch", return_value="West"))
         self.f.PermissionError = PermissionError
         self.f.ValidationError = ValueError
+        self.f._ = lambda msg: msg
+        self.f.db.get_single_value.return_value = 0
         self.f.throw.side_effect = lambda msg, exc=ValueError, **kw: self.fail_with(
             exc, msg
         )
@@ -106,7 +108,7 @@ class Credit(unittest.TestCase):
 
     def value(self, dt, filters, field=None, **kw):
         if dt == "Customer":
-            return self.disabled
+            return None if isinstance(field, list) else self.disabled
         if dt == "Customer Credit Limit":
             self.assertEqual(filters["parenttype"], "Customer")
             self.assertEqual(filters["company"], "Hotel")

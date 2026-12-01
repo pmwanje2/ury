@@ -167,6 +167,8 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         self.enterContext(patch.object(api, "getBranch", return_value="West"))
         self.f.PermissionError = PermissionError
         self.f.ValidationError = ValueError
+        self.f._ = lambda msg: msg
+        self.f.db.get_single_value.return_value = 0
         self.f.throw.side_effect = self._throw
         self.f.get_roles.return_value = ["URY Cashier"]
         self.f.session.user = "cashier@example.com"
@@ -270,6 +272,56 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "POS-CREDIT-005"):
             order._enforce_on_account(self.invoice, self.profile, 0, on_account_approval="token")
 
+    def test_hold_release_date_boundary(self):
+        with patch.object(credit, "today", return_value="2026-12-01"):
+            for release, held in [(None, True), ("2026-12-02", True), ("2026-12-01", False), ("2026-11-30", False)]:
+                with self.subTest(release=release):
+                    self.f.db.get_value.side_effect = None
+                    self.f.db.get_value.return_value = frappe._dict(is_frozen=0, on_hold=1, release_date=release)
+                    self.assertEqual(credit.is_credit_held("AC-1"), held)
+
+    def test_invoice_hook_rechecks_hard_blocks_after_order_verification(self):
+        self.invoice.flags.update(pos_verified_room_charge=True, pos_verified_on_account_checked=True)
+        for disabled, held, overdue, code in [(1, False, False, "002"), (0, True, False, "005"), (0, False, True, "006")]:
+            with self.subTest(code=code), patch.object(ury_pos_invoice, "frappe", self.f), \
+                    patch.object(credit, "is_credit_held", return_value=held), \
+                    patch.object(credit, "overdue_limit_exceeded", return_value=(overdue, 60, 50)):
+                self.f.db.get_value.side_effect = None
+                self.f.db.get_value.return_value = disabled
+                with self.assertRaisesRegex(ValueError, "POS-CREDIT-" + code):
+                    ury_pos_invoice.validate_credit_and_room_charge_before_submit(self.invoice)
+
+    def test_balance_includes_optional_in_house_commitments_once(self):
+        import sys
+        from types import ModuleType
+
+        hotel = ModuleType("kamra.credit")
+        hotel.customer_in_house_exposure = lambda customer, company: 30
+        with patch.dict(sys.modules, {"kamra.credit": hotel}), \
+                patch.object(credit, "_committed_exposure", return_value=90):
+            self.assertEqual(credit.balance("AC-1", "Hotel"), 110)
+            self.assertEqual(credit.balance("AC-1", "Hotel", current=True), 120)
+
+    def test_group_only_credit_account_appears_in_search(self):
+        self.f.get_all.return_value = []
+        self.f.qb.get_query.return_value.where.return_value.run.return_value = [
+            frappe._dict(name="AC-1", customer_name="Acme")
+        ]
+        original = self.f.db.get_value.side_effect
+        def value(dt, filters, field, **kwargs):
+            if field == "customer_group":
+                return "Trade"
+            if dt == "Customer Credit Limit":
+                return 500 if filters["parenttype"] == "Customer Group" else 0
+            return original(dt, filters, field, **kwargs)
+        self.f.db.get_value.side_effect = value
+        with patch.object(api, "frappe", self.f):
+            rows = api.credit_accounts("Till A", "Acme")
+        self.assertIn("customer_group", str(self.f.qb.get_query.return_value.where.call_args.args[0]))
+        self.assertEqual(rows[0]["limit"], 500)
+        self.assertFalse(rows[0]["credit_hold"])
+        self.assertFalse(rows[0]["overdue_blocked"])
+
     def test_group_threshold_blocks_only_above_limit(self):
         self.f.db.get_single_value.return_value = 1
         self.f.get_cached_value.side_effect = None
@@ -277,7 +329,7 @@ class TestOnAccountOverLimitGate(unittest.TestCase):
         self.f.db.get_value.side_effect = lambda dt, filters, field: (
             50 if filters["parenttype"] == "Customer Group" else 0
         )
-        with patch("erpnext.selling.doctype.customer.customer.get_customer_overdue_amount", return_value=51) as overdue:
+        with patch("erpnext.selling.doctype.customer.customer.get_customer_overdue_amount", return_value=51, create=True) as overdue:
             self.assertEqual(credit.overdue_limit_exceeded("AC-1", "Hotel"), (True, 51, 50))
             overdue.return_value = 50
             self.assertEqual(credit.overdue_limit_exceeded("AC-1", "Hotel"), (False, 50, 50))

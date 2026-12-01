@@ -2209,6 +2209,11 @@ class TestOverrideContract(unittest.TestCase):
     def test_on_account_issuance_caps_company_currency_proposed_charge(self):
         self.assert_capped_claim("on_account_over_limit", {"proposed": 185000, "currency": "UGX", "limit": 100000})
 
+    def test_on_account_percent_cap_uses_company_bill_and_limit(self):
+        self.assert_capped_claim("on_account_over_limit", {
+            "proposed": 99000, "currency": "UGX", "limit": 50000, "percent": 1,
+        })
+
     def test_room_charge_issuance_converts_foreign_claim_amount(self):
         self.assert_capped_claim("room_charge_over_limit", {"amount": 50, "currency": "USD"})
 

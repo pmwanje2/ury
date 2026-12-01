@@ -1620,6 +1620,7 @@ _INVOICE_APPROVAL_AMOUNT_FIELDS = {
     "cancel_check": "amount",
     "offline_tender": "amount",
     "room_charge_over_limit": "amount",
+    "on_account_over_limit": "proposed",
     "over_halo_tender": "amount",
 }
 _TILL_AMOUNT_APPROVALS = {"paid_out", "cash_pickup", "cash_loan", "no_sale"}
@@ -1751,6 +1752,17 @@ def _over_short_claim_context(reference_doctype, reference_name, profile, claim)
     )
 
 
+def _approval_percent(privilege, claim):
+    if privilege == "on_account_over_limit":
+        # The bill amount as a percentage of the customer's company credit line.
+        limit = _parse_optional_number(claim.get("limit")) or 0
+        proposed = _parse_optional_number(claim.get("proposed")) or 0
+        if limit <= 0 or proposed <= 0:
+            _refuse("POS-AUTH-CHANGED", "A positive charge and credit limit are required.", frappe.ValidationError)
+        return proposed * 100 / limit
+    return _parse_optional_number(claim.get("percent"))
+
+
 def _claim_approval_amount(reference_doctype, reference_name, profile, privilege, claim):
     """Price the action against persisted FX and keep the signed claim in transaction units."""
     if privilege == "over_short_close":
@@ -1760,7 +1772,7 @@ def _claim_approval_amount(reference_doctype, reference_name, profile, privilege
     amount = _parse_optional_number(claim.get(amount_field))
     if privilege == "on_account_over_limit":
         # Credit is calculated and claimed in company currency at settlement.
-        return _parse_optional_number(claim.get("proposed"))
+        return amount
     if privilege == "open_item":
         amount = _open_item_claim_amount(claim)
     if privilege == "over_halo_tender" and isinstance(claim.get("tenders"), list):
@@ -1860,7 +1872,7 @@ def authorise(
     _validate_privilege(privilege)
     parsed_claim = _parse_claim(claim)
     claim_json = _canonical_claim_json(parsed_claim)
-    pct = _parse_optional_number(parsed_claim.get("percent"))
+    pct = _approval_percent(privilege, parsed_claim)
     pg = cint(parsed_claim.get("privilege_group") or 0)
 
     requester = frappe.session.user
@@ -2207,7 +2219,7 @@ def consume(
     token_hash = _token_digest(token.strip())
     parsed_claim = _parse_claim(claim)
     claim_json = _canonical_claim_json(parsed_claim)
-    pct = _parse_optional_number(parsed_claim.get("percent"))
+    pct = _approval_percent(privilege, parsed_claim)
     # Mutation handlers supply the amount computed from locked invoice data.
     # The canonical claim still uses the original transaction amounts.
     pg = cint(parsed_claim.get("privilege_group") or 0)

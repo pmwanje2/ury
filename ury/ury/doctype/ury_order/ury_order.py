@@ -6473,7 +6473,7 @@ def _enforce_on_account(
     consume_token=True,
 ):
     from ury.ury_pos import override
-    from ury.ury_pos.credit import balance, credit_limit, default_accounts, require_credit_access
+    from ury.ury_pos.credit import balance, credit_limit, default_accounts, enforce_credit_status, require_credit_access
     from ury.ury_pos.offline_tenders import currency_precision
 
     bills = (invoice, target) if target else (invoice,)
@@ -6495,8 +6495,7 @@ def _enforce_on_account(
     require_credit_access(profile)
     if not frappe.has_permission('Customer', 'read', doc=customer):
         frappe.throw(_('Not permitted to use this account.'), frappe.PermissionError)
-    if customer_disabled != 0:
-        frappe.throw(coded_message("CREDIT-002", _("This customer is inactive.")), frappe.ValidationError)
+    enforce_credit_status(customer, invoice.company, customer_disabled)
     limit = credit_limit(customer, invoice.company)
     if limit <= 0:
         frappe.throw(

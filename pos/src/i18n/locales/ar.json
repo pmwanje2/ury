@@ -242,6 +242,8 @@
     "reference_label": "المرجع: {{ref}}",
     "account_amount": "على الحساب: {{amount}}",
     "charge_account": "قيد على الحساب",
+    "credit_hold": "إيقاف الائتمان",
+    "overdue": "متأخر السداد",
     "account_balance": "الرصيد",
     "account_limit": "حد الائتمان",
     "account_available": "الائتمان المتاح",

@@ -34,7 +34,8 @@ vi.mock('../src/offline/cashier', async (importOriginal) => {
   };
 });
 
-vi.mock('@ury/core', () => ({
+vi.mock('@ury/core', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@ury/core')>(),
   formatCurrency: (amount: number, code?: string) => `${code || 'UGX'} ${Number(amount).toFixed(code === 'UGX' ? 0 : 2)}`,
   parseFrappeError: vi.fn((err: any, fallback?: string) => err?.message || fallback || 'Error'),
   printWithQz: vi.fn(),
@@ -305,6 +306,7 @@ describe('POS-PR-6 UI RED/GREEN: PaymentDialog G25 reference & G22 FX tender + S
 
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
     const billBtn = await screen.findByText('POS-INV-777');
+    expect(billBtn.closest('button')).toHaveTextContent('UGX 350,000');
     fireEvent.click(billBtn);
 
     expect(await screen.findByText(/MOMO-REF-555/)).toBeInTheDocument();
