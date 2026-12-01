@@ -828,6 +828,25 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
 
     # --- 2. Sent item reduction via reduce_order_item_qty (row 6) ---
 
+    def test_reduction_returns_locked_and_final_persisted_versions_and_quantities(self):
+        self.h.frappe.session.user = "manager@example.test"
+        inv = self.h.add_invoice()
+        before = inv.modified
+        persisted = "2026-11-24 10:01:00.123456"
+        db_read = self.h.frappe.db.get_value.side_effect
+
+        def read_after_save(doctype, name=None, field=None, **kwargs):
+            if (doctype, name, field) == ("POS Invoice", inv.name, "modified") and inv.save.called:
+                return persisted
+            return db_read(doctype, name, field, **kwargs)
+
+        # A document hook may write through a second Document instance.
+        self.h.frappe.db.get_value.side_effect = read_after_save
+        result = self.qty_mod.reduce_order_item_qty(inv.name, "ROW-1", 0, reason="VOID-GUEST")
+        self.assertEqual(result["previous_modified"], before)
+        self.assertEqual(result["changed_quantities"], {"ROW-1": 0})
+        self.assertEqual(result["modified"], persisted)
+
     def test_reduce_sent_item_requires_reason_before_mutation(self):
         self.h.frappe.session.user = "manager@example.test"
         inv = self.h.add_invoice()
