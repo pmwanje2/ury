@@ -37,3 +37,20 @@ class TestShiftState(unittest.TestCase):
 
     def test_cutoff_boundary(self):
         self.assert_state("2026-12-02 04:00:01", "expired", cutoff="04:00:00", deadline="2026-12-02 04:00:00")
+
+    def test_check_age_rules(self):
+        _, frappe, context, _, _ = fixtures.TestMultiOutletSwitcherAndBusinessDate._env(self)
+        class Rule(fixtures.Row):
+            def as_dict(self):
+                return dict(self)
+        rules = [Rule(alert_type="Check Age Warning", branch=None, enabled=1, threshold_minutes=15),
+                 Rule(alert_type="Check Age Warning", branch="Bar", enabled=1, threshold_minutes=30),
+                 Rule(alert_type="Check Age Critical", branch="Bar", enabled=1, threshold_minutes=45)]
+        frappe.get_single = lambda dt: fixtures.Row(custom_alerts=rules)
+        for branch, warning, critical in [("Bar", 30, 45), ("Cafe", 15, None), (None, 15, None)]:
+            frappe.get_cached_value.return_value = branch
+            result = context._check_age_thresholds("Till")
+            self.assertEqual(result.get("check_age_warning_minutes"), warning)
+            self.assertEqual(result.get("check_age_critical_minutes"), critical)
+        rules.clear()
+        self.assertIsNone(context._check_age_thresholds("Till").get("check_age_warning_minutes"))

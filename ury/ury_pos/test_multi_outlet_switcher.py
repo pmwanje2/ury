@@ -352,6 +352,7 @@ class TestMultiOutletSwitcherAndBusinessDate(unittest.TestCase):
                 {
                     "frappe": frappe,
                     "frappe.utils": utils,
+                    "frappe.model.document": _stub("frappe.model.document", Document=object),
                     "frappe.core": _stub("frappe.core"),
                     "frappe.core.doctype": _stub("frappe.core.doctype"),
                     "frappe.core.doctype.user_permission": _stub("frappe.core.doctype.user_permission"),
