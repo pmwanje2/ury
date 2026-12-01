@@ -38,8 +38,8 @@ class TestShiftWindow(unittest.TestCase):
 		self.invoice.validate_pos_opening_entry()
 		self.assertEqual(before, [getattr(self.invoice, field) for field in fields])
 
-	def check_refused(self):
-		with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-001"):
+	def check_refused(self, code="001"):
+		with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-" + code):
 			self.invoice.validate_pos_opening_entry()
 
 	def test_automatic_cross_midnight(self):
@@ -56,11 +56,11 @@ class TestShiftWindow(unittest.TestCase):
 
 	def test_cutoff_ends_business_day(self):
 		self.invoice.posting_time = "04:00:00"
-		self.check_refused()
+		self.check_refused("002")
 
 	def test_midnight_cutoff(self):
 		self.cutoff.return_value = timedelta(0)
-		self.check_refused()
+		self.check_refused("002")
 
 	def configure_hotel(self, business_date):
 		values = {
@@ -76,7 +76,7 @@ class TestShiftWindow(unittest.TestCase):
 	def test_same_calendar_day_after_cutoff(self):
 		self.opening.period_start_date = "2026-11-24 02:30:00"
 		self.invoice.posting_time = "05:15:00"
-		self.check_allowed()
+		self.check_refused("002")
 
 	def test_missing_posting_date(self):
 		self.invoice.posting_date = None
@@ -88,13 +88,13 @@ class TestShiftWindow(unittest.TestCase):
 		self.configure_hotel("2026-11-23")
 		self.check_allowed()
 		self.configure_hotel("2026-11-24")
-		self.check_refused()
+		self.check_refused("002")
 
 	def test_blank_property_date_uses_profile_cutoff(self):
 		self.configure_hotel(None)
 		self.check_allowed()
 		self.invoice.posting_time = "04:00:00"
-		self.check_refused()
+		self.check_refused("002")
 
 	def test_matching_hotel_date(self):
 		self.configure_hotel("2026-11-23")
@@ -103,18 +103,18 @@ class TestShiftWindow(unittest.TestCase):
 		self.check_allowed()
 		self.configure_hotel("2026-11-24")
 		self.invoice.custom_business_date = "2026-11-23"
-		self.check_refused()
+		self.check_refused("002")
 
 	def test_forged_invoice_date_matching_opening_cannot_extend_shift(self):
 		self.opening.custom_business_date = "2026-11-23"
 		self.invoice.posting_time = "05:00:00"
 		self.invoice.custom_business_date = "2026-11-23"
-		self.check_refused()
+		self.check_refused("002")
 
 	def test_hotel_date_cannot_extend_stale_shift(self):
 		self.opening.period_start_date = "2026-11-22 22:00:00"
 		self.opening.custom_business_date = self.invoice.custom_business_date = "2026-11-22"
-		self.check_refused()
+		self.check_refused("002")
 
 	def test_before_opening(self):
 		self.invoice.posting_date = "2026-11-23"
@@ -191,3 +191,36 @@ class TestShiftWindow(unittest.TestCase):
 			with self.subTest(entries=entries):
 				self.entries.return_value = entries
 				self.check_refused()
+
+	def test_same_afternoon_after_audit(self):
+		self.opening.period_start_date = "2026-11-24 08:00:00"
+		self.opening.custom_business_date = "2026-11-23"
+		self.invoice.posting_time = "15:09:00"
+		self.configure_hotel("2026-11-24")
+		self.check_refused("002")
+
+	def configure_completed_audit(self):
+		self.configure_hotel("2026-11-23")
+		self.db.exists.side_effect = None
+		self.db.exists.return_value = True
+		base_get = self.db.get_value.side_effect
+		def get(dt, *args, **kwargs):
+			if dt == "Night Audit Run":
+				self.assertEqual(args[0]["property"], "Harbour Hotel")
+				self.assertEqual(str(args[0]["business_date"]), "2026-11-23")
+				return frappe._dict(name="AUDIT", modified=datetime(2026, 11, 24, 1))
+			return base_get(dt, *args)
+		self.db.get_value.side_effect = get
+
+	def test_completed_audit_before_property_advance(self):
+		self.configure_completed_audit()
+		self.check_refused("002")
+
+	def test_verified_offline_before_completed_audit(self):
+		self.configure_completed_audit()
+		self.invoice.flags = frappe._dict(ury_trusted_offline_capture=True,
+			_ury_offline_posting_dt=datetime(2026, 11, 24, 0, 30))
+		self.check_allowed()
+		self.assertEqual(self.invoice.custom_late_after_audit, 1)
+		self.invoice.flags._ury_offline_posting_dt = datetime(2026, 11, 24, 1)
+		self.check_refused("002")
