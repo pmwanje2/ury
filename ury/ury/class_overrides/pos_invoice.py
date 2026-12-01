@@ -1,4 +1,3 @@
-from datetime import timedelta
 from html import escape
 
 import frappe
@@ -148,7 +147,7 @@ class CustomPOSInvoice(POSInvoice):
 				self.set_posting_time = 0
 
 	def validate_pos_opening_entry(self):
-		from frappe.utils import get_datetime, get_time, getdate
+		from frappe.utils import get_datetime, get_time
 
 		if not self.posting_date:
 			frappe.throw(_("POS-SHIFT-001: Posting date is required."))

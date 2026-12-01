@@ -96,6 +96,7 @@ export interface PosProfileLimited {
   check_age_critical_minutes?: number;
   expected_business_date?: string | null;
   business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
+  business_date_lagging_at?: string | null;
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
@@ -198,6 +199,7 @@ export interface PosProfileFull extends CoversProfile {
   check_age_critical_minutes?: number;
   expected_business_date?: string | null;
   business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
+  business_date_lagging_at?: string | null;
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
@@ -271,6 +273,7 @@ export interface PosProfileCombined extends PosProfileFull {
   check_age_critical_minutes?: number;
   expected_business_date?: string | null;
   business_date_state?: 'current' | 'lagging' | 'expiring' | 'expired' | 'unknown';
+  business_date_lagging_at?: string | null;
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
@@ -416,6 +419,7 @@ function combinePosProfiles(
     check_age_critical_minutes: limitedProfile.check_age_critical_minutes ?? fullProfile.check_age_critical_minutes,
     expected_business_date: limitedProfile.expected_business_date ?? fullProfile.expected_business_date,
     business_date_state: limitedProfile.business_date_state ?? fullProfile.business_date_state,
+    business_date_lagging_at: limitedProfile.business_date_lagging_at ?? fullProfile.business_date_lagging_at,
     shift_post_until: limitedProfile.shift_post_until ?? fullProfile.shift_post_until,
     shift_clock: limitedProfile.shift_clock ?? fullProfile.shift_clock,
     shift_clock_received_at: Date.now(),

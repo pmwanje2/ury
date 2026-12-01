@@ -15,7 +15,7 @@ Design invariants:
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 import frappe
@@ -585,6 +585,10 @@ def get_business_date_and_report_meta(pos_profile: str, user: str | None = None)
     start = datetime.fromisoformat(str(started)) if started else None
     deadline = posting_deadline(start, business_date, cutoff, hotel_date) if start else None
     business_date = business_date or (str(business_day(start, cutoff)) if start else None)
+    lagging_at = None
+    if business_date and not hotel_date:
+        next_day = date.fromisoformat(business_date) + timedelta(days=1)
+        lagging_at = datetime.combine(next_day, cutoff or time.min)
     if deadline and now >= deadline:
         state = "expired"
     elif deadline and deadline - now < timedelta(hours=1):
@@ -597,6 +601,7 @@ def get_business_date_and_report_meta(pos_profile: str, user: str | None = None)
         **_check_age_thresholds(pos_profile),
         "expected_business_date": expected,
         "business_date_state": state,
+        "business_date_lagging_at": str(lagging_at) if lagging_at else None,
         "shift_post_until": str(deadline) if deadline else None,
         "shift_clock": str(now),
         "active_opening_entry": active_shift.get("name") if active_shift else None,
