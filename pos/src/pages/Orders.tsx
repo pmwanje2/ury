@@ -53,7 +53,7 @@ import ReopenAdjustCheckDialog from '../components/ReopenAdjustCheckDialog';
 import { formatMoneyAmount } from '../lib/void-return-api';
 import { parseFrappeError } from '@ury/core';
 import { formatMergedTableLabel } from '../lib/table-utils';
-import { t } from '../i18n';
+import { getActiveLanguage, t } from '../i18n';
 import {
   getPrintWarningState,
   formatFrappeDatetime,
@@ -368,11 +368,18 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
   }, [orderSearchQuery]);
 
 
+  const [ageClock, setAgeClock] = React.useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setAgeClock(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
   function checkTimes(order: POSInvoice) {
-    const clock = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleTimeString('en-US', {
-      hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+    const clock = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleTimeString(getActiveLanguage(), {
+      hourCycle: 'h23', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
     });
-    const age = order.age_minutes;
+    const age = order.age_origin_ms === undefined ? order.age_minutes
+      : Math.max(order.age_minutes ?? 0, Math.floor((ageClock - order.age_origin_ms) / 60000));
     const warning = posStore.posProfile?.check_age_warning_minutes;
     const critical = posStore.posProfile?.check_age_critical_minutes;
     const color = age !== undefined && critical && age >= critical ? 'text-red-700'

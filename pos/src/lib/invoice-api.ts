@@ -70,6 +70,7 @@ export interface POSInvoice {
   room_number?: string | null;
   custom_offline_conflict?: number;
   age_minutes?: number;
+  age_origin_ms?: number;
   items_preview?: Array<{ item_name: string; qty: number }>;
 }
 
@@ -190,7 +191,10 @@ async function enrichOpenChecks<T extends POSInvoice>(invoices: T[]): Promise<T[
   for (const inv of invoices) {
     const age = clock.status === 'fulfilled' && typeof clock.value.message === 'string' && inv.creation
       ? siteMillis(clock.value.message) - siteMillis(inv.creation) : NaN;
-    if (Number.isFinite(age)) inv.age_minutes = Math.max(0, Math.floor(age / 60000));
+    if (Number.isFinite(age)) {
+      inv.age_minutes = Math.max(0, Math.floor(age / 60000));
+      inv.age_origin_ms = Date.now() - age;
+    }
     if (items.status === 'fulfilled' && Array.isArray(items.value.message)) inv.items_preview = items.value.message.filter(row => row.parent === inv.name).map(({ item_name, qty }) => ({ item_name, qty }));
   }
   return invoices;
@@ -348,7 +352,10 @@ export function mapSplitGroupInvoiceToPOSInvoice(inv: SplitGroupInvoice): POSInv
   return {
     name: inv.name,
     creation: inv.creation,
-    age_minutes: inv.age_minutes,
+    ...(inv.age_minutes === undefined ? {} : {
+      age_minutes: inv.age_minutes,
+      age_origin_ms: inv.age_origin_ms ?? Date.now() - inv.age_minutes * 60000,
+    }),
     pos_profile: inv.pos_profile,
     currency: inv.currency,
     efris_irn: inv.efris_irn,
