@@ -286,3 +286,48 @@ class TestGuestSessionReads(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestGuestModifierOrdering(unittest.TestCase):
+    def setUp(self):
+        self.framework, modules = _site_less_frappe()
+        self.api = _load_self_ordering(modules)
+        self.session = Doc(ordering_profile="profile", invoice="check", table="table", name="session")
+        self.profile = Doc(enabled=1, allow_add_to_running_table=1, branch="Main", pos_profile="POS")
+        self.api._resolve_session = MagicMock(return_value=self.session)
+        self.api._elevated = MagicMock()
+        self.framework.get_doc.return_value = self.profile
+        self.group = dict(name="Sauce", required=True, options=[
+            dict(option_code="PREMIUM", item="Pepper", label="Pepper", price_mode="Menu Item Price", qty=1)
+        ])
+        self.menu = dict(item="Steak", has_required_modifiers=True, prompt_on_add=True, modifier_groups=[self.group])
+        self.api.resolve_restaurant_menu.return_value = {"items": [self.menu]}
+
+    def test_guest_product_includes_required_modifier_groups(self):
+        self.framework.db.get_value.return_value = Doc(item_code="Steak", item_name="Steak")
+        self.api._guest_pricing = MagicMock(return_value=("Menu A", "Guest"))
+        self.api._linked_item_options = MagicMock(return_value=[])
+        product = self.api.get_customer_product("session", "Steak")
+        for field in ("modifier_groups", "has_required_modifiers", "prompt_on_add"):
+            self.assertEqual(product.get(field), self.menu[field])
+
+    def test_guest_add_on_uses_validated_price_and_generated_parent_key(self):
+        invoice = MagicMock(items=[], invoice_created=1, invoice_printed=1, currency="UGX")
+        self.api._resolve_or_create_pos_invoice.return_value = invoice, "check"
+        self.api._sanitize_invoice_for_customer = MagicMock()
+        self.api._catalog_gate.return_value = True
+        self.api.price_items_for_invoice.return_value = []
+        validator = MagicMock()
+        def normalize(rows, *args, **kwargs):
+            child = rows[1]
+            return rows, {child["reservation_line_key"]: {"rate": 5000, "is_validated_modifier": True}}
+        validator.validate_and_normalize_order_items.side_effect = normalize
+        with patch.dict(sys.modules, {"ury.ury.api.ury_modifiers": validator}):
+            self.api.add_customer_items("session", [{"item": "Steak", "qty": 2, "modifier_children": [
+                {"custom_modifier_group": "Sauce", "custom_modifier_option": "PREMIUM", "price": 0, "qty": 0.1}
+            ]}])
+        rows = self.api.price_items_for_invoice.call_args.args[0]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["qty"], 2)
+        self.assertEqual(rows[1]["item"], "Pepper")
+        self.assertEqual(rows[1]["custom_parent_line_key"], rows[0]["reservation_line_key"])
+        self.assertEqual(self.api.price_items_for_invoice.call_args.kwargs["price_overrides"][rows[1]["reservation_line_key"]]["rate"], 5000)
