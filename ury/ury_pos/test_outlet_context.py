@@ -62,7 +62,7 @@ class TestShiftState(unittest.TestCase):
 
     def hotel_fixture(self):
         _, frappe, context, api, _ = fixtures.TestMultiOutletSwitcherAndBusinessDate._env(self)
-        business_date = fixtures._load_module("ury.ury_pos.business_date", "ury/ury_pos/business_date.py")
+        from ury.ury_pos import business_date
         frappe.utils.now_datetime = lambda: datetime(2026, 12, 2, 5)
         self.enterContext(patch.object(business_date, "property_business_date", return_value="2026-12-01"))
         return frappe, context, api
@@ -98,8 +98,22 @@ class TestShiftState(unittest.TestCase):
             api.get_shift_state("VIP Lounge POS")
 
     def test_unbilled_queries_exclude_empty_table(self):
-        from inspect import getsource
-        _, _, _, api, _ = fixtures.TestMultiOutletSwitcherAndBusinessDate._env(self)
-        for func in (api.getInvoiceForCashier, api.getPosInvoice):
-            query = getsource(func).split('elif status == "Unbilled":')[1].split('ORDER BY')[0]
-            self.assertIn("COALESCE(restaurant_table, '') != ''", query)
+        import sqlite3
+        from contextlib import closing
+
+        _, frappe, _, api, _ = fixtures.TestMultiOutletSwitcherAndBusinessDate._env(self)
+        queries = []
+        frappe.db.sql = lambda query, *args, **kwargs: queries.append(query) or []
+        with patch.object(api, "getBranch", return_value="Branch"):
+            api.getInvoiceForCashier("Unbilled", frappe.session.user, 20, 0)
+            api.getPosInvoice("Unbilled", 20, 0)
+        where_clauses = [q.split("WHERE")[1].split("ORDER BY")[0] for q in queries if "invoice_printed = 0" in q]
+        self.assertEqual(len(where_clauses), 2)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE checks(branch, status, cashier, invoice_printed, restaurant_table)")
+            for table in (None, "", "T1"):
+                db.execute("INSERT INTO checks VALUES ('Branch','Draft','cashier',0,?)", [table])
+            for where in where_clauses:
+                params = ["Branch", "Draft", "cashier"] if "cashier = " in where else ["Branch", "Draft"]
+                result = db.execute("SELECT restaurant_table FROM checks WHERE " + where.replace("%s", "?"), params)
+                self.assertEqual(result.fetchall(), [("T1",)])

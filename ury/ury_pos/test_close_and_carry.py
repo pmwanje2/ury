@@ -4,6 +4,12 @@ from ury.ury_pos.test_till_close_controls import LoadedSlice2, FakeDoc, Permissi
 
 
 class TestCarry(LoadedSlice2):
+    def setUp(self):
+        super().setUp()
+        from importlib import import_module
+        dates = import_module("ury.ury_pos.business_date")
+        self.enterContext(patch.object(dates, "frappe", self.frappe))
+
     def carry(self, state, token=None):
         self.store.pos_invoices["D"] = FakeDoc(dict(name="D", pos_profile="Main Till", docstatus=0,
             restaurant_table="B", grand_total=37), store=self.store)
@@ -34,3 +40,18 @@ class TestCarry(LoadedSlice2):
             privilege="close_other_till", pos_profile="Main Till", reference_name="OPEN-MAIN-1",
             claim={"action":"carry_open_checks","pos_profile":"Main Till","pos_opening_entry":"OPEN-MAIN-1"})
         self.assertEqual(self.carry("current", "token")["docstatus"], 1)
+
+    def test_force_close_freezes_check_details(self):
+        self.store.pos_invoices["D"] = FakeDoc(dict(name="D", pos_profile="Main Till", docstatus=0,
+            restaurant_table="B", grand_total=37), store=self.store)
+        self.override.mint("token", requester="cashier@example.com", approver="manager@example.com",
+            privilege="reopen_till", pos_profile="Main Till", reference_name="OPEN-MAIN-1",
+            claim={"action":"force_close","pos_profile":"Main Till","pos_opening_entry":"OPEN-MAIN-1",
+                   "reason":"Night audit","discard_pending_movements":False})
+        result = self.tc.force_close_till("Main Till", "OPEN-MAIN-1",
+            [{"mode_of_payment":"Cash","closing_amount":150000}], "Night audit", approval_token="token")
+        closing = self.cs.closings[result["name"]]
+        self.assertTrue(closing.flags.pos_force_close)
+        self.assertEqual(closing.custom_carried_open_checks_amount, 37)
+        self.assertEqual(closing.custom_carried_open_checks, 1)
+        self.assertEqual(closing.custom_carried_checks[0].pos_invoice, "D")
