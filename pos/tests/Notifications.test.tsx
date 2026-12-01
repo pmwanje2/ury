@@ -161,6 +161,30 @@ describe('shared native operational notifications (Dashboard consumer)', () => {
     expect(panel().textContent).not.toContain('ERP notice');
     expect(panel().querySelector('a[href^="/app/"]')).toBeNull();
   });
+  it('counts unread floor alerts independently of its bounded history pages', async () => {
+    const all = Array.from({ length: 41 }, (_, i) => alert({ name: String(i), subject: 'Notice ' + i }));
+    vi.mocked(call.get).mockImplementation(async <T,>(method: string) =>
+      ({ message: method === 'frappe.client.get_count' ? 41 : '2026-10-03 12:00:00' }) as T);
+    fetchAlerts.mockImplementation(async (url: string) => {
+      const params = new URL(url, location.origin).searchParams;
+      const start = Number(params.get('limit_start'));
+      const limit = Number(params.get('limit_page_length'));
+      return { ok: true, json: async () => ({ message: all.slice(start, start + limit) }) };
+    });
+    await act(async () => root.render(<MemoryRouter><FloorAlertsBell /></MemoryRouter>));
+    expect(container.querySelector('button')?.getAttribute('aria-label')).toBe('Floor alerts (41 unread)');
+    expect(container.querySelectorAll('li')).toHaveLength(20);
+    const countCall = vi.mocked(call.get).mock.calls.find(([method]) => method === 'frappe.client.get_count');
+    expect(countCall?.[1]).toMatchObject({ doctype: 'Notification Log', filters: expect.objectContaining({ for_user: session.user, read: 0 }) });
+    await click('Load more');
+    expect(container.querySelectorAll('li')).toHaveLength(40);
+    await click('Load more');
+    expect(container.querySelectorAll('li')).toHaveLength(41);
+    expect(panel().textContent).not.toContain('Load more');
+    for (const [url] of fetchAlerts.mock.calls) {
+      expect(new URL(url, location.origin).searchParams.get('limit_page_length')).toBe('20');
+    }
+  });
   it('marks just the chosen notification read through the native method and keeps other alerts unread', async () => {
     rows.push(alert({ name: 'SHIFT', subject: 'Shift opened' }));
     await render(); await click('Mark read');
