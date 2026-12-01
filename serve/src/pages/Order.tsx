@@ -310,7 +310,7 @@ export default function OrderPage() {
         return
       }
 
-      const menuCheck = validateCartAgainstMenu(activeOrders, menuItems)
+      const menuCheck = validateCartAgainstMenu(activeOrders.filter(row => !row.custom_parent_line_key), menuItems)
       if (!menuCheck.ok) {
         showToast.error(menuCheck.message)
         return

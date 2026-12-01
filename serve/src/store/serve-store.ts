@@ -336,7 +336,9 @@ export const useServeStore = create<ServeState>((set, get) => ({
   },
 
   removeFromOrder: async (uniqueId) => {
-    set({ activeOrders: get().activeOrders.filter((item) => item.uniqueId !== uniqueId) })
+    const rows = get().activeOrders
+    const parentKey = rows.find(row => row.uniqueId === uniqueId)?.reservationLineKey || uniqueId
+    set({ activeOrders: rows.filter(row => row.uniqueId !== uniqueId && row.custom_parent_line_key !== parentKey) })
   },
 
   updateQuantity: async (uniqueId, quantity) => {
@@ -346,11 +348,14 @@ export const useServeStore = create<ServeState>((set, get) => ({
       return
     }
     if (!get().validateQuantity(quantity)) return
-    set({
-      activeOrders: get().activeOrders.map((item) =>
-        item.uniqueId === uniqueId ? { ...item, quantity } : item
-      ),
-    })
+    const parent = get().activeOrders.find(row => row.uniqueId === uniqueId)
+    if (!parent) return
+    const parentKey = parent.reservationLineKey || uniqueId
+    set({ activeOrders: get().activeOrders.map(row => {
+      if (row === parent) return { ...row, quantity }
+      if (row.custom_parent_line_key === parentKey) return { ...row, quantity: row.quantity * quantity / parent.quantity }
+      return row
+    }) })
   },
 
   updateItemComment: (uniqueId, comment) => {
