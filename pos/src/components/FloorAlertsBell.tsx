@@ -59,7 +59,7 @@ export default function FloorAlertsBell() {
       <button type="button" tabIndex={-1} aria-label="Dismiss floor alerts" className="absolute inset-0" onClick={() => setOpen(false)} />
       <aside className="absolute inset-y-0 right-0 w-96 max-w-full overflow-auto bg-white p-3">
         <button type="button" className="min-h-11" onClick={() => setOpen(false)}>Close</button>
-        <Notifications title="Floor alerts" onCount={setUnread} onOpenCheck={openNotificationCheck} onNewUnread={() => showToast.info('New floor alert')} />
+        <Notifications floorOnly title="Floor alerts" onCount={setUnread} onOpenCheck={openNotificationCheck} onNewUnread={() => showToast.info('New floor alert')} />
       </aside>
     </div>
   </>;

@@ -25,7 +25,7 @@ function readableText(value: string | undefined): string {
   return doc.body.textContent || '';
 }
 
-const floorTypes = ['URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry'];
+const floorTypes = ['URY Menu', 'URY KOT', 'URY Service Request', 'POS Invoice', 'Payment Entry'];
 function isFloorAlert(row: Notification) {
   if (!row.document_type || !floorTypes.includes(row.document_type)) return false;
   return row.document_type !== 'Payment Entry' || row.source_doctype === 'POS Invoice' ||
@@ -46,6 +46,7 @@ function getRelativeTime(creationDate: string, serverTimeOffset: number | null):
 interface Props {
   title?: string;
   documentType?: string;
+  floorOnly?: boolean;
   onOpenCheck?: (kot: string, isCurrentSession: () => boolean) => Promise<boolean>;
   onCount?: (count: number) => void;
   onNewUnread?: (unreadCount: number) => void;
@@ -56,10 +57,10 @@ export default function Notifications(props: Props) {
   const name = user?.name;
   // A keyed lifetime prevents even one render of the previous user's rows.
   if (!name || name === 'Guest') return null;
-  return <UserNotifications key={`${name}:${props.documentType ?? ''}`} user={name} {...props} />;
+  return <UserNotifications key={`${name}:${props.documentType ?? ''}:${Boolean(props.floorOnly)}`} user={name} {...props} />;
 }
 
-function UserNotifications({ user, title = 'Recent Notifications', documentType, onOpenCheck, onNewUnread, onCount }: Props & { user: string }) {
+function UserNotifications({ user, title = 'Recent Notifications', documentType, floorOnly, onOpenCheck, onNewUnread, onCount }: Props & { user: string }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [serverTimeOffset, setServerTimeOffset] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,11 +117,11 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         // Same native, permission-filtered list as Dashboard; explicit recipient
         // filtering also prevents Administrator's broader permission from leaking rows.
         const params = new URLSearchParams({
-          doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, document_type: documentType ?? ['in', floorTypes] }),
+          doctype: 'Notification Log', filters: JSON.stringify({ for_user: user, ...(documentType ? { document_type: documentType } : floorOnly ? { document_type: ['in', floorTypes] } : {}) }),
           fields: JSON.stringify(['name', 'for_user', 'subject', 'email_content', 'creation', 'read', 'document_type', 'document_name', 'source_doctype']),
           order_by: 'creation desc', limit_page_length: '10',
         });
-        if (!documentType) {
+        if (floorOnly && !documentType) {
           params.set('or_filters', JSON.stringify([
             ['document_type', 'in', floorTypes.filter(type => type !== 'Payment Entry')],
             ['source_doctype', '=', 'POS Invoice'],
@@ -145,7 +146,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
         }
         if (!isCurrentSession()) { if (active.current) clearOldSession(); return; }
         if (id !== requestId.current) return;
-        const nextNotifications = rows.filter((item: Notification) => item.for_user === user && isFloorAlert(item) && (!documentType || item.document_type === documentType));
+        const nextNotifications = rows.filter((item: Notification) => item.for_user === user && (!floorOnly || isFloorAlert(item)) && (!documentType || item.document_type === documentType));
         const unreadCount = nextNotifications.filter((item: Notification) => !Number(item.read)).length;
         const newUnreadCount = nextNotifications.filter(
           (item: Notification) => !Number(item.read) && !seenNotificationNames.current.has(item.name),
@@ -190,7 +191,7 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
       socket?.off('disconnect', disconnect);
       socket?.off('connect_error', disconnect);
     };
-  }, [user, documentType, onCount]);
+  }, [user, documentType, floorOnly, onCount]);
 
   async function markRead(notification: Notification) {
     if (!isCurrentSession()) return;
