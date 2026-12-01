@@ -391,7 +391,7 @@ describe("Orders guest label", () => {
     render(<Orders />);
     fireEvent.click(screen.getByRole("button", { name: "orders.edit_order" }));
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/register"));
-    expect(mockPosStore.setOrderForUpdate).toHaveBeenCalledWith(order.name, order.customer, order.modified, []);
+    expect(mockPosStore.setOrderForUpdate).toHaveBeenCalledWith(order.name, order.customer, order.modified, [], {message:{...order,items:[]}});
     expect(setGuestLabel).toHaveBeenCalledWith("Susan");
     vi.unstubAllGlobals();
   });

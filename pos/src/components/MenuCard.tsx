@@ -1,9 +1,8 @@
-import type { FC } from 'react';
-import { AvailabilityActionMenu, MenuItemCard, type AvailabilityActions } from '@ury/ui';
+import { useState, type FC } from 'react';
+import { MenuItemCard, type AvailabilityActions } from '@ury/ui';
 import { formatCurrency } from '@ury/core';
 import { t } from '../i18n';
 import { categoryAccentForCourse } from '../lib/category-accent';
-import { availabilityActionLabels } from '../lib/availability-labels';
 import {
   getAvailabilityMessage,
   isUnavailable,
@@ -20,6 +19,8 @@ interface MenuCardProps {
   daypartLabel?: string | null;
   item_image: string | null;
   course?: string;
+  hideCourse?: boolean;
+  manageAvailability?: boolean;
   item: string;
   onClick?: () => void;
   disabled?: boolean;
@@ -38,7 +39,7 @@ const MenuCard: FC<MenuCardProps> = ({
   unavailableDaypart = false,
   daypartLabel,
   item_image,
-  course,
+  course, hideCourse, manageAvailability,
   onClick,
   disabled,
   availability,
@@ -97,7 +98,18 @@ const MenuCard: FC<MenuCardProps> = ({
     ? (daypartLabel || t('menu.daypart_available'))
     : null;
 
-  const card = (
+  const [updating, setUpdating] = useState(false);
+  const managing = manageAvailability && !!availabilityActions;
+  const manual = availability?.manual_status === 'Sold Out' || availability?.reason_code === 'SOLD_OUT_MANUAL';
+  async function toggleAvailability() {
+    if (!availabilityActions || updating) return;
+    setUpdating(true);
+    try {
+      await availabilityActions.update({status:manual ? 'Available' : 'Sold Out'});
+    } catch { /* The register displays the API error or approval prompt. */ }
+    finally { setUpdating(false); }
+  }
+  return (
     <MenuItemCard
       name={name}
       priceLabel={effectivePriceLabel}
@@ -107,22 +119,13 @@ const MenuCard: FC<MenuCardProps> = ({
       imageUrl={item_image}
       compactWhenNoImage
       categoryAccentClassName={categoryAccentForCourse(course)}
-      hasTopEndAction={Boolean(availabilityActions)}
-      course={course}
-      onClick={unavailableDaypart ? undefined : onClick}
-      disabled={disabled || unavailable || unavailableDaypart}
+      course={hideCourse ? undefined : course}
+      onClick={managing ? toggleAvailability : onClick}
+      disabled={disabled || (managing ? updating || (manual && !availabilityActions.canRestore) : unavailable || unavailableDaypart)}
       availabilityTag={availabilityTag}
     />
   );
-  if (!availabilityActions) return card;
-  return <div className="relative">
-    {card}
-    <div className="pointer-events-auto absolute end-1 top-1 z-10">
-      <AvailabilityActionMenu actions={availabilityActions} labels={availabilityActionLabels()}
-        manualSoldOut={availability?.manual_status === 'Sold Out' || availability?.reason_code === 'SOLD_OUT_MANUAL'}
-        dailyLimit={availability?.daily_limit} autoReset={availability?.auto_reset_on_open} />
-    </div>
-  </div>;
+
 };
 
 export default MenuCard;

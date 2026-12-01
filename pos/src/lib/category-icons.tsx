@@ -249,7 +249,7 @@ export function fuzzyMatchIcon(courseName?: string): string | undefined {
     [/\bshopping[- ]?bags?\b/, 'ShoppingBag'],
     [/\bbuffets?\b/, 'HandPlatter'],
     [/\bstarters?\b/, 'EggFried'],
-    [/\bmain\b/, 'Utensils'],
+    [/\bmains?\b/, 'Utensils'],
     [/\bcourses?\b/, 'Utensils'],
     [/\bseasonal\b/, 'LeafyGreen'],
     [/\bblenders?\b/, 'Blend'],
@@ -269,11 +269,12 @@ export function fuzzyMatchIcon(courseName?: string): string | undefined {
 
 interface CategoryIconProps {
   name?: string;
+  fallback?: React.ReactNode;
   courseName?: string;
   className?: string;
 }
 
-export function CategoryIcon({ name, courseName, className }: CategoryIconProps) {
+export function CategoryIcon({ name, courseName, className, fallback }: CategoryIconProps) {
   const [ResolvedIcon, setResolvedIcon] = useState<LucideIcon | undefined>(() => {
     if (name) return CATEGORY_ICONS[name] ?? undefined;
     const fallback = fuzzyMatchIcon(courseName);
@@ -306,6 +307,7 @@ export function CategoryIcon({ name, courseName, className }: CategoryIconProps)
     };
   }, [name, courseName]);
 
+  if (!ResolvedIcon && fallback != null) return <>{fallback}</>;
   const IconComponent = ResolvedIcon || UtensilsCrossed;
   return <IconComponent className={className} />;
 }

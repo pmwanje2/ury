@@ -1,4 +1,8 @@
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { floorFetch } from '@ury/core/floor-request';
+import { getSessionUser } from '@ury/core';
+import type { POSInvoice } from './lib/invoice-api';
+import type { RegisterAction } from './components/OrderPanel';
+import { BrowserRouter as Router, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import AppLayout from './components/AppLayout';
 import Orders from './pages/Orders';
 import POS from './pages/POS';
@@ -21,7 +25,7 @@ import { useRootStore } from './store/root-store';
 import { usePOSStore, type OrderItem } from './store/pos-store';
 import { useEffect, useRef, useState } from 'react';
 import { installDrawerKickListener } from './lib/drawer-kick';
-import { getActiveLanguage, getActiveDirection } from './i18n';
+import { t, getActiveLanguage, getActiveDirection } from './i18n';
 import { ActiveReportProvider } from './components/chat/ActiveReportContext';
 import ChatWidget, {
   ChatWidgetRefProvider,
@@ -75,11 +79,29 @@ function RegisterRoute() {
 function RegisterWorkstation() {
   const [round, setRound] = useState<{ invoice: string; lines: OrderItem[] }>();
   const [check, setCheck] = useState(false);
-  const detail = check ? <Orders onRegister={() => setCheck(false)} /> : null;
+  const navigate = useNavigate();
+  const [intent, setIntent] = useState<{action:RegisterAction; invoice:string}>();
+  const detail = check ? <Orders intent={intent} consumeIntent={() => setIntent(undefined)} onRegister={() => setCheck(false)} /> : null;
   return (
     <POS
       checkDetail={detail}
       lastRound={round}
+      onCheckAction={async (action, invoice) => {
+        const owner = getSessionUser();
+        const response = await floorFetch('/api/method/frappe.client.get?doctype=POS+Invoice&name='+encodeURIComponent(invoice));
+        if (!response.ok) throw new Error(t('orders.failed_to_load'));
+        const {message} = await response.json() as {message:POSInvoice};
+        if (!owner || owner !== getSessionUser() || message.name !== invoice || message.status !== 'Draft' ||
+          message.branch !== usePOSStore.getState().posProfile?.branch || usePOSStore.getState().orderId !== invoice) return;
+        if (action === 'transfer') {
+          navigate('/tables', {state:{transfer:{table:message.restaurant_table,room:usePOSStore.getState().selectedRoom,invoice}}});
+          return;
+        }
+        if (await useRootStore.getState().selectOrder(message)) {
+          setIntent({action,invoice});
+          setCheck(true);
+        }
+      }}
       onRoundSent={(invoice, lines) => setRound({ invoice, lines })}
       onCashierCheck={invoice => {
         setCheck(true);
@@ -87,6 +109,10 @@ function RegisterWorkstation() {
       }}
     />
   );
+}
+
+function TableRoute() {
+  return <Table transfer={useLocation().state?.transfer} />;
 }
 
 function App() {
@@ -156,8 +182,8 @@ function App() {
                         <Route index element={<Navigate to={provisional ? "/register" : homePath(user, posProfile)} replace />} />
                         <Route path="/dashboard" element={<Dashboard />} />
                         <Route path="/register" element={<RegisterRoute />} />
-                        <Route path="/tables" element={<Table />} />
-                        <Route path="/table" element={<Table />} />
+                        <Route path="/tables" element={<TableRoute />} />
+                        <Route path="/table" element={<TableRoute />} />
                         <Route path="/orders" element={<Orders />} />
                         <Route path="/orders/settled" element={<Orders />} />
                         <Route path="/reservations" element={<Reservations />} />

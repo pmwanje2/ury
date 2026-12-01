@@ -1,4 +1,27 @@
 {
+  "side_pane": {
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "resize": "Resize"
+  },
+  "checks": {
+    "sort": "Sort checks",
+    "opened": "Opened",
+    "table": "Table",
+    "server": "Server",
+    "amount": "Amount",
+    "printed": "Printed",
+    "mine": "Mine",
+    "all": "All",
+    "mode86": "86 mode",
+    "send": "Send",
+    "print": "Print check",
+    "pay": "Pay",
+    "split": "Split",
+    "transfer": "Transfer",
+    "send_first": "Send first",
+    "part_paid": "Part-paid"
+  },
   "receipt": {
     "density": "Layout Density",
     "compact": "Compact",
@@ -133,7 +156,7 @@
   },
   "header": {
     "search_placeholder_default": "Search orders, menu items, or customers...",
-    "search_placeholder_orders": "Search Orders",
+    "search_placeholder_orders": "Check #, table, guest or server",
     "search_placeholder_menu": "Search Menu",
     "clear_cache": "Clear Cache",
     "logout": "Logout",
@@ -788,13 +811,13 @@
     "aggregators": "Aggregators"
   },
   "order_status_types": {
-    "draft": "Draft",
-    "unbilled": "Unbilled",
-    "recently_paid": "Recently Paid",
+    "draft": "Printed",
+    "unbilled": "Open",
+    "recently_paid": "Closed today",
     "paid": "Paid",
     "consolidated": "Consolidated",
     "return": "Return",
-    "outstanding": "Outstanding"
+    "outstanding": "All open"
   },
   "settings": {
     "title": "Settings",

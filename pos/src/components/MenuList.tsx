@@ -10,6 +10,7 @@ import type { MenuAvailability } from '../lib/availability-api';
 const EMPTY_AVAILABILITY: MenuAvailability = {};
 
 interface MenuListProps {
+  manageAvailability?: boolean;
   pageItems?: string[];
   onItemClick: (item: any) => void;
   availabilityMap?: MenuAvailability;
@@ -18,7 +19,7 @@ interface MenuListProps {
   itemAvailabilityActions?: (item: string) => AvailabilityActions;
 }
 
-const MenuList: React.FC<MenuListProps> = ({ pageItems, onItemClick, availabilityMap = EMPTY_AVAILABILITY, availabilityStale = false, itemAvailabilityActions }) => {
+const MenuList: React.FC<MenuListProps> = ({ manageAvailability, pageItems, onItemClick, availabilityMap = EMPTY_AVAILABILITY, availabilityStale = false, itemAvailabilityActions }) => {
   const {
     menuItems,
     menuLoading,
@@ -108,6 +109,8 @@ const MenuList: React.FC<MenuListProps> = ({ pageItems, onItemClick, availabilit
                 unavailableDaypart={item.unavailable_daypart}
                 daypartLabel={item.daypart_label}
                 item_image={item.image}
+                manageAvailability={manageAvailability}
+                hideCourse={Boolean(selectedCategory && !pageItems && !query)}
                 course={item.course_label || item.course}
                 item={item.item}
                 onClick={() => onItemClick(item)}

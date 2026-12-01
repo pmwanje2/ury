@@ -47,7 +47,7 @@ import TableReservationWarningDialog from '../components/TableReservationWarning
 import { isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
 import ManagerApproval, { type ManagerApprovalResult } from '../components/ManagerApproval';
 
-const TableView = () => {
+const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:string}} = {}) => {
   const navigate = useNavigate();
   const { posProfile, setSelectedTable, setSelectedOrderType } = usePOSStore();
   const user = useRootStore((state) => state.user);
@@ -528,7 +528,7 @@ const TableView = () => {
     return invoice;
   };
 
-  const handleOpenTransferTable = async (table: Table) => {
+  const handleOpenTransferTable = async (table: Table, expectedInvoice?: string) => {
     if (getMergeGroupMembers(table, tables).length > 1) {
       showToast.error(t('tables.transfer_not_for_merged'));
       return;
@@ -546,6 +546,7 @@ const TableView = () => {
 
     try {
       const invoice = await validateActiveTableOrder(table.name);
+      if (expectedInvoice && invoice.name !== expectedInvoice) throw new Error(t('tables.no_active_order'));
       const destinations = await getVacantTablesForBranch(branch, table.name, invoice.name);
       setTransferDestinationTables(destinations);
       setTransferInvoice({ name: invoice.name, profile: invoice.pos_profile });
@@ -558,6 +559,18 @@ const TableView = () => {
       setTransferDestinationsLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!transfer || !branch) return;
+    if (transfer.room && transfer.room !== selectedRoom) {
+      setSelectedRoom(transfer.room);
+      return;
+    }
+    const source = tables.find(table => table.name === transfer.table);
+    if (!source) return;
+    navigate('/tables',{replace:true,state:null});
+    void handleOpenTransferTable(source,transfer.invoice);
+  },[transfer,branch,tables,selectedRoom]);
 
   const handleOpenCaptainTransfer = async (table: Table) => {
     try {

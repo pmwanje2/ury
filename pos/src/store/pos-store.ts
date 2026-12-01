@@ -305,6 +305,7 @@ interface POSStore extends POSState {
     customer?: string,
     modified?: string,
     originalItems?: POSState['originalSentItems'],
+    loadedOrder?: TableOrder,
   ) => void;
   resetOrderState: () => void;
   setSelectedAggregator: (aggregator: Aggregator | null) => void;
@@ -1358,7 +1359,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     });
   },
 
-  setOrderForUpdate: (orderId, customer, modified, originalItems) => {
+  setOrderForUpdate: (orderId, customer, modified, originalItems, loadedOrder) => {
     const requestId = ++tableLoadRequestId;
     set({
       orderLoading: false,
@@ -1367,6 +1368,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       isUpdatingOrder: orderId !== null,
       orderId,
       originalSentItems: originalItems ?? [],
+      tableOrder: loadedOrder ?? null,
+      ...(loadedOrder?.message && {orderComment:loadedOrder.message.custom_comments || ''}),
       seatNames: {},
       loadedSeatNames: {},
       dirtySeatNames: {},
