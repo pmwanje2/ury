@@ -1189,6 +1189,11 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			saved_doc = None
 
 	saved_bare = _saved_bare_parents(saved_doc.get("items") if saved_doc else [])
+	if is_new_doc and getattr(frappe.flags, "ury_bill_split", False) and doc.get("custom_split_from"):
+		# split_bill inserts the destination before saving the source. Its original
+		# line identity and quantity can still be checked in the database.
+		source = frappe.get_doc("POS Invoice", doc.get("custom_split_from"))
+		saved_bare = _saved_bare_parents(source.get("items"))
 	sent_parents = {}
 	saved_children = defaultdict(list)
 	saved_child_qty = defaultdict(float)
