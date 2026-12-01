@@ -1779,6 +1779,61 @@ class TestOverrideContract(unittest.TestCase):
 
     # --- P1 #9: list_approvers scoping & outlet isolation ---
 
+    def test_comp_approvers_follow_installed_discount_schema(self):
+        from sqlite3 import OperationalError
+
+        api = self.api()
+        original_get_value = self.frappe.db.get_value.side_effect
+        users = self.store.user_roles
+        users["cashier@example.test"].append("URY Manager")
+        users["admin_user@example.test"] = ["Accounts Manager"]
+        users["sysmgr@example.test"] = ["Owner Approver"]
+        for rule in list(self.store.privilege_rules):
+            if rule.role == "URY Manager" and rule.privilege in ("discount", "complimentary"):
+                self.store.privilege_rules.append(Doc(dict(rule, role="Accounts Manager")))
+        for uid in ("cashier", "manager", "manager2", "admin_user", "sysmgr"):
+            self.store.set_auth("POS Override PIN", uid + "@example.test", "pin_hash", "2468")
+
+        def get_value(dt, name, fields, **kwargs):
+            if dt == "Approval Limit" and not has_roles and "discount_limits_by_role" in fields:
+                raise OperationalError(1054, "Unknown column 'discount_limits_by_role' in 'SELECT'")
+            return original_get_value(dt, name, fields, **kwargs)
+
+        self.frappe.db.get_value.side_effect = get_value
+        for has_roles, base, active in ((False, "", False), (False, None, False),
+                                        (False, "0", True), (True, "", True)):
+            self.frappe.get_meta.return_value.has_field.side_effect = (
+                lambda field: has_roles or field != "discount_limits_by_role"
+            )
+            self.store.approval_limits["Hotel Co"] = Doc(max_document_discount_percent=base,
+                                                         discount_approver_role="Owner Approver")
+            for privilege in ("complimentary", "discount"):
+                with self.subTest(has_roles=has_roles, base=base, privilege=privilege):
+                    rows = api.list_approvers("Main Till", privilege, "POS-INV-MGR", percent=100)
+                    expected = {"sysmgr"} if active else {"manager2", "admin_user"}
+                    self.assertEqual({row["user"] for row in rows}, {u + "@example.test" for u in expected})
+                    self.assertFalse(api.may_perform("manager2@example.test", "Main Till", privilege, percent=100))
+
+    def test_external_pin_enrollment_filters_approvers(self):
+        api = self.api()
+        self.hooks["pos_override_pin_verifier"] = ["test.verify"]
+        self.hooks["__attr__:test.verify"] = lambda *args: True
+
+        def listed():
+            return {r["user"] for r in api.list_approvers("Main Till", "reprint_bill")}
+
+        unfiltered = listed()
+        self.assertIn("manager2@example.test", unfiltered)
+        self.hooks["pos_override_pin_enrolled_users"] = ["test.enrolled"]
+        enrollment = MagicMock(return_value=["MANAGER@EXAMPLE.TEST"])
+        self.hooks["__attr__:test.enrolled"] = enrollment
+        self.assertEqual(listed(), {"manager@example.test"})
+        enrollment.assert_called_once_with(pos_profile="Main Till", company="Hotel Co")
+        enrollment.return_value = None
+        self.assertEqual(listed(), unfiltered)
+        enrollment.side_effect = RuntimeError("Unavailable")
+        self.assertEqual(listed(), set())
+
     def test_list_approvers_returns_names_only_excluding_requester_owner_and_ineligible(self):
         api = self.api()
         for u in ("manager@example.test", "manager2@example.test", "disabled@example.test",
