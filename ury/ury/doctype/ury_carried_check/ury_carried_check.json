@@ -1,0 +1,48 @@
+{
+ "doctype": "DocType",
+ "name": "URY Carried Check",
+ "module": "URY",
+ "istable": 1,
+ "editable_grid": 1,
+ "autoname": "hash",
+ "modified": "2026-12-01 00:00:00.000000",
+ "engine": "InnoDB",
+ "fields": [
+  {
+   "fieldname": "pos_invoice",
+   "label": "POS Invoice",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "in_list_view": 1,
+   "options": "POS Invoice"
+  },
+  {
+   "fieldname": "restaurant_table",
+   "label": "Restaurant Table",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "grand_total",
+   "label": "Grand Total",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "business_date",
+   "label": "Business Date",
+   "fieldtype": "Date",
+   "read_only": 1,
+   "in_list_view": 1
+  }
+ ],
+ "field_order": [
+  "pos_invoice",
+  "restaurant_table",
+  "grand_total",
+  "business_date"
+ ],
+ "permissions": []
+}

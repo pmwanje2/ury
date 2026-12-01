@@ -19939,5 +19939,70 @@
   "translatable": 0,
   "unique": 0,
   "width": null
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Closing Entry",
+  "fieldname": "custom_carried_open_checks",
+  "name": "POS Closing Entry-custom_carried_open_checks",
+  "label": "Carried Open Checks",
+  "fieldtype": "Int",
+  "options": null,
+  "insert_after": "custom_force_closed",
+  "read_only": 1,
+  "no_copy": 1,
+  "module": "URY"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Closing Entry",
+  "fieldname": "custom_carried_open_checks_amount",
+  "name": "POS Closing Entry-custom_carried_open_checks_amount",
+  "label": "Carried Open Checks Amount",
+  "fieldtype": "Currency",
+  "options": null,
+  "insert_after": "custom_carried_open_checks",
+  "read_only": 1,
+  "no_copy": 1,
+  "module": "URY"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Closing Entry",
+  "fieldname": "custom_carried_checks",
+  "name": "POS Closing Entry-custom_carried_checks",
+  "label": "Carried Checks",
+  "fieldtype": "Table",
+  "options": "URY Carried Check",
+  "insert_after": "custom_carried_open_checks_amount",
+  "read_only": 1,
+  "no_copy": 1,
+  "module": "URY"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Opening Entry",
+  "fieldname": "custom_business_date_rolled_from",
+  "name": "POS Opening Entry-custom_business_date_rolled_from",
+  "label": "Business Date Rolled From",
+  "fieldtype": "Date",
+  "options": null,
+  "insert_after": "period_start_date",
+  "read_only": 1,
+  "no_copy": 1,
+  "module": "URY"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "POS Invoice",
+  "fieldname": "custom_late_after_audit",
+  "name": "POS Invoice-custom_late_after_audit",
+  "label": "Late After Audit",
+  "fieldtype": "Check",
+  "options": null,
+  "insert_after": "posting_date",
+  "read_only": 1,
+  "no_copy": 1,
+  "module": "URY"
  }
 ]
