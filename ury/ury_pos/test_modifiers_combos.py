@@ -644,6 +644,31 @@ class TestModifiersAndCombosEngine(unittest.TestCase):
 				with self.subTest(code=code, path="invoice"), self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-NOT-ALLOWED"):
 					mods.validate_pos_invoice_modifiers(Doc(items=[row], branch="Main", company="Maximus Hospitality", selling_price_list="Menu A"))
 
+	def test_required_group_added_after_line_saved_grandfathers_saved_line(self):
+		self.db.add_item("FILLET", "Fillet Mignon", item_group="Steaks")
+		with patch.dict(sys.modules, self.modules):
+			_, _, _, mods = self._load_engines()
+			steak = Row(name="old-row", reservation_line_key="old-steak", item_code="FILLET", qty=1)
+			drink = Row(reservation_line_key="wine", item_code="RANDOM-WINE", qty=1)
+			saved = Doc(items=[Row(steak)])
+			invoice = Doc(name="CHECK", items=[steak, drink], branch="Main",
+				company="Maximus Hospitality", selling_price_list="Menu A")
+			args = ("Menu A", "Menu A", "Main", "Maximus Hospitality")
+			with self.subTest(path="append round"):
+				mods.validate_and_normalize_order_items(invoice.items, saved.items, *args)
+			with patch.object(self.framework, "get_doc", return_value=saved):
+				with self.subTest(path="payment"):
+					mods.validate_invoice_modifiers_before_submit(invoice)
+				with self.subTest(path="split remaining check"):
+					invoice.items = [steak]
+					mods.validate_pos_invoice_modifiers(invoice)
+				for new_line in (Row(steak, reservation_line_key="new"), Row(steak, qty=2), Row(steak)):
+					invoice.items = [steak, new_line] if new_line.qty == 1 else [new_line]
+					with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+						mods.validate_and_normalize_order_items(invoice.items, saved.items, *args)
+					with self.assertRaisesRegex(self.framework.ValidationError, "MODIFIER-MIN-REQUIRED"):
+						mods.validate_pos_invoice_modifiers(invoice)
+
 	def test_missing_required_modifier_is_refused_with_neutral_pos_code(self):
 		with patch.dict(sys.modules, self.modules):
 			_, _, _, mods = self._load_engines()
