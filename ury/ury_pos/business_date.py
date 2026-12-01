@@ -1,6 +1,23 @@
+import logging
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
+from functools import partial
 
 import frappe
+
+
+# Only the server replay entry points can attach this identity to an invoice.
+_REPLAY_PROOF = object()
+
+
+def mark_verified_replay(invoice, capture):
+	invoice._ury_replay_proof = (_REPLAY_PROOF, capture)
+	invoice.flags.ury_trusted_offline_capture = True
+	invoice.flags._ury_offline_posting_dt = capture
+
+
+def verified_replay(invoice, capture):
+	return getattr(invoice, "_ury_replay_proof", None) == (_REPLAY_PROOF, capture)
 
 
 def profile_property(pos_profile):
@@ -31,12 +48,15 @@ def hotel_business_date(prop):
 def done_audit(property_name, business_date):
 	if not property_name or not business_date or not frappe.db.exists("DocType", "Night Audit Run"):
 		return None
+	fields = ["name", "creation"]
+	if frappe.get_meta("Night Audit Run").has_field("finished_at"):
+		fields.append("finished_at")
 	row = frappe.db.get_value("Night Audit Run", {
 		"property": property_name, "business_date": business_date,
 		"status": ["in", ["Completed", "Completed with Warnings"]],
-	}, ["name", "modified"], as_dict=True, order_by="modified asc")
+	}, fields, as_dict=True, order_by="creation asc")
 	if row:
-		return {"audit": row.name, "completed_at": row.modified}
+		return {"audit": row.name, "completed_at": row.get("finished_at") or row.creation}
 
 
 def business_day(moment, cutoff):
@@ -62,14 +82,11 @@ def posting_deadline(start, pinned, cutoff, hotel_date):
 	return shift_window(start, pinned, cutoff, hotel_date)["deadline"] or start
 
 
-def shift_has_postings(profile, start, *, lock=False):
-	# A roll that waited for a concurrent settlement must see its committed sale.
+def shift_has_postings(profile, start):
 	query = """
 		SELECT 1 FROM `tabPOS Invoice` WHERE pos_profile = %s AND docstatus = 1
 		AND (posting_date > %s OR (posting_date = %s AND posting_time >= %s)) LIMIT 1
 	"""
-	if lock:
-		query += " FOR UPDATE"
 	return bool(frappe.db.sql(query, (profile, start.date(), start.date(), start.time())))
 
 
@@ -85,10 +102,10 @@ def publish_shift_close(profile):
 	publish_roll(profile.branch, prop, day)
 
 
-def publish_roll(branch, prop, day):
+def publish_roll(branch, prop, day, *, after_commit=True):
 	if branch:
 		frappe.publish_realtime(f"business_date_update_{branch}",
-			{"branch": branch, "property": prop, "business_date": str(day) if day else None}, after_commit=True)
+			{"branch": branch, "property": prop, "business_date": str(day) if day else None}, after_commit=after_commit)
 
 
 def _locked_opening(name):
@@ -104,22 +121,80 @@ def _roll(opening, closed_date, business_date):
 	if pinned > str(closed_date) or str(business_date) <= pinned:
 		return False
 	start = frappe.utils.get_datetime(opening.period_start_date)
-	if frappe.utils.now_datetime() >= start + timedelta(days=1) or shift_has_postings(opening.pos_profile, start, lock=True):
+	if frappe.utils.now_datetime() >= start + timedelta(days=1) or shift_has_postings(opening.pos_profile, start):
 		return False
 	values = {"custom_business_date": business_date}
 	if frappe.get_meta("POS Opening Entry").has_field("custom_business_date_rolled_from"):
 		values["custom_business_date_rolled_from"] = closed_date
 	frappe.db.set_value("POS Opening Entry", opening.name, values)
 	if frappe.get_meta("POS Invoice").has_field("custom_business_date"):
-		frappe.db.set_value("POS Invoice", {"pos_profile": opening.pos_profile, "docstatus": 0},
-			"custom_business_date", business_date)
+		drafts = {"pos_profile": opening.pos_profile, "docstatus": 0}
+		for name in frappe.get_all("POS Invoice", filters=drafts, pluck="name", order_by="name"):
+			# Include the PK in every UPDATE and recheck draft ownership at write time.
+			frappe.db.set_value("POS Invoice", {"name": name, **drafts}, "custom_business_date", business_date)
 	frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "POS Opening Entry",
 		"reference_name": opening.name, "content": f"Business date rolled from {pinned} to {business_date}."}
 	).insert(ignore_permissions=True)
 	return True
 
 
+@contextmanager
+def _roll_connection():
+	# Frappe's commit/rollback drain or discard callbacks on that DB object.
+	# A private connection keeps Kamra's remaining callbacks and realtime queue intact.
+	outer_db = frappe.local.db
+	outer_log = getattr(frappe.local, "_realtime_log", None)
+	if outer_log is not None:
+		del frappe.local._realtime_log
+	try:
+		frappe.connect(set_admin_as_user=False)
+		frappe.db.multisql({
+			"mariadb": "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+			"postgres": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED",
+		})
+		yield
+	finally:
+		roll_db = frappe.local.db
+		frappe.local.db = outer_db
+		if outer_log is not None:
+			frappe.local._realtime_log = outer_log
+		elif hasattr(frappe.local, "_realtime_log"):
+			del frappe.local._realtime_log
+		if roll_db is not outer_db:
+			roll_db.close()
+
+
 def on_business_date_rolled(property, closed_date, business_date):
+	frappe.db.after_commit.add(partial(_after_hotel_commit, property, closed_date, business_date))
+
+
+def _after_hotel_commit(prop, closed_date, business_date):
+	try:
+		from ury.ury_pos.till_controls import _is_concurrent_row_change_error
+
+		with _roll_connection():
+			for attempt in range(3):
+				try:
+					if str(hotel_business_date(prop)) != str(business_date):
+						return
+					branches = _roll_property_shifts(prop, closed_date, business_date)
+					frappe.db.commit()
+				except Exception as exc:
+					frappe.db.rollback()
+					if attempt < 2 and _is_concurrent_row_change_error(exc):
+						continue
+					raise
+				for branch in branches:
+					publish_roll(branch, prop, business_date, after_commit=False)
+				return
+	except Exception:
+		try:
+			frappe.log_error(title="POS shift roll failed", message=frappe.get_traceback(), defer_insert=True)
+		except Exception:
+			logging.getLogger(__name__).exception("Could not record POS shift roll failure for %s", prop)
+
+
+def _roll_property_shifts(property, closed_date, business_date):
 	branches = set()
 	if frappe.get_meta("Branch").has_field("custom_property"):
 		branches.update(frappe.get_all("Branch", filters={"custom_property": property}, pluck="name"))
@@ -139,19 +214,33 @@ def on_business_date_rolled(property, closed_date, business_date):
 			opening = _locked_opening(name)
 			if opening and opening.pos_profile in profiles:
 				_roll(opening, closed_date, business_date)
-	for branch in branches:
-		publish_roll(branch, property, business_date)
+	return branches
 
 
 @frappe.whitelist(methods=["POST"])
 def roll_forward_unposted_shift(pos_opening_entry: str):
-	opening = _locked_opening(pos_opening_entry)
-	if not opening or (opening.user != frappe.session.user and
-		not {"POS Manager", "System Manager"}.intersection(frappe.get_roles())):
+	from ury.ury_pos.outlet_context import assert_outlet_access
+
+	opening = frappe.db.get_value("POS Opening Entry", pos_opening_entry, ["pos_profile", "user"], as_dict=True)
+	if not opening:
+		frappe.throw(frappe._("Shift not found."), frappe.PermissionError)
+	profile = opening.pos_profile
+	assert_outlet_access(profile)
+	user = (frappe.session.user or "").casefold()
+	manager = (opening.user or "").casefold() != user and bool(
+		{"POS Manager", "System Manager"}.intersection(frappe.get_roles())
+	)
+	if not manager and (opening.user or "").casefold() != user:
 		frappe.throw(frappe._("You cannot roll this shift forward."), frappe.PermissionError)
-	prop = profile_property(opening.pos_profile)
-	day = hotel_business_date(prop)
-	if not day or not _roll(opening, opening.custom_business_date, day):
-		frappe.throw(frappe._("Only an open, unexpired shift without postings can advance to a later hotel date."))
-	publish_roll(frappe.db.get_value("POS Profile", opening.pos_profile, "branch"), prop, day)
+
+	with _roll_connection():
+		opening = _locked_opening(pos_opening_entry)
+		if not opening or opening.pos_profile != profile or (not manager and (opening.user or "").casefold() != user):
+			frappe.throw(frappe._("Shift assignment changed."), frappe.PermissionError)
+		prop = profile_property(profile)
+		day = hotel_business_date(prop)
+		if not day or not _roll(opening, opening.custom_business_date, day):
+			frappe.throw(frappe._("Only an open, unexpired shift without postings can advance to a later hotel date."))
+		publish_roll(frappe.db.get_value("POS Profile", profile, "branch"), prop, day)
+		frappe.db.commit()
 	return {"pos_opening_entry": opening.name, "business_date": str(day)}

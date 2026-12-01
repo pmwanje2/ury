@@ -9,7 +9,7 @@ from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
 from frappe import _
 from frappe.utils import cint, flt
 
-from ury.ury_pos.business_date import business_day, done_audit, hotel_business_date, profile_property, shift_window
+from ury.ury_pos.business_date import business_day, done_audit, hotel_business_date, profile_property, shift_window, verified_replay
 
 try:
 	from erpnext.accounts.doctype.pos_invoice.pos_invoice import ProductBundleStockValidationError
@@ -171,16 +171,27 @@ class CustomPOSInvoice(POSInvoice):
 		if frappe.get_meta("POS Opening Entry").has_field("custom_business_date"):
 			fields.append("custom_business_date")
 		filters = {"pos_profile": self.pos_profile, "status": "Open", "docstatus": 1}
+		required = _("POS-SHIFT-001: The POS profile must have exactly one open shift.")
 		if cint(self.get("docstatus")) == 1:
-			# Serialize submission with close and roll, including native ERPNext submissions.
-			entries = frappe.db.get_values("POS Opening Entry", filters, fields, as_dict=True, for_update=True)
+			names = frappe.get_all("POS Opening Entry", filters=filters, pluck="name", limit_page_length=2)
+			if len(names) != 1:
+				frappe.throw(required)
+			try:
+				opening = frappe.db.get_value("POS Opening Entry", names[0],
+					fields + ["pos_profile", "status", "docstatus"], as_dict=True, for_update=True)
+			except Exception as exc:
+				from ury.ury_pos.till_controls import _is_concurrent_row_change_error
+
+				if _is_concurrent_row_change_error(exc):
+					frappe.throw(_("POS-SHIFT-BUSY: The shift changed during payment. Retry the payment."))
+				raise
+			if not opening or opening.status != "Open" or opening.docstatus != 1 or opening.pos_profile != self.pos_profile:
+				frappe.throw(required)
 		else:
 			entries = frappe.get_all("POS Opening Entry", fields=fields, filters=filters)
-
-		if len(entries) != 1:
-			frappe.throw(_("POS-SHIFT-001: The POS profile must have exactly one open shift."))
-
-		opening = entries[0]
+			if len(entries) != 1:
+				frappe.throw(required)
+			opening = entries[0]
 		start = get_datetime(opening.period_start_date)
 		posted = get_datetime(f"{self.posting_date} {self.posting_time or '00:00:00'}")
 		day = opening.get("custom_business_date") or business_day(start, cutoff)
@@ -193,7 +204,7 @@ class CustomPOSInvoice(POSInvoice):
 			flags = getattr(self, "flags", None)
 			capture = getattr(flags, "_ury_offline_posting_dt", None)
 			if (
-				audit and getattr(flags, "ury_trusted_offline_capture", False) and capture
+				audit and capture and verified_replay(self, capture)
 				and get_datetime(capture) == posted < get_datetime(audit["completed_at"])
 				and posted <= start + timedelta(days=1)
 			):

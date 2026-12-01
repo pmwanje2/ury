@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import frappe
@@ -1682,12 +1683,17 @@ def _open_checks(profile):
 		fields=fields, limit_page_length=0, order_by="name")
 
 
+def _carry_amount(checks):
+	total = sum(Decimal(str(row.grand_total or 0)) for row in checks)
+	return int(total) if total == int(total) else float(total)
+
+
 def _stamp_carry(closing, checks):
 	meta = frappe.get_meta("POS Closing Entry")
 	if meta.has_field("custom_carried_open_checks"):
 		closing.custom_carried_open_checks = len(checks)
 	if meta.has_field("custom_carried_open_checks_amount"):
-		closing.custom_carried_open_checks_amount = sum(flt(row.grand_total) for row in checks)
+		closing.custom_carried_open_checks_amount = _carry_amount(checks)
 	if meta.has_field("custom_carried_checks"):
 		for row in checks:
 			closing.append("custom_carried_checks", {"pos_invoice": row.name, "grand_total": row.grand_total,
@@ -1745,15 +1751,17 @@ def close_till_with_controls(
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
 	checks = _open_checks(profile)
+	needs_carry_approval = False
 	if checks:
 		if not cint(carry_open_checks):
-			frappe.throw(_("Select carry open checks to close a till with draft checks."))
-		if is_other_till or _carry_shift_state(opening) not in {"closed", "expired"}:
-			_require_till_privilege(profile, "carry_open_checks", opening.name,
-				{"action": "carry_open_checks", "pos_profile": profile.name, "pos_opening_entry": opening.name},
-				token=carry_approval_token, fallback_privilege="close_other_till", require_second_person=True)
+			frappe.throw(_("POS-TILL-OPEN-CHECKS: Select carry open checks to close a till with draft checks."))
+		needs_carry_approval = is_other_till or _carry_shift_state(opening) not in {"closed", "expired"}
+		if needs_carry_approval and not carry_approval_token:
+			frappe.throw(coded_message("AUTH-REQUIRED", _("A manager must approve this action with their PIN.")),
+				frappe.PermissionError)
 		_stamp_carry(closing, checks)
-		closing.flags.pos_carry_open_checks = True
+		if not needs_carry_approval:
+			closing.flags.pos_carry_open_checks = True
 	for tip_row in _parse_tip_declarations(tip_declarations):
 		closing.append("custom_tip_declarations", tip_row)
 	closing.flags.ignore_permissions = True
@@ -1825,6 +1833,15 @@ def close_till_with_controls(
 			token=close_other_approval_token,
 			allow_cashier_default=False,
 		)
+
+	if needs_carry_approval:
+		_require_till_privilege(profile, "carry_open_checks", opening.name, {
+			"action": "carry_open_checks", "pos_profile": profile.name, "pos_opening_entry": opening.name,
+			"carried_open_checks": len(checks),
+			"carried_open_checks_amount": _carry_amount(checks),
+		}, token=carry_approval_token, fallback_privilege="close_other_till", require_second_person=True,
+			excluded_approvers={opening.user})
+		closing.flags.pos_carry_open_checks = True
 
 	if clean_os_reason:
 		closing.custom_over_short_reason = clean_os_reason
@@ -2065,6 +2082,8 @@ def force_close_till(
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
 	checks = _open_checks(profile)
 	_stamp_carry(closing, checks)
+	if checks:
+		closing.flags.pos_carry_open_checks = True
 	closing.custom_force_closed = 1
 	closing.custom_force_close_reason = clean_reason
 	for tip_row in _parse_tip_declarations(tip_declarations):
