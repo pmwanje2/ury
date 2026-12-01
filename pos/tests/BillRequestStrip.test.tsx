@@ -61,7 +61,7 @@ afterEach(async () => {
   expect(call.post).not.toHaveBeenCalled();
   vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals();
 });
-async function render() { await act(async () => root.render(<Strip ordersBranch="Branch A" selectOrder={select} />)); }
+async function render(clock: { serverClock?: string; clockReceivedAt?: number } = {}) { await act(async () => root.render(<Strip {...clock} ordersBranch="Branch A" selectOrder={select} />)); }
 async function click(label: string) {
   const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes(label));
   expect(button, `Action ${label} must be available`).toBeDefined();
@@ -71,19 +71,35 @@ async function pickup() { await click('Table 1'); }
 
 describe('read-only bill-request strip', () => {
   it('queries only unresolved Bill requests and renders a timed table chip without Desk links', async () => {
-    await render();
+    await render({ serverClock: '2026-10-02 10:07:45', clockReceivedAt: Date.now() });
     expect(call.get).toHaveBeenCalledWith('frappe.client.get_list', {
       doctype: 'URY Service Request',
       filters: [['request_type', '=', 'Bill'], ['status', '!=', 'Resolved'], ['table', 'in', ['Table 1']]],
       fields: ['name', 'table', 'invoice', 'status', 'requested_at'], limit_page_length: 0,
     });
-    expect(container.textContent).toMatch(/Table 1 · \d+m/);
+    expect(container.textContent).toContain('Table 1 · 2m');
     expect(container.querySelector('a')).toBeNull();
   });
-  it('renders loading without a fabricated zero', async () => {
+  it('omits age until the server clock is known', async () => {
+    await render();
+    expect(container.textContent).toContain('Table 1');
+    expect(container.textContent).not.toMatch(/· \d+m/);
+  });
+  it('shows a polling failure after an initially empty response', async () => {
+    vi.useFakeTimers();
+    requests = [];
+    await render();
+    vi.mocked(call.get).mockImplementation(async (method: string, args: any) => {
+      if (args?.doctype === 'URY Table') throw Error('Offline');
+      return nativeRead(method, args);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    expect(container.querySelector('[role=status]')?.textContent).toMatch(/refresh failed/i);
+  });
+  it('occupies zero height during the initial read', async () => {
     vi.mocked(call.get).mockImplementation(() => new Promise(() => {}));
     await render();
-    expect(container.textContent).toContain('Loading bill requests');
+    expect(container.childElementCount).toBe(0);
     expect(container.textContent).not.toContain('0 waiting');
   });
   it('renders unavailable on read failure, never zero, then retries with Refresh', async () => {
