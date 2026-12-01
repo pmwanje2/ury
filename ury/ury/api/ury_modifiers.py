@@ -1063,6 +1063,19 @@ def _availability_updated_at_map(item_codes, branch):
 	return out
 
 
+def _kitchen_choices(parent, children):
+	def choices(field, keys):
+		return sorted(tuple(str(entry.get(key) or "") for key in keys)
+			for entry in _parse_json_list(parent.get(field)))
+	return (
+		choices("custom_modifiers_json", ("group", "option_code", "prefix")),
+		choices("custom_bundle_overrides_json", ("group", "slot_item", "chosen_item", "qty")),
+		sorted(tuple(str(child.get(key) or "") for key in (
+			"item_code", "custom_modifier_group", "custom_modifier_option", "custom_modifier_prefix"
+		)) for child in children),
+	)
+
+
 def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 	"""Full server-authoritative modifier & Product Bundle validation on POS Invoice.
 
@@ -1176,6 +1189,8 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			saved_doc = None
 
 	saved_bare = _saved_bare_parents(saved_doc.get("items") if saved_doc else [])
+	sent_parents = {}
+	saved_children = defaultdict(list)
 	saved_child_qty = defaultdict(float)
 	saved_option_keys = set()
 	saved_privileged_child_rates = {}
@@ -1184,6 +1199,7 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			if cint(srow.get("is_disposable")) == 1 or flt(srow.get("qty")) <= 0:
 				continue
 			if cint(srow.get("custom_is_modifier")) == 1:
+				saved_children[srow.get("custom_parent_line_key")].append(srow)
 				ck = (
 					(srow.get("custom_parent_line_key") or "").strip(),
 					(srow.get("custom_modifier_group") or "").strip(),
@@ -1199,6 +1215,8 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 						saved_privileged_child_rates[("rkey", str(srow.get("reservation_line_key")))] = saved_rate
 			else:
 				spk = (srow.get("reservation_line_key") or srow.get("name") or "").strip()
+				if not cint(srow.get("ury_held")):
+					sent_parents[spk] = srow
 				for sm in _parse_json_list(srow.get("custom_modifiers_json")):
 					saved_option_keys.add((spk, (sm.get("group") or "").strip(), (sm.get("option_code") or "").strip()))
 				for sov in parse_bundle_overrides(srow.get("custom_bundle_overrides_json")):
@@ -1600,6 +1618,13 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 					),
 					frappe.ValidationError,
 				)
+
+	# Compare persisted kitchen instructions after ordinary catalog/price validation.
+	for key, parent in parent_entries:
+		sent = sent_parents.get(key)
+		if sent and _kitchen_choices(sent, saved_children[key]) != _kitchen_choices(parent, children_by_parent_key[key]):
+			frappe.throw(coded_message("MODIFIER-SENT-LOCKED",
+				_("Void the sent item and re-ring it to change its modifiers.")), frappe.ValidationError)
 
 
 def validate_invoice_modifiers_before_submit(doc, method=None):
