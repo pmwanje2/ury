@@ -114,9 +114,12 @@ def _can_hold_pin(user, profile):
 
 
 def _issuer_allowed(user, profile):
-	return (user == frappe.session.user or not frappe.has_permission("POS Profile", "write", profile, user=user)
-		or "System Manager" in frappe.get_roles())
-
+	if user == frappe.session.user:
+		return True
+	stay_roles = {row.role for row in profile.get("custom_floor_stay_signed_in_roles", [])}
+	if not stay_roles.isdisjoint(frappe.get_roles(user)) or frappe.has_permission("POS Profile", "write", profile, user=user):
+		return "System Manager" in frappe.get_roles()
+	return True
 
 
 def _device():
@@ -169,13 +172,15 @@ def check_social_callback_context():
 	# Frappe also accepts its native OAuth callbacks through the legacy cmd dispatcher.
 	method = frappe.form_dict.get("cmd") or path.split("/method/", 1)[-1]
 	callback = isinstance(method, str) and method.startswith("frappe.integrations.oauth2_logins.")
-	if not callback and not (path == "/login" and request.method == "GET"):
-		return
-	# A top-level same-site navigation (including an address-bar visit) sends Strict cookies.
-	if request.headers.get("Sec-Fetch-Dest") == "document" and request.headers.get("Sec-Fetch-Site") in (
-		"same-site", "same-origin", "none",
-	):
-		return
+	if not callback:
+		if path != "/login" or request.method != "GET":
+			return
+		# Fetch metadata is sufficient for displaying /login. After an IdP redirect
+		# the same headers can accompany a callback with Strict cookies withheld.
+		if request.headers.get("Sec-Fetch-Dest") == "document" and request.headers.get("Sec-Fetch-Site") in (
+			"same-site", "same-origin", "none",
+		):
+			return
 	if _device() is not None:
 		return  # The login template and on_social_login both have the device cookie.
 	probe = "__Host-ury-social-cookie-check"
