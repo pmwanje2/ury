@@ -553,18 +553,15 @@ def assert_no_conflicting_open_till(pos_profile: str, user: str | None = None) -
 
 
 def _check_age_thresholds(pos_profile):
+    from ury.ury.doctype.alert_settings.alert_settings import get_alert_rule
+
     branch = frappe.get_cached_value("POS Profile", pos_profile, "branch")
     thresholds = {}
-    if branch:
-        rules = frappe.get_all("Alert Rule", filters={
-            "parenttype": "Alert Settings", "parentfield": "custom_alerts", "enabled": 1,
-            "branch": branch, "alert_type": ["in", ["Check Age Warning", "Check Age Critical"]],
-        }, fields=["alert_type", "threshold_minutes"], order_by="idx asc")
-        for rule in rules:
-            minutes = cint(rule.get("threshold_minutes"))
-            if minutes > 0:
-                field = "check_age_warning_minutes" if rule.get("alert_type") == "Check Age Warning" else "check_age_critical_minutes"
-                thresholds.setdefault(field, minutes)
+    for level in ("warning", "critical"):
+        rule = get_alert_rule(f"Check Age {level.title()}", branch)
+        minutes = cint(rule.get("threshold_minutes")) if rule else 0
+        if minutes > 0:
+            thresholds[f"check_age_{level}_minutes"] = minutes
     return thresholds
 
 
