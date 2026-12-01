@@ -145,8 +145,8 @@ function UserNotifications({ user, title = 'Recent Notifications', documentType,
             doctype: 'Notification Log',
             filters: { ...JSON.parse(params.get('filters')!), read: 0 },
             or_filters: JSON.parse(params.get('or_filters') ?? '[]'),
-          });
-          total = Number(count.message);
+          }).catch(() => undefined);
+          if (count) total = Number(count.message);
         }
         if (!isCurrentSession()) { if (active.current) clearOldSession(); return; }
         if (id !== requestId.current) return;
