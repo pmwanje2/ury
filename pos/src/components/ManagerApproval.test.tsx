@@ -308,6 +308,28 @@ describe('ManagerApproval (B2a unified Simphony/SAP prompt)', () => {
     );
   });
 
+  it('retries both lookups after an approver request fails', async () => {
+    mockServer();
+    const get = vi.mocked(call.get);
+    get.mockRejectedValueOnce({ httpStatus: 500 });
+    render(
+      <ManagerApproval open posProfile="Main Till" privilege="complimentary" reference="POS-INV-004"
+        summaryLines={[]} claim={{}} onApproved={vi.fn()} onCancel={vi.fn()} />,
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).not.toHaveTextContent(t('manager_approval.no_approvers'));
+    expect(alert).toHaveTextContent(t('manager_approval.load_failed'));
+    const retry = screen.getByRole('button', { name: t('common.retry') });
+    expect(retry).toHaveClass('min-h-11');
+    await userEvent.click(retry);
+    await screen.findByRole('button', { name: 'Alice Manager' });
+    for (const method of ['list_approvers', 'privilege_policy']) {
+      expect(get.mock.calls.filter(([name]) => name.endsWith('.' + method))).toHaveLength(2);
+    }
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('shows empty-approvers banner when no manager has an approval PIN', async () => {
     mockServer({ approvers: [] });
 
@@ -325,7 +347,7 @@ describe('ManagerApproval (B2a unified Simphony/SAP prompt)', () => {
     );
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toMatch(/no manager/i);
+    expect(alert).toHaveTextContent(t('manager_approval.no_approvers'));
     expect(screen.getByRole('button', { name: /approve/i })).toBeDisabled();
   });
 

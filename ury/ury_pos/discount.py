@@ -33,6 +33,7 @@ from ury.ury_pos.approval_currency import (
     verified_invoice_approval_currency,
 )
 from ury.ury_pos.auth_challenge import attach_auth_challenge
+from ury.ury_pos.discount_authority import active_approval_limit
 
 from ury.brand import coded_message
 
@@ -292,14 +293,7 @@ def company_discount_policy(company):
     try:
         if not frappe.db.exists("DocType", "Approval Limit"):
             return default
-        meta = frappe.get_meta("Approval Limit")
-        fields = []
-        for f in ("max_document_discount_percent", "discount_limits_by_role", "discount_approver_role"):
-            if meta and meta.has_field(f):
-                fields.append(f)
-        if not fields:
-            return default
-        row = frappe.db.get_value("Approval Limit", company, fields, as_dict=True)
+        row = active_approval_limit(frappe, company)
         if not row:
             return default
         return {

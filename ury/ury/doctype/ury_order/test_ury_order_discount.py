@@ -956,6 +956,19 @@ class TestLegacyConstantsRemoved(DiscountBase):
 
 
 class TestLimitsAndGovernance(DiscountBase):
+    def test_company_policy_distinguishes_legacy_blank_from_enforced_zero(self):
+        for has_roles, base, active in ((False, None, False), (False, "", False),
+                                        (False, "0", True), (True, "", True)):
+            with self.subTest(has_roles=has_roles, base=base):
+                self.frappe.get_meta.side_effect = None
+                self.frappe.get_meta.return_value.has_field.side_effect = (
+                    lambda field: has_roles or field != "discount_limits_by_role"
+                )
+                self.approval_limits["Lakeside Hotel"] = Row(max_document_discount_percent=base)
+                policy = self.discount.company_discount_policy("Lakeside Hotel")
+                self.assertEqual(policy["has_approval_limit"], active)
+                self.assertEqual(policy["base_limit"], 0)
+
     def test_blank_limit_is_zero_without_sales_discount_control_installed(self):
         self.has_approval_limit_doctype = False
         self.invoice_fields = {"room_number", "coupon_code", "ury_discount_meta"}

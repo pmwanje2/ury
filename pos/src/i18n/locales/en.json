@@ -1335,6 +1335,7 @@
     "error_required": "A manager must approve this action.",
     "error_refresh": "Refresh the till and try again.",
     "error_unavailable": "The approval PIN service is unavailable. Try again later.",
+    "load_failed": "Could not load eligible managers. Try again.",
     "error_generic": "Approval could not be completed. Try again.",
     "pin_entered_count": "{{count}} digits entered",
     "error_reason": "Choose an active reason (and add a short note if required)."
