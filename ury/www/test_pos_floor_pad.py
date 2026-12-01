@@ -110,6 +110,27 @@ class TestPosFloorPad(unittest.TestCase):
         with self.assertRaises(frappe.AuthenticationError):
             self.check_navigation(path, returned, "same-origin")
 
+    def test_non_callback_gets_pass_through_without_setting_cookies(self):
+        from frappe.auth import CookieManager
+        from werkzeug.wrappers import Response
+        from ury.ury_pos import floor_pin
+
+        cases = [
+            ("/api/method/frappe.auth.get_logged_user", {"Sec-Fetch-Dest": "empty", "Sec-Fetch-Site": "same-origin"}),
+            ("/api/resource/POS%20Invoice", {"Authorization": "token test-key:test-secret"}),
+            ("/pos", {"Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "cross-site"}),
+        ]
+        for path, headers in cases:
+            with self.subTest(path=path):
+                request = Request.from_values(path=path, method="GET", headers=headers)
+                cookies = CookieManager()
+                framework = SimpleNamespace(request=request, form_dict={}, local=SimpleNamespace(cookie_manager=cookies))
+                with patch.object(floor_pin, "frappe", framework):
+                    self.assertIsNone(floor_pin.check_social_callback_context())
+                response = Response()
+                cookies.flush_cookies(response)
+                self.assertEqual(response.headers.getlist("Set-Cookie"), [])
+
     def test_native_login_page_uses_fetch_metadata_for_display(self):
         for site in ("none", "same-origin", "same-site"):
             with self.subTest(site=site):

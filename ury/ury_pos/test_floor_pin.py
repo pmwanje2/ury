@@ -277,6 +277,7 @@ class TestFloorPin(unittest.TestCase):
 	def test_profile_writer_issuance_requires_self_or_system_manager(self):
 		api = self.api()
 		self.profile.custom_floor_pin_roles = [Doc(role="URY Manager")]
+		self.profile.custom_floor_stay_signed_in_roles = []
 		self.frappe.has_permission.side_effect = lambda *a, **kw: True
 		for issuer_roles in (["URY Manager"], ["System Manager"]):
 			self.frappe.get_roles.side_effect = lambda user=None: ["URY Manager"] if user else issuer_roles
