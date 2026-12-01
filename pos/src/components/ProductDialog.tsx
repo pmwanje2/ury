@@ -486,6 +486,7 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
       }}
       addonsLoading={addonsLoading}
       addonsError={addonsError}
+      steppedModifiers
       modifierGroups={modifierGroupViews}
       onSelectModifierPrefix={handleSelectModifierPrefix}
       onToggleModifierOption={handleToggleModifierOption}
