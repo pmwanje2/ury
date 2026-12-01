@@ -152,11 +152,13 @@ export const createOrdersSlice: StateCreator<
         const paidLimit = profile?.paid_limit;
 
         if (!owner || owner === 'Guest') throw new Error('Till session unavailable');
-        branch = await getTillBranch();
-        if (!current()) return;
-        if (get().ordersBranch !== branch) {
-          if (get().selectedOrder?.branch === branch && !get().ordersBranch) set({ ordersBranch:branch });
-          else clearQueue(owner,branch);
+        if (selectedStatus !== 'Recently Paid') {
+          branch = await getTillBranch();
+          if (!current()) return;
+          if (get().ordersBranch !== branch) {
+            if (get().selectedOrder?.branch === branch && !get().ordersBranch) set({ ordersBranch:branch });
+            else clearQueue(owner,branch);
+          }
         }
         // Default fetch
         const limitStart = (page - 1) * ITEMS_PER_PAGE;

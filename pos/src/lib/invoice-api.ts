@@ -216,9 +216,6 @@ async function outstandingChecks(limit:number, offset:number, query?:string, res
   if (open) filters.docstatus = 0;
   if (status === 'Draft' || status === 'Unbilled') filters.invoice_printed = status === 'Draft' ? 1 : 0;
   if (queue?.waiter) filters.waiter = queue.waiter;
-  if (status === 'Recently Paid') {
-    filters.posting_date = queue?.businessDate || (await call.get<{message:string}>('ury.ury.api.ury_server_time.get_server_time')).message.slice(0,10);
-  }
   const term = query?.trim();
   const orFilters: unknown[][] = [];
   if (term) {
@@ -269,7 +266,7 @@ export async function getPOSInvoices({
   paid_limit, branch, queue
 }: GetPOSInvoicesParams) {
   try {
-    if (queue) return await outstandingChecks(limit ?? 20, limit_start ?? 0, queue.query, branch, status, queue);
+    if (queue && status !== 'Recently Paid') return await outstandingChecks(limit ?? 20, limit_start ?? 0, queue.query, branch, status, queue);
     if (status === 'Outstanding') return await outstandingChecks(limit ?? 20, limit_start ?? 0, undefined, branch);
     // Use paid_limit as the limit for Recently Paid status
     const actualLimit = status === 'Recently Paid' && paid_limit ? paid_limit : limit;
@@ -283,6 +280,21 @@ export async function getPOSInvoices({
       }
     );
 
+    if (queue && status === 'Recently Paid') {
+      const rows = response.message.data;
+      // The endpoint applies the operator's configured limit before returning the list.
+      const date = queue.businessDate || (rows.some(row => row.posting_date)
+        ? (await call.get<{message:string}>('ury.ury.api.ury_server_time.get_server_time')).message.slice(0,10) : undefined);
+      const term = queue.query?.trim().toLocaleLowerCase();
+      const invoices = rows.filter(row => (!date || row.posting_date === date) && (!queue.waiter || row.waiter === queue.waiter) &&
+        (!term || [row.name,row.customer,row.customer_name,row.restaurant_table,row.custom_guest_label,row.waiter,row.waiter_name]
+          .some(value => value?.toLocaleLowerCase().includes(term))));
+      const field = {opened:'creation', table:'restaurant_table', server:'waiter', printed:'custom_printing_time'} as const;
+      const sort = queue.sort;
+      invoices.sort((a,b) => sort === 'amount' ? b.grand_total-a.grand_total :
+        String(a[field[sort]] || '').localeCompare(String(b[field[sort]] || ''),undefined,{numeric:true}) * (sort === 'printed' ? -1 : 1));
+      return {invoices, hasMore:false};
+    }
     const invoices = isOpenCheckQueue(status)
       ? await enrichOpenChecks(response.message.data)
       : response.message.data;
