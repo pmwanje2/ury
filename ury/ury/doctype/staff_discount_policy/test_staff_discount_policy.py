@@ -179,10 +179,39 @@ class StaffBenefits(unittest.TestCase):
             self.apply()
 
     def test_return_nets_line_and_header(self):
-        self.doc.update(is_return=1,discount_amount=-3)
-        self.line.qty = -2
+        # The POS refund builder passes a source row link and the paid rate.
+        # It can omit both beneficiary and line discount on the return itself.
+        self.doc.update(is_return=1, return_against="SALE", discount_amount=-3, custom_staff_beneficiary=None)
+        self.line.update(qty=-2, discount_amount=0, pos_invoice_item="SOLD")
+        source = Row(docstatus=1, custom_staff_beneficiary="ORIGINAL", staff_discount_policy="Old",
+                     custom_staff_discount_amount=11, items=[Row(name="SOLD", item_code="Steak", qty=2,
+                                                                 discount_amount=4, distributed_discount_amount=3)])
+        self.api.get_doc.return_value = source
+        self.api.get_doc.side_effect = None
         self.apply()
         self.assertEqual(self.doc.custom_staff_discount_amount,-11)
+        self.assertEqual(self.doc.custom_staff_beneficiary, "ORIGINAL")
+        self.assertEqual(self.doc.staff_discount_policy, "Old")
+
+    def test_staff_refund_requires_attributed_source(self):
+        self.doc.is_return = 1
+        self.line.qty = -2
+        with self.assertRaises(ValueError):
+            self.apply()
+
+    def test_removed_staff_header_clears_previous_mapping(self):
+        self.doc.discount_amount = 0
+        self.doc.staff_discount_policy = "Staff"
+        self.line.mapped_additional_discount_amount = 1.5
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.assertFalse(self.line.mapped_additional_discount_amount)
+
+    def test_hrms_optional_install(self):
+        # URY requires ERPNext alone; these reference masters belong to HRMS.
+        path = Path(__file__).with_name("staff_discount_policy.json")
+        fields = {f["fieldname"]: f for f in json.loads(path.read_text())["fields"]}
+        for key in ("employment_type", "grade"):
+            self.assertEqual(fields[key]["fieldtype"], "Data")
 
     def test_specific_child_rate_and_excluded_header(self):
         self.policy.eligible_item_groups = [Row(item_group="Food",discount_percentage=40),
