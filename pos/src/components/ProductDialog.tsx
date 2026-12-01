@@ -371,12 +371,16 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
             const { override, fee } = buildComboChoice(grp, opt, numericQuantity, selectedItem.course, sel.prefix);
             bundleOverrides.push(override);
             if (fee) childRows.push({ ...fee, parentLineKey: parentKey });
-          } else if (opt.price_mode === 'Menu Item Price') {
+          } else if (opt.price_mode === 'Combo Upcharge') {
+            const { fee } = buildComboChoice(grp, opt, numericQuantity, selectedItem.course, sel.prefix);
+            if (fee) childRows.push({ ...fee, parentLineKey: parentKey });
+          }
+          if (opt.price_mode === 'Menu Item Price') {
             childRows.push({
               ...pricedCondiment(grp, opt, numericQuantity, selectedItem.course, sel.prefix),
               parentLineKey: parentKey,
             });
-          } else {
+          } else if (opt.price_mode === 'Unpriced Prep' && grp.group_type !== 'Combo Choice' && !opt.replaces_bundle_item) {
             unpricedMods.push(prepChoice(grp, opt, sel.prefix));
           }
         }

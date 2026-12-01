@@ -702,7 +702,7 @@ def validate_and_normalize_order_items(
 				item_code=entry.get("item"),
 				label=entry.get("label"),
 			)
-			if not opt:
+			if not opt or opt["price_mode"] != "Unpriced Prep":
 				frappe.throw(
 					coded_message(
 						"MODIFIER-NOT-ALLOWED",
@@ -1301,7 +1301,7 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 				item_code=entry.get("item"),
 				label=entry.get("label"),
 			)
-			if not opt:
+			if not opt or opt["price_mode"] != "Unpriced Prep":
 				frappe.throw(
 					coded_message(
 						"MODIFIER-NOT-ALLOWED",
