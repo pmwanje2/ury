@@ -260,6 +260,22 @@ describe('U-1 order card header', () => {
     } finally { state.profile = original; }
   });
 
+  it('updates age and both thresholds on a quiet check without refreshing the queue', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    const original = state.profile;
+    const thresholds = { check_age_warning_minutes: 609, check_age_critical_minutes: 610 };
+    state.profile = { ...original, ...thresholds };
+    state.order.age_origin_ms = Date.now() - 608 * 60000;
+    try {
+      await renderOrders();
+      expect(onlyElementWithText(orderCard(), '10:08').className).not.toMatch(/amber|red/);
+      await act(async () => vi.advanceTimersByTimeAsync(60000));
+      expect(onlyElementWithText(orderCard(), '10:09').className).toContain('text-amber-700');
+      await act(async () => vi.advanceTimersByTimeAsync(60000));
+      expect(onlyElementWithText(orderCard(), '10:10').className).toContain('text-red-700');
+    } finally { state.profile = original; vi.useRealTimers(); }
+  });
+
   it('keeps the date, the time and the age each whole, wrapping between them', async () => {
     // Measured at 1280px: "Nov 23, / 1:45 PM" beside "45 / min".
     await renderOrders();
@@ -267,7 +283,7 @@ describe('U-1 order card header', () => {
     const age = onlyElementWithText(card, '10:08');
     const row = age.parentElement!;
     const date = Array.from(row.children).find((child) => child !== age && child.tagName === 'SPAN')!;
-    expect(date.textContent).toBe('Opened 1:01 PM');
+    expect(date.textContent).toBe('Opened 13:01');
     expect(card.textContent).not.toContain('10:34 PM');
     expect(getComputedStyle(row).flexWrap).toBe('wrap');
     for (const part of [date, age]) expect(getComputedStyle(part).whiteSpace).toBe('nowrap');
