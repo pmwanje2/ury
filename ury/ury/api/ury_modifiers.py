@@ -829,7 +829,6 @@ def validate_and_normalize_order_items(
 						frappe.ValidationError,
 					)
 				line_role = "Combo Upcharge"
-				child_combo_keys.add((gname, opt["option_code"]))
 			else:
 				frappe.throw(
 					coded_message(
@@ -856,8 +855,8 @@ def validate_and_normalize_order_items(
 				"is_validated_modifier": True,
 			}
 
-			if line_role == "Combo Upcharge":
-				combo_counted_keys.add((gname, opt["option_code"]))
+			child_combo_keys.add((gname, opt["option_code"]))
+			combo_counted_keys.add((gname, opt["option_code"]))
 			parent_qty_val = max(flt(parent.get("qty") or 1), 1e-9)
 			opt_unit_qty = max(flt(opt.get("qty") or 1), 1e-9)
 			child_qty_val = flt(child.get("qty") or 1)
@@ -1455,8 +1454,6 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 						),
 						frappe.ValidationError,
 					)
-				child_combo_keys.add((gname, opt["option_code"]))
-				combo_counted_keys.add((gname, opt["option_code"]))
 			else:
 				frappe.throw(
 					coded_message(
@@ -1515,6 +1512,8 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 					frappe.ValidationError,
 				)
 
+			child_combo_keys.add((gname, opt["option_code"]))
+			combo_counted_keys.add((gname, opt["option_code"]))
 			parent_qty_val = max(flt(parent.get("qty") or 1), 1e-9)
 			opt_unit_qty = max(flt(opt.get("qty") or 1), 1e-9)
 			child_qty_val = flt(child.get("qty") or 1)
