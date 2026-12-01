@@ -41,6 +41,7 @@ class StaffBenefits(unittest.TestCase):
         self.doc = Row(name="INV", posting_date="2025-02-13", custom_staff_beneficiary="BEN",
                        custom_closing_employee="CASHIER", customer="CUST", branch="Main",
                        discount_amount=3, items=[self.line])
+        self.enterContext(patch.object(policies, "today", return_value="2025-02-13"))
         for module in (policies, invoices):
             self.enterContext(patch.object(module, "frappe", self.api))
 
@@ -204,3 +205,20 @@ class StaffBenefits(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.apply()
 
+
+    def test_prepare_mixed_fixed_header_before_totals(self):
+        self.policy.update(discount_type="Amount", discount_amount=20,
+                           eligible_item_groups=[Row(item_group="Food"), Row(item_group="Alcohol", excluded=1)])
+        wine = Row(self.line, item_code="Wine", item_group="Wine", discount_amount=0)
+        self.doc["items"].append(wine)
+        self.doc.discount_amount = 20
+        invoices.prepare_staff_discount_allocation(self.doc)
+        self.assertEqual(self.line.mapped_additional_discount_amount, 10)
+        self.assertFalse(wine.mapped_additional_discount_amount)
+
+    def test_policy_dates_and_location(self):
+        for changes in (dict(enabled=0), dict(apply_at_pos=0), dict(branch="Elsewhere"),
+                        dict(valid_to="2025-02-12"), dict(valid_from="2025-02-14")):
+            with self.subTest(changes=changes):
+                self.records = [Policy(self.policy, **changes)]
+                self.assertIsNone(self.resolve())
