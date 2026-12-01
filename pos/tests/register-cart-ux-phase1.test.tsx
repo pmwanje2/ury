@@ -11,6 +11,12 @@ import POS from '../src/pages/POS';
 import { PLUKeypad } from '../src/components/PLUKeypad';
 import { syncOrder, previewOrderTotals } from '../src/lib/order-api';
 
+vi.mock('../src/components/ManagerApproval', () => ({
+  default: ({ claim, onApproved }: any) => <button onClick={() => onApproved({
+    token: JSON.stringify(claim), reason: 'Guest declined',
+  })}>Approve reduction</button>,
+}));
+
 const posState = vi.hoisted(() => ({
   activeOrders: [
     {
@@ -222,6 +228,26 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
       ));
       expect(syncOrder).not.toHaveBeenCalled();
     } finally { get.mockRestore(); post.mockRestore(); }
+  });
+
+  it('binds supervisor approval to the reduced sent row when the challenge has an empty claim', async () => {
+    posState.orderId = 'CHECK';
+    posState.isUpdatingOrder = true;
+    posState.activeOrders[0].reservationLineKey = 'key';
+    posState.originalSentItems = [{item_code: 'RICE', reservation_line_key: 'key', qty: 2, rate: 10000}];
+    try {
+      vi.mocked(syncOrder).mockRejectedValueOnce(Object.assign(new Error('[POS-AUTH-REQUIRED]'), {
+        pos_auth_challenge: {claim: {}},
+      }));
+      render(<OrderPanel />);
+      fireEvent.click(screen.getByRole('button', {name: /update order/i}));
+      fireEvent.click(await screen.findByText('Approve reduction'));
+      await waitFor(() => expect(syncOrder).toHaveBeenCalledTimes(2));
+      const retry = vi.mocked(syncOrder).mock.calls[1][0];
+      expect(JSON.parse(retry.approval_token!)).toMatchObject({action: 'sync_order_void_sent_item',
+        lines: [{item_code: 'RICE', reservation_line_key: 'key', from_qty: 2, to_qty: 1}], amount: 10000});
+      expect(retry.void_reason).toBe('Guest declined');
+    } finally { posState.originalSentItems = []; }
   });
 
   it('resubmits a manager reason challenge with void_reason', async () => {
