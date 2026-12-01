@@ -358,11 +358,22 @@ def _precision(doc):
 
 def prepare_staff_discount_allocation(doc):
     """Supply ERPNext's per-stock-unit mapped header amounts before tax calculation."""
-    if not _staff_requested(doc):
+    if doc.get("is_return"):
+        if doc.get("return_against"):
+            source = frappe.get_doc("POS Invoice", doc.return_against)
+            if source.get("custom_staff_discount_amount"):
+                sold = {row.name: row for row in source.get("items")}
+                for item in doc.get("items"):
+                    original = sold.get(item.get("pos_invoice_item"))
+                    if original:
+                        item.mapped_additional_discount_amount = original.get("mapped_additional_discount_amount") or 0
         return
     header = abs(flt(doc.get("discount_amount")))
     percentage = flt(doc.get("additional_discount_percentage"))
-    if not header and not percentage:
+    if not _staff_requested(doc) or not (header or percentage):
+        if doc.get("staff_discount_policy"):
+            for item in doc.get("items") or []:
+                item.mapped_additional_discount_amount = 0
         return
     _, policy = _staff_context(doc)
     rows = list(_staff_lines(doc, policy))
@@ -388,7 +399,43 @@ def prepare_staff_discount_allocation(doc):
         previous = allocated
 
 
+def _attribute_staff_return(doc):
+    """Debit the original beneficiary/policy, including line discounts embedded in the refund rate."""
+    source = frappe.get_doc("POS Invoice", doc.return_against) if doc.get("return_against") else None
+    if not (source and source.get("custom_staff_discount_amount") and source.get("custom_staff_beneficiary")):
+        if _staff_requested(doc):
+            frappe.throw("A staff refund requires the original submitted staff check.")
+        doc.staff_discount_policy = None
+        doc.custom_staff_discount_amount = 0
+        return
+    if source.docstatus != 1:
+        frappe.throw("The original staff check must be submitted.")
+    sold = {row.name: row for row in source.get("items")}
+    credit = abs(flt(doc.get("discount_amount")))
+    for item in doc.get("items"):
+        original = sold.get(item.get("pos_invoice_item"))
+        if not original or original.item_code != item.item_code or flt(item.qty) >= 0:
+            frappe.throw("Each staff refund line must reference its original sale line.")
+        credit += abs(flt(item.qty) * flt(original.discount_amount))
+    credit = round(credit, _precision(doc))
+    employee = source.custom_staff_beneficiary
+    frappe.db.sql("SELECT name FROM `tabEmployee` WHERE name = %s FOR UPDATE", (employee,))
+    prior = frappe.db.sql("""
+        SELECT COALESCE(SUM(ABS(custom_staff_discount_amount)), 0) FROM `tabPOS Invoice`
+         WHERE return_against = %s AND docstatus = 1 AND is_return = 1 AND name != %s FOR UPDATE
+    """, (doc.return_against, doc.name or ""))
+    remaining = round(flt(source.custom_staff_discount_amount) - (flt(prior[0][0]) if prior else 0), _precision(doc))
+    if credit > remaining:
+        frappe.throw(f"Remaining refundable staff discount is {remaining}.")
+    doc.staff_discount_policy = source.staff_discount_policy if credit else None
+    doc.custom_staff_beneficiary = employee
+    doc.custom_staff_discount_amount = -credit
+
+
 def apply_staff_discount_policy(doc, method=None):
+    if doc.get("is_return"):
+        _attribute_staff_return(doc)
+        return
     if not _staff_requested(doc):
         if doc.get("staff_discount_policy") or doc.get("custom_staff_discount_amount"):
             doc.staff_discount_policy = None
@@ -413,19 +460,18 @@ def apply_staff_discount_policy(doc, method=None):
     if total > round(remaining_for_items, precision):
         frappe.throw(f"Eligible check allowance is {round(remaining_for_items, precision)}.")
 
-    signed = -total if doc.get("is_return") else total
     transaction_cap = flt(policy.per_transaction_cap)
-    if (transaction_cap or policy.get("employee_cap_override")) and signed > transaction_cap:
+    if (transaction_cap or policy.get("employee_cap_override")) and total > transaction_cap:
         frappe.throw(f"Remaining per-transaction allowance is {transaction_cap}.")
     if policy.period in ("Daily", "Weekly", "Monthly") and (policy.period_cap or policy.get("employee_cap_override")):
         frappe.db.sql("SELECT name FROM `tabEmployee` WHERE name = %s FOR UPDATE", (employee,))
         remaining = max(0, round(flt(policy.period_cap) - _period_usage(policy, doc, employee), precision))
-        if signed > remaining:
+        if total > remaining:
             frappe.throw(f"Remaining {policy.period.lower()} allowance is {remaining}.")
 
     doc.staff_discount_policy = policy.name
     doc.custom_staff_beneficiary = employee
-    doc.custom_staff_discount_amount = signed
+    doc.custom_staff_discount_amount = total
 
 
 def _line_identity(item):

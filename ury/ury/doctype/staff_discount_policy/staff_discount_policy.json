@@ -226,17 +226,15 @@
   },
   {
    "fieldname": "grade",
-   "fieldtype": "Link",
+   "fieldtype": "Data",
    "label": "Grade",
-   "options": "Employee Grade",
    "depends_on": "eval:doc.applies_to==\"Grade\"",
    "mandatory_depends_on": "eval:doc.applies_to==\"Grade\""
   },
   {
    "fieldname": "employment_type",
-   "fieldtype": "Link",
+   "fieldtype": "Data",
    "label": "Employment Type",
-   "options": "Employment Type",
    "depends_on": "eval:doc.applies_to==\"Employment Type\"",
    "mandatory_depends_on": "eval:doc.applies_to==\"Employment Type\""
   }
