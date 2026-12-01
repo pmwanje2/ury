@@ -8,7 +8,7 @@ import { showToast } from '@ury/ui';
 import { workstation } from '../lib/workstation';
 import OrderStatusSidebar from '../components/OrderStatusSidebar';
 import { useRootStore } from '../store/root-store';
-import { formatCurrency, normalizeFrappeTime } from '@ury/core';
+import { formatCurrency } from '@ury/core';
 import { Spinner } from '@ury/ui';
 import { Textarea } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
@@ -368,17 +368,21 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
   }, [orderSearchQuery]);
 
 
-  // Function to format the date and time
-  const formatDateTime = (date: string, time: string) => {
-    const formattedDate = new Date(date + ' ' + normalizeFrappeTime(time)).toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      hour12: true
+  function checkTimes(order: POSInvoice) {
+    const clock = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleTimeString('en-US', {
+      hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
     });
-    return formattedDate;
-  };
+    const age = order.age_minutes;
+    const warning = posStore.posProfile?.check_age_warning_minutes;
+    const critical = posStore.posProfile?.check_age_critical_minutes;
+    const color = age !== undefined && critical && age >= critical ? 'text-red-700'
+      : age !== undefined && warning && age >= warning ? 'text-amber-700' : '';
+    return <>
+      {order.creation && <span className="whitespace-nowrap">Opened {clock(order.creation)}</span>}
+      {age !== undefined && <span className={`whitespace-nowrap ${color}`}>{Math.floor(age / 60)}:{String(age % 60).padStart(2, '0')}</span>}
+      {!!Number(order.invoice_printed) && order.custom_printing_time && <span className="whitespace-nowrap">Printed {clock(order.custom_printing_time)}</span>}
+    </>;
+  }
 
   const handleOrderClick = (order: any) => {
     selectOrder(order);
@@ -1099,8 +1103,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
                         <Clock className="h-3.5 w-3.5 shrink-0" />
-                        <span className="whitespace-nowrap">{formatDateTime(order.posting_date, order.posting_time)}</span>
-                        {order.age_minutes !== undefined && <span className="whitespace-nowrap">{t('order.age_minutes', { count: order.age_minutes })}</span>}
+                        {checkTimes(order)}
                       </div>
                       {waiterName(order, staffNames) && (
                         <p className="min-w-0 break-words text-xs text-gray-500" title={order.waiter || undefined}>
@@ -1335,7 +1338,7 @@ function OwnerOrders({ owner, onRegister }: { owner: string | null; onRegister?:
                     </div>
                     <div className="flex items-center gap-3 text-sm">
                       <Clock className="w-4 h-4 shrink-0 text-gray-500" />
-                      <span className="text-gray-600">{formatDateTime(selectedOrder.posting_date, selectedOrder.posting_time)}</span>
+                      {checkTimes(selectedOrder)}
                     </div>
                     <div className="flex min-w-0 items-center gap-3 text-sm">
                       <Utensils className="w-4 h-4 shrink-0 text-gray-500" />

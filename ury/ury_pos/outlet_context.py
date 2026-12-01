@@ -551,6 +551,22 @@ def assert_no_conflicting_open_till(pos_profile: str, user: str | None = None) -
         )
 
 
+def _check_age_thresholds(pos_profile):
+    branch = frappe.get_cached_value("POS Profile", pos_profile, "branch")
+    thresholds = {}
+    if branch:
+        rules = frappe.get_all("Alert Rule", filters={
+            "parenttype": "Alert Settings", "parentfield": "custom_alerts", "enabled": 1,
+            "branch": branch, "alert_type": ["in", ["Check Age Warning", "Check Age Critical"]],
+        }, fields=["alert_type", "threshold_minutes"], order_by="idx asc")
+        for rule in rules:
+            minutes = cint(rule.get("threshold_minutes"))
+            if minutes > 0:
+                field = "check_age_warning_minutes" if rule.get("alert_type") == "Check Age Warning" else "check_age_critical_minutes"
+                thresholds.setdefault(field, minutes)
+    return thresholds
+
+
 def get_business_date_and_report_meta(pos_profile: str, user: str | None = None) -> dict[str, Any]:
     """Return G44 active business date and Shift X/Z report availability (graceful when absent)."""
     active_shift = get_profile_active_shift(pos_profile, user=user)
@@ -558,6 +574,7 @@ def get_business_date_and_report_meta(pos_profile: str, user: str | None = None)
     if active_shift and active_shift.get("custom_business_date"):
         business_date = str(active_shift.get("custom_business_date"))
     return {
+        **_check_age_thresholds(pos_profile),
         "active_opening_entry": active_shift.get("name") if active_shift else None,
         "active_business_date": business_date,
         "shift_report_available": _shift_report_installed(user=user),

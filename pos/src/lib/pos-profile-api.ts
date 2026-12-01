@@ -92,6 +92,8 @@ export interface PosProfileLimited {
   available_outlets_count?: number;
   /** G44: active shift business date & Shift X/Z report availability. */
   active_opening_entry?: string | null;
+  check_age_warning_minutes?: number;
+  check_age_critical_minutes?: number;
   active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
@@ -187,6 +189,8 @@ export interface PosProfileFull extends CoversProfile {
   block_clock_out_with_open_work?: number;
   require_tip_declaration?: number;
   active_opening_entry?: string | null;
+  check_age_warning_minutes?: number;
+  check_age_critical_minutes?: number;
   active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
@@ -253,6 +257,8 @@ export interface PosProfileCombined extends PosProfileFull {
   require_tip_declaration?: number;
   available_outlets_count?: number;
   active_opening_entry?: string | null;
+  check_age_warning_minutes?: number;
+  check_age_critical_minutes?: number;
   active_business_date?: string | null;
   shift_report_available?: boolean;
   shift_z_print_format_available?: boolean;
@@ -391,6 +397,8 @@ function combinePosProfiles(
     available_outlets_count: limitedProfile.available_outlets_count,
     active_opening_entry:
       limitedProfile.active_opening_entry ?? fullProfile.active_opening_entry ?? null,
+    check_age_warning_minutes: limitedProfile.check_age_warning_minutes ?? fullProfile.check_age_warning_minutes,
+    check_age_critical_minutes: limitedProfile.check_age_critical_minutes ?? fullProfile.check_age_critical_minutes,
     active_business_date:
       limitedProfile.active_business_date ?? fullProfile.active_business_date ?? null,
     shift_report_available: Boolean(
