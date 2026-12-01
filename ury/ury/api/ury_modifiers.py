@@ -561,6 +561,21 @@ def _find_option(group, *, option_code=None, item_code=None, label=None):
 	return None
 
 
+def _saved_bare_parents(rows):
+	"""Index saved, unconfigured parents by stable line identity for one-time matching."""
+	rows = rows or []
+	with_children = {row.get("custom_parent_line_key") for row in rows if row.get("custom_parent_line_key")}
+	parents = {}
+	for row in rows:
+		key = row.get("reservation_line_key") or row.get("name")
+		if (key and key not in with_children and row.get("name") not in with_children
+			and not row.get("custom_parent_line_key") and not cint(row.get("custom_is_modifier"))
+			and not cint(row.get("is_disposable")) and not _parse_json_list(row.get("custom_modifiers_json"))
+			and not _parse_json_list(row.get("custom_bundle_overrides_json"))):
+			parents[key] = (row.get("item_code") or row.get("item"), flt(row.get("qty")))
+	return parents
+
+
 def validate_and_normalize_order_items(
 	items,
 	past_item,
@@ -647,11 +662,7 @@ def validate_and_normalize_order_items(
 		currency_precision=precision,
 	)
 
-	historic_by_key = {
-		p.get("reservation_line_key"): p
-		for p in (past_item or [])
-		if p.get("reservation_line_key")
-	}
+	saved_bare = _saved_bare_parents(past_item)
 
 	release_field, released = (None, None)
 	price_overrides = {}
@@ -668,15 +679,8 @@ def validate_and_normalize_order_items(
 		raw_overrides = parse_bundle_overrides(parent.get("custom_bundle_overrides_json"))
 		linked_children = children_by_parent_key.get(parent_key, [])
 
-		# Untouched legacy row from before modifiers were configured on this item
-		is_untouched_historic = (
-			parent_key in historic_by_key
-			and not raw_unpriced
-			and not raw_overrides
-			and not linked_children
-			and not groups
-		)
-		if is_untouched_historic:
+		saved_identity = saved_bare.pop(parent.get("reservation_line_key"), None)
+		if saved_identity == (parent_code, flt(parent.get("qty"))) and not (raw_unpriced or raw_overrides or linked_children):
 			continue
 
 		selections_by_group = defaultdict(int)
@@ -1171,6 +1175,7 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 		except Exception:
 			saved_doc = None
 
+	saved_bare = _saved_bare_parents(saved_doc.get("items") if saved_doc else [])
 	saved_child_qty = defaultdict(float)
 	saved_option_keys = set()
 	saved_privileged_child_rates = {}
@@ -1274,7 +1279,8 @@ def validate_pos_invoice_modifiers(doc, method=None, *, is_submit=False):
 			)
 		linked_children = children_by_parent_key.get(parent_key, [])
 
-		if not groups and not raw_unpriced and not raw_overrides and not linked_children:
+		saved_identity = saved_bare.pop(parent_key, None)
+		if (not groups or saved_identity == (parent_code, flt(parent.get("qty")))) and not (raw_unpriced or raw_overrides or linked_children):
 			continue
 
 		selections_by_group = defaultdict(int)
