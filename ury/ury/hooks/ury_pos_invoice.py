@@ -3,7 +3,6 @@ from datetime import datetime
 from frappe.utils import now_datetime, get_time, now, flt, getdate, get_first_day, get_last_day, get_datetime
 from ury.brand import coded_message
 from ury.ury.doctype.ury_order.ury_order import release_merge_cluster_tables
-from ury.ury.doctype.staff_discount_policy.staff_discount_policy import get_applicable_policy
 
 try:
     from ury.ury_pos.discount import prorate_return_discount, validate_pos_discount
@@ -40,6 +39,7 @@ def before_insert(doc, method):
 def before_validate(doc, method=None):
     validate_configured_covers(doc)
     prorate_return_discount(doc, method)
+    prepare_staff_discount_allocation(doc)
     enforce_authoritative_outlet_time(doc, method)
     if getattr(doc, "is_return", 0) or (callable(getattr(doc, "get", None)) and doc.get("is_return")):
         prorate_return_service_charge(doc)
@@ -288,163 +288,144 @@ def apply_disposable_items(doc, method=None):
         )
 
 
-def _period_window(period):
-    """Return (start_date, end_date) for the given policy period, as of today."""
-    on_date = getdate(frappe.utils.today())
+def _period_window(period, posting_date):
+    from datetime import timedelta
+
+    day = getdate(posting_date)
     if period == "Daily":
-        return on_date, on_date
+        return day, day
     if period == "Weekly":
-        # Week starts Monday.
-        start = frappe.utils.add_days(on_date, -on_date.weekday())
-        end = frappe.utils.add_days(start, 6)
-        return start, end
-    if period == "Monthly":
-        return get_first_day(on_date), get_last_day(on_date)
-    return None, None
+        start = day - timedelta(days=day.weekday())
+        return start, start + timedelta(days=6)
+    return get_first_day(day), get_last_day(day)
 
 
-def _period_to_date_discount(policy_name, doc_name, customer_group=None, employee=None, period=None):
-    """Sum discount_amount already applied under `policy_name` on SUBMITTED
-    (docstatus == 1) POS Invoices within the current period window, for the
-    same customer group (Customer Group policies) or the same cashier
-    employee (Role / Employee Group policies). Excludes the invoice
-    currently being validated. Cancelled (docstatus == 2) and draft
-    (docstatus == 0) invoices are naturally excluded by the docstatus filter.
-    """
-    if not period or period == "None":
-        return 0
+def _period_usage(policy, doc, employee):
+    start, end = _period_window(policy.period, doc.posting_date)
+    # Locking reads see a waiting submitter's committed spend even under
+    # InnoDB REPEATABLE READ. The employee lock also covers an empty period.
+    result = frappe.db.sql("""
+        SELECT COALESCE(SUM(CASE WHEN is_return = 1 THEN -ABS(custom_staff_discount_amount)
+                                 ELSE custom_staff_discount_amount END), 0)
+          FROM `tabPOS Invoice`
+         WHERE docstatus = 1 AND IFNULL(consolidated_invoice, '') = ''
+           AND staff_discount_policy = %(policy)s AND custom_staff_beneficiary = %(employee)s
+           AND posting_date BETWEEN %(start)s AND %(end)s AND name != %(invoice)s
+         FOR UPDATE
+    """, dict(employee=employee, policy=policy.name, start=start, end=end, invoice=doc.name or ""))
+    return flt(result[0][0]) if result else 0
 
-    start, end = _period_window(period)
-    if not start:
-        return 0
 
-    conditions = ["pi.docstatus = 1", "pi.staff_discount_policy = %(policy)s", "pi.name != %(doc_name)s"]
-    conditions.append("pi.posting_date BETWEEN %(start)s AND %(end)s")
+def _staff_requested(doc):
+    if doc.get("custom_staff_beneficiary"):
+        return True
+    reason = doc.get("custom_discount_reason")
+    if not reason and doc.get("ury_discount_meta"):
+        from ury.ury_pos.discount import _read_meta
+        reason = _read_meta(doc).get("reason")
+    return reason == "Staff"
 
-    values = {
-        "policy": policy_name,
-        "doc_name": doc_name or "",
-        "start": start,
-        "end": end,
-    }
 
-    joins = ""
-    if customer_group:
-        joins = "INNER JOIN `tabCustomer` cust ON cust.name = pi.customer"
-        conditions.append("cust.customer_group = %(customer_group)s")
-        values["customer_group"] = customer_group
-    elif employee:
-        conditions.append("pi.custom_closing_employee = %(employee)s")
-        values["employee"] = employee
-    else:
-        return 0
+def _staff_context(doc):
+    from ury.ury.doctype.staff_discount_policy.staff_discount_policy import customer_employee, resolve_policy
 
-    query = f"""
-        SELECT COALESCE(SUM(pi.discount_amount), 0) AS total
-        FROM `tabPOS Invoice` pi
-        {joins}
-        WHERE {' AND '.join(conditions)}
-    """
-    result = frappe.db.sql(query, values, as_dict=True)
-    return flt(result[0]["total"]) if result else 0
+    employee = doc.get("custom_staff_beneficiary") or customer_employee(doc.get("customer"))
+    policy = resolve_policy(doc.get("customer"), employee, doc.get("branch"), None, doc.posting_date)
+    if not policy:
+        frappe.throw("No active staff discount policy applies to this beneficiary on the posting date.")
+    return employee, policy
+
+
+def _staff_lines(doc, policy):
+    from ury.ury.doctype.staff_discount_policy.staff_discount_policy import item_rates
+
+    items = doc.get("items") or []
+    groups = [frappe.get_cached_value("Item", item.item_code, "item_group") if item.item_code else None
+              for item in items]
+    rates = item_rates(policy, set(groups))
+    for item, group in zip(items, groups):
+        rate = rates[group]
+        quantity = abs(flt(item.qty))
+        unit_discount = abs(flt(item.discount_amount))
+        gross = quantity * (abs(flt(item.rate)) + unit_discount)
+        limit = gross if policy.discount_type == "Amount" else gross * flt(rate) / 100
+        yield item, quantity * unit_discount, limit if rate is not None else 0
+
+
+def _precision(doc):
+    return doc.precision("discount_amount") if callable(getattr(doc, "precision", None)) else 2
+
+
+def prepare_staff_discount_allocation(doc):
+    """Supply ERPNext's per-stock-unit mapped header amounts before tax calculation."""
+    if not _staff_requested(doc):
+        return
+    header = abs(flt(doc.get("discount_amount")))
+    percentage = flt(doc.get("additional_discount_percentage"))
+    if not header and not percentage:
+        return
+    _, policy = _staff_context(doc)
+    rows = list(_staff_lines(doc, policy))
+    if not policy.eligible_item_groups:
+        return
+    capacities = [max(0, limit - line) for _, line, limit in rows]
+    capacity = sum(capacities)
+    precision = _precision(doc)
+    if percentage:
+        eligible_net = sum(abs(flt(item.qty) * flt(item.rate)) for item, _, limit in rows if limit)
+        header = round(eligible_net * percentage / 100, precision)
+    if header > round(capacity, precision):
+        frappe.throw(f"Remaining eligible item allowance is {round(capacity, precision)}.")
+    if not capacity:
+        return
+    # Round cumulative shares so their differences add back to the full header.
+    cumulative = previous = 0
+    for (item, _, _), available in zip(rows, capacities):
+        cumulative += available
+        allocated = round(header * cumulative / capacity, precision)
+        stock_qty = abs(flt(item.qty)) * (flt(item.get("conversion_factor")) or 1)
+        item.mapped_additional_discount_amount = (allocated - previous) / stock_qty if stock_qty else 0
+        previous = allocated
 
 
 def apply_staff_discount_policy(doc, method=None):
-    """Resolve and enforce the applicable Staff Discount Policy on validate.
-
-    This is VALIDATION-ONLY: it never assigns doc.discount_amount. By the
-    time this runs, ERPNext's own calculate_taxes_and_totals() has already
-    computed grand_total/rounded_total/outstanding_amount off of whatever
-    discount_amount the cashier/POS UI already put on the doc, so mutating
-    discount_amount here (after the fact, in before_submit) would silently
-    desync the displayed discount from what was actually charged/posted.
-    Instead:
-
-    - Resolves the best-matching enabled Staff Discount Policy for this
-      invoice's customer/employee/branch/item context via
-      get_applicable_policy().
-    - Reads the EXISTING doc.discount_amount (set earlier, before totals
-      were calculated) and enforces per_transaction_cap against it (throws
-      if this single invoice's discount exceeds it).
-    - Computes the period-to-date discount already applied under this SAME
-      policy (see _period_to_date_discount) and enforces period_cap (throws
-      if adding this invoice's existing discount would exceed it).
-    - If within caps, records the resolved policy on
-      doc.staff_discount_policy so future period-sum queries can filter
-      cleanly by policy. Does NOT compute or assign a new discount_amount.
-    """
-    employee = doc.get("custom_closing_employee")
-    branch = doc.get("branch")
-
-    item_groups = set()
-    for item in doc.get("items") or []:
-        if item.item_code:
-            item_group = frappe.get_cached_value("Item", item.item_code, "item_group")
-            if item_group:
-                item_groups.add(item_group)
-
-    policy = None
-    for item_group in item_groups or [None]:
-        policy = get_applicable_policy(
-            customer=doc.get("customer"),
-            employee=employee,
-            branch=branch,
-            item_group=item_group,
-        )
-        if policy:
-            break
-
-    if not policy:
+    if not _staff_requested(doc):
+        if doc.get("staff_discount_policy") or doc.get("custom_staff_discount_amount"):
+            doc.staff_discount_policy = None
+            doc.custom_staff_discount_amount = 0
         return
+    header = abs(flt(doc.get("discount_amount")))
+    total = header + sum(abs(flt(i.discount_amount) * flt(i.qty)) for i in doc.get("items") or [])
+    total = round(total, _precision(doc))
+    if not total:
+        doc.staff_discount_policy = None
+        doc.custom_staff_discount_amount = 0
+        return
+    employee, policy = _staff_context(doc)
+    remaining_for_items = 0
+    precision = _precision(doc)
+    for item, line, limit in _staff_lines(doc, policy):
+        if round(line + abs(flt(item.distributed_discount_amount)), precision) > round(limit, precision):
+            frappe.throw(f"Staff discount exceeds the allowance for item {item.item_code}: {round(limit, precision)}.")
+        remaining_for_items += limit
+    if policy.discount_type == "Amount":
+        remaining_for_items = min(remaining_for_items, flt(policy.discount_amount))
+    if total > round(remaining_for_items, precision):
+        frappe.throw(f"Eligible check allowance is {round(remaining_for_items, precision)}.")
 
-    # Validate against whatever discount_amount is ALREADY on the doc
-    # (set by the cashier/POS UI before totals were calculated) — never
-    # compute or assign a new value here.
-    discount_amount = flt(doc.get("discount_amount"))
+    signed = -total if doc.get("is_return") else total
+    transaction_cap = flt(policy.per_transaction_cap)
+    if (transaction_cap or policy.get("employee_cap_override")) and signed > transaction_cap:
+        frappe.throw(f"Remaining per-transaction allowance is {transaction_cap}.")
+    if policy.period in ("Daily", "Weekly", "Monthly") and (policy.period_cap or policy.get("employee_cap_override")):
+        frappe.db.sql("SELECT name FROM `tabEmployee` WHERE name = %s FOR UPDATE", (employee,))
+        remaining = max(0, round(flt(policy.period_cap) - _period_usage(policy, doc, employee), precision))
+        if signed > remaining:
+            frappe.throw(f"Remaining {policy.period.lower()} allowance is {remaining}.")
 
-    per_transaction_cap = flt(policy.get("per_transaction_cap"))
-    if per_transaction_cap and discount_amount > per_transaction_cap:
-        frappe.throw(
-            (
-                "Staff Discount Policy {0} caps the per-transaction discount at {1}. "
-                "This invoice's discount ({2}) exceeds that limit."
-            ).format(policy.get("policy_name") or policy.get("name"), per_transaction_cap, discount_amount)
-        )
-
-    period = policy.get("period")
-    period_cap = flt(policy.get("period_cap"))
-    if period and period != "None" and period_cap:
-        customer_group = None
-        matching_employee = None
-        if policy.get("applies_to") == "Customer Group":
-            customer_group = frappe.db.get_value("Customer", doc.get("customer"), "customer_group")
-        else:
-            matching_employee = employee
-
-        period_to_date = _period_to_date_discount(
-            policy.get("name"),
-            doc.name,
-            customer_group=customer_group,
-            employee=matching_employee,
-            period=period,
-        )
-
-        if period_to_date + discount_amount > period_cap:
-            frappe.throw(
-                (
-                    "Staff Discount Policy {0} caps total {1} discounts at {2}. "
-                    "{3} has already been applied this period; this invoice's discount "
-                    "({4}) would exceed the cap."
-                ).format(
-                    policy.get("policy_name") or policy.get("name"),
-                    period,
-                    period_cap,
-                    period_to_date,
-                    discount_amount,
-                )
-            )
-
-    doc.staff_discount_policy = policy.get("name")
+    doc.staff_discount_policy = policy.name
+    doc.custom_staff_beneficiary = employee
+    doc.custom_staff_discount_amount = signed
 
 
 def _line_identity(item):

@@ -6,7 +6,9 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
-  "item_group"
+  "item_group",
+  "discount_percentage",
+  "excluded"
  ],
  "fields": [
   {
@@ -16,6 +18,19 @@
    "label": "Item Group",
    "options": "Item Group",
    "reqd": 1
+  },
+  {
+   "fieldname": "discount_percentage",
+   "fieldtype": "Percent",
+   "label": "Discount Percentage",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "excluded",
+   "fieldtype": "Check",
+   "label": "Excluded",
+   "default": "0",
+   "in_list_view": 1
   }
  ],
  "index_web_pages_for_search": 1,

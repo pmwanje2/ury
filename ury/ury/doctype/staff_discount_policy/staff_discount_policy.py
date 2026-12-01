@@ -1,122 +1,115 @@
-# Copyright (c) 2026, Safwan Erooth and contributors
-# For license information, please see license.txt
+from datetime import date, timedelta
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import getdate, today
+from frappe.utils import flt, getdate, today
 
 
 class StaffDiscountPolicy(Document):
-	pass
+    def validate(self):
+        if self.applies_to == "Role":
+            frappe.throw("Choose an employee eligibility target for this policy.")
+        for row in self.exceptions:
+            if row.valid_from and row.valid_to and getdate(row.valid_to) < getdate(row.valid_from):
+                frappe.throw("Exception end date must be on or after its start date.")
 
 
-def _is_within_validity(policy, on_date):
-	if policy.valid_from and getdate(policy.valid_from) > on_date:
-		return False
-	if policy.valid_to and getdate(policy.valid_to) < on_date:
-		return False
-	return True
+def _valid(row, day):
+    return ((not row.valid_from or getdate(row.valid_from) <= day)
+            and (not row.valid_to or getdate(row.valid_to) >= day))
 
 
-def _matches_eligibility(policy, role=None, department=None, customer_group=None):
-	if policy.applies_to == "Role":
-		return bool(role) and role == policy.role
-	if policy.applies_to == "Employee Group":
-		return bool(department) and department == policy.employee_group
-	if policy.applies_to == "Customer Group":
-		return bool(customer_group) and customer_group == policy.customer_group
-	return False
+def customer_employee(customer):
+    if customer:
+        meta = frappe.get_meta("Customer")
+        for field in ("custom_retail_employee", "custom_employee"):
+            if meta.has_field(field):
+                employee = frappe.db.get_value("Customer", customer, field)
+                if employee:
+                    return employee
 
 
-def _matches_item_group(policy, item_group=None):
-	if not item_group:
-		return True
-	if not policy.eligible_item_groups:
-		return True
-	return any(row.item_group == item_group for row in policy.eligible_item_groups)
+def _eligible(policy, employee, customer, day):
+    if policy.exclude_probation:
+        confirmation = employee.get("final_confirmation_date")
+        joined = employee.get("date_of_joining")
+        if confirmation:
+            if getdate(confirmation) > day:
+                return False
+        elif not joined or getdate(joined) + timedelta(days=int(policy.probation_days or 0)) > day:
+            return False
+
+    if policy.applies_to == "Customer Group":
+        return (bool(policy.customer_group) and customer_employee(customer) == employee.name
+                and frappe.db.get_value("Customer", customer, "customer_group") == policy.customer_group)
+    targets = {"Department": ("department", "employee_group"), "Employee Group": ("department", "employee_group"),
+               "Employment Type": ("employment_type", "employment_type"), "Grade": ("grade", "grade")}
+    if policy.applies_to in targets:
+        field, target = targets[policy.applies_to]
+        return bool(policy.get(target)) and employee.get(field) == policy.get(target)
+    return policy.applies_to == "All Active Employees"
+
+
+def item_rates(policy, groups):
+    """Resolve the nearest configured ancestor once per distinct invoice group."""
+    rules = policy.get("eligible_item_groups") or []
+    default = flt(policy.get("discount_percentage"))
+    if not rules:
+        return {group: default for group in groups}
+    names = {r.item_group for r in rules} | {g for g in groups if g}
+    bounds = {r.name: r for r in frappe.get_all("Item Group", filters={"name": ["in", list(names)]},
+                                                fields=["name", "lft", "rgt"])}
+    result = {}
+    for group in groups:
+        node = bounds.get(group)
+        matches = [r for r in rules if node and r.item_group in bounds
+                   and bounds[r.item_group].lft <= node.lft and node.rgt <= bounds[r.item_group].rgt]
+        if matches:
+            rule = max(matches, key=lambda r: bounds[r.item_group].lft)
+            result[group] = None if rule.excluded else flt(rule.discount_percentage or default)
+        else:
+            result[group] = None if any(not r.excluded for r in rules) else default
+    return result
+
+
+def resolve_policy(customer, employee, branch, item_group, business_date):
+    employee = employee or customer_employee(customer)
+    if not employee:
+        return
+    beneficiary = frappe.get_doc("Employee", employee)
+    if beneficiary.status != "Active":
+        return
+    day = getdate(business_date or today())
+    filters = {"enabled": 1, "apply_at_pos": 1}
+    if frappe.get_meta("Staff Discount Policy").has_field("workflow_state"):
+        filters["workflow_state"] = "Approved"
+    matches = []
+    for name in frappe.get_all("Staff Discount Policy", filters=filters, pluck="name"):
+        policy = frappe.get_doc("Staff Discount Policy", name)
+        if policy.branch and policy.branch != branch or not _valid(policy, day):
+            continue
+        if _eligible(policy, beneficiary, customer, day):
+            matches.append(policy)
+    if not matches:
+        return
+    policy = max(matches, key=lambda p: (bool(p.branch), getdate(p.valid_from) if p.valid_from else date.min, p.name))
+    if item_group and item_rates(policy, [item_group])[item_group] is None:
+        return
+    result = policy.as_dict()
+    for row in policy.exceptions or []:
+        if row.employee != employee or not _valid(row, day):
+            continue
+        if row.action == "Exclude":
+            return
+        if row.action == "Override Cap":
+            for field in ("per_transaction_cap", "period_cap"):
+                result[field] = row.get("override_" + field)
+            result["employee_cap_override"] = True
+    return result
 
 
 @frappe.whitelist()
-def get_applicable_policy(customer=None, employee=None, branch=None, item_group=None):
-	"""
-	Resolve the best-matching, enabled Staff Discount Policy for the given
-	context.
-
-	Priority:
-		1. A branch-specific policy (policy.branch == branch) over a global
-		   policy (policy.branch is empty), mirroring get_alert_rule's
-		   branch-override-then-global-default pattern.
-		2. Among policies of equal branch-specificity, eligibility is matched
-		   against the resolved role(s)/department/customer_group, validity
-		   dates are checked against today, and item_group restrictions (if
-		   any) are respected.
-
-	Args:
-		customer: Customer name, used when a policy's applies_to is
-			"Customer Group".
-		employee: Employee name, used to resolve role (via the Employee's
-			linked User) or department when a policy's applies_to is
-			"Role" or "Employee Group" respectively.
-		branch: Branch name to scope the lookup to.
-		item_group: Item Group name of the item being discounted; policies
-			that restrict eligible_item_groups are only matched if this is
-			one of them (or if the policy has no restriction).
-
-	Returns:
-		dict: The matching Staff Discount Policy as a dict, or None if no
-		enabled policy matches.
-	"""
-	roles = []
-	department = None
-	if employee:
-		user_id, department = frappe.db.get_value(
-			"Employee", employee, ["user_id", "department"]
-		) or (None, None)
-		if user_id:
-			roles = frappe.get_roles(user_id)
-
-	customer_group = None
-	if customer:
-		customer_group = frappe.db.get_value("Customer", customer, "customer_group")
-
-	filters = {"enabled": 1}
-	policy_names = frappe.get_all("Staff Discount Policy", filters=filters, pluck="name")
-	if not policy_names:
-		return None
-
-	on_date = getdate(today())
-	candidates = []
-	for name in policy_names:
-		policy = frappe.get_doc("Staff Discount Policy", name)
-
-		if not _is_within_validity(policy, on_date):
-			continue
-
-		if policy.branch and branch and policy.branch != branch:
-			continue
-		if policy.branch and not branch:
-			continue
-
-		if policy.applies_to == "Role":
-			matched = bool(roles) and policy.role in roles
-		else:
-			matched = _matches_eligibility(
-				policy, department=department, customer_group=customer_group
-			)
-
-		if not matched:
-			continue
-
-		if not _matches_item_group(policy, item_group=item_group):
-			continue
-
-		candidates.append(policy)
-
-	if not candidates:
-		return None
-
-	# Branch-specific policies win over global (branch-less) ones.
-	branch_specific = [p for p in candidates if p.branch]
-	best = branch_specific[0] if branch_specific else candidates[0]
-
-	return best.as_dict()
+def get_applicable_policy(customer=None, employee=None, branch=None, item_group=None, business_date=None):
+    if not frappe.has_permission("Staff Discount Policy", "read"):
+        frappe.throw("Staff Discount Policy read permission required.", frappe.PermissionError)
+    return resolve_policy(customer, employee, branch, item_group, business_date)
