@@ -372,6 +372,17 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
     expect(child.modifierPrefix).toBeFalsy();
   });
 
+  it('keeps an included combo-priced condiment on the parent', async () => {
+    const group = STEAK_ITEM.modifier_groups![1]
+    const option = { ...COMBO_ITEM.modifier_groups![0].options[0], replaces_bundle_item: undefined, is_default: true }
+    usePOSStore.setState({ selectedItem: { ...STEAK_ITEM, modifier_groups: [{ ...group, options: [option] }] } })
+    render(<ProductDialog onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /add to order/i }))
+    const rows = usePOSStore.getState().activeOrders
+    expect(rows).toHaveLength(1)
+    expect(rows[0].selectedModifiers?.map(m => m.option_code)).toContain(option.option_code)
+  })
+
   it('pre-selects Product Bundle combo defaults, swaps side with upcharge, and sends bundle overrides', async () => {
     const user = userEvent.setup();
     usePOSStore.setState({ selectedItem: COMBO_ITEM });

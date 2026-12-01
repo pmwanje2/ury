@@ -145,11 +145,30 @@ describe('ServeMenu quantity ergonomics', () => {
     expect(storeMocks.addToOrder).not.toHaveBeenCalled();
     await userEvent.click(await screen.findByRole('button', { name: /Mild/i }));
     await userEvent.click(screen.getByRole('button', { name: /Cheese/i }));
-    await userEvent.click(screen.getByRole('button', { name: /Add to order/i }));
+    const getRandomValues = crypto.getRandomValues.bind(crypto)
+    vi.stubGlobal('crypto', { getRandomValues })
+    try {
+      await userEvent.click(screen.getByRole('button', { name: /Add to order/i }));
+    } finally {
+      vi.unstubAllGlobals()
+    }
     const [parent, child] = storeMocks.addToOrder.mock.calls.map(([row]) => row);
+    expect(parent.reservationLineKey).toBeTruthy()
+    expect(child.uniqueId).not.toBe(parent.reservationLineKey)
     expect(parent.custom_modifiers_json).toContain('MILD');
     expect(child).toMatchObject({ item: 'CHEESE', custom_parent_line_key: parent.reservationLineKey, price: 50 });
   });
+
+  it('counts and decrements only standalone portions', async () => {
+    const standalone = { ...menuItem, quantity: 2, uniqueId: 'standalone' }
+    const linked = { ...standalone, quantity: 1, uniqueId: 'fee', custom_parent_line_key: 'dish' }
+    storeState.activeOrders = [standalone, linked]
+    render(<ServeMenu canAddItems />)
+    expect.soft(screen.queryByRole('group', { name: 'Chicken Biryani quantity 2' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Decrease Chicken Biryani' }))
+    expect(storeMocks.updateQuantity).toHaveBeenCalledWith('standalone', 1)
+    expect(storeMocks.removeFromOrder).not.toHaveBeenCalled()
+  })
 
   it('single tap quick-adds exactly once and Options overlay is gone', async () => {
     const user = userEvent.setup()
