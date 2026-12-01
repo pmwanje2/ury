@@ -76,6 +76,7 @@ export interface ProductConfiguratorProps {
   onToggleAddon: (id: string) => void
   addonsLoading?: boolean
   addonsError?: string | null
+  steppedModifiers?: boolean
   modifierGroups?: ModifierGroupView[]
   onSelectModifierPrefix?: (groupName: string, prefix: string | null) => void
   onToggleModifierOption?: (groupName: string, optionCode: string) => void
@@ -108,6 +109,7 @@ export function ProductConfigurator({
   onToggleAddon,
   addonsLoading,
   addonsError,
+  steppedModifiers = false,
   modifierGroups = [],
   onSelectModifierPrefix,
   onToggleModifierOption,
@@ -121,7 +123,7 @@ export function ProductConfigurator({
   const showImage = Boolean(imageUrl) && !imageFailed
   const [step, setStep] = useState<string | null>(null)
   useEffect(() => setStep(null), [itemCode])
-  const stepped = modifierGroups.filter(group => group.required).length > 1
+  const stepped = steppedModifiers && modifierGroups.filter(group => group.required).length > 1
   const incomplete = modifierGroups.filter(group => group.selectedCount < group.minSelections)
   const active = modifierGroups.find(group => group.name === step) ?? incomplete[0] ?? modifierGroups[0]
   const hasModifierGroups = modifierGroups.length > 0

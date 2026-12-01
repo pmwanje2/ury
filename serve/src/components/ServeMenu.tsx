@@ -408,6 +408,7 @@ export default function ServeMenu({
           }}
           addonsLoading={itemFetchLoading}
           totalLabel={formatCurrency(total)}
+          steppedModifiers
           modifierGroups={modifiers.views}
           onToggleModifierOption={modifiers.toggle}
           onSelectModifierPrefix={modifiers.prefix}
