@@ -286,15 +286,27 @@ class TestFloorPin(unittest.TestCase):
 				self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Denied, lambda: api.issue_pin(self.user, self.profile.name))
 				self.frappe.db.set_value.assert_not_called()
 
+	def test_peer_cannot_issue_pin_to_stay_role_without_profile_write(self):
+		api = self.api()
+		self.profile.custom_floor_pin_roles = [Doc(role="Shift Lead")]
+		self.profile.custom_floor_stay_signed_in_roles = [Doc(role="Shift Lead")]
+		self.frappe.get_roles.side_effect = lambda user=None: ["Shift Lead"] if user == self.user else ["URY Manager"]
+		self.refused("URY_FLOOR_PIN_TARGET_INELIGIBLE", Denied, lambda: api.issue_pin(self.user, self.profile.name))
+		self.frappe.db.set_value.assert_not_called()
+
 	def test_fixture_explains_manager_enrolment(self):
 		help_text = self.fields()["POS Profile-custom_floor_pin_roles"]["description"]
 		for phrase in ("explicit", "own PIN", "System Manager"):
 			self.assertIn(phrase, help_text)
 
+	def test_floor_social_hooks_are_registered(self):
+		from ury import hooks
+		self.assertIn("ury.ury_pos.floor_pin.check_social_callback_context", hooks.before_request)
+		self.assertIn("ury.ury_pos.floor_pin.validate_floor_sso_login", hooks.on_social_login)
+		self.assertIn("ury.ury_pos.floor_pin.restrict_floor_login_context", hooks.update_website_context)
+
 	def test_paired_tablet_refuses_native_and_pos_social_login(self):
 		api = self.pair()
-		from ury import hooks
-		self.assertIn("ury.ury_pos.floor_pin.validate_floor_sso_login", hooks.on_social_login)
 		self.frappe.form_dict["state"] = "abc"
 		self.frappe.cache.delete.return_value = 1
 		for meta in (None, {"provider": "id", "paired": True, "started_at": 1000}):
@@ -321,6 +333,11 @@ class TestFloorPin(unittest.TestCase):
 		context = {"provider_logins": [{"name": "id"}], "social_login": True}
 		api.restrict_floor_login_context(context)
 		self.assertEqual(context, {"provider_logins": [], "social_login": False})
+
+	def test_native_login_page_keeps_providers_on_unpaired_device(self):
+		context = {"provider_logins": [{"name": "id"}], "social_login": True}
+		self.api().restrict_floor_login_context(context)
+		self.assertEqual(context, {"provider_logins": [{"name": "id"}], "social_login": True})
 
 	def test_personal_social_login_does_not_require_auth_time_but_keeps_callback_identity(self):
 		api = self.api()

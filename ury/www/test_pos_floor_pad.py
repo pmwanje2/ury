@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 from jinja2 import Environment
+from werkzeug.exceptions import HTTPException
+from werkzeug.wrappers import Request
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -69,36 +71,52 @@ class TestPosFloorPad(unittest.TestCase):
                 inspect.unwrap(controller.start_floor_sso)("company")
             authorize.assert_not_called()
 
-    def test_cross_site_native_callback_rechecks_device_before_code_exchange(self):
-        from werkzeug.exceptions import HTTPException
-        from werkzeug.test import EnvironBuilder
-        from werkzeug.wrappers import Request
+    def check_navigation(self, path, params, site, *, cookie=None, device=None):
         from ury.ury_pos import floor_pin
-        path = "/api/method/frappe.integrations.oauth2_logins.custom/id"
-        params = {"code": "code", "state": "state"}
-        def check_return(path, params, headers):
-            request = Request(EnvironBuilder(path=path, query_string=params, headers=headers).get_environ())
-            with (
-                patch.object(floor_pin.frappe, "request", request),
-                patch.object(floor_pin.frappe, "form_dict", params),
-                patch.object(floor_pin, "_device", return_value=None),
-            ):
-                floor_pin.check_social_callback_context()
 
-        for url, args in [(path, params), ("/", {**params, "cmd": "frappe.integrations.oauth2_logins.login_via_google"})]:
-            with self.subTest(url=url), self.assertRaises(HTTPException) as check:
-                check_return(url, args, {"Sec-Fetch-Site": "cross-site"})
-            response = check.exception.get_response()
-            self.assertEqual(response.status_code, 200)
-            self.assertIn("no-store", response.headers["Cache-Control"])
-            self.assertIn("SameSite=Strict", response.headers["Set-Cookie"])
-            self.assertIn("code=code&amp;state=state", response.get_data(as_text=True))
-            self.assertIn("_ury_cookie_check=1", response.get_data(as_text=True))
-        returned = {**params, "_ury_cookie_check": "1"}
-        check_return(path, returned, {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "document"})
-        check_return(path, returned, {"Cookie": "__Host-ury-social-cookie-check=1"})
+        headers = {"Sec-Fetch-Dest": "document", "Sec-Fetch-Site": site}
+        if cookie:
+            headers["Cookie"] = cookie
+        request = Request.from_values(path=path, query_string=params, headers=headers)
+        with (
+            patch.object(floor_pin.frappe, "request", request),
+            patch.object(floor_pin.frappe, "form_dict", params),
+            patch.object(floor_pin, "_device", return_value=device),
+        ):
+            floor_pin.check_social_callback_context()
+
+    def test_callback_requests_cookie_check_regardless_of_fetch_metadata(self):
+        params = {"code": "code", "state": "state"}
+        legacy = {**params, "cmd": "frappe.integrations.oauth2_logins.login_via_google"}
+        routes = [("/api/method/frappe.integrations.oauth2_logins.custom/id", params),
+                  ("/", legacy), ("/login", legacy)]
+        for path, args in routes:
+            for site in ("cross-site", "none", "same-origin", "same-site"):
+                with self.subTest(path=path, site=site):
+                    with self.assertRaises(HTTPException) as check:
+                        self.check_navigation(path, args, site)
+                    response = check.exception.get_response()
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn("no-store", response.headers["Cache-Control"])
+                    self.assertIn("SameSite=Strict", response.headers["Set-Cookie"])
+                    self.assertIn("code=code&amp;state=state", response.get_data(as_text=True))
+                    self.assertIn("_ury_cookie_check=1", response.get_data(as_text=True))
+
+    def test_callback_reentry_requires_device_or_probe(self):
+        path = "/api/method/frappe.integrations.oauth2_logins.custom/id"
+        returned = {"code": "code", "state": "state", "_ury_cookie_check": "1"}
+        self.check_navigation(path, returned, "cross-site", device=object())
+        self.check_navigation(path, returned, "same-origin", cookie="__Host-ury-social-cookie-check=1")
         with self.assertRaises(frappe.AuthenticationError):
-            check_return(path, returned, {})
+            self.check_navigation(path, returned, "same-origin")
+
+    def test_native_login_page_uses_fetch_metadata_for_display(self):
+        for site in ("none", "same-origin", "same-site"):
+            with self.subTest(site=site):
+                self.check_navigation("/login", {}, site)
+        with self.assertRaises(HTTPException) as check:
+            self.check_navigation("/login", {}, "cross-site")
+        self.assertIn("_ury_cookie_check=1", check.exception.get_response().get_data(as_text=True))
 
     def test_sso_start_is_rate_limited(self):
         import inspect
