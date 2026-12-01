@@ -312,7 +312,8 @@ describe("Orders guest label", () => {
 
   it("names the check on its card and in the bill detail, ahead of the walk-in customer", () => {
     render(<Orders />);
-    expect(screen.getAllByText("Susan · Walk In")).toHaveLength(2);
+    expect(screen.getByText("Susan")).toBeInTheDocument();
+    expect(screen.getByText("Susan · Walk In")).toBeInTheDocument();
   });
 
   it("reports a reduction without a kitchen dispatch when no cancel ticket was created", async () => {
