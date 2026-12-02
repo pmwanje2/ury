@@ -114,7 +114,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
     const children = activeOrders.filter(row => item.reservationLineKey && row.parentLineKey === item.reservationLineKey);
     void addConfiguredItems(fresh(item, 1), children.map(row => fresh(row, row.quantity / item.quantity)));
   }
-  const shift = latestShift && latestShift.profile === posProfile?.name ? latestShift.data : posProfile;
+  const shift = latestShift && latestShift.profile === posProfile ? latestShift.data : posProfile;
   const shiftState = useShiftState(shift);
   const shiftExpired = shiftState === 'expired' || shiftState === 'closed';
   const activeCurrency = posProfile?.currency || storeCurrency;

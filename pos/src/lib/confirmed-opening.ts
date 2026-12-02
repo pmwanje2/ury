@@ -141,6 +141,15 @@ export function readConfirmedOpening(key: string | null) {
   }
 }
 
+export function readConfirmedProfileOpening(
+  key: string | null, profile: {name: string; company: string; custom_daily_pos_close?: number},
+) {
+  const opening = readConfirmedOpening(key);
+  if (!opening || opening.pos_profile !== profile.name || opening.company !== profile.company) return null;
+  if (profile.custom_daily_pos_close === 1 && opening.daily_pos_close !== true) return null;
+  return opening;
+}
+
 // Snapshot before starting the live lookup. A close can arrive and be pruned
 // while the opening, checklist or daily-close requests are still in flight.
 export function openingRevocationSnapshot() {

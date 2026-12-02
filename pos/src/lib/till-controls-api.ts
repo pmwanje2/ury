@@ -1,3 +1,5 @@
+import { withEmptyOutbox } from '../offline/outbox';
+import { assertOfflineActionAllowed } from '../offline/cashier';
 import { call } from '@ury/core';
 import { listReasons, type OverrideReason } from './override-api';
 import type { CashMovementType } from './till-cash-api';
@@ -366,11 +368,14 @@ export async function closeTillWithControls(payload: {
   if (payload.tip_declarations && payload.tip_declarations.length > 0) {
     body.tip_declarations = payload.tip_declarations;
   }
-  const res = await call.post<{ message: ControlledCloseResult }>(
-    'ury.ury_pos.till_controls.close_till_with_controls',
-    body,
-  );
-  return res.message;
+  return withEmptyOutbox(async () => {
+    await assertOfflineActionAllowed('till close');
+    const res = await call.post<{ message: ControlledCloseResult }>(
+      'ury.ury_pos.till_controls.close_till_with_controls',
+      body,
+    );
+    return res.message;
+  });
 }
 
 export async function reopenTill(payload: {

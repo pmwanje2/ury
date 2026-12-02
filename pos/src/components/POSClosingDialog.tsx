@@ -1306,7 +1306,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       return {
         privilege: closePreview.carry_privilege ?? 'carry_open_checks',
         reference: {doctype: 'POS Opening Entry', name: openingEntry.name},
-        requireReason: pendingCloseApproval.needsPicker ? true : undefined,
+        requireReason: undefined,
         summaryLines: [t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount ?? 0})],
         claim: {action: 'carry_open_checks', pos_profile: posProfile.name, pos_opening_entry: openingEntry.name,
           carried_open_checks: closePreview.open_checks_count, carried_open_checks_amount: closePreview.open_checks_amount},

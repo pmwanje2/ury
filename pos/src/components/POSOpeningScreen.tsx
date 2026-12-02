@@ -87,6 +87,12 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
       if (sequence !== closeSequence?.current && (data.daily_close_pending || data.occupied_entry)) {
         return void loadContext(posProfile);
       }
+      const defaults = readOpeningFloat(data.selected_profile ?? '');
+      setBalances(data.payment_modes.map(mode => ({
+        mode_of_payment: mode.mode_of_payment,
+        opening_amount: defaults.find(row => row.mode_of_payment === mode.mode_of_payment)?.opening_amount ?? mode.opening_amount ?? 0,
+      })));
+      setZeroBalanceConfirmed(false);
       setContext(data);
       if (data.daily_close_pending && data.selected_profile === activeProfile) {
         onError?.('dailyClosePending', undefined, dailyCloseOpeningId(data));
@@ -108,19 +114,6 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
   useEffect(() => {
     loadContext(activeProfile);
   }, []);
-
-  useEffect(() => {
-    if (!context) return;
-
-    const defaults = readOpeningFloat(context.selected_profile ?? '');
-    setBalances(
-      context.payment_modes.map((mode) => ({
-        mode_of_payment: mode.mode_of_payment,
-        opening_amount: defaults.find(row => row.mode_of_payment === mode.mode_of_payment)?.opening_amount ?? mode.opening_amount ?? 0,
-      }))
-    );
-    setZeroBalanceConfirmed(false);
-  }, [context]);
 
   const handleProfileChange = async (value: string) => {
     if (value === context?.selected_profile) return;

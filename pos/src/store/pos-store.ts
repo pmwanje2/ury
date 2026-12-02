@@ -284,7 +284,7 @@ interface POSStore extends POSState {
   initializeCart: () => Promise<void>;
   processPayment: (paymentMode: string, amount: number) => Promise<void>;
   updateOrderStatus: (orderId: string, status: Order['status']) => Promise<void>;
-  latestShift?: {profile: string; data: BusinessDateSnapshot};
+  latestShift?: {profile: PosProfileCombined; data: BusinessDateSnapshot};
   applyShiftSnapshot: (profile: string, snapshot: BusinessDateSnapshot) => void;
   fetchPosProfile: () => Promise<void>;
   fetchAvailableOutlets: () => Promise<void>;
@@ -528,7 +528,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
   applyShiftSnapshot: (name, snapshot) => set(state => {
     if (state.posProfile?.name !== name) return state;
-    return {latestShift: {profile: name, data: snapshot}};
+    return {latestShift: {profile: state.posProfile, data: snapshot}};
   }),
 
   fetchPosProfile: async () => {

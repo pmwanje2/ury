@@ -1,10 +1,12 @@
 import { useBusinessDateRefresh } from '../lib/business-date-refresh';
-import { ShiftRecovery } from './ShiftRecovery';
+import { useOutbox } from '../offline/use-outbox';
+import { readConfirmedProfileOpening } from '../lib/confirmed-opening';
+import { ShiftRecovery, tillCloseBlocked } from './ShiftRecovery';
 import { useShiftState } from '../lib/shift-state';
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Coins, Printer, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { usePOSStore } from '../store/pos-store';
-import { formatCurrency, parseFrappeError } from '@ury/core';
+import { formatCurrency, getUserSessionStorageKey, parseFrappeError } from '@ury/core';
 import { Button, Input, Dialog, DialogContent, showToast } from '@ury/ui';
 import { call } from '@ury/core';
 import { t } from '../i18n';
@@ -355,6 +357,8 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     fetchPaymentModes,
     setShowVoluntaryClosing,
     posProfile: storePosProfile,
+    latestShift,
+    applyShiftSnapshot,
     currency: storeCurrency,
   } = usePOSStore();
   const currencyCode = order?.currency || storePosProfile?.currency || storeCurrency || '';
@@ -716,10 +720,19 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     && (combinedPayments.length > 0 || Boolean(zeroSettlementMode));
   // Both rules hold: a Room Charge waits for a verified room, required payment
   // references / valid FX rates / valid tips must be satisfied, and only a named account may settle short.
-  const {data: shift, refresh: refreshShift} = useBusinessDateRefresh(posProfile, storePosProfile?.branch, false);
-  const shiftState = useShiftState(shift ?? null);
+  const {data: shift, linkDown, refresh: refreshShift} = useBusinessDateRefresh(
+    posProfile, storePosProfile?.branch, false, applyShiftSnapshot,
+  );
+  const freshState = useShiftState(shift ?? null);
+  const paymentProfile = storePosProfile?.name === posProfile ? storePosProfile : null;
+  const localShift = latestShift && latestShift.profile === paymentProfile ? latestShift.data : paymentProfile;
+  const localState = useShiftState(localShift);
+  const newerLocalShift = (localShift?.shift_clock_received_at ?? 0) > (shift?.shift_clock_received_at ?? 0);
+  const useLocalBlock = (freshState === 'unknown' || newerLocalShift) && (localState === 'closed' || localState === 'expired');
+  const shiftState = useLocalBlock ? localState : freshState;
   const [staleOpening, setStaleOpening] = React.useState(false);
   const recovery = staleOpening || shiftState === 'closed' || shiftState === 'expired';
+  const recoveryOutbox = useOutbox(recovery ? paymentProfile : null, user);
   const tenderBlocked = recovery || !shift;
   const paymentDisabled = tenderBlocked || isProcessing || !roomVerified || tipInvalid || hasRefValidationError || hasStaleFxInput
     || ((combinedPayments.length === 0 || isShort) && !canPayOnAccount && !isZeroBalanceSettlement);
@@ -955,7 +968,17 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
       ...(opts?.haloApprovalReason ? { halo_approval_reason: opts.haloApprovalReason } : {}),
     };
     try {
-      await assertOfflineActionAllowed('online invoice settlement');
+      const opening = linkDown && paymentProfile
+        ? readConfirmedProfileOpening(getUserSessionStorageKey('ury_offline_opening', user?.name), paymentProfile) : null;
+      const hasShiftWindow = !!localShift?.shift_post_until &&
+        (localState === 'current' || localState === 'expiring' || localState === 'audit_overdue');
+      const confirmedOutage = !!opening && (opening.daily_pos_close === true || hasShiftWindow) &&
+        (!localShift?.active_opening_entry || opening.name === localShift.active_opening_entry);
+      const serverOnly = freshState === 'unknown' && !confirmedOutage;
+      const offlineCapable = !serverOnly && canSettleOffline(
+        storePosProfile ?? { name: posProfile }, user ?? { name: 'Guest', roles: [] },
+      );
+      if (!confirmedOutage || !offlineCapable) await assertOfflineActionAllowed('online invoice settlement');
       const wasAlreadyPrinted = order ? String(order.invoice_printed) !== '0' : false;
       if (!enablePaymentWithoutPrinting && !wasAlreadyPrinted) {
         setError(t('errors.please_print_first'));
@@ -963,10 +986,6 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
         return;
       }
 
-      const offlineCapable = shiftState !== 'unknown' && canSettleOffline(
-        storePosProfile ?? { name: posProfile },
-        user ?? { name: 'Guest', roles: [] }
-      );
       const trimmedRoomNumber = roomChargeAmount > 0 ? roomNumber.trim() : undefined;
       const singleNewTender = receivedPayments.length === 0 && newPayments.length === 1 ? newPayments[0] : null;
 
@@ -1027,7 +1046,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
         });
       } else {
         const settlement = await submitSettlementOfflineAware({
-          serverOnly: shiftState === 'unknown',
+          serverOnly, confirmedOutage,
           fiscalReceiptRequested: effectivePrintInvoice ? 1 : 0,
           profile: storePosProfile ?? { name: posProfile }, user: user ?? { name: 'Guest', roles: [] },
           invoice, customer, table, cashier, owner, clientOrderId: order?.ury_client_order_id,
@@ -1178,7 +1197,8 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   return (
     <Dialog open={true} onOpenChange={onClose}>
       <DialogContent variant="xlarge" className="bg-white w-full max-w-4xl max-h-dialog-max-h flex flex-col md:flex-row overflow-y-auto md:overflow-hidden p-0" showCloseButton={false}>
-        {recovery && <ShiftRecovery data={shift} onRolled={onClose} expired={shiftState === 'expired'} close={() => { onClose(); setShowVoluntaryClosing(true); }} />}
+        {!shift && <p role="status" className="p-2 text-gray-700">{t('floor.checking_shift')}</p>}
+        {recovery && <ShiftRecovery closeBlocked={tillCloseBlocked(recoveryOutbox)} data={useLocalBlock ? localShift : shift} onRolled={onClose} expired={shiftState === 'expired'} close={() => { onClose(); setShowVoluntaryClosing(true); }} />}
         {/* Left Column - Discount and Payment Mode */}
         <div className="md:w-1/2 shrink-0 md:shrink md:min-h-0 p-6 pb-10 border-b md:border-b-0 md:border-e border-border md:overflow-y-auto">
           <div className="flex justify-between items-center mb-6">

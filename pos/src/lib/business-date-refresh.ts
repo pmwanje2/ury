@@ -1,26 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { call } from '@ury/core';
+import { call, isLinkDown } from '@ury/core';
 import { getRealtimeSocket } from './realtime';
 import type { BusinessDateSnapshot } from './pos-profile-api';
 
-export function useBusinessDateRefresh(profile?: string, branch?: string, subscribe = true) {
-  const [sample, setSample] = useState<{profile: string; data: BusinessDateSnapshot}>();
+export function useBusinessDateRefresh(
+  profile?: string, branch?: string, subscribe = true,
+  onSnapshot?: (profile: string, data: BusinessDateSnapshot) => void,
+) {
+  const [sample, setSample] = useState<{profile: string; data: BusinessDateSnapshot; linkDown: boolean}>();
   const sequence = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     if (!profile) return;
     let data: BusinessDateSnapshot;
+    let linkDown = false;
     try {
-      const {message} = await call.get<{message: BusinessDateSnapshot}>(
+      const response = await call.get<{message: BusinessDateSnapshot}>(
         'ury.ury_pos.api.get_shift_state', {pos_profile: profile},
       );
-      data = {...message, shift_clock_received_at: Date.now()};
+      data = {...response?.message, shift_clock_received_at: Date.now()};
       if (!data.shift_clock && data.business_date_state !== 'closed') data.business_date_state = 'unknown';
-    } catch {
+    } catch (error) {
+      linkDown = isLinkDown(error);
       data = {business_date_state: 'unknown'};
     }
-    if (sequence.current === request) setSample({profile, data});
-  }, [profile]);
+    if (sequence.current !== request) return;
+    setSample({profile, data, linkDown});
+    if (data.business_date_state !== 'unknown') onSnapshot?.(profile, data);
+  }, [profile, onSnapshot]);
 
   useEffect(() => {
     if (!profile) return;
@@ -60,5 +67,6 @@ export function useBusinessDateRefresh(profile?: string, branch?: string, subscr
       window.removeEventListener('ury-business-date-refresh', refresh);
     };
   }, [branch, profile, refresh, subscribe]);
-  return {data: sample?.profile === profile ? sample?.data : undefined, refresh};
+  const current = sample?.profile === profile ? sample : undefined;
+  return {data: current?.data, linkDown: current?.linkDown === true, refresh};
 }

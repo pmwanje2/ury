@@ -1,5 +1,5 @@
 import { useBusinessDateRefresh } from '../lib/business-date-refresh';
-import { ShiftRecovery } from './ShiftRecovery';
+import { ShiftRecovery, tillCloseBlocked } from './ShiftRecovery';
 import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-session';
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
@@ -63,6 +63,7 @@ const Header = () => {
     activeTaxSummary?.tax_category ||
     null;
   const outbox = useOutbox(posProfile, user);
+  const closeBlocked = tillCloseBlocked(outbox);
   const printStatusDisabled = isPrintStatusDisabled(posProfile);
   const { orderSearchQuery, setOrderSearchQuery } = useRootStore();
   const [orderSearchInput, setOrderSearchInput] = useState(orderSearchQuery);
@@ -73,10 +74,7 @@ const Header = () => {
   const [showShiftReport, setShowShiftReport] = useState(false);
   const posProfileName = posProfile?.name;
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
-  const {data} = useBusinessDateRefresh(posProfileName, posProfile?.branch);
-  useEffect(() => {
-    if (posProfileName && data) applyShiftSnapshot?.(posProfileName, data);
-  }, [applyShiftSnapshot, posProfileName, data]);
+  const {data} = useBusinessDateRefresh(posProfileName, posProfile?.branch, true, applyShiftSnapshot);
   const shift = data ?? posProfile;
   const shiftState = useShiftState(shift);
   const activeBusinessDate = data?.business_date_state === 'unknown'
@@ -270,7 +268,7 @@ const Header = () => {
           )}
 
           {/* G44: Operational Business Date badge (hidden when siteops#8609 absent) */}
-          {(shiftState === 'closed' || shiftState === 'expired') && <ShiftRecovery data={shift} expired={shiftState === 'expired'} close={() => setShowVoluntaryClosing(true)} />}
+          {(shiftState === 'closed' || shiftState === 'expired') && <ShiftRecovery closeBlocked={closeBlocked} data={shift} expired={shiftState === 'expired'} close={() => setShowVoluntaryClosing(true)} />}
           {shiftState === 'unknown' && <span className="rounded bg-gray-100 px-2 text-gray-700">{t('floor.date_unknown')}</span>}
           {shiftState === 'audit_overdue' && <span className="rounded bg-amber-100 px-2 text-amber-900">{t('floor.audit_pending', {date: activeBusinessDate ?? shift?.expected_business_date ?? ''})}</span>}
           {shiftState === 'expiring' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">{t('floor.expires', { time: shift?.shift_post_until?.slice(11, 16) ?? '' })}</span>}
@@ -370,7 +368,7 @@ const Header = () => {
                   <Button
                     variant="ghost"
                     className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
-                    disabled={outbox.offline || outbox.replaying || outbox.rows.length > 0}
+                    disabled={closeBlocked}
                     onClick={handleCloseShift}
                   >
                     <Lock className="w-4 h-4 me-3" />

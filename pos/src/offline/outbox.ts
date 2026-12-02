@@ -241,11 +241,12 @@ export async function withOutboxLogin(
   else await guarded();
 }
 
-export async function withEmptyOutbox(run: () => Promise<void>): Promise<void> {
-  const emptyRun = async () => { await assertOutboxEmpty(); await run(); };
-  // The local-only logout still checks for orders that need reconciliation.
-  if (hasWebLocks()) await exclusive(emptyRun);
-  else await emptyRun();
+export function withEmptyOutbox<T>(run: () => Promise<T>): Promise<T> {
+  const emptyRun = async () => {
+    await assertOutboxEmpty();
+    return run();
+  };
+  return hasWebLocks() ? exclusive(emptyRun) : emptyRun();
 }
 export async function purgeEmptyOutbox(): Promise<void> {
   await assertOutboxEmpty();
