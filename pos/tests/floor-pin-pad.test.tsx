@@ -248,7 +248,12 @@ describe('paired floor tablet sign-in', () => {
       await act(async () => digit('Unpair this device').click());
       expect(boundary.callPost).not.toHaveBeenCalled();
       await act(async () => digit('Unpair this device').click());
-      expect(boundary.callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.unpair_device', { expected_user: 'Guest' });
+      expect(boundary.callPost).not.toHaveBeenCalled();
+      const managerPin = container.querySelector<HTMLInputElement>('input[name="manager_pin"]')!;
+      expect(managerPin.type).toBe('password');
+      await act(async () => setInput(managerPin, '0527'));
+      await act(async () => managerPin.form!.requestSubmit());
+      expect(boundary.callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.unpair_device', { expected_user: 'Guest', pin: '0527' });
       expect(replace).toHaveBeenCalledWith('/pos');
     } finally { confirm.mockRestore(); }
   });

@@ -264,6 +264,7 @@ describe('Pair this tablet dialog', () => {
   it('requires a non-blank label and refuses labels over 80 characters before posting', async () => {
     const PairTabletDialog = await dialog('PairTabletDialog');
     await render(<PairTabletDialog open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
+    expect(container.textContent).toContain('disables Sign in with Maximus');
     const input = container.querySelector<HTMLInputElement>('input[name="tablet_label"]')!;
     const form = container.querySelector('form')!;
 

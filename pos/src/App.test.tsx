@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import App from "./App";
 
 // Mock window.location
@@ -98,9 +98,10 @@ vi.mock("./i18n", () => ({
   getActiveDirection: () => i18nState.dir,
 }));
 
+const initialize = vi.hoisted(() => vi.fn());
 vi.mock("./store/pos-store", () => ({
   usePOSStore: () => ({
-    initializeApp: vi.fn(),
+    initializeApp: initialize,
   }),
 }));
 
@@ -118,6 +119,12 @@ describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockCall.get.mockResolvedValue({ message: { enabled: false } });
+  });
+
+  it("keeps authenticated startup requests off the Guest sign-in page", async () => {
+    await act(async () => { render(<App />); });
+    expect(initialize).not.toHaveBeenCalled();
+    expect(mockCall.get).not.toHaveBeenCalledWith("ury.ury.api.ury_ai_settings.get_ai_settings");
   });
 
   it("renders toast provider", () => {

@@ -127,6 +127,10 @@ class TestFloorPin(unittest.TestCase):
 	def refused(self, code, exc, fn):
 		with self.assertRaisesRegex(exc, code) as caught:
 			fn()
+		if exc is Unauthenticated and not code.startswith("URY_FLOOR_SSO_"):
+			self.assertEqual(type(caught.exception).__name__, "FloorPinAuthenticationError")
+			self.assertIsNot(type(caught.exception), Unauthenticated)
+			return
 		self.assertIs(type(caught.exception), exc, f"{code} must raise {exc.__doc__}")
 
 	def fields(self):
@@ -343,9 +347,14 @@ class TestFloorPin(unittest.TestCase):
 				self.assertEqual(context["provider_logins"], [] if paired else providers)
 				self.assertEqual(context["social_login"], not paired)
 
-	def test_guest_unpairs_only_this_browser_and_restores_providers(self):
+	def test_manager_pin_unpairs_only_this_browser_and_restores_providers(self):
 		api = self.pair()
 		self.frappe.session.user = "Guest"
+		self.frappe.get_roles.return_value = ["URY Manager"]
+		self.profile.custom_floor_pin_roles.append(Doc(role="URY Manager"))
+		self.frappe.has_permission.side_effect = lambda *args, **kwargs: True
+		self.frappe.db.exists.side_effect = lambda dt, *args: dt != "POS Opening Entry"
+		self.frappe.form_dict["pin"] = "0527"
 		self.frappe.request.cookies["__Host-ury-social-cookie-check"] = "1"
 		self.frappe.get_all.return_value = [Doc(name="maximus", provider_name="Maximus")]
 		def expire(key, value, **options):
@@ -353,8 +362,11 @@ class TestFloorPin(unittest.TestCase):
 			self.frappe.request.cookies.pop(key)
 		self.frappe.local.cookie_manager.set_cookie.side_effect = expire
 		self.assertEqual(api.get_floor_pad()["social_logins"], [])
-		api.unpair_device(expected_user="Guest")
+		api.unpair_device(expected_user="Guest", pin="0527")
 		self.assertEqual(self.frappe.request.cookies, {})
+		self.assertNotIn("pin", self.frappe.form_dict)
+		self.frappe.local.login_manager.login_as.assert_not_called()
+		self.assertIn(self.user, self.audit.call_args.args[0])
 		self.assertEqual(api.get_floor_pad()["social_logins"][0]["name"], "maximus")
 		context = {"provider_logins": ["maximus"], "social_login": True}
 		api.restrict_floor_login_context(context)
@@ -379,13 +391,29 @@ class TestFloorPin(unittest.TestCase):
 		self.audit.assert_called_once()
 		self.assertIn("Floor tablet A", self.audit.call_args.args[0])
 
-	def test_guest_can_remove_revoked_cookie(self):
+	def test_guest_cannot_unpair_with_staff_pin_or_without_a_pin(self):
+		api = self.pair()
+		self.frappe.session.user = "Guest"
+		self.frappe.local.cookie_manager.set_cookie.reset_mock()
+		for pin in (None, "0527"):
+			with self.assertRaises(Unauthenticated):
+				api.unpair_device(expected_user="Guest", pin=pin)
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+		self.frappe.local.login_manager.login_as.assert_not_called()
+
+	def test_guest_cannot_unpair_a_revoked_device(self):
 		api = self.pair()
 		self.profile.custom_floor_device_epoch = 1
 		self.frappe.session.user = "Guest"
-		api.unpair_device(expected_user="Guest")
-		self.assertEqual(self.frappe.local.cookie_manager.set_cookie.call_args.kwargs["max_age"], 0)
-		self.audit.assert_called_once()
+		with self.assertRaises(Denied):
+			api.unpair_device(expected_user="Guest")
+
+	def test_signed_in_nonwriter_cannot_unpair(self):
+		api = self.pair()
+		self.frappe.has_permission.side_effect = lambda *args, **kwargs: False
+		with self.assertRaises(Denied):
+			api.unpair_device()
+		self.frappe.local.login_manager.logout.assert_not_called()
 
 	def test_unpair_without_cookie_changes_nothing_for_writer(self):
 		self.frappe.get_list.return_value = ["Floor POS"]
