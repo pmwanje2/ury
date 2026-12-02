@@ -156,13 +156,10 @@ def _social_logins():
 		return []
 
 
-PAIRED_SSO_REFUSAL = "Central sign-in is disabled on paired floor tablets. Sign in with a floor PIN or use a workstation."
-
-
-def restrict_floor_login_context(context):
-	"""Remove the native /login provider links before rendering a paired tablet's page."""
-	if context.get("provider_logins") and _device() is not None:
-		context.update(provider_logins=[], social_login=False)
+PAIRED_SSO_REFUSAL = (
+	"This browser is paired as a floor tablet. Unpair this browser on /pos "
+	r"or clear site cookies to sign in with MAX\MUS."
+)
 
 
 def check_social_callback_context():
@@ -182,7 +179,7 @@ def check_social_callback_context():
 		):
 			return
 	if _device() is not None:
-		return  # The login template and on_social_login both have the device cookie.
+		return  # on_social_login enforces the paired-device policy.
 	probe = "__Host-ury-social-cookie-check"
 	if request.cookies.get(probe) == "1":
 		return  # This Strict cookie arrived, so the Strict pairing cookie could arrive too.
@@ -276,6 +273,32 @@ def pair_device(pos_profile, label):
 		httponly=True, secure=True, samesite="Strict", max_age=400 * 86400,
 	)
 	profile.add_comment("Info", f"Floor tablet '{escape(label)}' paired by {escape(frappe.session.user)}")
+
+
+@frappe.whitelist(methods=["POST"])
+def unpair_device():
+	user = frappe.session.user
+	if not user or user == "Guest":
+		_not_permitted("Sign in to unpair this browser.")
+
+	device = _device()
+	if device:
+		profile, _, label = device
+		if not frappe.has_permission("POS Profile", "write", profile):
+			_not_permitted("This tablet cannot be unpaired.")
+		profile.add_comment("Info", f"Floor tablet '{escape(label)}' unpaired by {escape(user)}")
+	else:
+		# A stale or invalid cookie cannot establish which profile to authorize.
+		profiles = frappe.get_list("POS Profile", pluck="name", limit_page_length=0)
+		if not any(frappe.has_permission("POS Profile", "write", name) for name in profiles):
+			_not_permitted("This tablet cannot be unpaired.")
+		if not frappe.request.cookies.get(DEVICE_COOKIE):
+			return
+		add_authentication_log(f"Stale floor tablet pairing cleared by {escape(user)}", user)
+
+	frappe.local.cookie_manager.set_cookie(
+		DEVICE_COOKIE, "", max_age=0, httponly=True, secure=True, samesite="Strict",
+	)
 
 
 def _managed_profile(pos_profile):

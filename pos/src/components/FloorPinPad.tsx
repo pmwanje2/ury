@@ -215,6 +215,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
           <form className="space-y-6" onSubmit={submitUsername}>
             <h1 className="text-center text-2xl font-semibold text-gray-900">{t('floor_pin.title')}</h1>
             {providers}
+            {paired && !challenge && <p className="text-sm text-gray-700">{t('floor_pin.paired_guidance')}</p>}
             {providers && providers.length > 0 && <p className="border-t pt-4 text-center text-sm">{t('floor_pin.local_password')}</p>}
             {challenge ? (
               <div>

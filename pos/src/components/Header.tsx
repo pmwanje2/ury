@@ -1,6 +1,6 @@
 import { useBusinessDateRefresh } from '../lib/business-date-refresh';
 import { ShiftRecovery, tillCloseBlocked } from './ShiftRecovery';
-import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-session';
+import { getFloorPad, floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-session';
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
 import { t, tUser } from '../i18n';
@@ -24,7 +24,7 @@ import { Button, Input } from '@ury/ui';
 import { useRootStore } from '../store/root-store';
 import { usePOSStore } from '../store/pos-store';
 import type { RootState } from '../store/root-store';
-import { resolveBrand, isPrintStatusDisabled } from '@ury/core';
+import { call, parseFrappeError, resolveBrand, isPrintStatusDisabled } from '@ury/core';
 import { clearCashierStorage } from '../offline/cashier';
 import { useOutbox } from '../offline/use-outbox';
 import { showToast } from '@ury/ui';
@@ -68,6 +68,17 @@ const Header = () => {
   const { orderSearchQuery, setOrderSearchQuery } = useRootStore();
   const [orderSearchInput, setOrderSearchInput] = useState(orderSearchQuery);
   const [showStaffPins, setShowStaffPins] = useState(false);
+  const [unpairing, setUnpairing] = useState(false);
+  async function unpairBrowser() {
+    setUnpairing(true);
+    try {
+      await call.post('ury.ury_pos.floor_pin.unpair_device');
+      window.location.assign('/pos');
+    } catch (error) {
+      showToast.error(parseFrappeError(error, t('errors.unpair_failed')));
+      setUnpairing(false);
+    }
+  }
   const [showPairTablet, setShowPairTablet] = useState(false);
   const [showTillCash, setShowTillCash] = useState(false);
   const { openDialog, canManagePins } = useApprovalPin();
@@ -410,6 +421,17 @@ const Header = () => {
                         <Monitor className="w-4 h-4 me-3" />
                         {t('header.pair_tablet')}
                       </Button>
+                      {getFloorPad().paired && (
+                        <Button
+                          variant="ghost"
+                          className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
+                          disabled={unpairing}
+                          onClick={unpairBrowser}
+                        >
+                          <Monitor className="w-4 h-4 me-3" />
+                          {t('header.unpair_browser')}
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
