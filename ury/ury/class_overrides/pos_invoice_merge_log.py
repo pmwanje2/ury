@@ -141,8 +141,18 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 			)
 		)
 
-	def set_voucher_posting_datetime(self, voucher, invoices):
-		voucher.posting_date = self.source_date(invoices)
+	def on_submit(self):
+		# ERPNext separates sales and returns during submit. A refund may reverse
+		# the sale created in this log, so both need the same timestamp.
+		invoices = [frappe.get_cached_doc("POS Invoice", row.pos_invoice) for row in self.pos_invoices]
+		self._voucher_timestamp = self.get_voucher_posting_datetime(invoices) if invoices else None
+		try:
+			super().on_submit()
+		finally:
+			del self._voucher_timestamp
+
+	def get_voucher_posting_datetime(self, invoices):
+		posting_date = self.source_date(invoices)
 		latest_time = max(get_time(invoice.posting_time) for invoice in invoices)
 		# validate() has already dated the merge log to the source day. Only
 		# the closing entry tells us which day its clock time belongs to.
@@ -150,10 +160,15 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 			closing = frappe.db.get_value(
 				"POS Closing Entry", self.pos_closing_entry, ["posting_date", "posting_time"], as_dict=True
 			)
-			same_day = getdate(closing.posting_date) == voucher.posting_date
+			same_day = getdate(closing.posting_date) == posting_date
 			if same_day and closing.posting_time not in (None, ""):
 				latest_time = max(latest_time, get_time(closing.posting_time))
-		voucher.posting_time = latest_time
+		return posting_date, latest_time
+
+	def set_voucher_posting_datetime(self, voucher, invoices):
+		voucher.posting_date, voucher.posting_time = self.get(
+			"_voucher_timestamp"
+		) or self.get_voucher_posting_datetime(invoices)
 
 	def process_merging_into_sales_invoice(self, data):
 		sales_invoice = self.get_new_sales_invoice()
