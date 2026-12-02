@@ -109,3 +109,48 @@ class TestPostingDateConsolidation(unittest.TestCase):
 					document.submit.assert_called_once()
 					self.assertEqual(document.posting_date, source_day)
 					self.assertEqual(document.posting_time, expected)
+
+	def test_refund_uses_same_timestamp_as_its_consolidated_sale(self):
+		for last_is_return in (False, True):
+			with self.subTest(last_is_return=last_is_return):
+				sources = {
+					name: frappe._dict(name=name, posting_date=FIRST, posting_time=stamp, is_return=is_return)
+					for name, stamp, is_return in (
+						("First", "10:00:00", 0),
+						("Refund", "11:00:00", 1),
+						("Last", "21:00:00", int(last_is_return)),
+					)
+				}
+				log = object.__new__(CustomPOSInvoiceMergeLog)
+				sale, credit = (
+					frappe._dict(name=name, save=Mock(), submit=Mock()) for name in ("Sale", "Credit")
+				)
+				log.__dict__.update(
+					pos_closing_entry="Closing",
+					pos_invoices=[frappe._dict(pos_invoice=name) for name in sources],
+					get_new_sales_invoice=Mock(side_effect=[sale, credit]),
+					merge_pos_invoice_into=lambda target, rows: target,
+					save=Mock(),
+					update_pos_invoices=Mock(),
+					distinguish_return_pos_invoices=lambda refunds, original: {original.name: refunds},
+				)
+				with (
+					patch.object(frappe, "get_cached_doc", side_effect=lambda dt, name: sources[name]),
+					patch.object(frappe, "db", Mock()) as db,
+				):
+					db.get_value.return_value = frappe._dict(posting_date=SECOND, posting_time="01:30:00")
+					log.on_submit()
+				self.assertEqual(credit.return_against, sale.name)
+				for voucher in (sale, credit):
+					voucher.submit.assert_called_once()
+					self.assertEqual((voucher.posting_date, voucher.posting_time), (FIRST, time(21)))
+
+	def test_profile_fixture_hides_sales_closing_time(self):
+		import json
+		from pathlib import Path
+
+		import ury
+
+		fields = json.loads((Path(ury.__file__).parent / "fixtures/custom_field.json").read_text())
+		field = next(field for field in fields if field["name"] == "POS Profile-custom_sales_closing_time")
+		self.assertEqual(field["hidden"], 1)

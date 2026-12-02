@@ -356,3 +356,45 @@ class TestClosingConsolidatesEveryCashier(IntegrationTestCase):
 			[(datetime(2026, 12, 1, 10), 5, 5), (datetime(2026, 12, 1, 21), -1, 4)],
 		)
 		self.assertEqual(entries[1].voucher_no, voucher)
+
+	def test_cross_midnight_refund_before_final_sale(self):
+		from datetime import datetime
+
+		from erpnext.accounts.doctype.pos_invoice.pos_invoice import make_sales_return
+
+		frappe.db.savepoint("early_refund")
+		self.addCleanup(frappe.db.rollback, save_point="early_refund")
+		opening = self._open_till()
+		opening.db_set("period_start_date", "2026-12-01 09:00:00")
+		first = self._bill_as("Administrator", 200, posting_at="2026-12-01 10:00:00")
+		refund = make_sales_return(first.name)
+		refund.update(dict(set_posting_time=1, posting_date="2026-12-01", posting_time="11:00:00"))
+		refund.insert(ignore_permissions=True).submit()
+		last = self._bill_as("Administrator", 300, posting_at="2026-12-01 21:00:00")
+
+		closing = frappe.new_doc("POS Closing Entry")
+		closing.update(
+			dict(
+				pos_opening_entry=opening.name,
+				pos_profile=POS_PROFILE,
+				company=COMPANY,
+				user=HOLDER,
+				period_start_date=opening.period_start_date,
+				period_end_date="2026-12-02 01:30:00",
+				posting_date="2026-12-02",
+				posting_time="01:30:00",
+			)
+		)
+		closing.append("payment_reconciliation", {"mode_of_payment": "Cash", "closing_amount": 300})
+		closing.insert(ignore_permissions=True).submit()
+
+		sale = frappe.get_doc("Sales Invoice", first.reload().consolidated_invoice)
+		credit = frappe.get_doc("Sales Invoice", refund.reload().consolidated_invoice)
+		self.assertEqual(last.reload().consolidated_invoice, sale.name)
+		self.assertEqual(credit.return_against, sale.name)
+		for voucher, total in ((sale, 500), (credit, -200)):
+			self.assertEqual((voucher.docstatus, voucher.grand_total), (1, total))
+			self.assertEqual(
+				frappe.utils.get_datetime(f"{voucher.posting_date} {voucher.posting_time}"),
+				datetime(2026, 12, 1, 21),
+			)
