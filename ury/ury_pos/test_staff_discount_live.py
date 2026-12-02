@@ -407,3 +407,11 @@ class StaffCheck(unittest.TestCase):
                                    "POS Invoice", doc.name, claim)["token"]
         staff.apply_staff_discount(doc.name, employee, token, reason)
         self.assertEqual(doc.reload().custom_staff_discount_amount, 90)
+
+    def test_manager_employee_permission_does_not_select_policy_exception(self):
+        frappe.set_user("Administrator")
+        manager_emp = self.employee("Manager", self.manager)
+        self.assertTrue(frappe.db.exists("User Permission", dict(user=self.manager, allow="Employee", for_value=manager_emp)))
+        frappe.set_user(self.manager)
+        exception = frappe.new_doc("Staff Discount Policy Exception", parent_doc=self.policy, parentfield="exceptions")
+        self.assertFalse(exception.employee)
