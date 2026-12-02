@@ -357,3 +357,53 @@ class StaffCheck(unittest.TestCase):
         with patch("ury.ury.doctype.staff_discount_policy.staff_discount_policy.customer_employee", return_value=self.colleague):
             with self.subTest(guard="Choose the beneficiary"), self.assertRaisesRegex(frappe.PermissionError, "Choose the beneficiary"):
                 validate(before)
+
+    def test_excluded_group_offer_is_restored_only_on_remove(self):
+        from ury.ury_pos import staff_discount as staff
+        frappe.set_user("Administrator")
+        wine_offer = self.pricing_rule(self.items[2], 15)
+        frappe.set_user(self.cashier)
+        doc = self.sale()
+        self.assertEqual(doc.items[2].rate, 51)
+        line = staff.preview_staff_discount(doc.name, self.colleague).lines[2]
+        self.assertTrue(line["excluded"])
+        self.assertFalse(line["kept_better_offer"])
+        staff.apply_staff_discount(doc.name, self.colleague)
+        wine = doc.reload().items[2]
+        self.assertEqual((wine.rate, wine.discount_percentage, wine.discount_amount), (60, 0, 0))
+        remove_check_discount(doc.name, self.profile)
+        wine = doc.reload().items[2]
+        self.assertEqual(wine.rate, 51)
+        self.assertIn(wine_offer, json.loads(wine.pricing_rules))
+
+    def test_check_actor_distinct_from_beneficiary_cannot_approve(self):
+        from ury.ury_pos import override, staff_discount as staff
+        frappe.set_user("Administrator")
+        employee = self.employee("Manager", self.manager)
+        frappe.set_user(self.cashier)
+        doc = self.sale()
+        frappe.db.set_value("POS Invoice", doc.name, {"waiter": self.manager, "cashier": self.supervisor})
+        claim = dict(action="staff_discount_self", invoice=doc.name, pos_profile=self.profile,
+                     policy=self.policy.name, employee=employee, discount_amount=90, reason="Other: Meal")
+        token = override.authorise(self.profile, claim["action"], self.supervisor, "2580",
+                                   "POS Invoice", doc.name, claim)["token"]
+        with self.assertRaisesRegex(frappe.PermissionError, "POS-AUTH-SELF"):
+            staff.apply_staff_discount(doc.name, employee, token, claim["reason"])
+        self.assertFalse(doc.reload().custom_staff_beneficiary)
+
+    def test_free_text_self_approval_on_site_without_pos_reasons(self):
+        from ury.ury_pos import override, staff_discount as staff
+        frappe.set_user("Administrator")
+        employee = self.employee("Manager", self.manager)
+        frappe.db.set_value("POS Reason", {"disabled": 0}, "disabled", 1)
+        frappe.set_user(self.cashier)
+        doc = self.sale()
+        frappe.db.set_value("POS Invoice", doc.name, "waiter", self.manager)
+        self.assertEqual(override.list_reasons("staff_discount_self"), [])
+        reason = "Evening shift meal"
+        claim = dict(action="staff_discount_self", invoice=doc.name, pos_profile=self.profile,
+                     policy=self.policy.name, employee=employee, discount_amount=90, reason=reason)
+        token = override.authorise(self.profile, claim["action"], self.supervisor, "2580",
+                                   "POS Invoice", doc.name, claim)["token"]
+        staff.apply_staff_discount(doc.name, employee, token, reason)
+        self.assertEqual(doc.reload().custom_staff_discount_amount, 90)
