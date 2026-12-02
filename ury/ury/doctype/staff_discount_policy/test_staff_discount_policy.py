@@ -61,6 +61,8 @@ class StaffBenefits(unittest.TestCase):
         return [p.name for p in self.records if all(p.get(k) == v for k, v in (filters or {}).items())]
 
     def get_value(self, dt, name, fields, **kw):
+        if dt == "Employee" and isinstance(name, dict) and fields == "name":
+            return next((n for n in ("BEN", "ORIGINAL") if n.lower() == name["name"].rstrip().lower()), None)
         if dt == "POS Profile":
             return "Main"
         if dt == "Item":
@@ -97,7 +99,48 @@ class StaffBenefits(unittest.TestCase):
         self.doc["items"] = []
         with self.assertRaisesRegex(ValueError, "Employee"):
             self.apply()
-        self.api.db.exists.assert_called_with("Employee", "UNKNOWN")
+        self.api.db.get_value.assert_called_with("Employee", {"name": "UNKNOWN"}, "name")
+
+    def test_beneficiary_canonical_even_without_discount(self):
+        self.doc.update(custom_staff_beneficiary="ben ", discount_amount=0, items=[])
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_beneficiary, "BEN")
+
+    def test_doctype_name_is_not_an_employee(self):
+        self.doc.update(custom_staff_beneficiary="Employee", discount_amount=0, items=[])
+        with self.assertRaisesRegex(ValueError, "existing Employee"):
+            self.apply()
+
+    def test_non_string_beneficiary_rejected_before_lookup(self):
+        for value in (["like", "%"], {}, 0):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "existing Employee"):
+                self.doc.update(custom_staff_beneficiary=value, discount_amount=0, items=[])
+                self.apply()
+        self.api.db.get_value.assert_not_called()
+
+    def test_employee_events_tolerate_pre_fixture_schema(self):
+        from importlib import import_module
+        from ury.hooks import doc_events
+        self.assertIn("Employee", doc_events)
+        for table, column in ((False, False), (True, False)):
+            with self.subTest(table=table, column=column):
+                self.api.db.table_exists.return_value = table
+                self.api.db.has_column.side_effect = None if table else AssertionError("no table")
+                self.api.db.has_column.return_value = column
+                for event, args in (("after_rename", ("OLD", "NEW", False)), ("on_trash", ())):
+                    module, name = doc_events["Employee"][event].rsplit(".", 1)
+                    handler = getattr(import_module(module), name)
+                    handler(Row(name="NEW"), event, *args)
+                self.api.db.set_value.assert_not_called()
+                self.api.db.exists.assert_not_called()
+
+    def test_return_refuses_missing_source_employee(self):
+        self.doc.update(is_return=1, return_against="SALE", custom_staff_beneficiary=None, items=[])
+        self.api.get_doc.side_effect = None
+        self.api.get_doc.return_value = Row(docstatus=1, custom_staff_discount_amount=10,
+                                            custom_staff_beneficiary="Employee", items=[])
+        with self.assertRaisesRegex(ValueError, "original staff check references a missing Employee"):
+            self.apply()
 
     def test_kept_pricing_rule_is_exempt_from_staff_usage(self):
         self.doc.discount_amount = 0
@@ -181,6 +224,12 @@ class StaffBenefits(unittest.TestCase):
         self.doc.custom_discount_reason = "Staff"
         self.apply()
         self.assertEqual((self.doc.custom_staff_beneficiary,self.doc.custom_staff_discount_amount),("BEN",11))
+
+    def test_customer_link_writes_canonical_beneficiary(self):
+        self.doc.update(custom_staff_beneficiary=None, custom_discount_reason="Staff")
+        self.customer.custom_employee = "ben "
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_beneficiary, "BEN")
 
     def test_no_cashier_fallback(self):
         self.doc.custom_staff_beneficiary = self.customer.custom_employee = None
