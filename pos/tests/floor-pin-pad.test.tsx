@@ -198,7 +198,7 @@ describe('paired floor tablet sign-in', () => {
     expect(container.textContent).not.toContain('Company ID');
     await openUsernameForm();
     expect(container.textContent).not.toContain('Company ID');
-    expect(container.textContent).toContain('Paired floor tablet — sign in with local credentials to unpair this browser, or open an unpaired browser for MAX\\MUS sign-in.');
+    expect(container.textContent).toContain('ask a POS manager to unpair this browser from /pos');
     await act(async () => digit('Back to PIN').click());
     expect(digit('1').disabled).toBe(false);
   });

@@ -328,14 +328,20 @@ class TestFloorPin(unittest.TestCase):
 					api.validate_floor_sso_login(self.user, provider, {"auth_time": 1000})
 				cache.delete.assert_called_with("ury_floor_sso_state:abc")
 
-	def test_paired_login_context_preserves_maximus(self):
+	def test_login_context_hides_providers_only_while_paired(self):
 		from ury import hooks
 		api = self.pair()
-		context = {"provider_logins": [{"name": "maximus"}], "social_login": True}
-		for hook in getattr(hooks, "update_website_context", []):
-			module, method = hook.rsplit(".", 1)
-			getattr(api if module == "ury.ury_pos.floor_pin" else __import__(module, fromlist=[method]), method)(context)
-		self.assertEqual(context, {"provider_logins": [{"name": "maximus"}], "social_login": True})
+		self.assertIn("ury.ury_pos.floor_pin.restrict_floor_login_context",
+			getattr(hooks, "update_website_context", []))
+		providers = [{"name": "maximus"}]
+		for paired in (True, False):
+			with self.subTest(paired=paired):
+				if not paired:
+					self.frappe.request.cookies.clear()
+				context = {"provider_logins": providers.copy(), "social_login": True}
+				api.restrict_floor_login_context(context)
+				self.assertEqual(context["provider_logins"], [] if paired else providers)
+				self.assertEqual(context["social_login"], not paired)
 
 	def test_unpair_refuses_guest_and_nonwriters_without_expiring_cookie(self):
 		api = self.pair()
@@ -368,6 +374,15 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.has_permission.side_effect = lambda *args: True
 		api.unpair_device()
 		self.assertEqual(self.frappe.local.cookie_manager.set_cookie.call_args.kwargs["max_age"], 0)
+		self.audit.assert_called_once_with("Stale floor tablet pairing cleared by manager@example.test",
+			"manager@example.test")
+
+	def test_unpair_without_cookie_changes_nothing_for_writer(self):
+		self.frappe.get_list.return_value = ["Floor POS"]
+		self.api().unpair_device()
+		self.audit.assert_not_called()
+		self.profile.add_comment.assert_not_called()
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
 
 	def test_personal_social_login_does_not_require_auth_time_but_keeps_callback_identity(self):
 		api = self.api()

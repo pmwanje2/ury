@@ -321,6 +321,18 @@ describe('Pair this tablet dialog', () => {
 
 describe('manager tablet setup translations', () => {
   it.each([
+    ['en', 'POS manager'],
+    ['ar', 'مدير نقطة البيع'],
+    ['fr', 'responsable du point de vente'],
+    ['es', 'responsable del punto de venta'],
+  ])('explains manager recovery in %s', async (language, manager) => {
+    await initI18n(language);
+    const guidance = t('floor_pin.paired_guidance');
+    expect(guidance).toContain(manager);
+    expect(guidance).toContain('/pos');
+  });
+
+  it.each([
     ['en', 'Staff PINs'],
     ['ar', 'أرقام PIN للموظفين'],
     ['fr', 'PIN du personnel'],
