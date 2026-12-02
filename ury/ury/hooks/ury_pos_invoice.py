@@ -525,6 +525,8 @@ def _attribute_staff_return(doc):
         credit += abs(flt(item.qty) * flt(original.discount_amount)) * basis.gross / basis.printed
     credit = round(credit, _precision(doc))
     employee = source.custom_staff_beneficiary
+    if employee != doc.get("custom_staff_beneficiary") and not frappe.db.exists("Employee", employee):
+        frappe.throw("The original staff check references a missing Employee.")
     _lock_beneficiary(employee)
     prior = frappe.db.sql(_CURRENT_READ + """
         SELECT COALESCE(SUM(ABS(custom_staff_discount_amount)), 0) FROM `tabPOS Invoice`
@@ -539,6 +541,9 @@ def _attribute_staff_return(doc):
 
 
 def apply_staff_discount_policy(doc, method=None):
+    beneficiary = doc.get("custom_staff_beneficiary")
+    if beneficiary and (not isinstance(beneficiary, str) or not frappe.db.exists("Employee", beneficiary)):
+        frappe.throw("Staff Beneficiary must be an existing Employee.")
     if doc.get("is_return"):
         _attribute_staff_return(doc)
         return

@@ -20010,15 +20010,15 @@
   "dt": "POS Invoice",
   "name": "POS Invoice-custom_staff_beneficiary",
   "fieldname": "custom_staff_beneficiary",
-  "fieldtype": "Link",
+  "fieldtype": "Small Text",
   "ignore_user_permissions": 1,
   "label": "Staff Beneficiary",
-  "options": "Employee",
+  "options": null,
   "module": "URY",
   "insert_after": "staff_discount_policy",
   "read_only": 0,
   "no_copy": 1,
-  "search_index": 1
+  "search_index": 0
  },
  {
   "doctype": "Custom Field",
