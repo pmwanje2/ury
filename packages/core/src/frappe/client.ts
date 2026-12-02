@@ -10,7 +10,7 @@ const frappe = createFrappeClient();
 export const NETWORK_FAILURE_MARK = 'ury_network_failure';
 const transport = (frappe as unknown as { axios: import('axios').AxiosInstance }).axios;
 transport.interceptors.request.use(config => {
-  const user = sdkFloorRequestUser(config.url);
+  const user = sdkFloorRequestUser(config.url, config.data);
   if (user) config.headers.set(FLOOR_USER_HEADER, user);
   return config;
 });

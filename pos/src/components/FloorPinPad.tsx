@@ -1,3 +1,4 @@
+import UnpairDeviceButton from './UnpairDeviceButton';
 import { FormEvent, useRef, useState } from 'react';
 import { auth, call, parseFrappeError } from '@ury/core';
 import { Button, Input } from '@ury/ui';
@@ -73,7 +74,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
         } catch (reason) {
           const message = parseFrappeError(reason, '');
           const refusal = REFUSAL_COPY.find(([code]) => message.includes(code));
-          if (refusal?.[0] === 'URY_FLOOR_TILL_CLOSED' || refusal?.[0] === 'URY_FLOOR_DEVICE_NOT_PAIRED') {
+          if (refusal?.[0] === 'URY_FLOOR_PIN_LOCKED' || refusal?.[0] === 'URY_FLOOR_TILL_CLOSED' || refusal?.[0] === 'URY_FLOOR_DEVICE_NOT_PAIRED') {
             setKeypadRefused(refusal[0]);
           }
           setError(t(refusal?.[1] ?? 'floor_pin.try_again'));
@@ -247,13 +248,14 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
               onClick={() => { setChallenge(null); setOtp(''); setError(''); }}>
               {t('floor_pin.username_fallback')}
             </Button>}
-            {!challenge && paired && (keypadRefused || !till_open) && <>
+            {!challenge && paired && (keypadRefused || !till_open || usernameOnly) && <>
               {!till_open && !error && <p role="status">{t('floor_pin.till_closed')}</p>}
               <Button type="button" variant="outline" disabled={busy} onClick={() => {
                 if (!till_open || usernameOnly || keypadRefused === 'URY_FLOOR_DEVICE_NOT_PAIRED') window.location.reload();
                 else { setKeypadRefused(null); setUsernameForm(false); setError(''); }
               }}>{t('floor_pin.retry_pin')}</Button>
             </>}
+            {paired && !challenge && !offline && <UnpairDeviceButton user="Guest" disabled={busy} />}
             {!challenge && !passwordOnly && <Button disabled={busy} type="button" variant="link" className="w-full" onClick={() => { setUsernameForm(false); setError(''); }}>
               {t('floor_pin.back_to_pin')}
             </Button>}
