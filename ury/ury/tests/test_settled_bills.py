@@ -10,13 +10,17 @@ class SettledBills(unittest.TestCase):
     def setUp(self):
         self.f = self.enterContext(patch.object(api, 'frappe'))
         self.f.get_roles.return_value = ['URY Cashier']
+        self.f.session.user = 'cashier@example.test'
+        self.f.ValidationError = frappe.ValidationError
+        self.f.get_meta.return_value.get_field.return_value.options = 'Sales Invoice Payment'
+        self.f.get_all.return_value = []
         self.f.PermissionError = PermissionError
         self.f.throw.side_effect = lambda message, exc=ValueError: (_ for _ in ()).throw(exc(message))
         self.enterContext(patch.object(api, 'getBranch', return_value='West'))
         self.f.has_permission.side_effect = lambda dt, perm, **kw: perm == 'read'
         self.f.get_list.return_value = [frappe._dict(name='INV-1')]
         self.doc = frappe._dict(name='INV-1', branch='West', docstatus=1, status='Unpaid',
-                                pos_profile='Bar', restaurant_table='1', outstanding_amount=25,
+                                pos_profile='Bar', restaurant_table='1', cashier=self.f.session.user, outstanding_amount=25,
                                 items=[dict(item_name='Soup', qty=1, amount=25)], taxes=[],
                                 payments=[dict(mode_of_payment='Card', amount=0)])
         self.f.get_doc.return_value = self.doc
@@ -120,6 +124,7 @@ class SettledBills(unittest.TestCase):
         self.assertNotIn('INV-OTHER-TILL', returned_names)
 
     def test_business_date_includes_post_midnight_and_falls_back_on_minimal_schema(self):
+        self.f.get_list.return_value = [self.doc]
         day = '2026-12-01'
         self.doc.update(posting_date='2026-12-02', posting_time='00:30', custom_business_date=day)
         for has_field, key in [(True, 'custom_business_date'), (False, 'posting_date')]:
@@ -150,17 +155,80 @@ class SettledBills(unittest.TestCase):
                        total_taxes_and_charges=5, outstanding_amount=0)
             doc.update(changes)
             docs[name] = doc
-        self.f.get_list.return_value = [frappe._dict(name=n) for n in docs]
+        self.f.get_list.return_value = list(docs.values())
+        self.f.get_all.side_effect = lambda dt, **kw: ['P'] if dt == 'Sales Invoice Payment' else []
         self.f.get_doc.side_effect = lambda dt, name, **kw: docs[name]
         inquire = self.endpoint('list_settled_bills')
         for category, names in dict(all='PCUFR', paid='PC', unpaid='U', room_charge='PC',
                                     complimentary='F', returns='R').items():
             with self.subTest(category=category):
-                page = inquire(status_filter=category, page_length=1)
+                page = inquire(business_date='2026-12-01', status_filter=category, page_length=1)
                 self.assertEqual(page['total_count'], len(names))
                 self.assertEqual([row['name'] for row in page['rows']], [names[0]])
                 expected = dict(total_checks=5, gross_sales=90, net_sales=75, total_tax=15,
                                 unpaid_count=1, unpaid_total=15, room_charge_count=2,
                                 complimentary_count=1, returns_count=1, paid_count=2)
                 self.assertEqual({k: page['summary'][k] for k in expected}, expected)
-        self.assertEqual(inquire(status_filter='paid', start=1, page_length=1)['rows'][0]['name'], 'C')
+        self.assertEqual(inquire(business_date='2026-12-01', status_filter='paid', start=1, page_length=1)['rows'][0]['name'], 'C')
+
+    def test_rejects_missing_open_ended_and_excessive_date_ranges_before_querying(self):
+        for scope in ({}, {'bill_no': '  '}, {'date_from': '2026-01-01'}, {'date_to': '2026-01-01'},
+                      {'date_from': '2026-01-01', 'date_to': '2026-02-15'},
+                      {'date_from': '2026-02-01', 'date_to': '2026-01-01'}):
+            with self.subTest(scope=scope), self.assertRaises(frappe.ValidationError):
+                api.list_settled_bills(**scope)
+        self.f.get_list.assert_not_called()
+
+    def test_accepts_31_days_and_tightly_bounds_dateless_bill_lookup(self):
+        self.f.get_list.return_value = [self.doc]
+        self.assertEqual(api.list_settled_bills(date_from='2026-01-01', date_to='2026-02-01')['total_count'], 1)
+        self.assertEqual(api.list_settled_bills(bill_no=' INV-1 ')['total_count'], 1)
+        query = self.f.get_list.call_args.kwargs
+        self.assertLessEqual(query.get('limit_page_length', query.get('page_length')), 201)
+        self.assertIn('INV-1', str(query['filters']['name']))
+        self.assertNotIn(' INV-1 ', str(query['filters']['name']))
+
+    def test_single_light_summary_query_and_only_page_receipts_are_loaded(self):
+        docs = [frappe._dict(self.doc, name=f'CHK-{i}', net_total=10) for i in range(60)]
+        # Same branch, another till and waiter: get_list alone cannot enforce the URY room/till gate.
+        docs[-1].update(cashier='other', owner='other', waiter='other', pos_profile='Private', net_total=9000)
+        self.f.get_list.side_effect = lambda dt, fields, **kw: [
+            frappe._dict({k: doc.get(k) for k in fields}) for doc in docs]
+        self.f.get_doc.side_effect = lambda dt, name, **kw: docs[int(name.split('-')[-1])]
+        self.f.db.exists.return_value = False
+
+        def check_room(doc, require_modify=False):
+            if doc.pos_profile == 'Private':
+                raise PermissionError
+        with patch('ury.ury.doctype.ury_order.ury_order._enforce_order_access', side_effect=check_room):
+            page = api.list_settled_bills(business_date='2026-12-01', page_length=1)
+        self.assertEqual(page['total_count'], 59)
+        self.assertEqual(page['summary']['net_sales'], 590)
+        self.assertEqual([row['name'] for row in page['rows']], ['CHK-0'])
+        self.assertLessEqual(self.f.get_doc.call_count, 1)
+        self.f.get_list.assert_called_once()
+        fields = self.f.get_list.call_args.kwargs['fields']
+        self.assertIn('net_total', fields)
+        self.assertNotIn('items', fields)
+        payment_queries = [c for c in self.f.get_all.call_args_list if c.args == ('Sales Invoice Payment',)]
+        self.assertEqual(len(payment_queries), 1)
+        self.assertEqual(payment_queries[0].kwargs['filters']['parenttype'], 'POS Invoice')
+
+    def test_rejects_overflow_without_loading_docs_or_returning_partial_totals(self):
+        def candidates(dt, **kw):
+            limit = kw.get('limit_page_length', kw.get('page_length'))
+            self.assertLessEqual(limit, 2001)
+            start = kw.get('start', 0)
+            return [self.doc] * max(0, min(limit, 2001 - start))
+        self.f.get_list.side_effect = candidates
+        with self.assertRaises(frappe.ValidationError):
+            api.list_settled_bills(business_date='2026-12-01')
+        self.f.get_doc.assert_not_called()
+
+    def test_page_doc_permission_denial_never_returns_receipt(self):
+        self.f.get_list.return_value = [self.doc]
+        self.f.has_permission.side_effect = lambda dt, perm, **kw: 'doc' not in kw
+        page = api.list_settled_bills(bill_no='INV-1')
+        self.assertEqual(page['rows'], [])
+        self.assertEqual(page['total_count'], 0)
+        self.assertEqual(page['summary']['total_checks'], 0)

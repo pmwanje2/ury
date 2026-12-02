@@ -95,13 +95,13 @@ it('tracks hydrated and rolling business dates until the operator changes the da
       expect(get.mock.lastCall?.[1]).not.toHaveProperty('business_date');
     }
     fireEvent.click(screen.getByRole('button',{name:'Custom'}));
-    fireEvent.change(screen.getByLabelText('From date'),{target:{value:'2025-01-01'}});
+    fireEvent.change(screen.getByLabelText('From date'),{target:{value:day(-8)}});
     fireEvent.click(screen.getByRole('button',{name:'Search'}));
     await screen.findByText(bill.name);
     const count = get.mock.calls.length;
     setDay('2026-01-05');
     expect(get.mock.calls.length).toBe(count);
-    expect(get.mock.lastCall?.[1]).toMatchObject({date_from:'2025-01-01'});
+    expect(get.mock.lastCall?.[1]).toMatchObject({date_from:day(-8)});
     fireEvent.click(screen.getByRole('button',{name:'Business Date'}));
     await screen.findByText(bill.name);
     expect(get.mock.lastCall?.[1]).toMatchObject({business_date:'2026-01-05'});
@@ -127,4 +127,42 @@ it('shows line discounts, comp authorization, FX, and the locked return receipt 
     expect(item.getByText(/15%/)).toBeTruthy();
     expect(scroll).toHaveBeenCalled();
   } finally {HTMLElement.prototype.scrollIntoView = original; vi.unstubAllGlobals();}
+});
+
+it('keeps the active check and tip dialog draft through a business-date rollover', async () => {
+  const original = usePOSStore.getState().posProfile;
+  const setDay = (day: string) => act(() => usePOSStore.setState({
+    posProfile:{...original, name:'Till', active_business_date:day} as NonNullable<typeof original>,
+  }));
+  vi.spyOn(call,'get').mockImplementation(async (method, params) => method === inquiry
+    ? settledPage(params?.business_date === '2026-01-01' ? [{...bill, status:'Paid'}] : [])
+    : {message:[]});
+  try {
+    setDay('2026-01-01');
+    open();
+    fireEvent.click(await screen.findByRole('button',{name:bill.name}));
+    fireEvent.click(screen.getByRole('button',{name:'Adjust Tip'}));
+    const input = within(await screen.findByRole('dialog')).getByRole('spinbutton');
+    fireEvent.change(input,{target:{value:'17'}});
+    await act(async () => {setDay('2026-01-02');});
+    expect(within(screen.getByRole('dialog')).getByRole('spinbutton')).toBe(input);
+    expect((input as HTMLInputElement).value).toBe('17');
+    expect(screen.getByRole('heading',{name:bill.name,hidden:true})).toBeTruthy();
+  } finally {act(() => usePOSStore.setState({posProfile:original}));}
+});
+
+it.each([
+  ['', '', /bill number/i],
+  ['2026-01-01','2026-02-15',/31 days/i],
+])('explains an invalid custom range %s through %s before searching', async (from,to,reason) => {
+  const get = vi.spyOn(call,'get').mockResolvedValue(settledPage([bill]));
+  open();
+  await screen.findByText(bill.name);
+  fireEvent.click(screen.getByRole('button',{name:'Custom'}));
+  fireEvent.change(screen.getByLabelText('From date'),{target:{value:from}});
+  fireEvent.change(screen.getByLabelText('To date'),{target:{value:to}});
+  const calls = get.mock.calls.length;
+  fireEvent.click(screen.getByRole('button',{name:'Search'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent(reason);
+  expect(get.mock.calls.length).toBe(calls);
 });
