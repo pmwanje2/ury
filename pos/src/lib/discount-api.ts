@@ -61,6 +61,7 @@ export interface DiscountPreviewLine {
 }
 
 export interface DiscountPreviewResponse {
+  additional_discount_percentage?: number;
   approval_amount?: number | null;
   before_total: number;
   discount_total: number;
@@ -100,6 +101,10 @@ export interface CheckLineDiscountSummary {
 }
 
 export interface CheckDiscountSummary {
+  staff_discount_policy?: string;
+  staff_policy_name?: string;
+  staff_beneficiary_name?: string;
+  staff_discount_amount?: number;
   invoice: string;
   additional_discount_percentage: number;
   discount_amount: number;

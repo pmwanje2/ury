@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 VENDOR_RE = re.compile(r"\b(?:URY|Frappe|ERPNext|Kamra|HUF|Tridz|HeyKoala)\b", re.I)
 
 EXPECTED_PRIVILEGES = {
+    "staff_discount",
+    "staff_discount_self",
     "discount",
     "discount_remove",
     "complimentary",
@@ -831,6 +833,13 @@ class TestOverrideContract(unittest.TestCase):
         ))
         self.assertTrue(api.may_perform("cashier@example.test", "Main Till", "void_sent_item", amount=50.0))
         self.assertFalse(api.may_perform("cashier@example.test", "Main Till", "void_sent_item", amount=50.01))
+
+    def test_zero_rules_captain_cannot_perform_staff_discount(self):
+        api = self.api()
+        self.store.privilege_rules.clear()
+        operator = self.frappe.session.user  # Already assigned to Main Till.
+        self.store.user_roles[operator] = ["URY Captain"]
+        self.assertFalse(api.may_perform(operator, "Main Till", "staff_discount", amount=90))
 
     def test_zero_rules_company_fails_closed_to_manager_roles_only(self):
         """P1 #5: zero rules for a company = manager roles only act alone & authorise, cashiers need PIN."""
@@ -2080,6 +2089,23 @@ class TestOverrideContract(unittest.TestCase):
         self.assertEqual(called[-1], ("manager@example.test", "7788", "Main Till"))
 
     # --- P1 #6: consume re-checks role/rule/outlet/enabled and survives rollback ---
+
+    def test_staff_self_token_binds_reason_and_excludes_check_actors(self):
+        api = self.api()
+        manager = "manager@example.test"
+        self.enroll(manager, "2468")
+        for reason in ("Other: Shift meal", "Evening shift meal"):
+            if reason == "Evening shift meal":
+                self.store.reasons.clear()
+            claim = dict(action="staff_discount_self", pos_profile="Main Till", invoice="POS-INV-100",
+                         employee="BEN", policy="Meals", discount_amount=30, reason=reason)
+            token = api.authorise("Main Till", claim["action"], manager, "2468", "POS Invoice",
+                                  claim["invoice"], claim)["token"]
+            args = (token, claim["action"], "Main Till", claim["invoice"], claim)
+            self.refused("POS-AUTH-SELF", Denied, lambda: api.consume(
+                *args, require_second_person=True, excluded_approvers={manager.upper()}))
+            result = api.consume(*args, require_second_person=True, excluded_approvers={"cashier@example.test"})
+            self.assertEqual(result.approver, manager)
 
     def test_consume_binds_claim_check_user_ttl_and_single_use(self):
         api = self.api()

@@ -50,7 +50,6 @@ def before_validate(doc, method=None):
     prepare_staff_discount_allocation(doc)
 
 
-
 def validate_configured_covers(doc):
     # Preview documents and non-restaurant invoices need no extra cover policy.
     if not hasattr(doc, "get_doc_before_save") or not doc.get("order_type") or doc.get("is_return"):
@@ -309,11 +308,11 @@ def _period_window(period, posting_date):
 _CURRENT_READ = "/*M!110600 SET STATEMENT innodb_snapshot_isolation=OFF FOR */ "
 
 
-def _period_usage(policy, doc, employee):
+def _period_usage(policy, doc, employee, *, lock=True):
     start, end = _period_window(policy.period, doc.posting_date)
     # Locking reads see a waiting submitter's committed spend even under
     # InnoDB REPEATABLE READ. The employee lock also covers an empty period.
-    result = frappe.db.sql(_CURRENT_READ + """
+    query = """
         SELECT COALESCE(SUM(CASE WHEN pi.is_return = 1 THEN -ABS(pi.custom_staff_discount_amount)
                                  ELSE pi.custom_staff_discount_amount END), 0)
           FROM `tabPOS Invoice` pi
@@ -321,8 +320,10 @@ def _period_usage(policy, doc, employee):
          WHERE pi.docstatus = 1 AND pi.custom_staff_beneficiary = %(employee)s
            AND COALESCE(sale.posting_date, pi.posting_date) BETWEEN %(start)s AND %(end)s
            AND pi.name != %(invoice)s
-         FOR UPDATE
-    """, dict(employee=employee, start=start, end=end, invoice=doc.name or ""))
+    """
+    if lock:
+        query = _CURRENT_READ + query + " FOR UPDATE"
+    result = frappe.db.sql(query, dict(employee=employee, start=start, end=end, invoice=doc.name or ""))
     return flt(result[0][0]) if result else 0
 
 
@@ -352,7 +353,11 @@ def _staff_context(doc):
     if not candidates and not doc.get("custom_staff_beneficiary"):
         return None, None
     employee = doc.get("custom_staff_beneficiary") or customer_employee(doc.get("customer"))
-    policy = resolve_policy(doc.get("customer"), employee, branch, None, doc.posting_date, candidates)
+    customer = doc.get("customer")
+    if doc.get("custom_staff_beneficiary") and customer_employee(customer) != employee:
+        from ury.ury.doctype.staff_discount_policy.staff_discount_policy import linked_customer
+        customer = linked_customer(employee)
+    policy = resolve_policy(customer, employee, branch, None, doc.get("custom_business_date") or doc.posting_date, candidates)
     if not policy:
         frappe.throw("No active staff discount policy applies to this beneficiary on the posting date.")
     return employee, policy
@@ -396,11 +401,16 @@ def _tax_basis(doc, item):
 def _staff_lines(doc, policy):
     from ury.ury.doctype.staff_discount_policy.staff_discount_policy import item_rates
 
+    from ury.ury_pos.discount import _is_auto_pricing_rule_row
+
     items = doc.get("items") or []
     groups = [frappe.get_cached_value("Item", item.item_code, "item_group") if item.item_code else None
               for item in items]
     rates = item_rates(policy, set(groups))
     for item, group in zip(items, groups):
+        if _is_auto_pricing_rule_row(item):
+            yield item, 0, 0, _tax_basis(doc, item)
+            continue
         rate = rates[group]
         quantity = abs(flt(item.qty))
         unit_discount = abs(flt(item.discount_amount))
@@ -508,6 +518,9 @@ def _attribute_staff_return(doc):
         original = sold.get(item.get("pos_invoice_item"))
         if not original or original.item_code != item.item_code or flt(item.qty) >= 0:
             frappe.throw("Each staff refund line must reference its original sale line.")
+        from ury.ury_pos.discount import _is_auto_pricing_rule_row
+        if _is_auto_pricing_rule_row(original):
+            continue
         basis = _tax_basis(source, original)
         credit += abs(flt(item.qty) * flt(original.discount_amount)) * basis.gross / basis.printed
     credit = round(credit, _precision(doc))

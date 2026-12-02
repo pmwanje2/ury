@@ -132,9 +132,11 @@ class PrivilegeSpec(NamedTuple):
     default_authorise_roles: tuple[str, ...]
 
 
-# Final 35 privilege codes (Contract + Amendment 1; add only):
+# POS privilege codes (add only):
 # code -> (label, reason_required default, default perform roles, default authorise roles)
 PRIVILEGES: dict[str, PrivilegeSpec] = {
+    "staff_discount": PrivilegeSpec("Apply Staff Discount", False, _CASHIER_AND_MGR, _MGR_ROLES),
+    "staff_discount_self": PrivilegeSpec("Self Staff Discount Override", True, (), _MGR_ROLES),
     "discount": PrivilegeSpec("Apply Discount", True, _CASHIER_AND_MGR, _MGR_ROLES),
     "discount_remove": PrivilegeSpec("Remove Discount", True, _MGR_ROLES, _MGR_ROLES),
     "complimentary": PrivilegeSpec("Complimentary Check", True, (), _MGR_ROLES),
@@ -1217,7 +1219,7 @@ def may_perform(
     amt = _parse_optional_number(amount)
 
     # Full comp (100%) always requires a second person, whatever the role.
-    if privilege == "complimentary":
+    if privilege in ("complimentary", "staff_discount_self"):
         return False
     if privilege == "discount" and pct is not None and pct >= 100.0 - 1e-9:
         return False
@@ -1230,6 +1232,8 @@ def may_perform(
     # ONLY today's manager roles may act alone (never cashiers, never "everyone");
     # discounts remain 0% alone without explicit rules + Approval Limit.
     if not is_policy_active(profile.company):
+        if privilege == "staff_discount":
+            return bool(roles.intersection(_CASHIER_AND_MGR))
         if privilege == "discount":
             return pct is not None and pct <= 0.0
         return bool(roles & set(_MGR_ROLES))
@@ -1370,7 +1374,7 @@ def _matching_authorise_rules(
 
 
 def _allows_check_owner_self_approval(privilege: str, rules: list[Any], percent: float | None = None) -> bool:
-    if privilege == "complimentary":
+    if privilege in ("complimentary", "staff_discount_self"):
         return False
     if privilege == "discount" and percent is not None and percent >= 100.0 - 1e-9:
         return False
@@ -1619,6 +1623,8 @@ def _verify_approver_pin(approver: str, credentials: _PinInput, profile, **conte
 
 # These claim fields remain in invoice currency for token hash compatibility.
 _INVOICE_APPROVAL_AMOUNT_FIELDS = {
+    "staff_discount": "discount_amount",
+    "staff_discount_self": "discount_amount",
     "price_override": "amount",
     "open_item": "amount",
     "complimentary": "amount",
@@ -2212,6 +2218,8 @@ def consume(
     *,
     approval_amount: float | None = None,
     approval_variances=None,
+    require_second_person=False,
+    excluded_approvers=(),
     reference_doctype: str = "POS Invoice",
 ):
     """Atomically consume a single-use approval token bound to session, check, and claim.
@@ -2302,6 +2310,9 @@ def consume(
             frappe.PermissionError,
         )
 
+    if approver_user.casefold() in {u.casefold() for u in excluded_approvers if u}:
+        _refuse("POS-AUTH-SELF", "Ask a manager independent of this staff discount.", frappe.PermissionError)
+
     amt = approval_amount
     variances = None
     if privilege == "over_short_close":
@@ -2333,7 +2344,7 @@ def consume(
         )
 
     if approver_user.casefold() in _check_owners(reference_doctype, reference_name, profile=profile):
-        if not _allows_check_owner_self_approval(privilege, matching_rules, pct):
+        if require_second_person or not _allows_check_owner_self_approval(privilege, matching_rules, pct):
             _refuse(
                 "POS-AUTH-SELF",
                 "The approving manager cannot approve an override on their own check.",

@@ -16,6 +16,7 @@ import {
   type DiscountPreviewResponse,
   type LineDiscountInput,
 } from '../lib/discount-api';
+import StaffDiscount from './StaffDiscount';
 import ManagerApproval from './ManagerApproval';
 
 export interface DiscountPanelProps {
@@ -29,7 +30,7 @@ export interface DiscountPanelProps {
   onApplied: (summary: DiscountPreviewResponse) => void | Promise<void>;
 }
 
-type ScopeTab = 'check' | 'line';
+type ScopeTab = 'check' | 'line' | 'staff';
 type EntryMode = 'percent' | 'amount';
 
 interface LineDraft {
@@ -145,7 +146,7 @@ const DiscountPanel: React.FC<DiscountPanelProps> = ({
     setSelectedRow(activeItems[0]?.name ?? null);
     setReason(existingDiscounts?.reason || '');
     setNote(existingDiscounts?.note || '');
-    setTab('check');
+    setTab(existingDiscounts?.staff_discount_policy ? 'staff' : 'check');
 
     listDiscountOptions(posProfile, invoice)
       .then((res) => {
@@ -528,9 +529,9 @@ const DiscountPanel: React.FC<DiscountPanelProps> = ({
         {/* Body: 1-col on phone, 2-col on tablet/desktop */}
         <div className="flex-1 min-h-0 overflow-y-auto bg-white grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-gray-200">
           {/* Start Column: Tabs, Presets / Explicit Complimentary / Line Picker, Open Keypad */}
-          <div className="p-3.5 sm:p-5 space-y-3 sm:space-y-4 bg-white">
+          <div className={`p-3.5 sm:p-5 space-y-3 sm:space-y-4 bg-white ${tab === 'staff' ? 'md:col-span-2' : ''}`}>
             {/* Check vs Line Tabs */}
-            <div role="tablist" className="grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1">
+            <div role="tablist" className="grid grid-cols-3 gap-1 rounded-lg bg-gray-100 p-1">
               <button
                 type="button"
                 role="tab"
@@ -558,9 +559,19 @@ const DiscountPanel: React.FC<DiscountPanelProps> = ({
                   </span>
                 )}
               </button>
+              <button type="button" role="tab" aria-selected={tab === 'staff'} onClick={() => setTab('staff')}
+                className="min-h-11 rounded-md px-3 text-sm font-semibold aria-selected:bg-white">
+                {t('discount.tab_staff')}
+              </button>
             </div>
 
-            {loadingOptions ? (
+            {tab === 'staff' ? <>
+              {existingDiscounts?.staff_discount_policy && <p>{existingDiscounts.staff_beneficiary_name}
+                {' · '}{existingDiscounts.staff_policy_name || existingDiscounts.staff_discount_policy} · {formatMoney(existingDiscounts.staff_discount_amount || 0)}</p>}
+              {submitError && <p role="alert">{submitError}</p>}
+              <StaffDiscount key={invoice + posProfile} invoice={invoice} posProfile={posProfile}
+                onSaved={async result => { await onApplied(result); onClose(); }} />
+            </> : loadingOptions ? (
               <p className="py-6 text-center text-sm text-gray-500">{t('common.loading')}</p>
             ) : tab === 'check' ? (
               <div className="space-y-4">
@@ -858,7 +869,7 @@ const DiscountPanel: React.FC<DiscountPanelProps> = ({
           </div>
 
           {/* End Column: Reason, Note, Live Preview, Inline ManagerApproval */}
-          <div className="p-3.5 sm:p-5 flex flex-col gap-4 bg-gray-50">
+          <div className={tab === 'staff' ? 'hidden' : "p-3.5 sm:p-5 flex flex-col gap-4 bg-gray-50"}>
             <div className="space-y-3 sm:space-y-4">
               {/* Reason & Note */}
               <div className="space-y-3">
@@ -1031,14 +1042,14 @@ const DiscountPanel: React.FC<DiscountPanelProps> = ({
             >
               {t('common.cancel')}
             </Button>
-            <Button
+            {tab !== 'staff' && <Button
               type="button"
               className="min-h-11 min-w-36"
               onClick={handleApply}
               disabled={!canApply}
             >
               {submitting ? t('discount.applying') : t('discount.apply')}
-            </Button>
+            </Button>}
           </div>
         </div>
         </DialogContent>

@@ -29,7 +29,19 @@ def customer_employee(customer):
                     return employee
 
 
-def _eligible(policy, employee, customer, day):
+def customer_link_fields():
+    meta = frappe.get_meta("Customer")
+    return [field for field in ("custom_retail_employee", "custom_employee") if meta.has_field(field)]
+
+
+def linked_customer(employee):
+    for field in customer_link_fields():
+        for name in frappe.get_all("Customer", filters={field: employee}, pluck="name", order_by="name asc"):
+            if customer_employee(name) == employee:
+                return name
+
+
+def _eligible(policy, employee, customer, day, customer_groups=None):
     if policy.exclude_probation:
         confirmation = employee.get("final_confirmation_date")
         joined = employee.get("date_of_joining")
@@ -40,6 +52,8 @@ def _eligible(policy, employee, customer, day):
             return False
 
     if policy.applies_to == "Customer Group":
+        if customer_groups is not None:
+            return bool(policy.customer_group) and customer_groups.get(employee.name) == policy.customer_group
         return (bool(policy.customer_group) and customer_employee(customer) == employee.name
                 and frappe.db.get_value("Customer", customer, "customer_group") == policy.customer_group)
     targets = {"Department": ("department", "employee_group"), "Employee Group": ("department", "employee_group"),
@@ -89,14 +103,20 @@ def resolve_policy(customer, employee, branch, item_group, business_date, candid
     if not employee:
         return
     beneficiary = frappe.get_doc("Employee", employee)
+    candidates = outlet_policies(branch) if candidates is None else candidates
+    return policy_for_employee(beneficiary, customer, item_group, business_date, candidates)
+
+
+def policy_for_employee(beneficiary, customer, item_group, business_date, candidates, customer_groups=None):
+    """Select from outlet policies using an already-loaded employee and optional batched customer groups."""
     if beneficiary.status != "Active":
         return
     day = getdate(business_date or today())
     matches = []
-    for policy in outlet_policies(branch) if candidates is None else candidates:
+    for policy in candidates:
         if not _valid(policy, day):
             continue
-        if _eligible(policy, beneficiary, customer, day):
+        if _eligible(policy, beneficiary, customer, day, customer_groups):
             matches.append(policy)
     if not matches:
         return
@@ -105,7 +125,7 @@ def resolve_policy(customer, employee, branch, item_group, business_date, candid
         return
     result = policy.as_dict()
     for row in policy.exceptions or []:
-        if row.employee != employee or not _valid(row, day):
+        if row.employee != beneficiary.name or not _valid(row, day):
             continue
         if row.action == "Exclude":
             return

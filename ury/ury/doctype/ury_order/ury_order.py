@@ -5555,6 +5555,12 @@ def sync_order(
             _refuse_comp_addition()
         invoice.append("items", item_dict)
 
+    staff_invalidated = False
+    if invoice.get("custom_staff_beneficiary") and not invoice.get("is_return"):
+        from ury.ury_pos.staff_discount import reconcile_staff_order_edit
+
+        staff_invalidated = reconcile_staff_order_edit(invoice, previous_rows, previous_by_key)
+
     # G42: Apply SAP MWST / Simphony order-type tax determination before service charge, expected_total & save
     tx_mod.apply_order_type_tax(invoice, posprofile, customer_doc=customerdoc)
     _sync_service_charge(invoice, posprofile)
@@ -5595,6 +5601,9 @@ def sync_order(
     prev_priv_verified = getattr(getattr(invoice, "flags", None), "ury_privileged_action_verified", False)
     if hasattr(invoice, "flags"):
         invoice.flags.ury_privileged_action_verified = True
+    previous_invalidation = getattr(frappe.flags, "ury_invalidated_staff_invoice", None)
+    if staff_invalidated:
+        frappe.flags.ury_invalidated_staff_invoice = invoice
     try:
         invoice.save(ignore_permissions=collision_merge)
     except frappe.UniqueValidationError as e:
@@ -5610,6 +5619,8 @@ def sync_order(
     except Exception as e:
         frappe.throw(f"Error while updating order: {e}")
     finally:
+        if staff_invalidated:
+            frappe.flags.ury_invalidated_staff_invoice = previous_invalidation
         frappe.flags.ury_bill_split = prev_split_flag
         frappe.flags.ury_authorized_void = prev_void_flag
         if hasattr(invoice, "flags"):
