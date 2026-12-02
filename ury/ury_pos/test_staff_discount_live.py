@@ -491,6 +491,30 @@ class StaffCheck(unittest.TestCase):
                 self.assertTrue(override.authorise(self.profile, privilege, self.manager, "2580",
                                                    "POS Invoice", doc.name, claim)["token"])
 
+    def test_zero_rules_captain_needs_approval_for_colleague(self):
+        from ury.ury_pos import staff_discount as staff
+
+        doc = self.sale()
+        frappe.set_user("Administrator")
+        # Keep the check owner and outlet assignment, with Captain as the only till role.
+        operator = frappe.get_doc("User", self.cashier)
+        operator.append_roles("URY Captain")
+        operator.remove_roles("URY Cashier")
+        frappe.db.delete("POS Privilege Rule")
+        frappe.set_user(operator.name)
+        roles = set(frappe.get_roles())
+        self.assertIn("URY Captain", roles)
+        self.assertFalse(roles.intersection({"URY Cashier", "URY Manager", "URY Admin", "Accounts Manager"}))
+        preview = staff.preview_staff_discount(doc.name, self.colleague)
+        self.assertTrue(preview.eligible)
+        self.assertFalse(preview.requires_self_pin)
+
+        with self.assertRaisesRegex(frappe.PermissionError, "POS-AUTH-REQUIRED"):
+            staff.apply_staff_discount(doc.name, self.colleague)
+        doc.reload()
+        self.assertFalse(doc.custom_staff_beneficiary)
+        self.assertEqual(doc.custom_staff_discount_amount, 0)
+
     def test_zero_rules_cashier_can_apply_only_non_self(self):
         from ury.ury_pos import override, staff_discount as staff
         doc = self.sale()

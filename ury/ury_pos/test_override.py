@@ -834,6 +834,13 @@ class TestOverrideContract(unittest.TestCase):
         self.assertTrue(api.may_perform("cashier@example.test", "Main Till", "void_sent_item", amount=50.0))
         self.assertFalse(api.may_perform("cashier@example.test", "Main Till", "void_sent_item", amount=50.01))
 
+    def test_zero_rules_captain_cannot_perform_staff_discount(self):
+        api = self.api()
+        self.store.privilege_rules.clear()
+        operator = self.frappe.session.user  # Already assigned to Main Till.
+        self.store.user_roles[operator] = ["URY Captain"]
+        self.assertFalse(api.may_perform(operator, "Main Till", "staff_discount", amount=90))
+
     def test_zero_rules_company_fails_closed_to_manager_roles_only(self):
         """P1 #5: zero rules for a company = manager roles only act alone & authorise, cashiers need PIN."""
         api = self.api()
