@@ -316,6 +316,7 @@ doc_events = {
             "ury.ury.hooks.ury_pos_tender.before_validate",
         ],
         "validate": "ury.ury.hooks.ury_pos_invoice.validate",
+        "before_save": "ury.ury_pos.guest_check.refresh_print_state",
         "after_insert": [
             "ury.ury.api.ury_kot_order_number.set_order_number",
             # A check opened on a table binds the party seated there (Simphony seats into a guest check).

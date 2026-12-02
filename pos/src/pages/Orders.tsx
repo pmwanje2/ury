@@ -700,7 +700,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
         approval?.token,
       );
       showToast.success(qtyReductionMessage(item.item_name, newQty, result.cancel_kot_names));
-      await selectOrder(order);
+      await selectOrder({ ...order, invoice_printed: 0, custom_printing_time: null });
     } catch (err) {
       const parsedMessage = parseFrappeError(err) || (err instanceof Error ? err.message : null);
       if (!approval?.token && isAuthRequiredError(parsedMessage || err)) {
@@ -1036,7 +1036,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   const detailPrintState = selectedOrder && printStateLabel(selectedOrder);
   const menuButton = onRegister && (
     <button className="min-h-11 self-start rounded border bg-background px-3" disabled={!ordersOffline && editLoading} onClick={() => {
-      if (!ordersOffline && !error && !selectedOrderError && selectedOrder && isOrderEditable(selectedOrder.status) && !Number(selectedOrder.invoice_printed)) {
+      if (!ordersOffline && !error && !selectedOrderError && selectedOrder && isOrderEditable(selectedOrder.status)) {
         void handleEditOrder();
       } else {
         onRegister();

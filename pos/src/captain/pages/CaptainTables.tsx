@@ -316,8 +316,7 @@ export default function CaptainTables() {
         if (
           existingInvoice &&
           existingInvoice.name &&
-          existingInvoice.docstatus === 0 &&
-          existingInvoice.invoice_printed !== 1
+          existingInvoice.docstatus === 0
         ) {
           navigate(`/order/table/${encodeURIComponent(table.name)}`);
           return;

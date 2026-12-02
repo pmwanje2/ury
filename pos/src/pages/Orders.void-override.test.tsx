@@ -220,6 +220,6 @@ describe('Orders void_sent_item manager PIN flow', () => {
         approval_token: 'tok-void-1',
       }),
     );
-    expect(state.selectOrder).toHaveBeenCalledWith(state.order);
+    expect(state.selectOrder).toHaveBeenCalledWith({ ...state.order, invoice_printed: 0, custom_printing_time: null });
   });
 });

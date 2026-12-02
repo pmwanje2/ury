@@ -1240,7 +1240,10 @@ def validate_invoice_print(doc, method):
     # Check if the invoice has been printed
     invoice_printed = frappe.db.get_value("POS Invoice", doc.name, "invoice_printed") or 0
 
-    if invoice_printed == 0:
+    from ury.ury_pos.guest_check import bill_contents
+
+    before = doc.get_doc_before_save()
+    if not invoice_printed or (before and bill_contents(before) != bill_contents(doc)):
         frappe.throw(
             "Printing the invoice is mandatory before submitting. Please print the invoice."
         )

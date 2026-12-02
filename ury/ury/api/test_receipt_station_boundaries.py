@@ -70,6 +70,7 @@ class SiteContracts(TestCase):
         self.assertFalse(doc.invoice_printed)
         self.assertFalse(doc.custom_bill_print_count)
         doc.db_update()
+        doc.update_children()
         with self.assertRaisesRegex(frappe.ValidationError, "mandatory"):
             validate_invoice_print(doc, None)
         doc.pos_profile = "Optional print"
@@ -602,6 +603,7 @@ class SiteContracts(TestCase):
 
         invoice = self.committed_copy()
         delivery = row("URY Receipt Delivery", name=self.prefix, invoice=invoice, print_number=2,
+                       invoice_revision=receipts._invoice_revision(frappe.get_doc("POS Invoice", invoice)),
                        reprint_label="COPY #2 / REPRINT", receipt_html="<p>COPY #2 / REPRINT</p>")
         frappe.db.commit()
         def cleanup():

@@ -235,15 +235,15 @@ export const createOrdersSlice: StateCreator<
 
         const [{ items, taxes, payments }, splitGroup, checkDiscounts] = await Promise.all([
           getPOSInvoiceItems(order.name),
-          getSplitGroup(order.name).catch(() => ({ invoices: [], current: order.name, group: null })),
+          getSplitGroup(order.name).catch(() => null),
           getCheckDiscounts(order.name).catch(() => null),
         ]);
 
         if (!current()) return false;
-        const splitMatch = splitGroup.invoices.find((inv) => inv.name === order.name);
+        const splitMatch = splitGroup?.invoices.find((inv) => inv.name === order.name);
         const mergedOrder = splitMatch
           ? { ...order, ...mapSplitGroupInvoiceToPOSInvoice(splitMatch) }
-          : order;
+          : { ...order, ...splitGroup?.print_state };
         const enrichedOrder = payments !== undefined
           ? { ...mergedOrder, payments }
           : mergedOrder;
@@ -254,7 +254,7 @@ export const createOrdersSlice: StateCreator<
           selectedOrderTaxes: taxes,
           selectedOrderDiscounts: checkDiscounts,
           selectedOrderLoading: false,
-          orders: splitMatch
+          orders: splitMatch || splitGroup?.print_state
             ? state.orders.map((o) => (o.name === enrichedOrder.name ? enrichedOrder : o))
             : state.orders,
         }));

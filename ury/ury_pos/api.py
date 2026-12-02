@@ -736,7 +736,10 @@ def get_split_group(invoice):
         if split_from:
             group = frappe.db.get_value("POS Invoice", split_from, "custom_split_group")
     if not group:
-        return {"invoices": [], "current": invoice, "group": None}
+        return {"invoices": [], "current": invoice, "group": None, "print_state": {
+            "invoice_printed": cint(pos_invoice.get("invoice_printed")),
+            "custom_printing_time": pos_invoice.get("custom_printing_time"),
+        }}
 
     split_fields = [
         "name",

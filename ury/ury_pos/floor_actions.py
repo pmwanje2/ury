@@ -72,6 +72,7 @@ def authorize_and_count_bill_print(
     reason: str | None = None,
     reason_note: str | None = None,
     pos_profile: str | None = None,
+    defer_count: bool = False,
 ) -> dict[str, Any]:
     """Enforce DB-locked print count vs `custom_max_free_bill_prints` and return print metadata.
 
@@ -149,13 +150,14 @@ def authorize_and_count_bill_print(
         approver = auth.get("approver")
         validated_reason = auth.get("reason") or ""
 
-    frappe.db.set_value(
-        "POS Invoice",
-        invoice_name,
-        "custom_bill_print_count",
-        next_print_number,
-        update_modified=False,
-    )
+    if not defer_count:
+        frappe.db.set_value(
+            "POS Invoice",
+            invoice_name,
+            "custom_bill_print_count",
+            next_print_number,
+            update_modified=False,
+        )
 
     reprint_label = f"COPY #{next_print_number} / REPRINT" if is_reprint else ""
     return {

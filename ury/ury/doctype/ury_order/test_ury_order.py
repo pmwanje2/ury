@@ -684,6 +684,7 @@ class TestURYOrder(FrappeTestCase):
         mock_invoice.branch = "Test Branch"
         mock_invoice.company = "Company A"
         mock_invoice.restaurant_table = None
+        mock_invoice.docstatus = 0
         mock_invoice.invoice_printed = 0
         mock_invoice.invoice_created = 1
         mock_invoice.items = [existing_line]
@@ -1368,6 +1369,7 @@ class TestSyncOrderHardening(FrappeTestCase):
         mock_get_order_invoice.return_value = mock_invoice
 
         mock_pos_profile = _make_pos_profile()  # not a billing user
+        mock_pos_profile.get.side_effect = lambda field, default=None: vars(mock_pos_profile).get(field, default)
         mock_get_doc.return_value = mock_pos_profile
 
         mock_get_roles.return_value = ["URY Captain"]

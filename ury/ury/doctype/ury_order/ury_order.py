@@ -3026,8 +3026,7 @@ def _order_ownership_flags(invoice, pos_profile_name=None):
 
     can_view = is_super_user or ((is_mine or has_elevated_access or is_billing_user) if order_exists else True)
 
-    invoice_billed = order_exists and bool(invoice.get("invoice_printed"))
-    can_modify = is_super_user or (can_view and (not invoice_billed or is_billing_user))
+    can_modify = can_view and not cint(invoice.get("docstatus"))
 
     return {
         "is_mine": is_mine,
@@ -3579,8 +3578,7 @@ def get_table_order_context(table):
             if assigned_rooms is not None and None not in assigned_rooms and table_room not in assigned_rooms:
                 can_view = False
 
-    invoice_billed = bool(order) and order.get("invoice_printed") == 1
-    can_modify = can_view and (not order or not invoice_billed or is_billing_user)
+    can_modify = can_view
 
     order_items = (invoice.get("items") or []) if invoice else []
     can_split_bill = bool(order and can_modify and frappe.has_permission("POS Invoice", "write", doc=invoice)
@@ -4605,19 +4603,6 @@ def sync_order(
                     frappe.PermissionError,
                 )
 
-    # Check if the last invoice was already billed
-    if (
-        last_invoice
-        and frappe.db.get_value("POS Invoice", last_invoice, "invoice_printed") == 1
-        and (not billing_user)
-    ):
-        frappe.msgprint(
-            title="Invoice Already Billed",
-            indicator="red",
-            msg=("This order has already been billed. Please reload the page."),
-        )
-        return {"status": "Failure"}
-
     is_offline_replay = (captured_at is not None) or (cint(offline_printed) == 1)
     collision_plan = None
     collision_split_create = False
@@ -4711,13 +4696,8 @@ def sync_order(
     if invoice.name and not collision_merge and not frappe.has_permission("POS Invoice", "write", doc=invoice):
         frappe.throw(_("Not permitted to modify this order"), frappe.PermissionError)
 
-    # Reuse Phase 2's ownership formula (_has_role + is_mine/elevated/billing)
-    # directly: block a Captain from modifying another Captain's table order,
-    # and block modification of an already-billed/printed invoice unless the
-    # acting user holds billing access. Only applies once an order actually
-    # exists — a brand-new invoice has no owner or billed state to protect.
+    # Check ownership or pickup approval before editing an existing draft.
     is_super_user = frappe.session.user == "Administrator" or "System Manager" in user_role
-    picked_up_with_pin = False
     if invoice.name and not collision_merge:
         is_mine = frappe.session.user == invoice.waiter
         can_view_order = is_super_user or is_mine or elevated_user or billing_user
@@ -4735,7 +4715,7 @@ def sync_order(
                 assert_not_offline_replay(
                     append=append, captured_at=captured_at, offline_printed=offline_printed
                 )
-                auth_pickup = authorize_or_perform(
+                authorize_or_perform(
                     privilege="pickup_other_check",
                     pos_profile=pos_profile,
                     company=_co,
@@ -4754,15 +4734,14 @@ def sync_order(
                     allow_fallback_predicate=can_view_order,
                     deny_message=_("Not permitted to modify this order"),
                 )
-                picked_up_with_pin = bool(auth_pickup.get("via_pin"))
                 can_view_order = True
 
         if not can_view_order:
             frappe.throw(_("Not permitted to modify this order"), frappe.PermissionError)
 
-        if bool(invoice.invoice_printed) and not billing_user and not picked_up_with_pin:
+        if cint(invoice.docstatus):
             frappe.throw(
-                _("This order has already been billed and cannot be modified."),
+                _("This order is no longer open."),
                 frappe.PermissionError,
             )
 
