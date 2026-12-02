@@ -121,12 +121,12 @@ class TestClosingConsolidatesEveryCashier(FrappeTestCase):
 		profile.insert(ignore_permissions=True)
 		return profile
 
-	def _open_till(self):
+	def _open_till(self, start=None):
 		entry = frappe.new_doc("POS Opening Entry")
 		entry.pos_profile = POS_PROFILE
 		entry.user = HOLDER
 		entry.company = COMPANY
-		entry.period_start_date = frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-5)
+		entry.period_start_date = start or frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-5)
 		entry.posting_date = frappe.utils.nowdate()
 		entry.branch = BRANCH
 		entry.restaurant = RESTAURANT
@@ -135,13 +135,17 @@ class TestClosingConsolidatesEveryCashier(FrappeTestCase):
 		entry.submit()
 		return entry
 
-	def _bill_as(self, user, rate):
+	def _bill_as(self, user, rate, day=None):
 		frappe.set_user(user)
 		try:
 			invoice = frappe.new_doc("POS Invoice")
 			invoice.pos_profile = POS_PROFILE
 			invoice.company = COMPANY
 			invoice.customer = CUSTOMER
+			if day:
+				invoice.set_posting_time = 1
+				invoice.posting_date = day
+				invoice.posting_time = "10:00:00"
 			invoice.is_pos = 1
 			invoice.update_stock = 0
 			invoice.append(
@@ -205,3 +209,41 @@ class TestClosingConsolidatesEveryCashier(FrappeTestCase):
 		for bill in (holder_bill, waiter_bill):
 			consolidated = frappe.db.get_value("POS Invoice", bill.name, "consolidated_invoice")
 			self.assertTrue(consolidated, f"{bill.owner}'s invoice must be consolidated")
+
+	def test_cross_midnight_sales_returns_and_gl(self):
+		from erpnext.accounts.doctype.pos_invoice.pos_invoice import make_sales_return
+
+		days = ["2026-12-01", "2026-12-02"]
+		opening = self._open_till(start=days[0] + " 08:00:00")
+		bills = []
+		for day, amount in zip(days, [38000, 4200], strict=True):
+			sale = self._bill_as(HOLDER, amount, day)
+			refund = make_sales_return(sale.name)
+			refund.set_posting_time = 1
+			refund.posting_date = day
+			refund.posting_time = "11:00:00"
+			refund.insert(ignore_permissions=True).submit()
+			bills.extend([(sale, day, amount), (refund, day, -amount)])
+
+		closing = frappe.new_doc("POS Closing Entry")
+		closing.update(dict(pos_opening_entry=opening.name, pos_profile=POS_PROFILE, company=COMPANY,
+		                    user=HOLDER, period_start_date=opening.period_start_date,
+		                    period_end_date=days[1] + " 18:00:00", posting_date=days[1], posting_time="18:00:00"))
+		closing.append("payment_reconciliation", {"mode_of_payment": "Cash", "closing_amount": 0})
+		closing.insert(ignore_permissions=True).submit()
+		vouchers = set()
+		for bill, day, amount in bills:
+			voucher = frappe.get_doc("Sales Invoice", bill.reload().consolidated_invoice)
+			vouchers.add(voucher.name)
+			self.assertEqual((str(voucher.posting_date), voucher.grand_total), (day, amount))
+			gl = frappe.get_all("GL Entry", filters={"voucher_type": "Sales Invoice", "voucher_no": voucher.name,
+			                                         "account": "Sales - _TC", "is_cancelled": 0},
+			                    fields=["posting_date", "credit", "debit"])
+			self.assertEqual({str(row.posting_date) for row in gl}, {day})
+			self.assertEqual(sum(row.credit - row.debit for row in gl), amount)
+		self.assertEqual(len(vouchers), 4)
+		closing.cancel()
+		for bill, _, _ in bills:
+			self.assertFalse(bill.reload().consolidated_invoice)
+		for name in vouchers:
+			self.assertEqual(frappe.db.get_value("Sales Invoice", name, "docstatus"), 2)

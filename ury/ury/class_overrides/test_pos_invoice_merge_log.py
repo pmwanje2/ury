@@ -9,119 +9,27 @@ from ury.ury.class_overrides.pos_invoice_merge_log import CustomPOSInvoiceMergeL
 
 
 class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
-	def test_get_sales_closing_time_and_date_with_closing_entry(self):
-		orig_get_value = frappe.db.get_value
+	def test_configured_closing_time_preserves_invoice_date(self):
+		log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
+		log.pos_closing_entry = "Closing"
+		log.pos_invoices = [frappe._dict(pos_invoice="POS", posting_date=date(2026, 12, 1))]
+		log.posting_time = "14:30:00"
+		log.posting_date = date(2026, 12, 2)
 
-		def mock_db_get_value(doctype, filters, fieldname=None, as_dict=False, **kwargs):
-			if doctype == "POS Closing Entry":
-				return {
-					"pos_profile": "Test POS Profile",
-					"period_start_date": "2026-10-21 10:00:00",
-				}
-			if doctype == "POS Profile":
-				return {
-					"custom_sales_closing_time": "23:00:00",
-					"custom_enable_opening_date": 1,
-				}
-			return orig_get_value(doctype, filters, fieldname=fieldname, as_dict=as_dict, **kwargs)
+		def value(doctype, name, field):
+			if (doctype, name, field) == ("POS Closing Entry", "Closing", "pos_profile"):
+				return "Till"
+			self.assertEqual((doctype, name, field), ("POS Profile", "Till", "custom_sales_closing_time"))
+			return "23:00:00"
 
-		with patch("frappe.db.get_value", side_effect=mock_db_get_value):
-			merge_log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
-			merge_log.pos_closing_entry = "POS-CLO-0001"
-
-			closing_time, closing_date = merge_log.get_sales_closing_time_and_date()
-			self.assertEqual(closing_time, time(23, 0, 0))
-			self.assertEqual(closing_date, date(2026, 10, 21))
-
-	def test_set_sales_closing_date_and_time(self):
-		orig_get_value = frappe.db.get_value
-
-		def mock_db_get_value(doctype, filters, fieldname=None, as_dict=False, **kwargs):
-			if doctype == "POS Closing Entry":
-				return {
-					"pos_profile": "Test POS Profile",
-					"period_start_date": "2026-10-21 10:00:00",
-				}
-			if doctype == "POS Profile":
-				return {
-					"custom_sales_closing_time": "23:00:00",
-					"custom_enable_opening_date": 1,
-				}
-			return orig_get_value(doctype, filters, fieldname=fieldname, as_dict=as_dict, **kwargs)
-
-		with patch("frappe.db.get_value", side_effect=mock_db_get_value):
-			merge_log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
-			merge_log.pos_closing_entry = "POS-CLO-0001"
-			merge_log.posting_time = "14:30:00"
-			merge_log.posting_date = "2026-10-22"
-
-			merge_log.set_sales_closing_date_and_time()
-
-			self.assertEqual(merge_log.posting_time, time(23, 0, 0))
-			self.assertEqual(merge_log.posting_date, date(2026, 10, 21))
-
-	def test_preserve_posting_when_not_configured(self):
-		orig_get_value = frappe.db.get_value
-
-		def mock_db_get_value(doctype, filters, fieldname=None, as_dict=False, **kwargs):
-			if doctype == "POS Closing Entry":
-				return {
-					"pos_profile": "Standard Profile",
-					"period_start_date": "2026-10-21 10:00:00",
-				}
-			if doctype == "POS Profile":
-				return {
-					"custom_sales_closing_time": None,
-					"custom_enable_opening_date": 0,
-				}
-			return orig_get_value(doctype, filters, fieldname=fieldname, as_dict=as_dict, **kwargs)
-
-		with patch("frappe.db.get_value", side_effect=mock_db_get_value):
-			merge_log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
-			merge_log.pos_closing_entry = "POS-CLO-0001"
-			merge_log.posting_time = time(15, 0, 0)
-			merge_log.posting_date = date(2026, 10, 22)
-
-			merge_log.set_sales_closing_date_and_time()
-
-			self.assertEqual(merge_log.posting_time, time(15, 0, 0))
-			self.assertEqual(merge_log.posting_date, date(2026, 10, 22))
-
-	def test_process_merging_into_sales_invoice(self):
-		orig_get_value = frappe.db.get_value
-
-		def mock_db_get_value(doctype, filters, fieldname=None, as_dict=False, **kwargs):
-			if doctype == "POS Closing Entry":
-				return {
-					"pos_profile": "Test POS Profile",
-					"period_start_date": "2026-10-21 10:00:00",
-				}
-			if doctype == "POS Profile":
-				return {
-					"custom_sales_closing_time": "23:00:00",
-					"custom_enable_opening_date": 1,
-				}
-			return orig_get_value(doctype, filters, fieldname=fieldname, as_dict=as_dict, **kwargs)
-
-		mock_sales_invoice = frappe._dict(
-			name="SINV-TEST-0001",
-			save=lambda: None,
-			submit=lambda: None,
-		)
-
-		with patch("frappe.db.get_value", side_effect=mock_db_get_value):
-			merge_log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
-			merge_log.pos_closing_entry = "POS-CLO-0001"
-			merge_log.get_new_sales_invoice = lambda: mock_sales_invoice
-			merge_log.merge_pos_invoice_into = lambda sinv, data: sinv
-
-			result = merge_log.process_merging_into_sales_invoice([])
-
-			self.assertEqual(result.is_consolidated, 1)
-			self.assertEqual(result.set_posting_time, 1)
-			self.assertEqual(result.posting_date, date(2026, 10, 21))
-			self.assertEqual(result.posting_time, time(23, 0, 0))
-			self.assertEqual(merge_log.consolidated_invoice, "SINV-TEST-0001")
+		with (
+			patch("frappe.db.has_column", side_effect=lambda dt, field: field == "custom_sales_closing_time"),
+			patch("frappe.db.get_value", side_effect=value),
+			patch("erpnext.accounts.doctype.pos_invoice_merge_log.pos_invoice_merge_log.POSInvoiceMergeLog.validate"),
+		):
+			log.validate()
+		self.assertEqual(log.posting_date, date(2026, 12, 1))
+		self.assertEqual(log.posting_time, time(23))
 
 	def test_foreign_currency_consolidation_preserves_invoice_or_party_receivable_account(self):
 		accounts = {
@@ -217,32 +125,18 @@ class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
 	def test_process_merging_into_credit_notes_sets_consolidated_credit_note_and_return_map(self):
 		"""ERPNext v16 POSInvoiceMergeLog.update_pos_invoices expects credit_notes as {cn_name: [pos_inv_names]}
 		and requires self.consolidated_credit_note to be populated so return POS Invoices link to their credit note."""
-		orig_get_value = frappe.db.get_value
-
-		def mock_db_get_value(doctype, filters, fieldname=None, as_dict=False, **kwargs):
-			if doctype == "POS Closing Entry":
-				return {
-					"pos_profile": "Test POS Profile",
-					"period_start_date": "2026-10-21 10:00:00",
-				}
-			if doctype == "POS Profile":
-				return {
-					"custom_sales_closing_time": "23:00:00",
-					"custom_enable_opening_date": 1,
-				}
-			return orig_get_value(doctype, filters, fieldname=fieldname, as_dict=as_dict, **kwargs)
-
 		mock_credit_note = frappe._dict(
 			name="ACC-SINV-RET-2026-00001",
 			save=lambda: None,
 			submit=lambda: None,
 		)
-		ret_pos_1 = frappe._dict(name="POS-RET-0001", is_return=1)
-		ret_pos_2 = frappe._dict(name="POS-RET-0002", is_return=1)
+		ret_pos_1 = frappe._dict(name="POS-RET-0001", is_return=1, posting_date=date(2026, 12, 1))
+		ret_pos_2 = frappe._dict(name="POS-RET-0002", is_return=1, posting_date=date(2026, 12, 1))
 
-		with patch("frappe.db.get_value", side_effect=mock_db_get_value):
+		with patch("frappe.db.has_column", return_value=False):
 			merge_log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
-			merge_log.pos_closing_entry = "POS-CLO-0001"
+			merge_log.posting_date = date(2026, 12, 2)
+			merge_log.posting_time = time(14)
 			merge_log.get_new_sales_invoice = lambda: mock_credit_note
 			merge_log.merge_pos_invoice_into = lambda sinv, data: sinv
 
