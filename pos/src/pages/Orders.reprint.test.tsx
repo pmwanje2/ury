@@ -403,7 +403,8 @@ describe("Orders settled receipt reprint (COPY #n + URY Bill Reprint Log)", () =
     }
   });
 
-  it("still uses printOrder for a draft guest check (not print_bill_copy)", async () => {
+  it.each([0, 1])("prints a draft with current printed flag %i through open-check authorization", async printed => {
+    mockRootState.selectedOrder.invoice_printed = printed;
     mockRootState.selectedStatus = "Draft";
     mockRootState.selectedOrder.status = "Draft";
     mockRootState.selectedOrder.docstatus = 0;

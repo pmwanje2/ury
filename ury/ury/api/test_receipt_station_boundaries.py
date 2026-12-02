@@ -27,13 +27,58 @@ class SiteContracts(TestCase):
         self.addCleanup(frappe.set_user, "Administrator")
         self.prefix = "R2-" + uuid4().hex[:10]
 
-    def prepare(self):
+    def prepare(self, docstatus=1):
         self.table = row("URY Table", name=self.prefix, occupied=1)
         self.invoice = row("POS Invoice", name=self.prefix, restaurant_table=self.table.name,
-                           invoice_printed=0, docstatus=1, grand_total=100)
+                           invoice_printed=0, docstatus=docstatus, grand_total=100)
         self.enterContext(patch("frappe.www.printview.get_html_and_style",
                                 return_value={"html": "<p>Guest check</p>", "style": ""}))
         return receipts.prepare_receipt_delivery(self.invoice.name, str(uuid4()))
+
+    def test_open_bill_retry_and_duplicate_authorization(self):
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        first = self.prepare(docstatus=0)
+        self.assertFalse(self.invoice.reload().invoice_printed)
+        self.assertFalse(self.invoice.custom_bill_print_count)
+        # Rows left by the old prepare-before-confirm implementation.
+        frappe.db.set_value("POS Invoice", self.invoice.name, "custom_bill_print_count", 1, update_modified=False)
+        from ury.patches.v3_46 import recover_unconfirmed_guest_checks
+        recover_unconfirmed_guest_checks.execute()
+        retry = receipts.prepare_receipt_delivery(self.invoice.name, str(uuid4()))
+        self.assertEqual(retry["print_number"], 1)
+        self.assertFalse(retry["copy_label"])
+        receipts.complete_receipt_delivery(self.invoice.name, retry["delivery_id"])
+        self.assertEqual(self.invoice.reload().custom_bill_print_count, 1)
+        self.assertTrue(self.invoice.invoice_printed)
+        with patch("ury.ury_pos.floor_actions.authorize_or_perform",
+                   side_effect=frappe.PermissionError("manager required")) as authorize:
+            with self.assertRaisesRegex(frappe.PermissionError, "manager required"):
+                receipts.prepare_receipt_delivery(self.invoice.name, str(uuid4()))
+            self.assertTrue(authorize.call_args.kwargs["require_reason"])
+        self.assertFalse(frappe.db.get_value("URY Receipt Delivery", first["delivery_id"], "delivered"))
+
+    def test_added_line_reopens_delivered_check(self):
+        from ury.ury.hooks.ury_pos_invoice import validate_invoice_print
+
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        first = self.prepare(docstatus=0)
+        receipts.complete_receipt_delivery(self.invoice.name, first["delivery_id"])
+        doc = self.invoice.reload()
+        doc.load_doc_before_save()
+        doc.append("items", {"item_code": "Soup", "qty": 1, "rate": 50})
+        doc.run_method("before_save")
+        self.assertFalse(doc.invoice_printed)
+        self.assertFalse(doc.custom_bill_print_count)
+        doc.db_update()
+        with self.assertRaisesRegex(frappe.ValidationError, "mandatory"):
+            validate_invoice_print(doc, None)
+        doc.pos_profile = "Optional print"
+        with patch.object(frappe.db, "get_value", return_value=1) as policy:
+            validate_invoice_print(doc, None)
+            policy.assert_called_once_with("POS Profile", doc.pos_profile, "custom_enable_payment_without_printing")
+        updated = receipts.prepare_receipt_delivery(doc.name, str(uuid4()))
+        self.assertEqual(updated["print_number"], 1)
+        self.assertFalse(updated["copy_label"])
 
     def test_confirmation_keeps_release_and_manufacture_in_request_transaction(self):
         prepared = self.prepare()

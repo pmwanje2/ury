@@ -1442,6 +1442,11 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         )
         self.assertEqual(inv.order_type, "Take Away")
 
+    def test_waiter_can_edit_own_printed_draft(self):
+        inv = self.h.add_invoice("PRINTED", waiter="captain_a@example.com", invoice_printed=1, docstatus=0)
+        self.h.frappe.session.user = inv.waiter
+        self.assertTrue(self.order._order_ownership_flags(inv)["can_modify"])
+
     # 13. Open bill print free count, then PIN + reason + COPY mark
     def test_reprint_open_bill_free_then_pin_and_reason_with_copy_mark(self):
         inv = self.h.add_invoice("INV-1", waiter="captain_a@example.com", custom_bill_print_count=0)
