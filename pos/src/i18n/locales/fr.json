@@ -957,7 +957,7 @@
     "refused": "Ce PIN ne fonctionne pas. Demandez un nouveau PIN à un responsable.",
     "locked": "La connexion par PIN est suspendue sur cette tablette. Demandez à un responsable.",
     "provider": "Se connecter avec {{name}}",
-    "paired_guidance": "Cette tablette de salle est associée. Connectez-vous avec vos identifiants locaux pour dissocier ce navigateur ou ouvrez un navigateur non associé pour vous connecter avec MAX\\MUS.",
+    "paired_guidance": "Ce navigateur est associé à un terminal de point de vente en salle. Connectez-vous avec votre code PIN ou votre mot de passe local du point de vente, ou demandez au responsable du point de vente de dissocier ce navigateur depuis /pos.",
     "local_password": "Ou se connecter avec le mot de passe local",
     "retry_pin": "Réessayer le PIN",
     "till_closed": "La caisse est fermée. Connectez-vous sur un poste de responsable pour ouvrir la caisse ou réessayez le PIN après son ouverture.",

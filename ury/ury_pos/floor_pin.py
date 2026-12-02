@@ -18,6 +18,7 @@ Refusal ids (closed, append-only):
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -157,9 +158,38 @@ def _social_logins():
 
 
 PAIRED_SSO_REFUSAL = (
-	"This browser is paired as a floor tablet. Unpair this browser on /pos "
-	r"or clear site cookies to sign in with MAX\MUS."
+	"This browser is paired as a POS floor device. Sign in with your local POS PIN or password, "
+	"or ask a POS manager to unpair this browser from /pos."
 )
+
+
+def restrict_floor_login_context(context):
+	"""Hide native SSO entry points on paired tablets before an IdP session can start."""
+	if context.get("provider_logins") and _device() is not None:
+		context.update(provider_logins=[], social_login=False)
+
+
+def _reject_paired_social_callback(request):
+	from werkzeug.exceptions import Forbidden
+	from werkzeug.wrappers import Response
+
+	message = frappe._(PAIRED_SSO_REFUSAL)
+	if (request.headers.get("X-Requested-With") == "XMLHttpRequest"
+		or request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json"):
+		content = json.dumps({"message": f"URY_FLOOR_SSO_PAIRED_FORBIDDEN: {message}"})
+		mimetype = "application/json"
+	else:
+		title = escape(frappe._("Sign-in unavailable"))
+		link = escape(frappe._("Back to Sign In"))
+		content = (f'<!doctype html><meta charset="utf-8"><title>{title}</title>'
+			f'<main><h1>{title}</h1><p>{escape(message)}</p><a href="/login">{link}</a></main>')
+		mimetype = "text/html"
+
+	raise Forbidden(response=Response(content, status=403, mimetype=mimetype, headers={
+		"Cache-Control": "no-store",
+		"Referrer-Policy": "no-referrer",
+		"Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+	}))
 
 
 def check_social_callback_context():
@@ -179,7 +209,9 @@ def check_social_callback_context():
 		):
 			return
 	if _device() is not None:
-		return  # on_social_login enforces the paired-device policy.
+		if callback:
+			_reject_paired_social_callback(request)
+		return
 	probe = "__Host-ury-social-cookie-check"
 	if request.cookies.get(probe) == "1":
 		return  # This Strict cookie arrived, so the Strict pairing cookie could arrive too.
