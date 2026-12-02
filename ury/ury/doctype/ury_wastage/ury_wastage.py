@@ -2,10 +2,12 @@
 # For license information, please see license.txt
 
 import frappe
-from frappe.model.document import Document
 from erpnext.stock.utils import get_incoming_rate
+from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, now_datetime
+
 from ury.ury.api.ury_stock_check import get_available_stock
+
 
 class URYWastage(Document):
     def validate(self):
@@ -54,26 +56,18 @@ class URYWastage(Document):
 
     def on_cancel(self):
         self.cancel_stock_entry(getattr(self, "stock_entry", None))
-    
+
     def before_submit(self):
         self.validate_item_stock()
-        # Captured before the POS Profile override below can set edit_posting_date.
-        manual_edit = bool(getattr(self, "edit_posting_date", 0))
-        if not manual_edit and getattr(self, "wastage_source", None) != "KOT Cancellation":
-            if frappe.db.has_column("POS Profile", "custom_enable_opening_date"):
-                enable_opening_date = frappe.get_value("POS Profile", {"branch": self.branch}, "custom_enable_opening_date")
-                if enable_opening_date:
-                    pos_open = frappe.db.exists("POS Opening Entry", {"branch": self.branch, "status": "Open", "docstatus": 1})
-                    opening_date = frappe.get_value("POS Opening Entry", {"branch": self.branch}, "posting_date")
-                    
-                    wastage_time = None
-                    if frappe.db.has_column("POS Profile", "custom_wastage_time"):
-                        wastage_time = frappe.db.get_value("POS Profile", {"branch": self.branch}, "custom_wastage_time")
-
-                    if pos_open and wastage_time:
-                        self.edit_posting_date = 1
-                        self.posting_date = opening_date
-                        self.posting_time = wastage_time
+        if getattr(self, "edit_posting_date", 0) or getattr(self, "wastage_source", None) == "KOT Cancellation":
+            return
+        if frappe.db.has_column("POS Profile", "custom_wastage_time") and frappe.db.exists(
+            "POS Opening Entry", {"branch": self.branch, "status": "Open", "docstatus": 1}
+        ):
+            wastage_time = frappe.db.get_value("POS Profile", {"branch": self.branch}, "custom_wastage_time")
+            if wastage_time:
+                self.edit_posting_date = 1
+                self.posting_time = wastage_time
 
     def validate_item_stock(self):
         allow_negative_stock = frappe.db.get_single_value("Stock Settings", "allow_negative_stock")
@@ -86,7 +80,7 @@ class URYWastage(Document):
         wastage_real_time_stock = 0
         if frappe.db.has_column("POS Profile", "custom_wastage_real_time_stock"):
             wastage_real_time_stock = frappe.get_value("POS Profile", {"branch": self.branch}, "custom_wastage_real_time_stock")
-            
+
         if wastage_real_time_stock:
             for item in self.items:
                 stock = get_available_stock(item.item_code, self.warehouse, self.branch)
@@ -135,7 +129,7 @@ class URYWastage(Document):
             stock_entry.company = self.company
             stock_entry.from_warehouse = self.warehouse  # Applying Global Warehouse
             stock_entry.from_bom = 0
-            
+
             for item in items:
                 stock_entry.append(
                     "items",
@@ -156,7 +150,7 @@ class URYWastage(Document):
         except Exception as e:
             frappe.throw(
                 title="Error",
-                msg=f"Error occurred while creating stock entry : {str(e)}",
+                msg=f"Error occurred while creating stock entry : {e!s}",
             )
 
     def get_all_items(self):
@@ -173,10 +167,10 @@ class URYWastage(Document):
                 cost_center = frappe.get_value("Company", self.company, "cost_center")
             if not cost_center:
                 cost_center = frappe.db.get_value("Cost Center", {"company": self.company, "is_group": 0}, "name")
-                
+
             if not cost_center:
                 raise Exception(f"Cost Center not found for the branch {self.branch} or as a default in Company {self.company}")
-            
+
             wastageItems = []
             for item in self.items:
                 bundle_exist = frappe.db.exists("Product Bundle", {"new_item_code": item.item_code})
@@ -217,7 +211,7 @@ class URYWastage(Document):
 
             return wastageItems
         except Exception as e:
-            frappe.throw(title="Error", msg=f"Error occurred while fetching items : {str(e)}")
+            frappe.throw(title="Error", msg=f"Error occurred while fetching items : {e!s}")
 
     def get_total_cost(self):
         return sum(flt(getattr(item, "amount", 0)) for item in self.items)
