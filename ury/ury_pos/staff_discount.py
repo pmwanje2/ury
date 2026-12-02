@@ -82,6 +82,46 @@ def search_staff_beneficiaries(pos_profile, query="", limit=20):
     return result
 
 
+def reconcile_staff_order_edit(doc, previous_rows, previous_by_key):
+    """Carry the approved unit prices across a sync rebuild of the same basket.
+    A different basket must be priced from scratch before native validation.
+    """
+    matches = [
+        (row, previous_rows.get(row.name) or previous_by_key.get(row.get("reservation_line_key")))
+        for row in doc.items
+    ]
+    unchanged = (
+        doc.get("staff_discount_policy") and flt(doc.get("custom_staff_discount_amount")) > 0
+        and len(matches) == len(previous_rows)
+        and {old.name for _, old in matches if old} == set(previous_rows)
+        and all(row.item_code == old.item_code and flt(row.qty) == flt(old.qty)
+                and flt(row.price_list_rate) == flt(old.price_list_rate) for row, old in matches)
+    )
+    for row, old in matches:
+        if (not old or old.item_code != row.item_code or not flt(old.discount_amount)
+                or discount._is_auto_pricing_rule_row(old)):
+            continue
+        if unchanged:
+            # sync_order may receive a reservation line key instead of a child name.
+            row.name = old.name
+            row.uom = old.uom
+            row.rate = old.rate
+            row.discount_percentage = old.discount_percentage
+            row.discount_amount = old.discount_amount
+        else:
+            row.rate = row.price_list_rate
+            row.discount_amount = row.discount_percentage = row.mapped_additional_discount_amount = 0
+
+    if unchanged:
+        return False
+
+    doc.custom_staff_beneficiary = doc.staff_discount_policy = None
+    doc.custom_staff_discount_amount = 0
+    doc.ignore_pricing_rule = 0
+    discount._write_discount_audit_fields(doc)
+    return True
+
+
 def _load(invoice, pos_profile=None, write=False):
     doc = frappe.get_doc("POS Invoice", invoice, for_update=write)
     outlet = assert_outlet_access(pos_profile or doc.pos_profile)
@@ -130,7 +170,7 @@ def _offers(doc, policy):
             auto = not any(frappe.get_cached_value("Pricing Rule", rule, "coupon_code_based")
                            for rule in get_applied_pricing_rules(item.pricing_rules))
         line["automatic"] = auto
-        line["kept_better_offer"] = not line["excluded"] and auto and line["price"] - flt(item.rate) >= unit - 1e-9
+        line["kept_better_offer"] = auto and line["price"] - flt(item.rate) >= unit - 1e-9
         line["unit"] = 0 if line["kept_better_offer"] else unit
         line["staff_discount_amount"] = line["unit"] * line["multiplier"]
         if policy.discount_type == "Amount":

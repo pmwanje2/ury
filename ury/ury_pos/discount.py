@@ -1913,10 +1913,13 @@ def validate_pos_discount(doc, method=None):
             _check_item_max_discount(row)
 
     previous = doc.get_doc_before_save() if not doc.is_new() else None
+    # Only sync_order can invalidate this exact document's benefit on a basket edit.
+    staff_invalidated = getattr(frappe.flags, "ury_invalidated_staff_invoice", None) is doc
     server_write = bool(getattr(frappe.flags, "ury_server_discount_write", False))
     approval_flag = getattr(getattr(doc, "flags", None), "discount_approval", None)
 
-    if previous and previous.get("custom_staff_beneficiary") and not doc.get("custom_staff_beneficiary") and not server_write:
+    if (previous and previous.get("custom_staff_beneficiary") and not doc.get("custom_staff_beneficiary")
+            and not (server_write or staff_invalidated)):
         frappe.throw(coded_message("POS-AUTH-REQUIRED", _("Use Remove discount to clear a staff benefit.")),
                      frappe.PermissionError)
     if doc.get("custom_staff_beneficiary"):
@@ -1935,7 +1938,7 @@ def validate_pos_discount(doc, method=None):
                          frappe.PermissionError)
 
     # 2) Server-only guard on ury_discount_meta
-    if not server_write:
+    if not (server_write or staff_invalidated):
         prev_meta = previous.get("ury_discount_meta") if previous is not None else None
         if doc.get("ury_discount_meta") != prev_meta:
             frappe.throw(
@@ -1985,7 +1988,7 @@ def validate_pos_discount(doc, method=None):
 
     # P0-4: Block direct REST / Desk discount removal bypass (header OR line discount cleared without discount_remove auth)
     removal_flag = getattr(getattr(doc, "flags", None), "discount_removal", None)
-    if previous is not None and not removal_flag:
+    if previous is not None and not removal_flag and not staff_invalidated:
         prev_header_had = (
             prev_summary["header_discount_amount"] > 0
             or flt(previous.get("additional_discount_percentage")) > 0

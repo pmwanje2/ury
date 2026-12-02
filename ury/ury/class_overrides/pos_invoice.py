@@ -162,29 +162,38 @@ class CustomPOSInvoice(POSInvoice):
 		from ury.ury_pos import override
 		from ury.ury_pos.discount import _is_auto_pricing_rule_row
 
-		# ERPNext interprets an existing rule + ignore_pricing_rule as a request to
-		# remove the offer. Detach only offers chosen by the API or saved unchanged.
+		# Suppress transaction-wide stacking in validate(), but let ERPNext price
+		# every line against the current basket, including new lines and quantity breaks.
 		verified = any(override.has_verified_approval(self, privilege)
 		               for privilege in ("staff_discount", "staff_discount_self"))
 		before = self.get_doc_before_save()
 		persisted = {row.name: row for row in before.items} if before else {}
-		identity = ("item_code", "qty", "uom", "pricing_rules", "price_list_rate",
-		            "rate", "discount_percentage", "discount_amount")
-		kept = []
+		price_fields = ("price_list_rate", "rate", "discount_percentage", "discount_amount")
+		staff_prices = []
 		for row in self.items:
-			if not _is_auto_pricing_rule_row(row):
+			if not flt(row.discount_amount) or _is_auto_pricing_rule_row(row):
 				continue
 			old = persisted.get(row.name)
-			if verified or (old and all(old.get(key) == row.get(key) for key in identity)):
-				kept.append((row, row.pricing_rules))
-				row.pricing_rules = None
+			if verified or (old and not _is_auto_pricing_rule_row(old) and all(
+				old.get(key) == row.get(key) for key in ("item_code", "uom", *price_fields)
+			)):
+				staff_prices.append((row, {key: row.get(key) for key in price_fields}))
+
+		original_ignore = self.ignore_pricing_rule
+		self.ignore_pricing_rule = 0
 		try:
 			result = super().set_missing_item_details(for_validate)
 		finally:
-			for row, rules in kept:
-				row.pricing_rules = rules
-		for row, _ in kept:
-			self.set_pricing_rule_details(row, row)
+			self.ignore_pricing_rule = original_ignore
+
+		replaced = set()
+		for row, staff in staff_prices:
+			if _is_auto_pricing_rule_row(row) and flt(row.rate) > flt(staff["rate"]):
+				row.update(staff)
+				row.pricing_rules = ""
+				replaced.add(row.name)
+		if replaced:
+			self.set("pricing_rules", [rule for rule in self.pricing_rules if rule.child_docname not in replaced])
 		return result
 
 	def validate_pos_opening_entry(self):

@@ -92,9 +92,13 @@ export default function StaffDiscount({ invoice, posProfile, onSaved }: Props) {
       <strong>{preview.policy_name || preview.policy}</strong>
       <p>{t('discount.staff_transaction')} · {preview.per_transaction_cap || '∞'} {preview.currency}</p>
       <p>{t('discount.staff_remaining')} · {preview.remaining_cap ?? '∞'} {preview.currency}</p>
-      <ul>{preview.lines.map(line => <li key={line.row}>{line.item_name} · {line.item_group} · {line.excluded
-        ? t('discount.staff_excluded') : line.kept_better_offer
-          ? t('discount.staff_offer_kept') : '−' + line.percentage + '%'}</li>)}</ul>
+      <ul>{preview.lines.map(line => <li key={line.row}>
+        {line.item_name} · {line.item_group} · {[
+          line.excluded && t('discount.staff_excluded'),
+          line.kept_better_offer && t('discount.staff_offer_kept'),
+          !line.excluded && !line.kept_better_offer && '−' + line.percentage + '%',
+        ].filter(Boolean).join(' · ')}
+      </li>)}</ul>
       {preview.refusal_message && <p role="alert">{preview.refusal_message}</p>}
       <Button disabled={!preview.eligible || saving} onClick={() => void apply()}>
         {t('discount.apply')} · {preview.proposed_discount} {preview.currency}</Button>
