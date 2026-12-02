@@ -1,8 +1,21 @@
-import { useState } from 'react';
-import { parseFrappeError } from '@ury/core';
+import { useEffect, useState } from 'react';
+import { call, parseFrappeError } from '@ury/core';
 import { Button, Input, showToast } from '@ury/ui';
 import { t } from '../i18n';
+import { floorPinRefusal } from '../lib/floor-pin-errors';
 import { unpairFloorDevice } from '../lib/floor-session';
+
+export function GuestUnpairDeviceButton({ disabled }: { disabled: boolean }) {
+  const [guest, setGuest] = useState(false);
+  useEffect(() => {
+    let active = true;
+    call.get<{ message: boolean }>('ury.ury_pos.floor_pin.is_guest_session')
+      .then(result => { if (active) setGuest(result.message === true); })
+      .catch(() => { /* Keep recovery hidden until the server confirms Guest. */ });
+    return () => { active = false; };
+  }, []);
+  return guest ? <UnpairDeviceButton user="Guest" disabled={disabled} /> : null;
+}
 
 export default function UnpairDeviceButton({ user, disabled }: { user: string; disabled?: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -12,7 +25,10 @@ export default function UnpairDeviceButton({ user, disabled }: { user: string; d
     setBusy(true);
     setPin('');
     try { await unpairFloorDevice(user, managerPin); }
-    catch (error) { showToast.error(parseFrappeError(error, t('errors.unpair_failed'))); }
+    catch (error) {
+      const refusal = floorPinRefusal(parseFrappeError(error, ''));
+      showToast.error(t(refusal?.[1] ?? 'errors.unpair_failed'));
+    }
     finally { setBusy(false); }
   }
   if (asking) return <form className="space-y-2" onSubmit={event => {

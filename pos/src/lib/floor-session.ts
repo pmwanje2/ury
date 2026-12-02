@@ -212,18 +212,28 @@ export async function recoverGuestBoot(generation: string, stillBooting: () => b
 
 export async function unpairFloorDevice(expectedUser: string, pin?: string): Promise<void> {
   await withEmptyOutbox(async () => {
+    const generation = await currentFloorGeneration();
     const bound = boundTabGeneration();
-    if (expectedUser !== 'Guest' && (bound === null || (bound ?? '') !== await currentFloorGeneration())) {
+    if (expectedUser !== 'Guest' && (bound === null || (bound ?? '') !== generation)) {
       revokeTabConfirmation();
       window.dispatchEvent(new Event(FLOOR_TAB_LOCKED));
       throw new Error('URY_FLOOR_SESSION_MISMATCH');
     }
-    await requestFloorLogin(() => call.post('ury.ury_pos.floor_pin.unpair_device', { expected_user: expectedUser, ...(pin ? { pin } : {}) }));
-    announceSessionChange('logout');
     try {
-      // The next boot verifies Guest before clearing any shared failure marker.
-      revokeTabConfirmation();
-    } finally { window.location.assign(FLOOR_HOME); }
+      await call.post('ury.ury_pos.floor_pin.unpair_device', { expected_user: expectedUser, ...(pin ? { pin } : {}) });
+    } catch (error) {
+      // A refused unpair leaves this session intact. Fence a concurrent cookie change.
+      await checkSessionGeneration(generation);
+      throw error;
+    }
+    let next: string | undefined;
+    try {
+      next = await rotateGeneration(await currentFloorGeneration());
+    } finally {
+      announceSessionChange('logout', next);
+      try { revokeTabConfirmation(); }
+      finally { window.location.assign(FLOOR_HOME); }
+    }
   });
 }
 
@@ -240,16 +250,20 @@ export async function requestFloorLogin<T>(request: () => Promise<T>): Promise<{
   try {
     return { result: await request(), generation };
   } finally {
-    const current = await currentFloorGeneration().catch(() => undefined);
-    if (current !== generation) {
-      let fence: string | undefined;
-      try {
-        fence = await rotateGeneration(current ?? newestGeneration(generation));
-      } finally {
-        announceSessionChange('invalidate', fence);
-      }
-      throw new Error('Sign-in was superseded');
+    await checkSessionGeneration(generation);
+  }
+}
+
+async function checkSessionGeneration(generation: string): Promise<void> {
+  const current = await currentFloorGeneration().catch(() => undefined);
+  if (current !== generation) {
+    let fence: string | undefined;
+    try {
+      fence = await rotateGeneration(current ?? newestGeneration(generation));
+    } finally {
+      announceSessionChange('invalidate', fence);
     }
+    throw new Error('Sign-in was superseded');
   }
 }
 

@@ -130,7 +130,7 @@ function ColdBootSignOut({ profile, user, passwordOnly, failedLogout }: { failed
     if (result !== 'cancelled') setState(result);
   }, failedLogout, user.name), [failedLogout, user.name]);
 
-  if (state === 'signed_out' || state === 'logout_failed') return <FloorPinPad usernameOnly={passwordOnly || state === 'logout_failed'} />;
+  if (state === 'signed_out' || state === 'logout_failed') return <FloorPinPad guestSignIn={state === 'signed_out'} usernameOnly={passwordOnly || state === 'logout_failed'} />;
   if (state === 'checking') return <Spinner message={t('common.loading')} />;
   if (failedLogout || !hasRecoveryConfirmation(user.name) || hasFloorLogoutFailureMarker()) {
     return <OwnerSignIn user={user} passwordOnly={passwordOnly} />;
@@ -324,11 +324,11 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   }
 
   if (showFloorPad) {
-    return <FloorPinPad offline={user?.provisional} />;
+    return <FloorPinPad guestSignIn={!user} offline={user?.provisional} />;
   }
 
   if (!user) {
-    return <FloorPinPad usernameOnly />;
+    return <FloorPinPad guestSignIn usernameOnly />;
   }
 
   if (requiresOutletSelection && !posProfile) {
