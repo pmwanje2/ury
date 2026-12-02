@@ -246,6 +246,7 @@
     "removed_toast": "Discount removed"
   },
   "header": {
+    "shift_expired_close": "Shift expired (>24h) — Close shift",
     "search_placeholder_default": "Search orders, menu items, or customers...",
     "search_placeholder_orders": "Check #, table, guest or server",
     "search_placeholder_menu": "Search Menu",
@@ -571,6 +572,7 @@
     "save_button": "Save Comment"
   },
   "errors": {
+    "reload_stale_order": "This order was updated on another terminal. Reload the order before saving your changes.",
     "pos_profile_not_found": "POS Profile not found",
     "pos_profile_not_loaded": "POS profile not loaded yet",
     "user_not_logged_in": "User not logged in",
@@ -1424,6 +1426,7 @@
     "x_report_recent_no_sales": "No Sale Events"
   },
   "manager_approval": {
+    "reduce_sent_summary": "Reduce quantity on {{count}} sent line(s)",
     "title": "Manager authorisation required",
     "subtitle": "A manager signs this off with their PIN. Your till session stays signed in.",
     "manager": "Manager",
@@ -1492,6 +1495,7 @@
     "error_wrong_password": "Your current password did not match. Your till session is still active."
   },
   "privileged_actions": {
+    "reduce_sent_qty": "Approve sent quantity reduction",
     "price_override": "Override Price",
     "price_override_title": "Adjust Line Price",
     "open_item": "Open Item",

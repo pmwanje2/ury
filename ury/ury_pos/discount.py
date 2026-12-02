@@ -2106,10 +2106,17 @@ def validate_pos_discount(doc, method=None):
                 frappe.PermissionError,
             )
         meta = frappe.get_meta("POS Invoice")
+        approved_percent = flt(approval_flag.get("percent") or curr_summary["effective_percent"])
         if meta and meta.has_field("custom_discount_approver"):
             doc.set("custom_discount_approver", approver)
         if meta and meta.has_field("custom_discount_approved_percent"):
-            doc.set("custom_discount_approved_percent", flt(approval_flag.get("percent") or curr_summary["effective_percent"]))
+            doc.set("custom_discount_approved_percent", approved_percent)
+        if meta and meta.has_field("ury_discount_meta") and not (
+            meta.has_field("custom_discount_approver") and meta.has_field("custom_discount_approved_percent")
+        ):
+            audit = _read_meta(doc)
+            audit.update(approver=approver, approved_percent=approved_percent)
+            doc.set("ury_discount_meta", json.dumps(audit, sort_keys=True))
         return
 
     # Unchanged or lowered already-approved discount (e.g. printing, settling, or lowering 10% -> 5%)

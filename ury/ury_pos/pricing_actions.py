@@ -797,7 +797,15 @@ def apply_complimentary(
     else:
         sync_service_charge(doc, profile)
         doc.calculate_taxes_and_totals()
-    _save_verified(doc)
+    previous_approval = getattr(doc.flags, "discount_approval", None)
+    # The discount hook computes a partial comp's effective basket percentage.
+    doc.flags.discount_approval = {
+        "action": "apply", "approver": auth["approver"], "percent": 100.0 if becomes_full_comp else None,
+    }
+    try:
+        _save_verified(doc)
+    finally:
+        doc.flags.discount_approval = previous_approval
 
     return {
         "invoice": doc.name,

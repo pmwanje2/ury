@@ -194,6 +194,7 @@
     "dismiss": "Cerrar"
   },
   "header": {
+    "shift_expired_close": "Turno vencido (>24 h) — Cerrar turno",
     "search_placeholder_default": "Buscar pedidos, menú o clientes...",
     "search_placeholder_orders": "N.º de cuenta, mesa, cliente o camarero",
     "search_placeholder_menu": "Buscar menú",
@@ -533,6 +534,7 @@
     "save_button": "Guardar comentario"
   },
   "errors": {
+    "reload_stale_order": "El pedido se modificó en otro terminal. Vuelva a cargarlo antes de guardar los cambios.",
     "pos_profile_not_found": "Perfil de POS no encontrado",
     "pos_profile_not_loaded": "El perfil de POS aún no está cargado",
     "user_not_logged_in": "Usuario no autenticado",
@@ -1197,6 +1199,7 @@
     "open_desk": "Abrir el área administrativa"
   },
   "manager_approval": {
+    "reduce_sent_summary": "Reducir la cantidad de {{count}} línea(s) enviada(s)",
     "title": "Se requiere autorización de encargado",
     "subtitle": "Un encargado autoriza con su PIN. Tu sesión de caja permanece activa.",
     "manager": "Encargado",
@@ -1265,6 +1268,7 @@
     "error_wrong_password": "Tu contraseña actual no coincide. Tu sesión de caja sigue activa."
   },
   "privileged_actions": {
+    "reduce_sent_qty": "Aprobar la reducción de cantidad enviada",
     "price_override": "Cambiar precio",
     "price_override_title": "Ajustar precio de línea",
     "open_item": "Artículo de precio abierto",

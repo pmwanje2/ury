@@ -246,9 +246,8 @@ class CustomPOSInvoice(POSInvoice):
 		day = opening.get("custom_business_date") or business_day(start, cutoff)
 		audit = done_audit(prop, day) if hotel_date else None
 		window = shift_window(start, day, cutoff, hotel_date, audit_done=bool(audit))
-		outside = _("POS-SHIFT-001: The posting date and time fall outside the open shift.")
 		if posted < start:
-			frappe.throw(outside)
+			frappe.throw(_("POS-SHIFT-001: Posting time falls before open shift {0} started ({1}).").format(opening.name, start))
 		if window["closed"]:
 			flags = getattr(self, "flags", None)
 			capture = getattr(flags, "_ury_offline_posting_dt", None)
@@ -262,10 +261,19 @@ class CustomPOSInvoice(POSInvoice):
 				return
 		elif posted < window["deadline"]:
 			return
-		elif window["reason"] == "max_duration":
-			frappe.throw(outside)
 
-		frappe.throw(_("POS-SHIFT-002: Business date {0} is closed. Close this shift to continue; open checks carry over.").format(day))
+		closed = _("POS-SHIFT-002: Business date {0} is closed. Close this shift to continue; open checks carry over.").format(day)
+		if posted > start + timedelta(days=1):
+			message = _("POS-SHIFT-001: Open shift {0} (opened {1}) has exceeded 24 hours. Close this shift in Sessions → Close Shift and open a new shift.").format(opening.name, start)
+		else:
+			posting_day = hotel_date or business_day(posted, cutoff)
+			if str(posting_day) == str(day):
+				frappe.throw(closed)
+			message = _("POS-SHIFT-001: Open shift {0} belongs to business date {1}, not {2}. Close this shift in Sessions → Close Shift and open a new shift.").format(opening.name, day, posting_day)
+		# Payment clients use 002 to enter closed-business-day recovery.
+		if window["reason"] != "max_duration":
+			message = f"{message} {closed}"
+		frappe.throw(message)
 
 	def _snapshot_authorized_pricing_rows(self):
 		if cint(self.get("is_return")):
