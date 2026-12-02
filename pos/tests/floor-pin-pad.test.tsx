@@ -279,6 +279,15 @@ describe('paired floor tablet sign-in', () => {
     if (kind === 'revoked') expect(boundary.callGet).not.toHaveBeenCalled();
   });
 
+  it('offers unpair to a verified Guest when the paired till is closed', async () => {
+    setFloorPad({ paired: true, till_open: false });
+    boundary.callGet.mockResolvedValue({ message: true });
+    await render();
+    expect(container.querySelector('input[type=password]')).toBeTruthy();
+    expect(boundary.callGet).toHaveBeenCalledWith('ury.ury_pos.floor_pin.is_guest_session');
+    expect(digit('Unpair this device').disabled).toBe(false);
+  });
+
   it('localizes a refused manager PIN on the unpair form', async () => {
     boundary.callGet.mockResolvedValue({ message: true });
     const error = vi.spyOn(showToast, 'error').mockImplementation(() => undefined as never);

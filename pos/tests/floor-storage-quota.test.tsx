@@ -885,6 +885,25 @@ it('keeps the active manager workspace through a refused unpair and the next foc
   expect(hasFloorSessionMarker(state.user.name)).toBe(true);
 });
 
+it('invalidates the competing generation when an in-flight unpair is refused', async () => {
+  const initial = await beginFloorLogin();
+  setFloorSessionMarker(state.user.name, false, initial);
+  const postMessage = vi.fn();
+  vi.stubGlobal('BroadcastChannel', class { postMessage = postMessage; close() {} });
+  let competingGeneration: string | undefined;
+  vi.spyOn(core.call, 'post').mockImplementationOnce(async () => {
+    competingGeneration = await beginFloorLogin();
+    throw new Error('Permission denied');
+  });
+
+  await expect(unpairFloorDevice(state.user.name)).rejects.toThrow('Sign-in was superseded');
+  const fence = await currentFloorGeneration();
+  expect(competingGeneration).toBeDefined();
+  expect(fence).not.toBe(competingGeneration);
+  expect(fence).not.toBe(initial);
+  expect(postMessage).toHaveBeenCalledWith({ type: 'invalidate', generation: fence });
+});
+
 it('invalidates sibling sessions and revokes local confirmation after successful unpair', async () => {
   const generation = await beginFloorLogin();
   setFloorSessionMarker(state.user.name, false, generation);
