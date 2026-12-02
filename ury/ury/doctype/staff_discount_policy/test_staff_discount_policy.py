@@ -76,6 +76,14 @@ class StaffBenefits(unittest.TestCase):
     def apply(self):
         invoices.apply_staff_discount_policy(self.doc)
 
+    def test_kept_pricing_rule_is_exempt_from_staff_usage(self):
+        self.doc.discount_amount = 0
+        self.line.distributed_discount_amount = 0
+        self.doc["items"].append(Row(item_code="Wine", pricing_rules='["Happy Hour"]', qty=1,
+                                     rate=30, discount_amount=70, distributed_discount_amount=0))
+        self.apply()
+        self.assertEqual(self.doc.custom_staff_discount_amount, 8)
+
     def test_schema(self):
         folder = Path(__file__).parent
         def fields(path):

@@ -47,6 +47,7 @@ vi.mock("../i18n", () => ({
     const map: Record<string, string> = {
       "discount.title": "Discount",
       "discount.tab_check": "Check",
+      "discount.tab_staff": "Staff",
       "discount.tab_line": "Line",
       "discount.presets": "Presets",
       "discount.open_entry": "Open discount",
@@ -256,6 +257,16 @@ beforeEach(() => {
 });
 
 describe("DiscountPanel (Simphony / SAP / PMS parity)", () => {
+  it("searches for a staff beneficiary in the active outlet", async () => {
+    setupMockCalls();
+    render(<DiscountPanel open invoice="CHK-101" posProfile="Main Till" items={ITEMS}
+      existingDiscounts={null} onApplied={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "Maya" } });
+    await waitFor(() => expect(call.get).toHaveBeenCalledWith(
+      expect.stringMatching(/search_staff_beneficiaries$/), { pos_profile: "Main Till", query: "Maya" }));
+  });
+
   it("loads reasons in sort_order, renders Check and Line tabs, and never shows vendor names", async () => {
     setupMockCalls();
     const { container } = render(
