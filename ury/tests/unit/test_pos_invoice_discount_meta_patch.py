@@ -1,7 +1,7 @@
 import importlib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PATCH = "ury.patches.v2_0.add_pos_invoice_discount_meta"
@@ -23,7 +23,7 @@ class TestDiscountMetaPatch(unittest.TestCase):
             self.assertEqual(fields, {"POS Invoice": [field]})
             installed["POS Invoice-ury_discount_meta"] = field
 
-        with (patch.object(migration.frappe, "db") as db,
+        with (patch.object(migration.frappe, "db", new=Mock()) as db,
               patch.object(migration, "create_custom_fields", side_effect=create) as upsert):
             db.exists.side_effect = lambda dt, name: dt == "Custom Field" and name in installed
             migration.execute()
