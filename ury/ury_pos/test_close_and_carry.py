@@ -10,12 +10,12 @@ class TestCarry(LoadedSlice2):
         dates = import_module("ury.ury_pos.business_date")
         self.enterContext(patch.object(dates, "frappe", self.frappe))
 
-    def carry(self, state, token=None, carry=1):
+    def carry(self, state, token=None, carry=1, **options):
         self.store.pos_invoices["D"] = FakeDoc(dict(name="D", pos_profile="Main Till", docstatus=0,
             restaurant_table="B", grand_total=37), store=self.store)
         with patch.object(self.tc, "_carry_shift_state", return_value=state, create=True):
             return self.tc.close_till_with_controls("Main Till", "OPEN-MAIN-1",
-                [{"mode_of_payment":"Cash","closing_amount":150000}], carry_open_checks=carry, carry_approval_token=token)
+                [{"mode_of_payment":"Cash","closing_amount":150000}], carry_open_checks=carry, carry_approval_token=token, **options)
 
     def test_closed_holder_carries(self):
         self.frappe.get_meta.return_value.has_field.return_value = True
@@ -89,3 +89,42 @@ class TestCarry(LoadedSlice2):
         self.assertEqual(len(preview["open_checks"]), 201)
         self.assertEqual(preview["business_date_state"], "expired")
         self.assertFalse(preview["needs_carry_approval"])
+
+    def check_real_carry_approval(self, use_picker):
+        from ury.ury_pos.test_override import TestOverrideContract, Invalid
+
+        auth = TestOverrideContract()
+        self.addCleanup(auth.doCleanups)
+        auth.setUp()
+        api = auth.api()
+        self.enterContext(patch.object(self.tc, "_load_override_module", return_value=api))
+        manager = "manager@example.test"
+        cashier = "cashier@example.test"
+        self.store.user_roles[cashier] = self.store.user_roles[self.store.current_user]
+        self.store.user_branches[cashier] = self.store.user_branches[self.store.current_user]
+        self.store.current_user = self.store.openings["OPEN-MAIN-1"].user = cashier
+        auth.frappe.session.user = cashier
+        auth.enroll(manager, "2468")
+        reason = "Other: Carry lunch checks" if use_picker else "Carry lunch checks"
+        if not use_picker:
+            auth.store.reasons.clear()
+        claim = dict(action="carry_open_checks", pos_profile="Main Till", pos_opening_entry="OPEN-MAIN-1",
+                     carried_open_checks=1, carried_open_checks_amount=37)
+        def authorise(payload):
+            return api.authorise("Main Till", "close_other_till", manager, "2468",
+                                 "POS Opening Entry", "OPEN-MAIN-1", payload)
+
+        with self.assertRaisesRegex(Invalid, "POS-AUTH-REASON"):
+            authorise(claim)
+        token = authorise({**claim, "reason": reason})["token"]
+        with self.assertRaisesRegex(Exception, "POS-AUTH-CHANGED"):
+            self.carry("current", token, carry_reason=reason + " changed")
+        result = self.carry("current", token, carry_reason=" " + reason + " ")
+        self.assertEqual(self.cs.closings[result["name"]].docstatus, 1)
+        self.assertEqual(len(auth.store.consumed_hashes), 1)
+
+    def test_real_carry_free_text_reason(self):
+        self.check_real_carry_approval(False)
+
+    def test_real_carry_picker_reason(self):
+        self.check_real_carry_approval(True)

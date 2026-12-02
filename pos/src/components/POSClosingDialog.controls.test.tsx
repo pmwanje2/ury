@@ -506,17 +506,34 @@ describe('confirmed shift closure', () => {
 });
 
 it.each([false, true])('confirms the carry amount and uses the required PIN (%s)', async (carryApproval) => {
-  const {postSpy} = setupClosingMocks({carryApproval});
+  const {postSpy} = setupClosingMocks({carryApproval, reasons: [{code: 'OTHER', description: 'Other', requires_note: 1, applies_to: []}]});
   render(<POSClosingDialog open onOpenChange={vi.fn()} />);
   fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
   expect(await screen.findByText('POS-DRAFT-1')).toBeVisible();
   fireEvent.click(screen.getByRole('button', {name: /close shift & carry over/i}));
   if (carryApproval) {
+    fireEvent.change(await screen.findByLabelText(/^Reason$/i), {target: {value: 'OTHER'}});
+    fireEvent.change(screen.getByRole('textbox'), {target: {value: 'Carry lunch checks'}});
+
     for (const digit of ['2','4','6','8']) fireEvent.click(await screen.findByRole('button', {name: digit}));
     fireEvent.click(screen.getByRole('button', {name: /^Approve$/i}));
   }
   await waitFor(() => expect(postSpy).toHaveBeenCalledWith(
     'ury.ury_pos.till_controls.close_till_with_controls',
-    expect.objectContaining({carry_open_checks: 1, ...(carryApproval ? {carry_approval_token: 'close-pin-tok-1'} : {})}),
+    expect.objectContaining({carry_open_checks: 1, ...(carryApproval ? {carry_approval_token: 'close-pin-tok-1', carry_reason: 'Other: Carry lunch checks'} : {})}),
+  ));
+});
+
+it('forwards a free-text carry reason when there are no configured POS Reasons', async () => {
+  const {postSpy} = setupClosingMocks({carryApproval: true});
+  render(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+  fireEvent.click(screen.getByRole('button', {name: /close shift & carry over/i}));
+  fireEvent.change(await screen.findByRole('textbox', {name: /^Reason$/i}), {target: {value: 'Carry lunch checks'}});
+  for (const digit of ['2','4','6','8']) fireEvent.click(screen.getByRole('button', {name: digit}));
+  fireEvent.click(screen.getByRole('button', {name: /^Approve$/i}));
+  await waitFor(() => expect(postSpy).toHaveBeenCalledWith(
+    'ury.ury_pos.till_controls.close_till_with_controls',
+    expect.objectContaining({carry_reason: 'Carry lunch checks', carry_approval_token: 'close-pin-tok-1'}),
   ));
 });
