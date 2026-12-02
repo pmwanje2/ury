@@ -1240,10 +1240,10 @@ def validate_invoice_print(doc, method):
     # Check if the invoice has been printed
     invoice_printed = frappe.db.get_value("POS Invoice", doc.name, "invoice_printed") or 0
 
-    from ury.ury_pos.guest_check import bill_contents
+    from ury.ury_pos.guest_check import bill_contents, is_settling
 
     before = doc.get_doc_before_save()
-    if not invoice_printed or (before and bill_contents(before) != bill_contents(doc)):
+    if not invoice_printed or (before and not is_settling(doc) and bill_contents(before) != bill_contents(doc)):
         frappe.throw(
             "Printing the invoice is mandatory before submitting. Please print the invoice."
         )
@@ -2139,12 +2139,16 @@ def sync_merged_invoice(doc):
         # The linked document is a separate instance with its own precision cache.
         from ury.ury_pos.discount import with_currency_precision
 
-        with with_currency_precision(target):
+        from ury.ury_pos.guest_check import mirroring_print_state, settling_check
+
+        target.custom_printing_time = getattr(doc, "custom_printing_time", None) if doc.invoice_printed else None
+        with with_currency_precision(target), mirroring_print_state(target):
             if doc.docstatus == 1:
                 target.flags.ignore_validate_update_after_submit = True
             target.save(ignore_permissions=True)
             if doc.docstatus == 1:
-                target.submit()
+                with settling_check(target):
+                    target.submit()
 
         frappe.publish_realtime(
             "pos_invoice_updated",

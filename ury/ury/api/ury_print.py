@@ -10,6 +10,7 @@ from cryptography import x509
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
+from ury.ury_pos.guest_check import bill_digest
 from ury.ury.print_format.receipt_css import receipt_declarations, receipt_stylesheet
 from ury.ury.doctype.ury_order.ury_order import _free_tables_if_no_open_invoices, check_split_target_access
 
@@ -94,7 +95,7 @@ def _network_print_internal(
                 reason=reason,
                 reason_note=reason_note,
                 pos_profile=getattr(doc, "pos_profile", None),
-                defer_count=True,
+                defer_count=True, network_delivery=True, invoice_doc=target,
             )
         if reprint_meta and reprint_meta.get("is_reprint"):
             doc.copy_number = reprint_meta.get("copy_number")
@@ -129,11 +130,10 @@ def _network_print_internal(
         "job_owner": getattr(frappe.session, "user", "Administrator"),
     }
     if reprint_meta:
-        from ury.ury_pos.guest_check import bill_digest
-
         extra_metadata["bill_digest"] = bill_digest(target)
         extra_metadata.update(
             {
+                "delivery_id": reprint_meta.get("delivery_id"),
                 "print_number": reprint_meta.get("print_number"),
                 "is_reprint": bool(reprint_meta.get("is_reprint")),
                 "copy_number": reprint_meta.get("copy_number"),
@@ -156,15 +156,15 @@ def _network_print_internal(
 
     if isinstance(result, dict) and result.get("status") == "Success":
         result["invoice"] = name
-        if doctype == "POS Invoice" and reprint_meta:
-            frappe.db.set_value("POS Invoice", name, "custom_bill_print_count",
-                                reprint_meta["print_number"], update_modified=False)
-
-        if doctype == "POS Invoice" and result.get("tracking_disabled") and target.docstatus == 0:
-            # No CUPS finalizer will run for an unmonitored outlet. Apply the
-            # already-authorized bill once, only after the queue accepts it.
-            if _record_delivered_bill(name, target, reprint_meta)["status"] != "Success":
-                frappe.throw(_("Receipt delivery could not be recorded."))
+        if doctype == "POS Invoice" and result.get("tracking_disabled"):
+            # This outlet has no completion monitor. Queue acceptance is its
+            # delivery boundary; multiple printers share the authorization.
+            claim = _claim_network_delivery(target, reprint_meta["delivery_id"])
+            if claim == "superseded":
+                frappe.throw(_("This print was superseded. Review the current check."))
+            if claim == "confirmed":
+                if _record_delivered_bill(name, target, reprint_meta)["status"] != "Success":
+                    frappe.throw(_("Receipt delivery could not be recorded."))
         else:
             from ury.ury.api.ury_fulfilment_posting_service import trigger_manufacture_on_bill_print
             trigger_manufacture_on_bill_print(name)
@@ -224,14 +224,6 @@ def select_network_printer(
     from ury.ury_pos.floor_actions import authorize_and_count_bill_print
 
     pos_profile = getattr(invoice_doc, "pos_profile", None) or pos_profile
-    reprint_meta = authorize_and_count_bill_print(
-        invoice_id,
-        approval_token=approval_token,
-        reason=reason,
-        reason_note=reason_note,
-        pos_profile=pos_profile,
-        defer_count=True,
-    )
 
     table = frappe.db.get_value("POS Invoice", invoice_id, "restaurant_table")
     from ury.ury.print_format.defaults import (
@@ -254,20 +246,26 @@ def select_network_printer(
     print_jobs = []
     bill_printers = _bill_printers(pos_profile, table)
 
-    if bill_printers:
-        for printer in bill_printers:
-            print_result = _network_print_internal(
-                "POS Invoice", invoice_id, printer, print_format, reprint_meta=reprint_meta
-            )
-            print_jobs.append(print_result)
+    reprint_meta = authorize_and_count_bill_print(
+        invoice_id,
+        approval_token=approval_token,
+        reason=reason,
+        reason_note=reason_note,
+        pos_profile=pos_profile,
+        defer_count=True, network_delivery=bool(bill_printers), invoice_doc=invoice_doc,
+    )
+    if not bill_printers:
+        return None
+    for printer in bill_printers:
+        print_result = _network_print_internal(
+            "POS Invoice", invoice_id, printer, print_format, reprint_meta=reprint_meta
+        )
+        print_jobs.append(print_result)
 
     any_succeeded = any(
         (isinstance(job, dict) and job.get("status") == "Success") or job == "Success"
         for job in print_jobs
     )
-
-    if not bill_printers:
-        return None
 
     return PrintResult({
         "status": "Success" if any_succeeded else "Failure",
@@ -301,7 +299,7 @@ def _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note
         reason=reason,
         reason_note=reason_note,
         pos_profile=getattr(invoice_doc, "pos_profile", None),
-        defer_count=defer_count,
+        defer_count=defer_count, invoice_doc=invoice_doc,
     )
 
 
@@ -370,15 +368,33 @@ def _delivery_response(delivery, prepared_html=None):
     }
 
 
-def _require_latest_delivery(invoice, delivery_id):
-    # The caller locks the invoice before inspecting its reservation. A retry
-    # replaces an unconfirmed attempt without erasing its receipt snapshot.
-    latest = frappe.db.get_value(
+def _latest_delivery(invoice):
+    return frappe.db.get_value(
         "URY Receipt Delivery", {"invoice": invoice}, "name",
         order_by="creation desc, name desc", for_update=True,
     )
-    if latest != delivery_id:
+
+
+def _require_latest_delivery(invoice, delivery_id):
+    if _latest_delivery(invoice) != delivery_id:
         frappe.throw(_("This receipt was replaced. Use the latest receipt from the till."))
+
+
+def _claim_network_delivery(doc, delivery_id):
+    """Confirm a logical bill once, under the caller's invoice lock."""
+    row = frappe.db.get_value(
+        "URY Receipt Delivery", {"name": delivery_id, "invoice": doc.name},
+        ["delivered", "print_number", "financial_digest"], as_dict=True, for_update=True,
+    )
+    if row and row.delivered:
+        return "already confirmed"
+    prior = max(doc.get("custom_bill_print_count") or 0, doc.get("invoice_printed") or 0)
+    if (not row or row.financial_digest != bill_digest(doc) or row.print_number != prior + 1
+            or _latest_delivery(doc.name) != delivery_id):
+        return "superseded"
+    frappe.db.set_value("URY Receipt Delivery", delivery_id, "delivered", 1)
+    frappe.db.set_value("POS Invoice", doc.name, "custom_bill_print_count", row.print_number, update_modified=False)
+    return "confirmed"
 
 
 @frappe.whitelist(methods=["POST"])
@@ -405,6 +421,8 @@ def prepare_receipt_delivery(invoice: str, request_id: str, approval_token=None,
     if existing:
         if not existing.delivered:
             _require_latest_delivery(invoice, delivery_id)
+            if existing.invoice_revision != _invoice_revision(invoice_doc):
+                frappe.throw(_("The check changed. Request another print from the till."))
         return _delivery_response(existing)
 
     print_format = print_format or resolve_safe_pos_print_format()
@@ -420,6 +438,7 @@ def prepare_receipt_delivery(invoice: str, request_id: str, approval_token=None,
     delivery = frappe.get_doc({
         "doctype": "URY Receipt Delivery", "invoice": invoice,
         "print_number": meta["print_number"], "reprint_label": label,
+        "financial_digest": bill_digest(invoice_doc),
         "invoice_revision": _invoice_revision(invoice_doc),
         "receipt_html": _receipt_fragment(f"<style>{styles}</style>{heading}{rendered['html']}"),
     }).insert(ignore_permissions=True, set_name=delivery_id)
@@ -481,10 +500,12 @@ def complete_receipt_delivery(invoice: str, delivery_id: str):
             frappe.throw(_("This receipt authorization has expired. Request another print from the till."))
         frappe.db.set_value("POS Invoice", invoice, "custom_bill_print_count", delivery.print_number, update_modified=False)
         result = _record_delivered_bill(invoice, invoice_doc, {"print_number": delivery.print_number,
-            "is_reprint": delivery.print_number > 1, "reprint_label": delivery.reprint_label})
+            "is_reprint": bool(delivery.reprint_label), "reprint_label": delivery.reprint_label})
         if result["status"] != "Success":
             frappe.throw(_("Receipt delivery could not be recorded."))
-        frappe.db.set_value("URY Receipt Delivery", delivery_id, "delivered", 1)
+        frappe.db.set_value("URY Receipt Delivery", delivery_id, {
+            "delivered": 1, "financial_digest": bill_digest(invoice_doc),
+        })
     return {"status": "Success"}
 
 
@@ -492,7 +513,10 @@ def complete_receipt_delivery(invoice: str, delivery_id: str):
 def qz_print_update(invoice, approval_token=None, reason=None, reason_note=None):
     invoice_doc = _receipt_invoice(invoice)
     meta = _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note)
-    return _record_delivered_bill(invoice, invoice_doc, meta)
+    result = _record_delivered_bill(invoice, invoice_doc, meta)
+    if result["status"] != "Success":
+        frappe.throw(_("Receipt delivery could not be recorded."))
+    return result
 
 
 def _record_delivered_bill(invoice, invoice_doc, reprint_meta):

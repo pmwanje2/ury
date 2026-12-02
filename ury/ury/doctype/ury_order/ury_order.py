@@ -518,6 +518,16 @@ def _reconcile_invoice_merged_tables(invoice, persist=False):
     return invoice
 
 
+def _current_table_check_filter(table_doc):
+    from ury.ury.api.seating_membership import table_checks
+
+    if table_doc.get("occupied") in (1, "1"):
+        members = table_checks(frappe, table_doc)
+        if members:
+            return {"name": ["in", sorted(members)]}
+    return {"invoice_printed": 0}
+
+
 def _oldest_table_invoice(table, filters):
     candidates = frappe.get_all(
         "POS Invoice",
@@ -2667,7 +2677,7 @@ def _resolve_or_create_pos_invoice(table, invoiceNo, order_type, is_payment, che
         elif is_payment == "Printed":
             filters["invoice_printed"] = 1
         elif is_payment != "Payments" and not holds_until_settlement(branch):
-            filters["invoice_printed"] = 0
+            filters.update(_current_table_check_filter(frappe.get_doc("URY Table", table)))
 
         invoice_name = _oldest_table_invoice(table, filters)
         if invoice_name:
@@ -3506,7 +3516,7 @@ def get_table_order_context(table):
 
     filters = {"docstatus": 0}
     if not holds_until_settlement(table_doc.branch):
-        filters["invoice_printed"] = 0
+        filters.update(_current_table_check_filter(table_doc))
     invoice_name = _oldest_table_invoice(table, filters)
 
     order = None
@@ -7353,7 +7363,10 @@ def make_invoice(
     invoice.currency = pos_prof.currency
     # ERPNext rounds the mutable item rates on the very first totals calculation.
     # Keep both documents at settlement precision through allocation and posting.
+    from ury.ury_pos.guest_check import settling_check
+
     with ExitStack() as precision:
+        precision.enter_context(settling_check(invoice))
         precision.enter_context(with_currency_precision(invoice))
         tx_mod = _tax_mod()
         tx_mod.apply_order_type_tax(invoice, pos_prof)
@@ -7373,6 +7386,7 @@ def make_invoice(
         target = None
         if invoice.custom_merged_pos_invoice:
             target = frappe.get_doc("POS Invoice", invoice.custom_merged_pos_invoice, for_update=True)
+            precision.enter_context(settling_check(target))
             precision.enter_context(with_currency_precision(target))
             target.cashier = frappe.session.user
             _sync_service_charge(target, pos_prof)
@@ -7722,6 +7736,8 @@ def _submit_and_release_tables(
     on_account_reason=None,
     fiscal_receipt_requested=True,
 ):
+    from ury.ury_pos.guest_check import settling_check
+
     credit_partner = None
     if target:
         invoice.flags.ignore_payment_sync = True
@@ -7750,14 +7766,14 @@ def _submit_and_release_tables(
             previous = frappe.flags.in_bill_merge_sync
             frappe.flags.in_bill_merge_sync = True
             try:
-                with with_currency_precision(credit_partner):
+                with settling_check(credit_partner), with_currency_precision(credit_partner):
                     credit_partner.submit()
-                with with_currency_precision(invoice):
+                with settling_check(invoice), with_currency_precision(invoice):
                     invoice.submit()
             finally:
                 frappe.flags.in_bill_merge_sync = previous
         else:
-            with with_currency_precision(invoice):
+            with settling_check(invoice), with_currency_precision(invoice):
                 invoice.submit()
         if fiscal_receipt_requested:
             from ury.ury_pos.api import _record_settlement_fiscal_intent

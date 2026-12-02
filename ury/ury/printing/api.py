@@ -17,8 +17,8 @@ from ury.ury.printing.file_store import get_job, save_job
 def retry_print_job(print_job_id: str, target_printer: str = None) -> dict:
     """Whitelisted API to retry a failed URY print job directly from the UI.
 
-    Retrieves the persisted PDF directly from the URY Print Job record and resubmits it to
-    the target printer (or original printer) without re-rendering.
+    Guest bills use a fresh authorization on the current invoice. Other jobs reuse
+    the saved PDF when available.
     """
     job = get_job(print_job_id)
     if not job:
@@ -27,8 +27,24 @@ def retry_print_job(print_job_id: str, target_printer: str = None) -> dict:
     if job.get("job_type") == "BILL_COPY":
         frappe.throw(coded_message("COPY-001", "Retry from the closed check."), frappe.PermissionError)
 
+    result = _dispatch_retry(job, print_job_id, target_printer)
+    if result.get("status") == "Success":
+        job["retry_count"] = int(job.get("retry_count") or 0) + 1
+        job["last_retry_job_id"] = result.get("print_job_id")
+        save_job(print_job_id, job)
+
+    return result
+
+
+def _dispatch_retry(job, print_job_id, target_printer):
     file_path = job.get("file_path")
     invoice = job.get("invoice") or job.get("reference_name")
+
+    if job.get("job_type", "BILL") == "BILL" and invoice and job.get("reference_doctype", "POS Invoice") == "POS Invoice":
+        from ury.ury.api.ury_print import network_printing
+
+        return network_printing("POS Invoice", invoice, target_printer or job.get("printer"),
+                                print_format=job.get("print_format"))
 
     # If file is missing on disk, regenerate PDF fresh
     if not file_path or not os.path.exists(file_path):
@@ -56,19 +72,12 @@ def retry_print_job(print_job_id: str, target_printer: str = None) -> dict:
         "job_type": job.get("job_type", "BILL"),
     }
 
-    result = printer_doc.print_file(
+    return printer_doc.print_file(
         file_path=file_path,
         job_name=job.get("reference_name") or invoice,
         job_type=job.get("job_type", "BILL"),
         extra_metadata=extra_meta,
     )
-
-    if result.get("status") == "Success":
-        job["retry_count"] = int(job.get("retry_count") or 0) + 1
-        job["last_retry_job_id"] = result.get("print_job_id")
-        save_job(print_job_id, job)
-
-    return result
 
 
 def _can_calibrate():
