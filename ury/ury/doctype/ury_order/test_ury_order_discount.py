@@ -3238,3 +3238,23 @@ class TestComplimentarySettlement(DiscountBase):
             with self.assertRaisesRegex(NotPermitted, "POS-AUTH-SELF"):
                 self.apply("check")
         self.assertIsNone(getattr(self.check.flags, "discount_approval", None))
+
+
+class TestComplimentaryClaimPricing(DiscountBase):
+    def test_manager_can_authorise_explicit_comp_with_open_discounts_disabled(self):
+        self.profile.allow_discount_change = 0
+        check = self._register_check(FakePOSInvoice(owner=self.frappe.session.user, items=[_item("meal", "FISH", 1, 20000)]))
+        request = dict(invoice=check.name, pos_profile=self.profile.name,
+                       complimentary=1, discount_reason="Complaint")
+        preview = self.order.preview_settlement_totals(**request)
+        self.assertEqual(preview["privilege"], "complimentary")
+        claim = preview["claim"]
+        with self.assertRaisesRegex(NotPermitted, "POS-DISC-DISABLED"):
+            self._issue_override_token(check, claim, privilege="discount")
+        with self.assertRaisesRegex(NotPermitted, "POS-DISC-DISABLED"):
+            self._issue_override_token(check, {**claim, "percent": 50}, privilege="complimentary")
+
+        token = self._issue_override_token(check, claim, privilege="complimentary")
+        applied = self.order.apply_check_discount(**request, approval=token)
+        self.assertEqual(applied["after_total"], 0)
+        self.assertEqual(check.flags.discount_approval["approver"], "manager@example.com")
