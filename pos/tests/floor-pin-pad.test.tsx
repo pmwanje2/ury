@@ -21,6 +21,7 @@ vi.mock('../src/offline/outbox', async (original) => ({
 
 const boundary = vi.hoisted(() => ({
   callPost: vi.fn(),
+  callGet: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   disconnectQzPrinter: vi.fn(),
@@ -37,7 +38,7 @@ const boundary = vi.hoisted(() => ({
 }));
 
 vi.mock('@ury/core', () => ({
-  call: { post: boundary.callPost },
+  call: { post: boundary.callPost, get: boundary.callGet },
   auth: { loginWithUsernamePassword: boundary.login, getLoggedInUser: async () => 'waiter@example.test' },
   getSessionUser: () => 'waiter@example.test',
   logout: boundary.logout,
@@ -95,7 +96,9 @@ beforeEach(async () => {
   vi.stubGlobal('navigator', { onLine: true, locks: testLocks() });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   pendingOwner = null;
+  boundary.callGet.mockResolvedValue({ message: false });
   vi.clearAllMocks();
+  boundary.callPost.mockReset();
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal('frappe', { boot: { receipt_copy_session: 'current' } });
@@ -198,9 +201,56 @@ describe('paired floor tablet sign-in', () => {
     expect(container.textContent).not.toContain('Company ID');
     await openUsernameForm();
     expect(container.textContent).not.toContain('Company ID');
-    expect(container.textContent).toContain('ask a POS manager to unpair this browser from /pos');
+    expect(digit('Unpair this device')).toBeDefined();
     await act(async () => digit('Back to PIN').click());
     expect(digit('1').disabled).toBe(false);
+  });
+
+  it('keeps the keypad through two refused attempts and admits the third', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      boundary.callPost.mockRejectedValueOnce(new Error('URY_FLOOR_PIN_REFUSED'))
+        .mockRejectedValueOnce(new Error('URY_FLOOR_PIN_REFUSED'))
+        .mockResolvedValueOnce({ message: { user: 'waiter@example.test' } });
+      await render();
+      for (const pin of ['1234', '4321']) {
+        await enterPin(pin);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+          window.dispatchEvent(new Event('focus'));
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(digit('1').disabled).toBe(false);
+      }
+      await enterPin('0527');
+      expect(hasFloorSessionMarker('waiter@example.test')).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['revoked', 'locked name', 'failed logout'])('recovers a verified Guest boot with %s', async marker => {
+    boundary.callGet.mockResolvedValue({ message: true });
+    if (marker === 'revoked') sessionStorage.setItem('userAuth', 'revoked');
+    if (marker === 'locked name') window.name = 'ury-floor-locked';
+    if (marker === 'failed logout') localStorage.setItem('ury_floor_logout_failed', 'waiter@example.test');
+    try {
+      await render();
+      expect(digit('1').disabled).toBe(false);
+      expect(localStorage.getItem('ury_floor_logout_failed')).toBeNull();
+      expect(sessionStorage.getItem('userAuth')).toBeNull();
+    } finally { window.name = ''; }
+  });
+
+  it('confirms unpairing before returning the Guest to a fresh sign-in', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await render();
+      await openUsernameForm();
+      await act(async () => digit('Unpair this device').click());
+      expect(boundary.callPost).not.toHaveBeenCalled();
+      await act(async () => digit('Unpair this device').click());
+      expect(boundary.callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.unpair_device', { expected_user: 'Guest' });
+      expect(replace).toHaveBeenCalledWith('/pos');
+    } finally { confirm.mockRestore(); }
   });
 
   it('shows the PIN pad without redirecting a Guest to native /login', async () => {
@@ -426,6 +476,8 @@ describe('paired floor tablet sign-in', () => {
       container.querySelector<HTMLFormElement>('form')!.requestSubmit();
       await Promise.resolve();
     });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(digit('Back to PIN')).toBeDefined();
     expect(password.value).toBe('');
     expect(sessionStorage.getItem('userAuth')).toBeNull();
   });

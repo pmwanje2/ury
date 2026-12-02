@@ -253,7 +253,7 @@ async function passwordLogin(user: string) {
   form.unmount();
 }
 
-it.each(['logout broadcast', 'login broadcast', 'poll', 'focus', 'visibility', 'cookie-only focus'])(
+it.each(['logout broadcast', 'login broadcast', 'invalidate broadcast', 'poll', 'focus', 'visibility', 'cookie-only focus'])(
   'locks a suspended cashier on %s after another tab has cleared the logout failure by signing in',
   async signal => {
     if (signal === 'cookie-only focus') {
@@ -302,7 +302,9 @@ it.each(['logout broadcast', 'login broadcast', 'poll', 'focus', 'visibility', '
 
     await act(async () => {
       if (signal.endsWith('broadcast')) {
-        const event = signal === 'login broadcast' ? loginEvent : logoutEvent;
+        const event = signal === 'invalidate broadcast'
+          ? new MessageEvent('message', { data: { type: 'invalidate', generation: loginEvent?.data.generation } })
+          : signal === 'login broadcast' ? loginEvent : logoutEvent;
         expect(event).toBeDefined();
         receive!(event!);
       } else if (signal === 'poll') {
