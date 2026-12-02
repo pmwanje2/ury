@@ -98,6 +98,7 @@ export interface SplitGroupInvoice extends POSInvoice {
 }
 
 export interface SplitGroupResponse {
+  print_state?: Pick<POSInvoice, 'invoice_printed' | 'custom_printing_time'>;
   invoices: SplitGroupInvoice[];
   current: string;
   group: string | null;

@@ -151,8 +151,37 @@ def _finalize_bill(print_job_id, final_state, metadata, failure_reason):
     invoice = metadata.get("invoice")
     restaurant_table = metadata.get("restaurant_table")
 
+    current_bill = None
+    if invoice and metadata.get("bill_digest"):
+        from ury.ury_pos.guest_check import matches_legacy_network_snapshot
+
+        current_bill = frappe.get_doc("POS Invoice", invoice, for_update=True)
+        superseded = False
+        if not metadata.get("delivery_id"):
+            superseded = not matches_legacy_network_snapshot(current_bill, metadata["bill_digest"])
+        elif final_state == COMPLETED:
+            from ury.ury.api.ury_print import _claim_network_delivery
+
+            claim = _claim_network_delivery(current_bill, metadata["delivery_id"])
+            if claim == "already confirmed":
+                return {"status": "Finalized", "print_job_id": print_job_id, "invoice": invoice, "final_state": COMPLETED}
+            superseded = claim == "superseded"
+        if superseded:
+            owner = metadata.get("job_owner") or "Administrator"
+            frappe.publish_realtime(
+                "invoice_print_failed", {"invoice": invoice, "print_job_id": print_job_id,
+                                         "reason": "The check changed or this print was superseded.", "job_owner": owner},
+                user=owner, after_commit=True,
+            )
+            return {"status": "Finalized", "print_job_id": print_job_id, "invoice": invoice,
+                    "final_state": final_state, "stale": True}
+
     if final_state == COMPLETED:
-        if invoice:
+        if current_bill:
+            from ury.ury.api.ury_print import _mark_invoice_printed
+
+            _mark_invoice_printed(invoice, was_printed=current_bill.invoice_printed, update_modified=False)
+        elif invoice:
             frappe.db.set_value("POS Invoice", invoice, "invoice_printed", 1)
 
         if restaurant_table:
@@ -165,6 +194,7 @@ def _finalize_bill(print_job_id, final_state, metadata, failure_reason):
                 "invoice": invoice,
                 "print_job_id": print_job_id,
             },
+            after_commit=True,
         )
 
         frappe.logger("printing").info(
@@ -194,7 +224,7 @@ def _finalize_bill(print_job_id, final_state, metadata, failure_reason):
             or "Administrator"
         )
 
-        if invoice:
+        if invoice and not current_bill:
             frappe.db.set_value("POS Invoice", invoice, "invoice_printed", 0)
 
         if final_state == FAILED:
@@ -238,7 +268,7 @@ def _finalize_bill(print_job_id, final_state, metadata, failure_reason):
             "status": "Finalized",
             "print_job_id": print_job_id,
             "invoice": invoice,
-            "invoice_printed": 0,
+            "invoice_printed": current_bill.invoice_printed if current_bill else 0,
             "restaurant_table": restaurant_table,
             "final_state": final_state,
             "reason": failure_reason,

@@ -417,8 +417,8 @@ describe("Orders guest label", () => {
     } finally { online.mockRestore(); vi.unstubAllGlobals(); }
   });
 
-  it('restores the saved aggregator when reopening its check from Menu', async () => {
-    const check = {...order, invoice_printed: 0, order_type: 'Aggregators', custom_aggregator_id: 'Partner A'};
+  it.each([0, 1])('reopens the same aggregator draft from Menu with printed flag %i', async invoice_printed => {
+    const check = {...order, invoice_printed, order_type: 'Aggregators', custom_aggregator_id: 'Partner A'};
     mockRootStoreState.selectedOrder = check;
     Object.assign(mockPosStore, {
       resetOrderState: vi.fn(), setSelectedOrderType: vi.fn(), setOrderForUpdate: vi.fn(),

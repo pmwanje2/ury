@@ -160,6 +160,22 @@ describe("Table View", () => {
     ]);
   });
 
+  it('reopens a printed draft from an occupied table before checking reservations', async () => {
+    const { getTableOrder } = await import('../lib/order-api');
+    const { checkTableReservation, getBranchReservationSettings } = await import('../lib/table-api');
+    vi.mocked(getBranchReservationSettings).mockResolvedValueOnce({
+      ...(await getBranchReservationSettings('Kozhikode'))!, enable_reservation: 1,
+    });
+    vi.mocked(getTableOrder).mockResolvedValueOnce({
+      message: { name: 'OPEN', invoice_printed: 1, docstatus: 0 },
+    } as Awaited<ReturnType<typeof getTableOrder>>);
+    render(<Table />);
+    await userEvent.click(await screen.findByTestId('table-T2'));
+    expect(getTableOrder).toHaveBeenCalledWith('T2');
+    expect(checkTableReservation).not.toHaveBeenCalled();
+    expect(navigateMock).toHaveBeenCalledWith('/register');
+  });
+
   it('refuses a register transfer when the occupied table now holds another invoice', async () => {
     const {getTableOrder,tableTransfer} = await import('../lib/order-api');
     const {getVacantTablesForBranch} = await import('../lib/table-api');

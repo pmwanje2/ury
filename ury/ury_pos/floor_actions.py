@@ -72,6 +72,9 @@ def authorize_and_count_bill_print(
     reason: str | None = None,
     reason_note: str | None = None,
     pos_profile: str | None = None,
+    defer_count: bool = False,
+    network_delivery: bool = False,
+    invoice_doc=None,
 ) -> dict[str, Any]:
     """Enforce DB-locked print count vs `custom_max_free_bill_prints` and return print metadata.
 
@@ -124,11 +127,21 @@ def authorize_and_count_bill_print(
         1 if cint(row.get("invoice_printed")) == 1 else 0,
     )
     next_print_number = prior_count + 1
-    is_reprint = prior_count > 0
+    from ury.ury_pos.guest_check import bill_digest, delivery_history, remember_legacy_print
+
+    doc = invoice_doc if invoice_doc is not None else frappe.get_doc("POS Invoice", invoice_name, for_update=True)
+    remember_legacy_print(doc)
+    digest = bill_digest(doc)
+    history = delivery_history(invoice_name, digest)
+    copies = sum(cint(entry.copies_represented) or 1 for entry in history if entry.delivered)
+    # One fresh authorization can recover a blocked popup. Further unconfirmed
+    # snapshots of the same contents require the usual approved copy workflow.
+    retry_limit_reached = sum(not entry.delivered for entry in history) >= 2
+    is_reprint = bool(copies or retry_limit_reached)
 
     approver = None
     validated_reason = ""
-    if prior_count >= max_free:
+    if copies >= max_free or retry_limit_reached:
         auth = authorize_or_perform(
             privilege="reprint_bill",
             pos_profile=resolved_profile,
@@ -149,16 +162,25 @@ def authorize_and_count_bill_print(
         approver = auth.get("approver")
         validated_reason = auth.get("reason") or ""
 
-    frappe.db.set_value(
-        "POS Invoice",
-        invoice_name,
-        "custom_bill_print_count",
-        next_print_number,
-        update_modified=False,
-    )
+    if not defer_count:
+        frappe.db.set_value(
+            "POS Invoice",
+            invoice_name,
+            "custom_bill_print_count",
+            next_print_number,
+            update_modified=False,
+        )
 
     reprint_label = f"COPY #{next_print_number} / REPRINT" if is_reprint else ""
+    delivery_id = None
+    if network_delivery or not defer_count:
+        delivery = frappe.get_doc({
+            "doctype": "URY Receipt Delivery", "invoice": invoice_name, "financial_digest": digest,
+            "print_number": next_print_number, "reprint_label": reprint_label, "delivered": int(not defer_count),
+        }).insert(ignore_permissions=True)
+        delivery_id = delivery.name
     return {
+        "delivery_id": delivery_id,
         "print_number": next_print_number,
         "is_reprint": is_reprint,
         "copy_number": next_print_number if is_reprint else None,

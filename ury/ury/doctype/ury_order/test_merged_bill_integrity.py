@@ -374,6 +374,33 @@ class TestLegacyLinkedSettlement(Loaded):
             return data.get(fieldname)
         return 0
 
+    def test_settlement_tip_and_discount_preserve_delivered_print_metadata(self):
+        from copy import deepcopy
+        from ury.ury_pos.guest_check import refresh_print_state
+
+        check = self.primary
+        check.custom_merged_pos_invoice = None
+        check.invoice_printed = 1
+        check.custom_bill_print_count = 3
+        check.custom_printing_time = "2026-12-01 10:00:00"
+        check.waiter = "captain"
+        before = deepcopy(check)
+        check.get_doc_before_save = lambda: before
+        check.save = lambda **kwargs: refresh_print_state(check)
+        with patch.object(self.order, "sync_charged_tip",
+                          side_effect=lambda doc: setattr(doc, "taxes", [Row(tax_amount=doc.custom_charged_tip)])), patch.object(
+            self.order, "_submit_and_release_tables"
+        ), patch("ury.ury_pos.till_controls.lock_open_shift_for_settlement"):
+            self.order.make_invoice(
+                customer="Walk-in", payments=[{"mode_of_payment": "Cash", "amount": 110}],
+                cashier="cashier", pos_profile="Lakeside Till", owner="cashier", invoice=check.name,
+                tip=20, discount_percent=10, discount_reason="Complaint", submit_invoice=1,
+            )
+        self.assertEqual(check.additional_discount_percentage, 10)
+        self.assertEqual(check.taxes[0].tax_amount, 20)
+        self.assertEqual((check.invoice_printed, check.custom_bill_print_count, check.custom_printing_time),
+                         (1, 3, before.custom_printing_time))
+
     def test_the_bill_discount_applies_to_the_linked_partner_before_it_is_totalled(self):
         result = self.order.make_invoice(
             customer="Walk-in", payments=[{"mode_of_payment": "Cash", "amount": 162}], cashier="cashier",

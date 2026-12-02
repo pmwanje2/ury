@@ -684,6 +684,7 @@ class TestURYOrder(FrappeTestCase):
         mock_invoice.branch = "Test Branch"
         mock_invoice.company = "Company A"
         mock_invoice.restaurant_table = None
+        mock_invoice.docstatus = 0
         mock_invoice.invoice_printed = 0
         mock_invoice.invoice_created = 1
         mock_invoice.items = [existing_line]
@@ -1356,17 +1357,19 @@ class TestSyncOrderHardening(FrappeTestCase):
     @patch("ury.ury.doctype.ury_order.ury_order.frappe.get_doc")
     @patch("ury.ury.doctype.ury_order.ury_order.frappe.get_roles")
     @patch("ury.ury.doctype.ury_order.ury_order.frappe.session")
-    def test_denies_modification_of_billed_invoice_for_non_billing_user(
+    def test_denies_modification_of_submitted_invoice_for_non_billing_user(
         self, mock_session, mock_get_roles, mock_get_doc, mock_has_permission, mock_get_order_invoice
     ):
         mock_invoice = MagicMock()
         mock_invoice.name = "POS-INV-001"
         mock_invoice.waiter = "captain_a@example.com"  # is_mine True
-        mock_invoice.invoice_printed = 1  # already billed/printed
+        mock_invoice.invoice_printed = 1
+        mock_invoice.docstatus = 1
         mock_invoice.pos_profile = "Test Profile"
         mock_get_order_invoice.return_value = mock_invoice
 
         mock_pos_profile = _make_pos_profile()  # not a billing user
+        mock_pos_profile.get.side_effect = lambda field, default=None: vars(mock_pos_profile).get(field, default)
         mock_get_doc.return_value = mock_pos_profile
 
         mock_get_roles.return_value = ["URY Captain"]
@@ -1385,7 +1388,7 @@ class TestSyncOrderHardening(FrappeTestCase):
                 waiter="fake_waiter",
                 pos_profile="Test Profile",
             )
-        self.assertIn("already been billed", str(context.exception))
+        self.assertIn("no longer open", str(context.exception))
 
     @patch("ury.ury.doctype.ury_order.ury_order.get_order_invoice")
     @patch("ury.ury.doctype.ury_order.ury_order.frappe.has_permission")

@@ -338,8 +338,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
       if (
         existingInvoice &&
         existingInvoice.name &&
-        existingInvoice.docstatus === 0 &&
-        existingInvoice.invoice_printed !== 1
+        existingInvoice.docstatus === 0
       ) {
         // Ongoing order exists - allow opening/continuing without reservation lock check
         setSelectedOrderType(DINE_IN);

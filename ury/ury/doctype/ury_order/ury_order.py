@@ -518,13 +518,26 @@ def _reconcile_invoice_merged_tables(invoice, persist=False):
     return invoice
 
 
-def _oldest_table_invoice(table, filters):
+def _current_table_check_filter(table_doc):
+    from ury.ury.api.seating_membership import table_checks
+
+    if table_doc.get("occupied") in (1, "1"):
+        members = table_checks(frappe, table_doc)
+        if members:
+            return {"name": ["in", sorted(members)]}
+    return {"invoice_printed": 0}
+
+
+def _oldest_table_invoice(table, filters, *, prefer_unprinted=True):
+    order_by = "creation asc"
+    if prefer_unprinted and "invoice_printed" not in filters:
+        order_by = "invoice_printed asc, creation asc"
     candidates = frappe.get_all(
         "POS Invoice",
         filters=filters,
         or_filters={"restaurant_table": table, "custom_merged_tables": ["like", f"%{table}%"]},
         fields=["name", "restaurant_table", "custom_merged_tables"],
-        order_by="creation asc",
+        order_by=order_by,
     )
     return next((
         row.name for row in candidates
@@ -2667,9 +2680,9 @@ def _resolve_or_create_pos_invoice(table, invoiceNo, order_type, is_payment, che
         elif is_payment == "Printed":
             filters["invoice_printed"] = 1
         elif is_payment != "Payments" and not holds_until_settlement(branch):
-            filters["invoice_printed"] = 0
+            filters.update(_current_table_check_filter(frappe.get_doc("URY Table", table)))
 
-        invoice_name = _oldest_table_invoice(table, filters)
+        invoice_name = _oldest_table_invoice(table, filters, prefer_unprinted=not invoiceNo and is_payment != "Payments")
         if invoice_name:
             invoice = frappe.get_doc("POS Invoice", invoice_name)
             _enforce_read_permission(invoice)
@@ -3026,8 +3039,7 @@ def _order_ownership_flags(invoice, pos_profile_name=None):
 
     can_view = is_super_user or ((is_mine or has_elevated_access or is_billing_user) if order_exists else True)
 
-    invoice_billed = order_exists and bool(invoice.get("invoice_printed"))
-    can_modify = is_super_user or (can_view and (not invoice_billed or is_billing_user))
+    can_modify = can_view and not cint(invoice.get("docstatus"))
 
     return {
         "is_mine": is_mine,
@@ -3507,7 +3519,7 @@ def get_table_order_context(table):
 
     filters = {"docstatus": 0}
     if not holds_until_settlement(table_doc.branch):
-        filters["invoice_printed"] = 0
+        filters.update(_current_table_check_filter(table_doc))
     invoice_name = _oldest_table_invoice(table, filters)
 
     order = None
@@ -3579,8 +3591,7 @@ def get_table_order_context(table):
             if assigned_rooms is not None and None not in assigned_rooms and table_room not in assigned_rooms:
                 can_view = False
 
-    invoice_billed = bool(order) and order.get("invoice_printed") == 1
-    can_modify = can_view and (not order or not invoice_billed or is_billing_user)
+    can_modify = can_view
 
     order_items = (invoice.get("items") or []) if invoice else []
     can_split_bill = bool(order and can_modify and frappe.has_permission("POS Invoice", "write", doc=invoice)
@@ -4605,19 +4616,6 @@ def sync_order(
                     frappe.PermissionError,
                 )
 
-    # Check if the last invoice was already billed
-    if (
-        last_invoice
-        and frappe.db.get_value("POS Invoice", last_invoice, "invoice_printed") == 1
-        and (not billing_user)
-    ):
-        frappe.msgprint(
-            title="Invoice Already Billed",
-            indicator="red",
-            msg=("This order has already been billed. Please reload the page."),
-        )
-        return {"status": "Failure"}
-
     is_offline_replay = (captured_at is not None) or (cint(offline_printed) == 1)
     collision_plan = None
     collision_split_create = False
@@ -4711,13 +4709,8 @@ def sync_order(
     if invoice.name and not collision_merge and not frappe.has_permission("POS Invoice", "write", doc=invoice):
         frappe.throw(_("Not permitted to modify this order"), frappe.PermissionError)
 
-    # Reuse Phase 2's ownership formula (_has_role + is_mine/elevated/billing)
-    # directly: block a Captain from modifying another Captain's table order,
-    # and block modification of an already-billed/printed invoice unless the
-    # acting user holds billing access. Only applies once an order actually
-    # exists — a brand-new invoice has no owner or billed state to protect.
+    # Check ownership or pickup approval before editing an existing draft.
     is_super_user = frappe.session.user == "Administrator" or "System Manager" in user_role
-    picked_up_with_pin = False
     if invoice.name and not collision_merge:
         is_mine = frappe.session.user == invoice.waiter
         can_view_order = is_super_user or is_mine or elevated_user or billing_user
@@ -4735,7 +4728,7 @@ def sync_order(
                 assert_not_offline_replay(
                     append=append, captured_at=captured_at, offline_printed=offline_printed
                 )
-                auth_pickup = authorize_or_perform(
+                authorize_or_perform(
                     privilege="pickup_other_check",
                     pos_profile=pos_profile,
                     company=_co,
@@ -4754,15 +4747,14 @@ def sync_order(
                     allow_fallback_predicate=can_view_order,
                     deny_message=_("Not permitted to modify this order"),
                 )
-                picked_up_with_pin = bool(auth_pickup.get("via_pin"))
                 can_view_order = True
 
         if not can_view_order:
             frappe.throw(_("Not permitted to modify this order"), frappe.PermissionError)
 
-        if bool(invoice.invoice_printed) and not billing_user and not picked_up_with_pin:
+        if cint(invoice.docstatus):
             frappe.throw(
-                _("This order has already been billed and cannot be modified."),
+                _("This order is no longer open."),
                 frappe.PermissionError,
             )
 
@@ -7374,7 +7366,10 @@ def make_invoice(
     invoice.currency = pos_prof.currency
     # ERPNext rounds the mutable item rates on the very first totals calculation.
     # Keep both documents at settlement precision through allocation and posting.
+    from ury.ury_pos.guest_check import settling_check
+
     with ExitStack() as precision:
+        precision.enter_context(settling_check(invoice))
         precision.enter_context(with_currency_precision(invoice))
         tx_mod = _tax_mod()
         tx_mod.apply_order_type_tax(invoice, pos_prof)
@@ -7394,6 +7389,7 @@ def make_invoice(
         target = None
         if invoice.custom_merged_pos_invoice:
             target = frappe.get_doc("POS Invoice", invoice.custom_merged_pos_invoice, for_update=True)
+            precision.enter_context(settling_check(target))
             precision.enter_context(with_currency_precision(target))
             target.cashier = frappe.session.user
             _sync_service_charge(target, pos_prof)
@@ -7743,6 +7739,8 @@ def _submit_and_release_tables(
     on_account_reason=None,
     fiscal_receipt_requested=True,
 ):
+    from ury.ury_pos.guest_check import settling_check
+
     credit_partner = None
     if target:
         invoice.flags.ignore_payment_sync = True
@@ -7771,14 +7769,14 @@ def _submit_and_release_tables(
             previous = frappe.flags.in_bill_merge_sync
             frappe.flags.in_bill_merge_sync = True
             try:
-                with with_currency_precision(credit_partner):
+                with settling_check(credit_partner), with_currency_precision(credit_partner):
                     credit_partner.submit()
-                with with_currency_precision(invoice):
+                with settling_check(invoice), with_currency_precision(invoice):
                     invoice.submit()
             finally:
                 frappe.flags.in_bill_merge_sync = previous
         else:
-            with with_currency_precision(invoice):
+            with settling_check(invoice), with_currency_precision(invoice):
                 invoice.submit()
         if fiscal_receipt_requested:
             from ury.ury_pos.api import _record_settlement_fiscal_intent

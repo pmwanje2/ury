@@ -410,13 +410,14 @@ def _submit_single_print_job(
             if copy_id and not registered:
                 raise RuntimeError("Copy monitoring could not be registered")
 
+            needs_commit = bool(copy_id or metadata.get("delivery_id"))
             frappe.enqueue(
                 "ury.ury.printing.print_job_poller.poll_single_print_job",
                 print_job_id=print_job_id,
                 queue="default",
                 timeout=60,
-                now=frappe.flags.in_test and not copy_id,
-                enqueue_after_commit=bool(copy_id),
+                now=frappe.flags.in_test and not needs_commit,
+                enqueue_after_commit=needs_commit,
             )
         except Exception:
             if copy_id:
