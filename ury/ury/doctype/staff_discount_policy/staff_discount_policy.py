@@ -29,6 +29,18 @@ def customer_employee(customer):
                     return employee
 
 
+def customer_link_fields():
+    meta = frappe.get_meta("Customer")
+    return [field for field in ("custom_retail_employee", "custom_employee") if meta.has_field(field)]
+
+
+def linked_customer(employee):
+    for field in customer_link_fields():
+        for name in frappe.get_all("Customer", filters={field: employee}, pluck="name", order_by="name asc"):
+            if customer_employee(name) == employee:
+                return name
+
+
 def _eligible(policy, employee, customer, day):
     if policy.exclude_probation:
         confirmation = employee.get("final_confirmation_date")

@@ -808,7 +808,17 @@ def _read_meta(doc):
         return {}
 
 
-def _write_discount_audit_fields(doc, *, reason=None, reason_description=None, note=None, coupon=None, approver=None, approved_percent=None, line_reasons=None, c_hash=None):
+def restore_replaced_staff_offers(doc):
+    """Recover the automatic offer for the same priced item on removal or beneficiary change."""
+    offers = _read_meta(doc).get("replaced_staff_offers") or {}
+    for row in doc.get("items") or []:
+        saved = offers.get(row.name)
+        if saved and saved["item_code"] == row.item_code and saved["price_list_rate"] == row.price_list_rate:
+            for field in ("pricing_rules", "rate", "discount_percentage", "discount_amount"):
+                _set_row_field(row, field, saved[field])
+
+
+def _write_discount_audit_fields(doc, *, reason=None, reason_description=None, note=None, coupon=None, approver=None, approved_percent=None, line_reasons=None, c_hash=None, replaced_staff_offers=None):
     meta = frappe.get_meta("POS Invoice")
     if meta and meta.has_field("custom_discount_reason"):
         doc.set("custom_discount_reason", reason or None)
@@ -832,6 +842,8 @@ def _write_discount_audit_fields(doc, *, reason=None, reason_description=None, n
                 "line_reasons": line_reasons or {},
                 "claim_hash": c_hash or None,
             }
+            if replaced_staff_offers:
+                payload["replaced_staff_offers"] = replaced_staff_offers
             doc.set("ury_discount_meta", json.dumps(payload, sort_keys=True))
 
 
@@ -1174,6 +1186,12 @@ def apply_discount_to_invoice(
         prev_had_approver = bool(
             invoice.get("custom_discount_approver") or flt(invoice.get("custom_discount_approved_percent")) > 0
         )
+        if invoice.get("custom_staff_beneficiary"):
+            restore_replaced_staff_offers(invoice)
+            invoice.custom_staff_beneficiary = invoice.staff_discount_policy = None
+            invoice.custom_staff_discount_amount = 0
+            for row in invoice.get("items") or []:
+                _set_row_field(row, "mapped_additional_discount_amount", 0)
         invoice.additional_discount_percentage = 0
         invoice.discount_amount = 0
         if hasattr(invoice, "coupon_code"):
@@ -1810,6 +1828,12 @@ def get_check_discounts(invoice):
 
     return {
         "invoice": doc.name,
+        "staff_discount_policy": doc.get("staff_discount_policy"),
+        "staff_policy_name": frappe.db.get_value("Staff Discount Policy", doc.staff_discount_policy, "policy_name")
+            if doc.get("staff_discount_policy") else None,
+        "staff_discount_amount": doc.get("custom_staff_discount_amount"),
+        "staff_beneficiary_name": frappe.db.get_value("Employee", doc.custom_staff_beneficiary, "employee_name")
+            if doc.get("custom_staff_beneficiary") else None,
         "additional_discount_percentage": flt(doc.get("additional_discount_percentage")),
         "discount_amount": flt(doc.get("discount_amount"), prec),
         "coupon_code": coupon_code,
@@ -1891,6 +1915,24 @@ def validate_pos_discount(doc, method=None):
     previous = doc.get_doc_before_save() if not doc.is_new() else None
     server_write = bool(getattr(frappe.flags, "ury_server_discount_write", False))
     approval_flag = getattr(getattr(doc, "flags", None), "discount_approval", None)
+
+    if previous and previous.get("custom_staff_beneficiary") and not doc.get("custom_staff_beneficiary") and not server_write:
+        frappe.throw(coded_message("POS-AUTH-REQUIRED", _("Use Remove discount to clear a staff benefit.")),
+                     frappe.PermissionError)
+    if doc.get("custom_staff_beneficiary"):
+        from ury.ury_pos.override import has_verified_approval
+        if any(has_verified_approval(doc, key) for key in ("staff_discount", "staff_discount_self")):
+            return
+        if (previous is None or previous.get("custom_staff_beneficiary") != doc.custom_staff_beneficiary
+                or previous.get("staff_discount_policy") != doc.get("staff_discount_policy")):
+            frappe.throw(coded_message("POS-AUTH-REQUIRED", _("Apply the benefit from the Staff tab.")),
+                         frappe.PermissionError)
+
+    elif (doc.get("custom_discount_reason") or _read_meta(doc).get("reason")) == "Staff" and doc.get("customer"):
+        from ury.ury.doctype.staff_discount_policy.staff_discount_policy import customer_employee, outlet_policies
+        if customer_employee(doc.customer) and next(outlet_policies(doc.get("branch")), None):
+            frappe.throw(coded_message("POS-AUTH-REQUIRED", _("Choose the beneficiary from the Staff tab.")),
+                         frappe.PermissionError)
 
     # 2) Server-only guard on ury_discount_meta
     if not server_write:
@@ -2027,6 +2069,13 @@ def validate_pos_discount(doc, method=None):
         )
         or any_row_disc_increased
     )
+    if doc.get("custom_staff_beneficiary") and previous and previous.get("staff_discount_policy"):
+        if (discount_increased or fx_changed or doc.get("discount_amount") or doc.get("coupon_code")
+                or doc.get("additional_discount_percentage")):
+            frappe.throw(coded_message("POS-AUTH-REQUIRED", _("Reapply the benefit from the Staff tab.")),
+                         frappe.PermissionError)
+        return
+
     if stored_approver and (pct_scaled_with_basket or fx_changed):
         _has_rules, approver_rules = _privilege_rules_for(
             doc.get("company"), privilege, pos_profile=doc.get("pos_profile")

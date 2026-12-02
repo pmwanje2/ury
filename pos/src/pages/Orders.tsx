@@ -1876,7 +1876,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
               net_total: summary.net_total,
               total_taxes_and_charges: summary.tax_total,
               discount_amount: summary.header_discount_amount,
-              additional_discount_percentage: summary.effective_percent > 0 && !summary.header_discount_amount ? summary.effective_percent : (summary.claim?.percent ?? 0),
+              additional_discount_percentage: summary.additional_discount_percentage ?? (summary.effective_percent > 0 && !summary.header_discount_amount ? summary.effective_percent : (summary.claim?.percent ?? 0)),
               coupon_code: summary.coupon_code,
             };
             await fetchOrders();
