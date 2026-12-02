@@ -45,6 +45,17 @@ class SettledBills(unittest.TestCase):
         self.assertEqual(rows[0]['items'][0]['item_name'], 'Soup')
         self.f.db.exists.assert_not_called()
 
+    def test_hospitality_fields_and_optional_line_data(self):
+        values = dict(order_type='Dine In', custom_business_date='2026-10-01', custom_charged_tip=5,
+                      custom_is_complimentary=1, custom_comp_type='Guest', custom_comp_reason='Service',
+                      custom_comp_approver='Manager')
+        self.doc.update(values)
+        self.doc['items'][0]['discount_percentage'] = 100
+        row, = api.search_settled_bills()
+        self.assertEqual({key: row[key] for key in values}, values)
+        self.assertEqual(row['items'][0]['discount_percentage'], 100)
+        self.assertIsNone(row['items'][0]['custom_is_complimentary'])
+
     def test_read_branch_role_and_state_denials(self):
         search = self.endpoint('search_settled_bills')
         copy = self.endpoint('print_bill_copy')

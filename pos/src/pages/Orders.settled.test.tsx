@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { call } from '@ury/core';
@@ -16,7 +16,7 @@ it('searches posted checks, previews original tenders, and retries only the copy
   render(<MemoryRouter initialEntries={['/orders/settled']}><Orders /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button',{name:'Search'}));
   fireEvent.click(await screen.findByRole('button',{name:/INV-8/}));
-  for (const label of ['Lunch','VAT','Visa']) expect(screen.getByText(label)).toBeTruthy();
+  for (const label of ['Lunch','VAT','Visa']) expect(within(screen.getByRole('article')).getByText(label)).toBeTruthy();
   expect(screen.getByText(/Amount on account.*75/i)).toBeTruthy();
   expect(screen.queryByRole('button',{name:/edit|settle bill|collect|cancel order/i})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'Print copy'}));
@@ -39,4 +39,23 @@ it('keeps the settled register open when a numbered fallback is cancelled', asyn
   await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/printview?copy_number=4&render_grant=one-use'));
   expect(await screen.findByText(/delivery was not confirmed/i)).toBeTruthy();
   expect(call.post).not.toHaveBeenCalledWith(expect.stringContaining('confirm_bill_copy'), expect.anything());
+});
+
+it('loads the initial date range and filters account balances locally', async () => {
+  const common = {currency: 'UGX', items: [], payments: [], taxes: [], grand_total: 50};
+  const get = vi.spyOn(call, 'get').mockResolvedValue({message: [
+    {...common, name: 'PAID-1', status: 'Paid', paid_amount: 50},
+    {...common, name: 'DUE-2', customer: 'Naggayi Claire', outstanding_amount: 50},
+  ]});
+  render(<MemoryRouter initialEntries={['/orders/settled']}><Orders /></MemoryRouter>);
+  expect(await screen.findByRole('button', {name: /PAID-1/})).toBeTruthy();
+  expect(get).toHaveBeenCalledWith('ury.ury_pos.api.search_settled_bills', expect.objectContaining({
+    date_from: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), date_to: expect.any(String), start: 0,
+  }));
+  const requests = get.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', {name: 'On Account / Unpaid'}));
+  expect(screen.queryByRole('button', {name: /PAID-1/})).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name: /DUE-2/}));
+  expect(within(screen.getByRole('article')).getAllByText(/Naggayi Claire/).length).toBeGreaterThan(0);
+  expect(get.mock.calls.length).toBe(requests);
 });
