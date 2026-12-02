@@ -306,7 +306,7 @@ describe('POS-PR-6 UI RED/GREEN: PaymentDialog G25 reference & G22 FX tender + S
 
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
     const billBtn = await screen.findByText('POS-INV-777');
-    expect(billBtn.closest('button')).toHaveTextContent('UGX 350,000');
+    expect(billBtn.closest('tr')).toHaveTextContent('UGX 350,000');
     fireEvent.click(billBtn);
 
     expect(await screen.findByText(/MOMO-REF-555/)).toBeInTheDocument();

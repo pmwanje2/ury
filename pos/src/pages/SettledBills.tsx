@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { call, parseFrappeError } from '@ury/core';
 import { Button } from '@ury/ui';
@@ -15,41 +15,7 @@ import { formatMoneyAmount } from '../lib/void-return-api';
 import ReturnCheckDialog from '../components/ReturnCheckDialog';
 import ReopenAdjustCheckDialog from '../components/ReopenAdjustCheckDialog';
 
-type Bill = {
-  name: string;
-  customer: string;
-  status: string;
-  posting_date: string;
-  posting_time: string;
-  currency: string;
-  restaurant_table: string;
-  pos_profile: string;
-  consolidated_invoice: string | null;
-  is_return?: number;
-  return_against?: string | null;
-  custom_reopened_from?: string | null;
-  room_number?: string | null;
-  efris_irn?: string | null;
-  efris_status?: string | null;
-  grand_total: number;
-  rounded_total: number;
-  outstanding_amount: number;
-  total_taxes_and_charges: number;
-  custom_charged_tip?: number;
-  waiter?: string;
-  items: { name?: string; item_code?: string; item_name: string; qty: number; rate?: number; amount: number }[];
-  taxes: { description: string; tax_amount: number }[];
-  payments: {
-    mode_of_payment: string;
-    amount: number;
-    reference_no?: string | null;
-    reference_date?: string | null;
-    custom_tender_currency?: string | null;
-    custom_tender_amount?: number | null;
-    custom_exchange_rate?: number | null;
-  }[];
-};
-
+import { type Bill, CheckList, Receipt, Summary, label, matches, quickFilters } from './ClosedCheck';
 const filters = {
   bill_no: 'Bill number',
   date_from: 'From date',
@@ -61,10 +27,26 @@ const filters = {
 const PAGE = 20;
 const method = 'ury.ury_pos.api.';
 
+function localDate(days = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+}
+
 export default function SettledBills() {
   const [rows, setRows] = useState<Bill[] | null>(null);
   const [bill, select] = useState<Bill | null>(null);
   const [filtersUsed, setFilters] = useState<Record<string, string>>({});
+  const profile = usePOSStore(state => state.posProfile);
+  const [businessDate] = useState(() => profile?.active_business_date || localDate());
+  const [draft, setDraft] = useState<Record<string, string>>({date_from: businessDate, date_to: businessDate});
+  const [quick, setQuick] = useState('All');
+  const request = useRef(0);
+  useEffect(() => {
+    void search({date_from: businessDate, date_to: businessDate}, 0);
+    return () => { request.current++; };
+  }, [businessDate]);
+
   const [start, setStart] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -81,6 +63,7 @@ export default function SettledBills() {
   const [showTipDialog, setShowTipDialog] = useState(false);
 
   async function search(params: Record<string, string>, offset: number) {
+    const id = ++request.current;
     setFilters(params);
     setStart(offset);
     setBusy(true);
@@ -93,11 +76,11 @@ export default function SettledBills() {
         start: offset,
         page_length: PAGE,
       });
-      setRows(response.message);
+      if (id === request.current) setRows(response.message);
     } catch (error) {
-      setMessage(parseFrappeError(error));
+      if (id === request.current) setMessage(parseFrappeError(error));
     } finally {
-      setBusy(false);
+      if (id === request.current) setBusy(false);
     }
   }
 
@@ -159,169 +142,55 @@ export default function SettledBills() {
   return (
     <main className="flex-1 overflow-auto p-4 space-y-4">
       <Link className="text-blue-700 underline" to="/orders">
-        {tData('Orders')}
+        {t('footer.orders')}
       </Link>
-      <h1 className="text-xl font-semibold">{tData('Settled / Closed')}</h1>
-      <form
-        className="flex flex-wrap items-end gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const params: Record<string, string> = {};
-          new FormData(e.currentTarget).forEach((value, k) => {
-            if (String(value).trim()) params[k] = String(value).trim();
-          });
-          void search(params, 0);
-        }}
-      >
-        {Object.entries(filters).map(([name, label]) => (
-          <label className="grid gap-1 text-sm" key={name}>
-            {tData(label)}
-            <input
-              className="rounded border p-2"
-              name={name}
-              type={name.startsWith('date_') ? 'date' : 'text'}
-            />
-          </label>
-        ))}
-        <Button type="submit" disabled={busy}>
-          {tData('Search')}
-        </Button>
+      <h1 className="text-xl font-semibold">{t('orders.settled_closed')}</h1>
+      <form className="grid gap-3 rounded-lg border bg-white p-4 shadow-sm" onSubmit={e => {
+        e.preventDefault();
+        void search(Object.fromEntries(Object.entries(draft).map(([k,v]) => [k,v.trim()]).filter(([,v]) => v)), 0);
+      }}>
+        <div className="flex flex-wrap gap-2">
+          {['Business Date', 'Today', 'Yesterday', 'Last 7 Days'].filter(p => p !== 'Business Date' || businessDate !== localDate()).map(p => {
+            const from = p === 'Business Date' ? businessDate : localDate(p === 'Yesterday' ? -1 : p === 'Last 7 Days' ? -6 : 0);
+            const to = p === 'Last 7 Days' ? localDate() : from;
+            return <button type="button" className="min-h-11 rounded-full border px-3 text-sm aria-pressed:bg-slate-900 aria-pressed:text-white" key={p}
+              disabled={busy} aria-pressed={draft.date_from === from && draft.date_to === to}
+              onClick={() => { const params = {...draft, date_from: from, date_to: to}; setDraft(params); void search(params, 0); }}>{label(p)}</button>;
+          })}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          {Object.entries(filters).map(([name, title]) => <label key={name} className="grid gap-1 text-sm font-medium">{label(title)}
+            <input className="min-h-11 min-w-0 rounded-md border border-slate-300 px-3" name={name}
+              type={name.startsWith('date_') ? 'date' : 'text'} value={draft[name] ?? ''}
+              onChange={e => setDraft({...draft, [name]: e.target.value})}/></label>)}
+        </div>
+        <div className="flex gap-2"><Button className="min-h-11" type="submit" disabled={busy}>{label('Search')}</Button>
+          <Button className="min-h-11" type="button" variant="outline" disabled={busy} onClick={() => {
+            const params = {date_from: businessDate, date_to: businessDate};
+            setDraft(params); setQuick('All'); void search(params, 0);
+          }}>{label('Reset')}</Button></div>
       </form>
-      {busy && <p role="status">{tData('Working…')}</p>}
+      {busy && <p role="status"><span className="me-2 inline-block h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"/>{label('Working')}</p>}
       {message && <p role="status">{message}</p>}
-      {rows && (
-        <section className="space-y-2" aria-label={tData('Search results')}>
-          {!rows.length && <p>{tData('No closed checks found.')}</p>}
-          {rows.map((row) => (
-            <button
-              type="button"
-              disabled={busy}
-              className="block w-full border rounded p-3 text-start"
-              key={row.name}
-              onClick={() => {
-                select(row);
-                setMessage('');
-                setOutcome(copies.pending(row.name) ? 'SUBMITTED' : '');
-              }}
-            >
-              <strong>{row.name}</strong> · {row.posting_date} · {row.pos_profile} · {row.status} ·{' '}
-              {formatMoneyAmount(row.grand_total, row.currency)}
-            </button>
-          ))}
-          {start > 0 && (
-            <Button disabled={busy} onClick={() => search(filtersUsed, start - PAGE)}>
-              {tData('Previous')}
-            </Button>
-          )}
-          {rows.length === PAGE && (
-            <Button disabled={busy} onClick={() => search(filtersUsed, start + PAGE)}>
-              {tData('Next')}
-            </Button>
-          )}
+      {rows && <>
+        <Summary rows={rows}/>
+        <div className="flex flex-wrap gap-2">{quickFilters.map(f => <button key={f} type="button"
+          className="min-h-11 rounded-full border bg-white px-3 text-sm aria-pressed:bg-slate-900 aria-pressed:text-white"
+          disabled={busy} aria-pressed={f === quick} onClick={() => {setQuick(f); if (bill && !matches(bill,f)) select(null);}}>{label(f)}</button>)}</div>
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <section className="min-w-0 rounded-lg border bg-white" aria-label={label('Search results')}>
+          <CheckList rows={rows.filter(row => matches(row, quick))} selected={bill} busy={busy} pick={row => {
+            select(row); setMessage(''); setOutcome(copies.pending(row.name) ? 'SUBMITTED' : '');
+          }}/>
+          <footer className="flex flex-wrap items-center justify-between gap-2 border-t p-2 text-sm tabular-nums">
+            <Button className="min-h-11" variant="outline" disabled={busy || start === 0} onClick={() => search(filtersUsed,start-PAGE)}>{label('Previous')}</Button>
+            {rows.length ? `${start+1}–${start+rows.length}` : '0'}
+            <Button className="min-h-11" variant="outline" disabled={busy || rows.length < PAGE} onClick={() => search(filtersUsed,start+PAGE)}>{label('Next')}</Button>
+          </footer>
         </section>
-      )}
-      {bill && (
-        <article className="space-y-3 rounded border bg-white p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">
-              {tData('Original invoice')}: {bill.name}
-            </h2>
-            <div className="flex flex-wrap gap-1.5 text-xs">
-              {Number(bill.is_return || 0) === 1 && (
-                <span className="rounded bg-purple-100 px-2 py-0.5 font-medium text-purple-900">
-                  {t('void_return.badge_return')}
-                </span>
-              )}
-              {bill.consolidated_invoice && (
-                <span className="rounded bg-gray-100 px-2 py-0.5 font-medium text-gray-800">
-                  {t('void_return.badge_consolidated')}
-                </span>
-              )}
-              {bill.room_number && (
-                <span className="rounded bg-blue-100 px-2 py-0.5 font-medium text-blue-900">
-                  {t('void_return.badge_room', { room: bill.room_number })}
-                </span>
-              )}
-              {bill.efris_irn && (
-                <span className="rounded bg-amber-100 px-2 py-0.5 font-medium text-amber-900">
-                  {t('void_return.badge_fiscalised')}
-                </span>
-              )}
-            </div>
-          </div>
-          <p>
-            {[
-              bill.posting_date,
-              bill.posting_time,
-              bill.restaurant_table,
-              bill.pos_profile,
-              bill.status,
-              bill.consolidated_invoice,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-          <table className="w-full text-start">
-            <thead>
-              <tr>
-                {['Item', 'Qty', 'Amount'].map((x) => (
-                  <th className="text-start" key={x}>
-                    {tData(x)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {bill.items.map((r, i) => (
-                <tr key={i}>
-                  <td>{r.item_name}</td>
-                  <td>{r.qty}</td>
-                  <td>
-                    {formatMoneyAmount(r.amount, bill.currency)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <h3>{tData('Taxes')}</h3>
-          {bill.taxes.map((r, i) => (
-            <p key={i}>
-              <span>{r.description}</span>: {formatMoneyAmount(r.tax_amount, bill.currency)}
-            </p>
-          ))}
-          <p>
-            {tData('Grand total')}: {formatMoneyAmount(bill.grand_total, bill.currency)}
-          </p>
-          <p>
-            {tData('Rounded total')}: {formatMoneyAmount(bill.rounded_total, bill.currency)}
-          </p>
-          <h3>{tData('Original tenders')}</h3>
-          {bill.payments
-            .filter((p) => p.amount !== 0)
-            .map((r, i) => (
-              <p key={i} className="text-sm">
-                <span className="font-medium">{r.mode_of_payment}</span>:{' '}
-                {r.custom_tender_currency && r.custom_tender_amount != null ? (
-                  <span>
-                    {formatMoneyAmount(r.custom_tender_amount, r.custom_tender_currency)}
-                    {r.custom_exchange_rate ? ` @ ${r.custom_exchange_rate}` : ''} ={' '}
-                  </span>
-                ) : null}
-                <span>
-                  {formatMoneyAmount(r.amount, bill.currency)}
-                </span>
-                {r.reference_no ? (
-                  <span className="ms-2 text-xs text-gray-600">
-                    · Ref: {r.reference_no}
-                    {r.reference_date ? ` (${r.reference_date})` : ''}
-                  </span>
-                ) : null}
-              </p>
-            ))}
-          <p>
-            {tData('Amount on account / Balance due')}: {formatMoneyAmount(bill.outstanding_amount, bill.currency)}
-            {bill.outstanding_amount > 0 && ` · ${bill.customer}`}
-          </p>
+      {bill ? (
+        <article className="min-w-0 space-y-3 rounded-lg border bg-white p-3 lg:max-h-[80vh] lg:overflow-auto">
+          <Receipt bill={bill}/>
           <div className="flex flex-wrap items-center gap-2 pt-2">
             <Button disabled={busy} className="min-h-11" onClick={() => void print()}>
               {t(!displayedRetry ? 'order.print_receipt'
@@ -355,11 +224,12 @@ export default function SettledBills() {
               {t('void_return.reopen_adjust_action')}
             </Button>
           </div>
-          {!canModifyClosed && bill.consolidated_invoice && (
-            <p className="text-xs text-gray-600">{t('void_return.consolidated_locked_hint')}</p>
+          {!canModifyClosed && (
+            <p className="text-xs text-gray-600">{bill.is_return ? label('Return locked') : t('void_return.consolidated_locked_hint')}</p>
           )}
         </article>
-      )}
+      ) : <p className="rounded-lg border bg-white p-4 text-slate-600">{label('Select a check')}</p>}
+      </div></>}
 
       {bill && showReturnDialog && (
         <ReturnCheckDialog
