@@ -3203,8 +3203,13 @@ class TestComplimentarySettlement(DiscountBase):
             self.apply(scope)
         self.assertEqual(self.auth.call_args.kwargs["always_second_person"], True)
         self.assertEqual(doc.grand_total, balance)
-        self.assertEqual(doc.custom_discount_approver, "manager@example.com")
-        self.assertEqual(doc.custom_discount_approved_percent, percent)
+        if "custom_discount_approver" in self.invoice_fields:
+            self.assertEqual(doc.custom_discount_approver, "manager@example.com")
+            self.assertEqual(doc.custom_discount_approved_percent, percent)
+        else:
+            audit = json.loads(doc.ury_discount_meta or "{}")
+            self.assertEqual(audit.get("approver"), "manager@example.com")
+            self.assertEqual(audit.get("approved_percent"), percent)
         self.assertIsNone(getattr(doc.flags, "discount_approval", None))
 
         doc._doc_before_save = deepcopy(doc)
@@ -3230,6 +3235,10 @@ class TestComplimentarySettlement(DiscountBase):
         self.settle("check", 0, 100)
 
     def test_item_comp_settles_with_remaining_cash(self):
+        self.settle("item", 60000, 25)
+
+    def test_item_comp_settles_without_siteops_approval_fields(self):
+        self.invoice_fields -= {"custom_discount_approver", "custom_discount_approved_percent"}
         self.settle("item", 60000, 25)
 
     def test_approving_owner_cannot_comp_another_cashiers_check(self):
