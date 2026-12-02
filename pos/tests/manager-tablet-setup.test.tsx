@@ -137,6 +137,21 @@ describe('POS Header manager tablet setup access', () => {
     expect(container.textContent).not.toContain('Pair this tablet');
   });
 
+  it('unpairs a paired manager browser and returns to /pos', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('window', new Proxy(window, {
+      get(target, key) {
+        if (key === 'location') return { assign };
+        if (key === 'floor_pad') return { paired: true, till_open: false };
+        return Reflect.get(target, key, target);
+      },
+    }));
+    await openManagerMenu();
+    await act(async () => button('Unpair this browser').click());
+    expect(fixtures.callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.unpair_device');
+    expect(assign).toHaveBeenCalledWith('/pos');
+  });
+
   it('shows both manager actions after the native permission lookup succeeds', async () => {
     await openManagerMenu();
 

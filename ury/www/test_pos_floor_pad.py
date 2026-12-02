@@ -85,6 +85,12 @@ class TestPosFloorPad(unittest.TestCase):
         ):
             floor_pin.check_social_callback_context()
 
+    def test_paired_callback_explains_how_to_recover(self):
+        from ury.ury_pos import floor_pin
+        with patch.object(floor_pin, "_device", return_value=object()), self.assertRaises(frappe.AuthenticationError) as caught:
+            floor_pin.validate_floor_sso_login()
+        self.assertIn(r"This browser is paired as a floor tablet. Unpair this browser on /pos or clear site cookies to sign in with MAX\MUS.", str(caught.exception))
+
     def test_callback_requests_cookie_check_regardless_of_fetch_metadata(self):
         params = {"code": "code", "state": "state"}
         legacy = {**params, "cmd": "frappe.integrations.oauth2_logins.login_via_google"}
