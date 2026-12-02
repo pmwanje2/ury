@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { call, parseFrappeError } from '@ury/core';
-import { Button } from '@ury/ui';
+import { Button, Input } from '@ury/ui';
 import { t, tData } from '../i18n';
 import { isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
 import { extractAuthChallenge, isReasonRequiredError } from '../lib/privileged-actions-api';
@@ -15,41 +15,8 @@ import { formatMoneyAmount } from '../lib/void-return-api';
 import ReturnCheckDialog from '../components/ReturnCheckDialog';
 import ReopenAdjustCheckDialog from '../components/ReopenAdjustCheckDialog';
 
-type Bill = {
-  name: string;
-  customer: string;
-  status: string;
-  posting_date: string;
-  posting_time: string;
-  currency: string;
-  restaurant_table: string;
-  pos_profile: string;
-  consolidated_invoice: string | null;
-  is_return?: number;
-  return_against?: string | null;
-  custom_reopened_from?: string | null;
-  room_number?: string | null;
-  efris_irn?: string | null;
-  efris_status?: string | null;
-  grand_total: number;
-  rounded_total: number;
-  outstanding_amount: number;
-  total_taxes_and_charges: number;
-  custom_charged_tip?: number;
-  waiter?: string;
-  items: { name?: string; item_code?: string; item_name: string; qty: number; rate?: number; amount: number }[];
-  taxes: { description: string; tax_amount: number }[];
-  payments: {
-    mode_of_payment: string;
-    amount: number;
-    reference_no?: string | null;
-    reference_date?: string | null;
-    custom_tender_currency?: string | null;
-    custom_tender_amount?: number | null;
-    custom_exchange_rate?: number | null;
-  }[];
-};
-
+import { CheckList, Receipt, Summary } from './ClosedCheck';
+import { type Bill, type CheckPage, label, quickFilters } from './closed-check-data';
 const filters = {
   bill_no: 'Bill number',
   date_from: 'From date',
@@ -61,12 +28,49 @@ const filters = {
 const PAGE = 20;
 const method = 'ury.ury_pos.api.';
 
+function localDate(days = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, '0'),
+    String(d.getDate()).padStart(2, '0'),
+  ].join('-');
+}
+
+function businessScope(params: Record<string, string>, activeDate: string) {
+  const next = { ...params };
+  delete next.date_from;
+  delete next.date_to;
+  delete next.business_date;
+  if (activeDate) next.business_date = activeDate;
+  else next.date_from = next.date_to = localDate();
+  return next;
+}
+
 export default function SettledBills() {
-  const [rows, setRows] = useState<Bill[] | null>(null);
+  const [page, setPage] = useState<CheckPage | null>(null);
+  const rows = page?.rows;
   const [bill, select] = useState<Bill | null>(null);
   const [filtersUsed, setFilters] = useState<Record<string, string>>({});
+  const profile = usePOSStore((state) => state.posProfile);
+  const activeDate = profile?.active_business_date || '';
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [preset, setPreset] = useState('Business Date');
+  const followsBusinessDate = useRef(true);
+  const applied = useRef<Record<string, string>>({ status_filter: 'all' });
+  const [request] = useState(() => ({ id: 0 }));
+  const receipt = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (bill && window.matchMedia?.('(max-width: 1023px)').matches) {
+      receipt.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [bill]);
   const [start, setStart] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [acting, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const busy = acting || loading;
+  const [scopeError, setScopeError] = useState('');
   const [message, setMessage] = useState('');
   const copies = usePendingBillCopies();
   const displayedRetry = bill ? copies.pending(bill.name) : null;
@@ -80,25 +84,94 @@ export default function SettledBills() {
   } | null>(null);
   const [showTipDialog, setShowTipDialog] = useState(false);
 
-  async function search(params: Record<string, string>, offset: number) {
-    setFilters(params);
-    setStart(offset);
-    setBusy(true);
-    select(null);
-    setRows(null);
-    setMessage('');
-    try {
-      const response = await call.get<{ message: Bill[] }>(method + 'search_settled_bills', {
-        ...params,
-        start: offset,
-        page_length: PAGE,
-      });
-      setRows(response.message);
-    } catch (error) {
-      setMessage(parseFrappeError(error));
-    } finally {
-      setBusy(false);
+  const search = useCallback(
+    async (params: Record<string, string>, offset: number, preserveSelection = false) => {
+      applied.current = params;
+      const id = ++request.id;
+      setFilters(params);
+      setStart(offset);
+      setLoading(true);
+      if (!preserveSelection) {
+        select(null);
+        setPage(null);
+        setMessage('');
+      }
+      setScopeError('');
+      try {
+        const response = await call.get<{ message: CheckPage }>(method + 'list_settled_bills', {
+          ...params,
+          start: offset,
+          page_length: PAGE,
+        });
+        if (id === request.id) setPage(response.message);
+      } catch (error) {
+        if (id === request.id) setMessage(parseFrappeError(error));
+      } finally {
+        if (id === request.id) setLoading(false);
+      }
+    },
+    [request],
+  );
+
+  useEffect(
+    () => () => {
+      request.id++;
+    },
+    [request],
+  );
+  const outlet = profile?.name;
+  const previousOutlet = useRef(outlet);
+  useEffect(() => {
+    const sameOutlet = previousOutlet.current === outlet;
+    previousOutlet.current = outlet;
+    if (!followsBusinessDate.current) return;
+    void search(businessScope(applied.current, activeDate), 0, sameOutlet);
+  }, [activeDate, outlet, search]);
+
+  function applyDraft(
+    next: Record<string, string>,
+    selected: string,
+    status = applied.current.status_filter,
+  ) {
+    const params = Object.fromEntries(
+      Object.entries(next)
+        .map(([k, v]) => [k, v.trim()])
+        .filter(([, v]) => v),
+    );
+    const scope = selected === 'Business Date' ? businessScope(params, activeDate) : params;
+    if (!scope.business_date) {
+      const {date_from: from, date_to: to} = scope;
+      if ((!from || !to) && (from || to || !scope.bill_no)) {
+        setScopeError(label('Date scope required'));
+        return;
+      }
+      if (from && to) {
+        const days = (Date.parse(to) - Date.parse(from)) / 86400000;
+        if (!(days >= 0 && days <= 31)) {
+          setScopeError(label('Date span invalid'));
+          return;
+        }
+      }
     }
+    void search({ ...scope, status_filter: status }, 0);
+  }
+
+  function choosePreset(selected: string) {
+    followsBusinessDate.current = selected === 'Business Date';
+    setPreset(selected);
+    if (selected === 'Custom') {
+      setDraft({ ...draft, date_from: displayDate('date_from'), date_to: displayDate('date_to') });
+      return;
+    }
+    const from =
+      selected === 'Yesterday' ? localDate(-1) : selected === 'Last 7 Days' ? localDate(-6) : localDate();
+    const next = { ...draft, date_from: from, date_to: selected === 'Yesterday' ? from : localDate() };
+    setDraft(next);
+    applyDraft(next, selected);
+  }
+
+  function displayDate(key: string) {
+    return preset === 'Business Date' ? activeDate || localDate() : draft[key] || '';
   }
 
   async function print(approval?: ManagerApprovalResult, overrideKey?: string) {
@@ -159,206 +232,192 @@ export default function SettledBills() {
   return (
     <main className="flex-1 overflow-auto p-4 space-y-4">
       <Link className="text-blue-700 underline" to="/orders">
-        {tData('Orders')}
+        {t('footer.orders')}
       </Link>
-      <h1 className="text-xl font-semibold">{tData('Settled / Closed')}</h1>
+      <h1 className="text-xl font-semibold">{t('orders.settled_closed')}</h1>
       <form
-        className="flex flex-wrap items-end gap-3"
+        className="grid gap-3 rounded-lg border bg-white p-4 shadow-sm"
         onSubmit={(e) => {
           e.preventDefault();
-          const params: Record<string, string> = {};
-          new FormData(e.currentTarget).forEach((value, k) => {
-            if (String(value).trim()) params[k] = String(value).trim();
-          });
-          void search(params, 0);
+          applyDraft(draft, preset);
         }}
       >
-        {Object.entries(filters).map(([name, label]) => (
-          <label className="grid gap-1 text-sm" key={name}>
-            {tData(label)}
-            <input
-              className="rounded border p-2"
-              name={name}
-              type={name.startsWith('date_') ? 'date' : 'text'}
-            />
-          </label>
-        ))}
-        <Button type="submit" disabled={busy}>
-          {tData('Search')}
-        </Button>
-      </form>
-      {busy && <p role="status">{tData('Working…')}</p>}
-      {message && <p role="status">{message}</p>}
-      {rows && (
-        <section className="space-y-2" aria-label={tData('Search results')}>
-          {!rows.length && <p>{tData('No closed checks found.')}</p>}
-          {rows.map((row) => (
-            <button
+        <div className="flex flex-wrap gap-2">
+          {['Business Date', 'Today', 'Yesterday', 'Last 7 Days', 'Custom'].map((name) => (
+            <Button
               type="button"
+              className="min-h-11 rounded-full"
+              variant={preset === name ? 'default' : 'outline'}
+              key={name}
               disabled={busy}
-              className="block w-full border rounded p-3 text-start"
-              key={row.name}
-              onClick={() => {
-                select(row);
-                setMessage('');
-                setOutcome(copies.pending(row.name) ? 'SUBMITTED' : '');
-              }}
+              aria-pressed={preset === name}
+              onClick={() => choosePreset(name)}
             >
-              <strong>{row.name}</strong> · {row.posting_date} · {row.pos_profile} · {row.status} ·{' '}
-              {formatMoneyAmount(row.grand_total, row.currency)}
-            </button>
+              {label(name)}
+            </Button>
           ))}
-          {start > 0 && (
-            <Button disabled={busy} onClick={() => search(filtersUsed, start - PAGE)}>
-              {tData('Previous')}
-            </Button>
-          )}
-          {rows.length === PAGE && (
-            <Button disabled={busy} onClick={() => search(filtersUsed, start + PAGE)}>
-              {tData('Next')}
-            </Button>
-          )}
-        </section>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          {Object.entries(filters).map(([name, title]) => (
+            <label key={name} className="grid gap-1 text-sm font-medium">
+              {label(title)}
+              <Input
+                className="min-h-11 min-w-0 rounded-md border border-slate-300 px-3"
+                name={name}
+                type={name.startsWith('date_') ? 'date' : 'text'}
+                value={name.startsWith('date_') ? displayDate(name) : draft[name] || ''}
+                onChange={(e) => {
+                  if (name.startsWith('date_')) {
+                    followsBusinessDate.current = false;
+                    setDraft({
+                      ...draft,
+                      date_from: displayDate('date_from'),
+                      date_to: displayDate('date_to'),
+                      [name]: e.target.value,
+                    });
+                    setPreset('Custom');
+                  } else setDraft({ ...draft, [name]: e.target.value });
+                }}
+              />
+            </label>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <Button className="min-h-11" type="submit" disabled={busy}>
+            {label('Search')}
+          </Button>
+          <Button
+            className="min-h-11"
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              followsBusinessDate.current = true;
+              setDraft({});
+              setPreset('Business Date');
+              applyDraft({}, 'Business Date', 'all');
+            }}
+          >
+            {label('Reset')}
+          </Button>
+        </div>
+      </form>
+      {busy && (
+        <p role="status">
+          <span className="me-2 inline-block h-4 w-4 animate-spin rounded-full border-2 border-t-transparent" />
+          {label('Working')}
+        </p>
       )}
-      {bill && (
-        <article className="space-y-3 rounded border bg-white p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">
-              {tData('Original invoice')}: {bill.name}
-            </h2>
-            <div className="flex flex-wrap gap-1.5 text-xs">
-              {Number(bill.is_return || 0) === 1 && (
-                <span className="rounded bg-purple-100 px-2 py-0.5 font-medium text-purple-900">
-                  {t('void_return.badge_return')}
-                </span>
-              )}
-              {bill.consolidated_invoice && (
-                <span className="rounded bg-gray-100 px-2 py-0.5 font-medium text-gray-800">
-                  {t('void_return.badge_consolidated')}
-                </span>
-              )}
-              {bill.room_number && (
-                <span className="rounded bg-blue-100 px-2 py-0.5 font-medium text-blue-900">
-                  {t('void_return.badge_room', { room: bill.room_number })}
-                </span>
-              )}
-              {bill.efris_irn && (
-                <span className="rounded bg-amber-100 px-2 py-0.5 font-medium text-amber-900">
-                  {t('void_return.badge_fiscalised')}
-                </span>
-              )}
-            </div>
-          </div>
-          <p>
-            {[
-              bill.posting_date,
-              bill.posting_time,
-              bill.restaurant_table,
-              bill.pos_profile,
-              bill.status,
-              bill.consolidated_invoice,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-          <table className="w-full text-start">
-            <thead>
-              <tr>
-                {['Item', 'Qty', 'Amount'].map((x) => (
-                  <th className="text-start" key={x}>
-                    {tData(x)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {bill.items.map((r, i) => (
-                <tr key={i}>
-                  <td>{r.item_name}</td>
-                  <td>{r.qty}</td>
-                  <td>
-                    {formatMoneyAmount(r.amount, bill.currency)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <h3>{tData('Taxes')}</h3>
-          {bill.taxes.map((r, i) => (
-            <p key={i}>
-              <span>{r.description}</span>: {formatMoneyAmount(r.tax_amount, bill.currency)}
-            </p>
-          ))}
-          <p>
-            {tData('Grand total')}: {formatMoneyAmount(bill.grand_total, bill.currency)}
-          </p>
-          <p>
-            {tData('Rounded total')}: {formatMoneyAmount(bill.rounded_total, bill.currency)}
-          </p>
-          <h3>{tData('Original tenders')}</h3>
-          {bill.payments
-            .filter((p) => p.amount !== 0)
-            .map((r, i) => (
-              <p key={i} className="text-sm">
-                <span className="font-medium">{r.mode_of_payment}</span>:{' '}
-                {r.custom_tender_currency && r.custom_tender_amount != null ? (
-                  <span>
-                    {formatMoneyAmount(r.custom_tender_amount, r.custom_tender_currency)}
-                    {r.custom_exchange_rate ? ` @ ${r.custom_exchange_rate}` : ''} ={' '}
-                  </span>
-                ) : null}
-                <span>
-                  {formatMoneyAmount(r.amount, bill.currency)}
-                </span>
-                {r.reference_no ? (
-                  <span className="ms-2 text-xs text-gray-600">
-                    · Ref: {r.reference_no}
-                    {r.reference_date ? ` (${r.reference_date})` : ''}
-                  </span>
-                ) : null}
-              </p>
+      {scopeError && <p role="alert" className="text-sm text-red-700">{scopeError}</p>}
+      {message && <p role="status">{message}</p>}
+      {rows && page && (
+        <>
+          <Summary summary={page.summary} />
+          <div className="flex flex-wrap gap-2">
+            {quickFilters.map(([code, title, count]) => (
+              <Button
+                key={code}
+                type="button"
+                className="min-h-11 rounded-full"
+                variant={code === filtersUsed.status_filter ? 'default' : 'outline'}
+                disabled={busy}
+                aria-pressed={code === filtersUsed.status_filter}
+                onClick={() => void search({ ...filtersUsed, status_filter: code }, 0)}
+              >
+                {label(title)} <span className="tabular-nums">{page.summary[count]}</span>
+              </Button>
             ))}
-          <p>
-            {tData('Amount on account / Balance due')}: {formatMoneyAmount(bill.outstanding_amount, bill.currency)}
-            {bill.outstanding_amount > 0 && ` · ${bill.customer}`}
-          </p>
-          <div className="flex flex-wrap items-center gap-2 pt-2">
-            <Button disabled={busy} className="min-h-11" onClick={() => void print()}>
-              {t(!displayedRetry ? 'order.print_receipt'
-                : ['FAILED', 'ERROR'].includes(outcome) ? 'order.retry_copy' : 'order.check_copy')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || !canModifyClosed}
-              className="min-h-11"
-              onClick={() => setShowTipDialog(true)}
-            >
-              {t('privileged_actions.tip_adjust')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || !canModifyClosed}
-              className="min-h-11"
-              onClick={() => setShowReturnDialog(true)}
-            >
-              {t('void_return.return_refund_action')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || !canModifyClosed}
-              className="min-h-11"
-              onClick={() => setShowReopenDialog(true)}
-            >
-              {t('void_return.reopen_adjust_action')}
-            </Button>
           </div>
-          {!canModifyClosed && bill.consolidated_invoice && (
-            <p className="text-xs text-gray-600">{t('void_return.consolidated_locked_hint')}</p>
-          )}
-        </article>
+          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+            <section className="min-w-0 rounded-lg border bg-white" aria-label={label('Search results')}>
+              <CheckList
+                rows={rows}
+                selected={bill}
+                busy={busy}
+                pick={(row) => {
+                  select(row);
+                  setMessage('');
+                  setOutcome(copies.pending(row.name) ? 'SUBMITTED' : '');
+                }}
+              />
+              <footer className="flex flex-wrap items-center justify-between gap-2 border-t p-2 text-sm tabular-nums">
+                <Button
+                  className="min-h-11"
+                  variant="outline"
+                  disabled={busy || start === 0}
+                  onClick={() => search(filtersUsed, start - PAGE)}
+                >
+                  {label('Previous')}
+                </Button>
+                {t('inquiry.Page range', {
+                  range: rows.length ? `${start + 1}–${start + rows.length}` : '0',
+                  total: page.total_count,
+                })}
+                <Button
+                  className="min-h-11"
+                  variant="outline"
+                  disabled={busy || start + PAGE >= page.total_count}
+                  onClick={() => search(filtersUsed, start + PAGE)}
+                >
+                  {label('Next')}
+                </Button>
+              </footer>
+            </section>
+            {bill ? (
+              <article
+                ref={receipt}
+                className="min-w-0 space-y-3 rounded-lg border bg-white p-3 lg:max-h-[80vh] lg:overflow-auto"
+              >
+                <Receipt bill={bill} />
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <Button disabled={busy} className="min-h-11" onClick={() => void print()}>
+                    {t(
+                      !displayedRetry
+                        ? 'order.print_receipt'
+                        : ['FAILED', 'ERROR'].includes(outcome)
+                          ? 'order.retry_copy'
+                          : 'order.check_copy',
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy || !canModifyClosed}
+                    className="min-h-11"
+                    onClick={() => setShowTipDialog(true)}
+                  >
+                    {t('privileged_actions.tip_adjust')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy || !canModifyClosed}
+                    className="min-h-11"
+                    onClick={() => setShowReturnDialog(true)}
+                  >
+                    {t('void_return.return_refund_action')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy || !canModifyClosed}
+                    className="min-h-11"
+                    onClick={() => setShowReopenDialog(true)}
+                  >
+                    {t('void_return.reopen_adjust_action')}
+                  </Button>
+                </div>
+                {!canModifyClosed && (
+                  <p className="text-xs text-gray-600">
+                    {bill.is_return ? label('Return locked') : t('void_return.consolidated_locked_hint')}
+                  </p>
+                )}
+              </article>
+            ) : (
+              <p className="rounded-lg border bg-white p-4 text-slate-600">{label('Select a check')}</p>
+            )}
+          </div>
+        </>
       )}
 
       {bill && showReturnDialog && (

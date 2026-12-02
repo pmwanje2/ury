@@ -1,3 +1,4 @@
+import { settledPage } from '../src/test/settled-page';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -262,8 +263,7 @@ describe('POS-PR-6 UI RED/GREEN: PaymentDialog G25 reference & G22 FX tender + S
 
   it('G25 + G22: SettledBills displays payment reference_no and foreign currency tender details', async () => {
     const { default: SettledBills } = await import('../src/pages/SettledBills');
-    mockCallGet.mockResolvedValueOnce({
-      message: [
+    mockCallGet.mockResolvedValueOnce(settledPage([
         {
           name: 'POS-INV-777',
           customer: 'Walk-in Guest',
@@ -295,8 +295,7 @@ describe('POS-PR-6 UI RED/GREEN: PaymentDialog G25 reference & G22 FX tender + S
             },
           ],
         },
-      ],
-    });
+      ]));
 
     render(
       <MemoryRouter>
@@ -306,7 +305,7 @@ describe('POS-PR-6 UI RED/GREEN: PaymentDialog G25 reference & G22 FX tender + S
 
     fireEvent.click(screen.getByRole('button', { name: /Search/i }));
     const billBtn = await screen.findByText('POS-INV-777');
-    expect(billBtn.closest('button')).toHaveTextContent('UGX 350,000');
+    expect(billBtn.closest('tr')).toHaveTextContent('UGX 350,000');
     fireEvent.click(billBtn);
 
     expect(await screen.findByText(/MOMO-REF-555/)).toBeInTheDocument();
