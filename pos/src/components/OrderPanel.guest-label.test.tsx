@@ -127,3 +127,15 @@ it("shows an unoccupied named seat immediately when reopening a dine-in check", 
     Object.assign(state, { seatNames: {}, setActiveSeat: undefined, ...previous });
   }
 });
+
+it('blocks Send on a closed business date even with a dirty cart', () => {
+  const saved = state.posProfile;
+  try {
+    state.posProfile = {...saved, ...{business_date_state: 'closed'}};
+    render(<OrderPanel />);
+    const send = screen.getByRole('button', {name: 'Send'});
+    expect(send).toBeDisabled();
+    fireEvent.click(send);
+    expect(syncOrder).not.toHaveBeenCalled();
+  } finally { state.posProfile = saved; }
+});

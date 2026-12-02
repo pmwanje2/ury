@@ -145,7 +145,7 @@ function setupClosingMocks(opts?: {
           message: '[POS-CLOSE-VARIANCE-APPROVAL] Counted cash is outside this till\'s allowed variance. Recount the drawer or ask a manager to approve with their PIN and a reason.',
         });
       }
-      return Promise.resolve({ message: { name: 'POS-CLO-100', docstatus: 1 } });
+      return Promise.resolve({ message: { name: 'POS-CLO-100', docstatus: 1, next_opening_defaults: [{mode_of_payment: 'Cash', opening_amount: 150000}] } });
     }
     if (method === 'ury.ury_pos.till_controls.force_close_till') {
       return Promise.resolve({ message: { name: 'POS-CLO-101', docstatus: 1, force_closed: true } });
@@ -498,4 +498,14 @@ describe('confirmed shift closure', () => {
     expect(await screen.findByText(/Failed to fetch/)).toBeInTheDocument();
     expect(screen.queryByText('POS workspace')).toBeNull();
   });
+});
+
+it('saves counted opening floats for the closed profile after success', async () => {
+  setupClosingMocks();
+  render(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+  fireEvent.click(screen.getByRole('button', {name: /^Close POS$/i}));
+  fireEvent.click(await screen.findByRole('button', {name: /Yes, Close POS/i}));
+  await waitFor(() => expect(JSON.parse(sessionStorage.getItem('ury:next-opening:Main Till') ?? 'null'))
+    .toEqual([{mode_of_payment: 'Cash', opening_amount: 150000}]));
 });

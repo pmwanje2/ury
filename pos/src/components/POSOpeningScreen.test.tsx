@@ -1,7 +1,7 @@
-import { render, waitFor } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import POSOpeningScreen from "./POSOpeningScreen";
-import { getPOSOpeningContext } from "../lib/pos-opening-api";
+import { createPOSOpening, getPOSOpeningContext } from "../lib/pos-opening-api";
 
 vi.mock("../i18n", () => ({
   t: (key: string) => key,
@@ -70,6 +70,55 @@ describe("POSOpeningScreen", () => {
   it("handles missing callbacks", () => {
     const { container } = render(<POSOpeningScreen />);
     expect(container).toBeTruthy();
+  });
+
+  it("disables Submit when Night Audit has closed the date", async () => {
+    vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({
+      ...{business_date_closed: true},
+      company: "Test Co",
+      allowed_profiles: [{ name: "Profile 1" }],
+      selected_profile: "Profile 1",
+      payment_modes: [{mode_of_payment: "Cash", opening_amount: 50}],
+      user: "test@example.com",
+      branch: "Main",
+      restaurant: "Rest",
+      daily_close_pending: false,
+      multi_cashier: { enabled: false, main_cashier_open: false, main_cashier_configured: false },
+      permissions: { create: true, submit: true },
+    });
+
+    const view = render(<POSOpeningScreen />);
+    await view.findByText("Payment Table");
+    expect(view.getByRole("button", {name: "pos_opening.open_session"})).toBeDisabled();
+    expect(view.getByRole("alert")).toHaveTextContent("HSP-OUT-009");
+  });
+
+  it("prefills the closed till's counted cash and clears only that profile after opening", async () => {
+    const floats = JSON.stringify([{mode_of_payment: "Cash", opening_amount: 175}]);
+    sessionStorage.setItem("ury:next-opening:Profile 1", floats);
+    sessionStorage.setItem("ury:next-opening:Profile 2", floats);
+    vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({
+      company: "Test Co",
+      allowed_profiles: [{ name: "Profile 1" }],
+      selected_profile: "Profile 1",
+      payment_modes: [{mode_of_payment: "Cash", opening_amount: 50}],
+      user: "test@example.com",
+      branch: "Main",
+      restaurant: "Rest",
+      daily_close_pending: false,
+      multi_cashier: { enabled: false, main_cashier_open: false, main_cashier_configured: false },
+      permissions: { create: true, submit: true },
+    });
+
+    const view = render(<POSOpeningScreen />);
+    await view.findByText("Payment Table");
+    fireEvent.click(view.getByRole("button", {name: "pos_opening.open_session"}));
+    await waitFor(() => expect(createPOSOpening).toHaveBeenCalledWith(expect.objectContaining({
+      balance_details: [{mode_of_payment: "Cash", opening_amount: 175}],
+    })));
+    expect(sessionStorage.getItem("ury:next-opening:Profile 1")).toBeNull();
+    expect(sessionStorage.getItem("ury:next-opening:Profile 2")).toBe(floats);
+    sessionStorage.removeItem("ury:next-opening:Profile 2");
   });
 
   it("navigates to /pos/dashboard when cashier clicks Back to Dashboard", async () => {

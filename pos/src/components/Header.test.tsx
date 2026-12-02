@@ -1,3 +1,4 @@
+import { call } from '@ury/core';
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -34,7 +35,7 @@ vi.mock("./PrinterWatch", () => ({
   ),
 }));
 
-const queue = vi.hoisted(() => ({ offline: false, replaying: false, rows: [] }));
+const queue = vi.hoisted(() => ({ offline: false, replaying: false, rows: [] as unknown[] }));
 vi.mock("../offline/use-outbox", () => ({ useOutbox: () => queue }));
 
 const mockUser = vi.hoisted(() => ({ roles: [] as string[] }));
@@ -77,6 +78,7 @@ vi.mock("@ury/ui", async () => {
   return {
     ...actual,
     showToast: {
+      success: vi.fn(),
       error: vi.fn(),
     },
   };
@@ -96,6 +98,37 @@ describe("Header", () => {
     vi.clearAllMocks();
     mockPosProfile.value = null;
     mockIsPrintStatusDisabled.mockReturnValue(false);
+  });
+
+  it.each([
+    ['closed', /business date closed/i], ['expired', /end of business day/i],
+    ['unknown', /business date unavailable/i], ['audit_overdue', /2026-12-01 · Night Audit pending/i],
+  ] as const)('renders the %s business date status', (state, label) => {
+    mockPosProfile.value = {business_date_state: state, active_business_date: '2026-12-01',
+      shift_end_reason: 'business_day_end', shift_clock: '2026-12-01 09:00:00', shift_clock_received_at: Date.now()};
+    render(<BrowserRouter><Header /></BrowserRouter>);
+    expect(screen.getByText(label, {exact: false})).toBeVisible();
+    if (state === 'closed' || state === 'expired') expect(screen.getByRole('alert')).toHaveTextContent(label);
+  });
+
+  it('continues an unposted shift on the next hotel date', async () => {
+    const post = vi.spyOn(call, 'post').mockResolvedValue({message: {business_date: '2026-12-02'}});
+    mockPosProfile.value = {business_date_state: 'closed', shift_has_postings: false, shift_end_reason: 'night_audit',
+      active_opening_entry: 'OPE-1', expected_business_date: '2026-12-02'};
+    render(<BrowserRouter><Header /></BrowserRouter>);
+    await userEvent.click(screen.getByRole('button', {name: /continue on 2026-12-02/i}));
+    expect(post).toHaveBeenCalledWith('ury.ury_pos.business_date.roll_forward_unposted_shift', {pos_opening_entry: 'OPE-1'});
+    post.mockRestore();
+  });
+
+  it('disables header recovery close until pending outbox rows reconcile', () => {
+    mockPosProfile.value = {business_date_state: 'closed'};
+    queue.rows.push({state: 'pending'});
+    try {
+      render(<BrowserRouter><Header /></BrowserRouter>);
+      expect(screen.getByRole('button', {name: /close shift & carry over/i})).toBeDisabled();
+      expect(screen.getByRole('alert')).toHaveTextContent(/outbox/i);
+    } finally { queue.rows.length = 0; }
   });
 
   it("opens floor alerts from the bell and closes on Escape or backdrop click", async () => {
