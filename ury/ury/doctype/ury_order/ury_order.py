@@ -528,13 +528,16 @@ def _current_table_check_filter(table_doc):
     return {"invoice_printed": 0}
 
 
-def _oldest_table_invoice(table, filters):
+def _oldest_table_invoice(table, filters, *, prefer_unprinted=True):
+    order_by = "creation asc"
+    if prefer_unprinted and "invoice_printed" not in filters:
+        order_by = "invoice_printed asc, creation asc"
     candidates = frappe.get_all(
         "POS Invoice",
         filters=filters,
         or_filters={"restaurant_table": table, "custom_merged_tables": ["like", f"%{table}%"]},
         fields=["name", "restaurant_table", "custom_merged_tables"],
-        order_by="creation asc",
+        order_by=order_by,
     )
     return next((
         row.name for row in candidates
@@ -2679,7 +2682,7 @@ def _resolve_or_create_pos_invoice(table, invoiceNo, order_type, is_payment, che
         elif is_payment != "Payments" and not holds_until_settlement(branch):
             filters.update(_current_table_check_filter(frappe.get_doc("URY Table", table)))
 
-        invoice_name = _oldest_table_invoice(table, filters)
+        invoice_name = _oldest_table_invoice(table, filters, prefer_unprinted=not invoiceNo and is_payment != "Payments")
         if invoice_name:
             invoice = frappe.get_doc("POS Invoice", invoice_name)
             _enforce_read_permission(invoice)
