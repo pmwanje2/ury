@@ -20011,6 +20011,7 @@
   "name": "POS Invoice-custom_staff_beneficiary",
   "fieldname": "custom_staff_beneficiary",
   "fieldtype": "Link",
+  "ignore_user_permissions": 1,
   "label": "Staff Beneficiary",
   "options": "Employee",
   "module": "URY",

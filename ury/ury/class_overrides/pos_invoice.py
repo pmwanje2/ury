@@ -138,14 +138,54 @@ class CustomPOSInvoice(POSInvoice):
 		# ERPNext's apply_pricing_rule() re-applying sales-time-pricing@1 discounts.
 		# Never shield unverified client-forged rows.
 		protected_rows = self._snapshot_authorized_pricing_rows()
+		staff_sale = self.get("staff_discount_policy") and self.get("custom_staff_beneficiary") and not self.get("is_return")
+		if staff_sale:
+			# The benefit already selected the row offers. Suppress transaction-wide stacking.
+			original_ignore = self.get("ignore_pricing_rule")
+			self.ignore_pricing_rule = 1
 		try:
 			res = super().validate()
 			if protected_rows:
 				self._restore_authorized_pricing_rows(protected_rows)
 			return res
 		finally:
+			if staff_sale:
+				self.ignore_pricing_rule = original_ignore
 			if temp_offline_spt:
 				self.set_posting_time = 0
+
+	def set_missing_item_details(self, for_validate=False):
+		if not (self.get("ignore_pricing_rule") and self.get("staff_discount_policy")
+		        and self.get("custom_staff_beneficiary") and not self.get("is_return")):
+			return super().set_missing_item_details(for_validate)
+
+		from ury.ury_pos import override
+		from ury.ury_pos.discount import _is_auto_pricing_rule_row
+
+		# ERPNext interprets an existing rule + ignore_pricing_rule as a request to
+		# remove the offer. Detach only offers chosen by the API or saved unchanged.
+		verified = any(override.has_verified_approval(self, privilege)
+		               for privilege in ("staff_discount", "staff_discount_self"))
+		before = self.get_doc_before_save()
+		persisted = {row.name: row for row in before.items} if before else {}
+		identity = ("item_code", "qty", "uom", "pricing_rules", "price_list_rate",
+		            "rate", "discount_percentage", "discount_amount")
+		kept = []
+		for row in self.items:
+			if not _is_auto_pricing_rule_row(row):
+				continue
+			old = persisted.get(row.name)
+			if verified or (old and all(old.get(key) == row.get(key) for key in identity)):
+				kept.append((row, row.pricing_rules))
+				row.pricing_rules = None
+		try:
+			result = super().set_missing_item_details(for_validate)
+		finally:
+			for row, rules in kept:
+				row.pricing_rules = rules
+		for row, _ in kept:
+			self.set_pricing_rule_details(row, row)
+		return result
 
 	def validate_pos_opening_entry(self):
 		from frappe.utils import get_datetime, get_time

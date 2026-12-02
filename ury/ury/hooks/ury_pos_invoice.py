@@ -48,12 +48,6 @@ def before_validate(doc, method=None):
     else:
         sync_service_charge_on_before_validate(doc)
     prepare_staff_discount_allocation(doc)
-    if doc.get("custom_staff_beneficiary") and doc.get("staff_discount_policy") and not doc.get("is_return"):
-        # ERPNext's validate applies transaction pricing rules again after computing totals.
-        # The staff flow already selected the winning row prices.
-        doc.flags.staff_original_ignore_pricing_rule = doc.get("ignore_pricing_rule")
-        doc.ignore_pricing_rule = 1
-
 
 
 def validate_configured_covers(doc):
@@ -75,8 +69,6 @@ def validate_configured_covers(doc):
     doc.no_of_pax = normalize_covers(value, doc.order_type, profile)
 
 def validate(doc, method):
-    if "staff_original_ignore_pricing_rule" in doc.flags:
-        doc.ignore_pricing_rule = doc.flags.pop("staff_original_ignore_pricing_rule")
     validate_invoice(doc, method)
     validate_customer(doc, method)
     validate_price_list(doc, method)

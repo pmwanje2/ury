@@ -30,6 +30,7 @@ export default function StaffDiscount({ invoice, posProfile, onSaved }: Props) {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    if (query.trim().length < 2) return;
     let current = true;
     const timer = setTimeout(async () => {
       try {
