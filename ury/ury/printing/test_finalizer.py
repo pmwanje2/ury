@@ -137,7 +137,7 @@ class TestPrintJobFinalizer(FrappeTestCase):
         mock_db_set_value.assert_called_once_with(
             "POS Invoice", "INV-001", "invoice_printed", 1
         )
-        mock_release_tables.assert_called_once_with("T-01")
+        mock_release_tables.assert_called_once_with("T-01", printed=True, branch=None)
 
         mock_publish.assert_called_once()
         event, payload = mock_publish.call_args.args

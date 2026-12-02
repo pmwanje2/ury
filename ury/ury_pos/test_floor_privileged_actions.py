@@ -361,6 +361,7 @@ class FloorHarness:
         self.logs = []
         self.locks = []
         self.printer_calls = []
+        self.deliveries = []
         self.kot_transfer_calls = []
         self.kot_reprint_calls = []
         self.consolidate_calls = []
@@ -484,6 +485,12 @@ class FloorHarness:
                         h.logs.append(doc)
                         return doc
                     object.__setattr__(doc, "insert", _insert)
+                elif dt_name == "URY Receipt Delivery":
+                    def _insert(**kw):
+                        doc.name = kw.get("set_name") or str(len(h.deliveries) + 1)
+                        h.deliveries.append(doc)
+                        return doc
+                    object.__setattr__(doc, "insert", _insert)
                 elif dt_name == "URY Bill Reprint Log":
                     def _insert(**kw):
                         h.reprint_logs.append(doc)
@@ -516,7 +523,7 @@ class FloorHarness:
                 printer = SimpleNamespace(name=name)
                 def _print_doc(**kw):
                     h.printer_calls.append({"printer": name, **kw})
-                    return {"status": "Success", "extra_metadata": kw.get("extra_metadata")}
+                    return {"status": "Success", "tracking_disabled": True, "extra_metadata": kw.get("extra_metadata")}
                 printer.print_doc = _print_doc
                 return printer
             raise DoesNotExistError(f"{arg}:{name}")
@@ -582,6 +589,8 @@ class FloorHarness:
                 return list(h.reservations.values())
             if doctype == "URY User":
                 return h.branch_users
+            if doctype == "URY Receipt Delivery":
+                return h.deliveries
             if doctype == "URY Bill Reprint Log":
                 return h.reprint_logs
             if doctype == "URY Item Availability":
@@ -621,6 +630,7 @@ class FloorHarness:
             "URY Table",
             "URY Table Reservation",
             "URY Bill Reprint Log",
+            "URY Receipt Delivery",
             "URY Item Availability",
         }
         db.commit = MagicMock()
@@ -665,6 +675,8 @@ class FloorHarness:
                     row = h.branches.get(name)
                 elif doctype == "URY Restaurant":
                     row = h.restaurants.get(name)
+                elif doctype == "URY Receipt Delivery":
+                    row = next((r for r in h.deliveries if r.name == name), None)
                 elif doctype == "Item":
                     row = h.items_master.get(name)
                 elif doctype == "URY Menu":
@@ -694,6 +706,8 @@ class FloorHarness:
                 target = h.invoices.get(name)
             elif doctype == "URY Table":
                 target = h.tables.get(name)
+            elif doctype == "URY Receipt Delivery":
+                target = next((r for r in h.deliveries if r.name == name), None)
             elif doctype == "URY Bill Reprint Log":
                 target = next((r for r in h.reprint_logs if r.get("name") == name), None)
             if target is not None:
@@ -1332,7 +1346,10 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         self.assertEqual(inv.custom_bill_print_count, 1)
         self.assertEqual(child.custom_bill_print_count, 0)
 
-        # Parent INV-1 reprint must require Manager PIN + reason
+        # The changed parent has one fresh bill. An unchanged copy is gated.
+        self.ury_print.select_network_printer("Main Till", "INV-1")
+        self.assertEqual(inv.custom_bill_print_count, 2)
+        self.assertFalse(self.h.printer_calls[-1]["extra_metadata"]["is_reprint"])
         with self.assertRaisesRegex(PermissionError_, "POS-AUTH-REQUIRED"):
             self.ury_print.select_network_printer("Main Till", "INV-1", reason="GUEST_REQUEST")
 

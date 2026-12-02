@@ -68,7 +68,7 @@ class SiteContracts(TestCase):
         doc.append("items", {"item_code": "Soup", "qty": 1, "rate": 50})
         doc.run_method("before_save")
         self.assertFalse(doc.invoice_printed)
-        self.assertFalse(doc.custom_bill_print_count)
+        self.assertEqual(doc.custom_bill_print_count, 1)
         doc.db_update()
         doc.update_children()
         with self.assertRaisesRegex(frappe.ValidationError, "mandatory"):
@@ -78,8 +78,147 @@ class SiteContracts(TestCase):
             validate_invoice_print(doc, None)
             policy.assert_called_once_with("POS Profile", doc.pos_profile, "custom_enable_payment_without_printing")
         updated = receipts.prepare_receipt_delivery(doc.name, str(uuid4()))
-        self.assertEqual(updated["print_number"], 1)
+        self.assertEqual(updated["print_number"], 2)
         self.assertFalse(updated["copy_label"])
+
+    def delivered_draft(self):
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        receipt = self.prepare(docstatus=0)
+        receipts.complete_receipt_delivery(self.prefix, receipt["delivery_id"])
+        return self.invoice.reload()
+
+    def edit(self, field, value):
+        doc = self.invoice.reload()
+        doc.load_doc_before_save()
+        doc.set(field, value)
+        doc.run_method("before_save")
+        doc.db_update()
+        doc.update_children()
+        return doc
+
+    def assert_manager_required(self):
+        with patch("ury.ury_pos.floor_actions.authorize_or_perform",
+                   side_effect=frappe.PermissionError("manager required")) as authorize:
+            with self.assertRaisesRegex(frappe.PermissionError, "manager required"):
+                receipts.prepare_receipt_delivery(self.prefix, str(uuid4()))
+            self.assertTrue(authorize.call_args.kwargs["require_reason"])
+
+    def test_label_edits_preserve_delivery_and_reprint_gate(self):
+        doc = self.delivered_draft()
+        initial = doc.custom_guest_label
+        for label in ("Temporary guest", initial):
+            self.edit("custom_guest_label", label)
+            self.assertTrue(self.invoice.invoice_printed)
+            self.assert_manager_required()
+
+    def test_reverting_lines_to_delivered_content_requires_approval(self):
+        self.delivered_draft()
+        self.edit("items", [{"item_code": "Soup", "qty": 1, "rate": 50}])
+        updated = receipts.prepare_receipt_delivery(self.prefix, str(uuid4()))
+        receipts.complete_receipt_delivery(self.prefix, updated["delivery_id"])
+        self.edit("items", [])
+        self.assert_manager_required()
+        self.assertEqual(self.invoice.custom_bill_print_count, 2)
+
+    def test_return_to_legacy_delivered_contents_still_requires_manager(self):
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        first = self.prepare(docstatus=0)
+        receipts.complete_receipt_delivery(self.prefix, first["delivery_id"])
+        # A check printed before financial digests were recorded.
+        frappe.db.delete("URY Receipt Delivery", {"invoice": self.prefix})
+        self.edit("items", [{"item_code": "Soup", "qty": 1, "rate": 50}])
+        self.edit("items", [])
+        self.assert_manager_required()
+
+    def test_unconfirmed_originals_have_a_bounded_retry(self):
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        first = self.prepare(docstatus=0)
+        retry = receipts.prepare_receipt_delivery(self.prefix, str(uuid4()))
+        self.assertFalse(retry["copy_label"])
+        with self.assertRaises(frappe.ValidationError):
+            receipts.receipt_delivery_view(first["delivery_id"])
+        with self.assertRaises(frappe.ValidationError):
+            receipts.complete_receipt_delivery(self.prefix, first["delivery_id"])
+        self.assert_manager_required()
+        receipts.complete_receipt_delivery(self.prefix, retry["delivery_id"])
+        self.assertEqual(self.invoice.reload().custom_bill_print_count, 1)
+
+    def test_merged_partner_receives_print_mirror_and_can_settle(self):
+        from ury.ury.hooks.ury_pos_invoice import sync_merged_invoice, validate_invoice_print
+
+        primary = self.delivered_draft()
+        partner = row("POS Invoice", name=self.prefix + "-B", restaurant_table=self.prefix,
+                      invoice_printed=0, docstatus=0)
+        primary.custom_merged_pos_invoice = partner.name
+        def save(doc, **kw):
+            doc.load_doc_before_save()
+            doc.run_method("before_save")
+            doc.db_update()
+        with patch.object(type(partner), "save", save):
+            sync_merged_invoice(primary)
+        self.assertTrue(partner.reload().invoice_printed)
+        validate_invoice_print(partner, None)
+
+    def network_job(self):
+        from unittest.mock import Mock
+        doc = row("POS Invoice", name=self.prefix, docstatus=0, grand_total=100)
+        printer = Mock()
+        printer.print_doc.return_value = {"status": "Success", "cups_job_id": 1}
+        get_doc = frappe.get_doc
+        def lookup(doctype, *args, **kwargs):
+            if doctype == "Network Printer Settings":
+                return printer
+            return get_doc(doctype, *args, **kwargs)
+        with patch.object(frappe, "get_doc", side_effect=lookup), patch.object(
+            receipts, "validate_print_permission"
+        ), patch("ury.ury_pos.tax_determination.validate_efris_readiness"):
+            receipts.network_printing("POS Invoice", doc.name, "Printer")
+        return doc, printer.print_doc.call_args.kwargs["extra_metadata"]
+
+    def test_network_acknowledgment_advances_both_fields_once(self):
+        from ury.ury.printing.finalizer import COMPLETED, _finalize_bill
+        doc, meta = self.network_job()
+        self.assertEqual(doc.reload().custom_bill_print_count, 0)
+        self.assertFalse(doc.invoice_printed)
+        _finalize_bill("job", COMPLETED, meta, "")
+        _finalize_bill("job", COMPLETED, meta, "")
+        self.assertEqual(doc.reload().custom_bill_print_count, 1)
+        self.assertTrue(doc.invoice_printed)
+
+    def test_stale_network_job_notifies_operator(self):
+        from ury.ury.printing.finalizer import COMPLETED, _finalize_bill
+        doc, meta = self.network_job()
+        frappe.db.set_value("POS Invoice", doc.name, "grand_total", 110)
+        with patch.object(frappe, "publish_realtime") as publish:
+            _finalize_bill("job", COMPLETED, meta, "")
+        self.assertIn("invoice_print_failed", [call.args[0] for call in publish.call_args_list])
+        self.assertFalse(doc.reload().invoice_printed)
+        self.assertFalse(doc.custom_bill_print_count)
+
+    def test_floor_resolves_printed_draft_in_current_occupied_seating(self):
+        from ury.ury.doctype.ury_order import ury_order as order
+        self.table = row("URY Table", name=self.prefix, occupied=1, seating_checks=frappe.as_json([self.prefix]))
+        row("POS Invoice", name=self.prefix, restaurant_table=self.prefix, invoice_printed=1, docstatus=0)
+        original = order._oldest_table_invoice
+        class Found(Exception):
+            pass
+        def lookup(table, filters):
+            self.assertEqual(original(table, filters), self.prefix)
+            raise Found()
+        with patch.object(order, "getBranch", return_value=None), patch.object(
+            order, "get_restaurant_and_menu_name", return_value=(None, None, None)
+        ), patch.object(order, "_oldest_table_invoice", side_effect=lookup):
+            for entry in (order.get_order_invoice, order.get_table_order_context):
+                with self.subTest(entry=entry.__name__), self.assertRaises(Found):
+                    entry(self.prefix)
+
+    def test_ungrouped_check_reports_current_print_state(self):
+        from ury.ury_pos import api
+        doc = self.delivered_draft()
+        with patch.object(api, "getBranch", return_value=None):
+            state = api.get_split_group(doc.name)["print_state"]
+        self.assertEqual(state["invoice_printed"], 1)
+        self.assertEqual(state["custom_printing_time"], doc.custom_printing_time)
 
     def test_confirmation_keeps_release_and_manufacture_in_request_transaction(self):
         prepared = self.prepare()

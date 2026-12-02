@@ -100,6 +100,20 @@ describe('CaptainTables', () => {
     });
   });
 
+  it('opens the captain’s occupied table after the draft bill was printed', async () => {
+    const { getTables } = await import('../../lib/table-api');
+    const { getActiveTableOrders } = await import('../lib/captain-table-api');
+    vi.mocked(getTables).mockResolvedValueOnce([
+      { ...(await getTables('Hall A'))[0], occupied: 1 },
+    ]);
+    vi.mocked(getActiveTableOrders).mockResolvedValueOnce(new Map([['Table-1', {
+      invoiceName: 'OPEN', waiter: 'waiter-001', invoicePrinted: true, grandTotal: 100,
+    }]]));
+    render(<CaptainTables />);
+    await userEvent.click(await screen.findByTestId('table-Table-1'));
+    expect(navigate).toHaveBeenCalledWith('/order/table/Table-1');
+  });
+
   it('opens a table name containing reserved route characters', async () => {
     const { getTables } = await import('../../lib/table-api');
     vi.mocked(getTables).mockResolvedValueOnce([
