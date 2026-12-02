@@ -32,9 +32,10 @@ class ConcurrentAllowance(unittest.TestCase):
             CREATE TABLE tabEmployee(name varchar(40) PRIMARY KEY) ENGINE=InnoDB;
             INSERT INTO tabEmployee VALUES ('BEN');
             CREATE TABLE `tabPOS Invoice`(name varchar(40) PRIMARY KEY,
-                custom_staff_beneficiary varchar(40), custom_staff_discount_amount decimal(12,2),
+                custom_staff_beneficiary text, custom_staff_discount_amount decimal(12,2),
                 is_return int, docstatus int, consolidated_invoice varchar(40),
-                staff_discount_policy varchar(40), posting_date date, return_against varchar(40)) ENGINE=InnoDB;
+                staff_discount_policy varchar(40), posting_date date, return_against varchar(40),
+                INDEX idx_pos_inv_staff_beneficiary(custom_staff_beneficiary(140))) ENGINE=InnoDB;
             INSERT INTO `tabPOS Invoice` VALUES
                 ('sale','BEN',12,0,1,'','Staff','2025-02-13',NULL),
                 ('refund','BEN',-4,1,1,'','Staff','2025-03-01','sale'),

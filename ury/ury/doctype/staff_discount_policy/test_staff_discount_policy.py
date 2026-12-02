@@ -76,6 +76,29 @@ class StaffBenefits(unittest.TestCase):
     def apply(self):
         invoices.apply_staff_discount_policy(self.doc)
 
+    def test_invoice_staff_fields_fit_salama_freeze(self):
+        fixture = Path(__file__).resolve().parents[3] / "fixtures" / "custom_field.json"
+        fields = {f["fieldname"]: f for f in json.loads(fixture.read_text()) if f["dt"] == "POS Invoice"}
+        beneficiary = fields["custom_staff_beneficiary"]
+        self.assertEqual(beneficiary["fieldtype"], "Small Text")
+        self.assertIsNone(beneficiary["options"])
+        self.assertEqual(beneficiary["search_index"], 0)
+        sizes = {"Small Text": 10, "Currency": 10, "Check": 1, "Link": 562}
+        growth = sum(sizes[fields[name]["fieldtype"]] for name in (
+            "custom_staff_beneficiary", "custom_staff_discount_amount", "custom_late_after_audit"
+        ))
+        self.assertLessEqual(growth, 25)
+        self.assertLess(59948 + growth, 60000)
+
+    def test_missing_beneficiary_rejected_even_without_discount(self):
+        self.api.db.exists.return_value = None
+        self.doc.custom_staff_beneficiary = "UNKNOWN"
+        self.doc.discount_amount = 0
+        self.doc["items"] = []
+        with self.assertRaisesRegex(ValueError, "Employee"):
+            self.apply()
+        self.api.db.exists.assert_called_with("Employee", "UNKNOWN")
+
     def test_kept_pricing_rule_is_exempt_from_staff_usage(self):
         self.doc.discount_amount = 0
         self.line.distributed_discount_amount = 0
