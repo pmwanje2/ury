@@ -1,3 +1,4 @@
+import { settledPage } from '../test/settled-page';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -515,8 +516,7 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
   });
 
   it('exposes Return / Refund and Reopen / Adjust on SettledBills for non-consolidated closed checks', async () => {
-    vi.spyOn(call, 'get').mockResolvedValue({
-      message: [
+    vi.spyOn(call, 'get').mockResolvedValue(settledPage([
         {
           name: 'INV-OPEN-DAY',
           status: 'Paid',
@@ -535,8 +535,7 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
           taxes: [],
           payments: [{ mode_of_payment: 'Cash', amount: 30000 }],
         },
-      ],
-    });
+      ]));
 
     render(<MemoryRouter><SettledBills /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
