@@ -423,6 +423,7 @@ interface CloseTokens {
     closeOtherToken?: string;
     closeOtherReasonOverride?: string;
     carryToken?: string;
+    carryReasonOverride?: string;
 }
 
 const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
@@ -983,6 +984,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       const result = await closeTillWithControls({
         carry_open_checks: carrying ? 1 : undefined,
         carry_approval_token: tokens?.carryToken,
+        carry_reason: tokens?.carryReasonOverride || undefined,
         pos_profile: posProfile.name,
         pos_opening_entry: openingEntry.name,
         counted_payments: countedPaymentsPayload,
@@ -1225,7 +1227,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
     if (!pending || !openingEntry || !posProfile) return;
 
     if (pending.kind === 'carry_open_checks') {
-      await executeControlledClose({...carryTokens, carryToken: result.token});
+      await executeControlledClose({...carryTokens, carryToken: result.token, carryReasonOverride: result.reason});
       return;
     }
 
@@ -1304,8 +1306,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       return {
         privilege: closePreview.carry_privilege ?? 'carry_open_checks',
         reference: {doctype: 'POS Opening Entry', name: openingEntry.name},
-        // Settlement validates the exact five-field carry claim.
-        requireReason: false,
+        requireReason: pendingCloseApproval.needsPicker ? true : undefined,
         summaryLines: [t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount ?? 0})],
         claim: {action: 'carry_open_checks', pos_profile: posProfile.name, pos_opening_entry: openingEntry.name,
           carried_open_checks: closePreview.open_checks_count, carried_open_checks_amount: closePreview.open_checks_amount},

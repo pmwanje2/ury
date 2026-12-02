@@ -1714,6 +1714,7 @@ def close_till_with_controls(
 	tip_declarations: Any = None,
 	carry_open_checks=0,
 	carry_approval_token: str | None = None,
+	carry_reason: str | None = None,
 ) -> dict[str, Any]:
 	"""Close an open till through native POS Closing Entry with Over/Short tolerance PIN,
 	blind-close protection, close-another-till PIN, and FOR UPDATE lock against double-close."""
@@ -1836,11 +1837,16 @@ def close_till_with_controls(
 		)
 
 	if needs_carry_approval:
-		_require_till_privilege(profile, "carry_open_checks", opening.name, {
+		carry_claim = {
 			"action": "carry_open_checks", "pos_profile": profile.name, "pos_opening_entry": opening.name,
 			"carried_open_checks": len(checks),
 			"carried_open_checks_amount": _carry_amount(checks),
-		}, token=carry_approval_token, fallback_privilege="close_other_till", require_second_person=True,
+		}
+		clean_carry_reason = (carry_reason or "").strip()
+		if clean_carry_reason:
+			carry_claim["reason"] = clean_carry_reason
+		_require_till_privilege(profile, "carry_open_checks", opening.name, carry_claim,
+			token=carry_approval_token, fallback_privilege="close_other_till", require_second_person=True,
 			excluded_approvers={opening.user})
 		closing.flags.pos_carry_open_checks = True
 

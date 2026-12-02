@@ -91,7 +91,10 @@ class TestCarry(LoadedSlice2):
         self.assertFalse(preview["needs_carry_approval"])
 
     def check_real_carry_approval(self, use_picker):
+        import sys
         from ury.ury_pos.test_override import TestOverrideContract, Invalid
+
+        till_modules = {name: sys.modules[name] for name in ("frappe", "frappe.utils")}
 
         auth = TestOverrideContract()
         self.addCleanup(auth.doCleanups)
@@ -117,7 +120,9 @@ class TestCarry(LoadedSlice2):
         with self.assertRaisesRegex(Invalid, "POS-AUTH-REASON"):
             authorise(claim)
         token = authorise({**claim, "reason": reason})["token"]
-        with self.assertRaisesRegex(Exception, "POS-AUTH-CHANGED"):
+        # Closing hooks import their Frappe services lazily during submit.
+        self.enterContext(patch.dict(sys.modules, till_modules))
+        with self.assertRaisesRegex(Invalid, "POS-AUTH-CHANGED"):
             self.carry("current", token, carry_reason=reason + " changed")
         result = self.carry("current", token, carry_reason=" " + reason + " ")
         self.assertEqual(self.cs.closings[result["name"]].docstatus, 1)

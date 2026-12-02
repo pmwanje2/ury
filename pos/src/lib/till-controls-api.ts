@@ -335,6 +335,7 @@ interface ControlledCloseResult {
 export async function closeTillWithControls(payload: {
   carry_open_checks?: number;
   carry_approval_token?: string;
+  carry_reason?: string;
   pos_profile: string;
   pos_opening_entry: string;
   counted_payments: Array<{
@@ -355,6 +356,7 @@ export async function closeTillWithControls(payload: {
     counted_payments: payload.counted_payments,
   };
   if (payload.carry_open_checks) body.carry_open_checks = 1;
+  if (payload.carry_reason) body.carry_reason = payload.carry_reason;
   if (payload.carry_approval_token) body.carry_approval_token = payload.carry_approval_token;
   if (payload.over_short_reason) body.over_short_reason = payload.over_short_reason;
   if (payload.over_short_approval_token) body.over_short_approval_token = payload.over_short_approval_token;

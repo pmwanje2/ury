@@ -106,10 +106,12 @@ export default function ManagerApproval({
     [reasons, selectedReasonCode],
   );
 
+  const freeTextReason = showReasonPicker && reasons.length === 0;
   const needsNote = Boolean(selectedReasonObj && Number(selectedReasonObj.requires_note) === 1);
 
   const resolvedReasonText = useMemo(() => {
     if (!showReasonPicker) return presetReason;
+    if (freeTextReason) return reasonNote.trim();
     if (!selectedReasonObj) return '';
     const trimmedNote = reasonNote.trim();
     if (needsNote) {
@@ -119,14 +121,15 @@ export default function ManagerApproval({
       return trimmedNote ? `${selectedReasonObj.description}: ${trimmedNote}` : '';
     }
     return selectedReasonObj.description || selectedReasonObj.code;
-  }, [showReasonPicker, presetReason, selectedReasonObj, needsNote, reasonNote]);
+  }, [showReasonPicker, freeTextReason, presetReason, selectedReasonObj, needsNote, reasonNote]);
 
   const isReasonValid = useMemo(() => {
     if (!showReasonPicker) return true;
+    if (freeTextReason) return reasonNote.trim().length >= MIN_NOTE_LENGTH;
     if (!selectedReasonObj) return false;
     if (needsNote) return reasonNote.trim().length >= MIN_NOTE_LENGTH;
     return true;
-  }, [showReasonPicker, selectedReasonObj, needsNote, reasonNote]);
+  }, [showReasonPicker, freeTextReason, selectedReasonObj, needsNote, reasonNote]);
 
   const handleClose = useCallback(() => {
     setPin('');
@@ -227,7 +230,7 @@ export default function ManagerApproval({
           requireReason === true || (requireReason !== false && Boolean(policy?.requires_reason) && !presetReason);
         setPolicyRequiresReason(Boolean(policy?.requires_reason));
         if (mustAskReason) {
-          const reasonRows = await listReasons(privilege).catch(() => []);
+          const reasonRows = await listReasons(privilege);
           if (!cancelled) setReasons(reasonRows);
         }
       })
@@ -592,7 +595,15 @@ export default function ManagerApproval({
                     >
                       {t('manager_approval.reason')}
                     </label>
-                    <select
+                    {freeTextReason ? (
+                      <Textarea
+                        id="manager-approval-reason"
+                        value={reasonNote}
+                        disabled={submitting}
+                        onChange={(e) => { resetIdleTimer(); setReasonNote(e.target.value); setError(null); }}
+                        rows={2}
+                      />
+                    ) : <select
                       id="manager-approval-reason"
                       aria-label={t('manager_approval.reason')}
                       value={selectedReasonCode}
@@ -611,7 +622,7 @@ export default function ManagerApproval({
                           {r.description}
                         </option>
                       ))}
-                    </select>
+                    </select>}
                     {needsNote && (
                       <div className="space-y-1">
                         <label
