@@ -2,7 +2,7 @@
 
 import importlib
 import unittest
-from datetime import date
+from datetime import date, time, timedelta
 from unittest.mock import Mock, patch
 
 import frappe
@@ -19,15 +19,29 @@ SECOND = date(2026, 12, 2)
 class TestPostingDateConsolidation(unittest.TestCase):
 	def check_closing(self, amounts, dates):
 		path = hooks.override_doctype_class.get("POS Closing Entry")
-		controller = getattr(importlib.import_module(path.rsplit(".", 1)[0]), path.rsplit(".", 1)[1]) if path else POSClosingEntry
+		controller = (
+			getattr(importlib.import_module(path.rsplit(".", 1)[0]), path.rsplit(".", 1)[1])
+			if path
+			else POSClosingEntry
+		)
 		closing = object.__new__(controller)
 		rows = [
-			frappe._dict(pos_invoice=str(i), customer="Guest", posting_date=day,
-			             grand_total=amount, is_return=int(amount < 0))
+			frappe._dict(
+				pos_invoice=str(i),
+				customer="Guest",
+				posting_date=day,
+				grand_total=amount,
+				is_return=int(amount < 0),
+			)
 			for i, (day, amount) in enumerate(zip(dates, amounts, strict=True))
 		]
-		closing.__dict__.update(pos_invoices=rows, posting_date=SECOND, pos_opening_entry="Open",
-		                        sales_invoices=[], set_status=Mock())
+		closing.__dict__.update(
+			pos_invoices=rows,
+			posting_date=SECOND,
+			pos_opening_entry="Open",
+			sales_invoices=[],
+			set_status=Mock(),
+		)
 		with (
 			patch.object(native, "get_checks_for_pl_and_bs_accounts", return_value=[]),
 			patch.object(frappe, "db", Mock()) as db,
@@ -63,17 +77,35 @@ class TestPostingDateConsolidation(unittest.TestCase):
 
 	def test_submitted_documents_use_source_date(self):
 		for is_return in (False, True):
-			with self.subTest(is_return=is_return):
-				log = object.__new__(CustomPOSInvoiceMergeLog)
-				document = frappe._dict(name="Consolidated", save=Mock(), submit=Mock())
-				log.__dict__.update(posting_date=SECOND, posting_time="18:00:00", pos_invoices=[],
-				                    pos_closing_entry=None, get_new_sales_invoice=lambda: document,
-				                    merge_pos_invoice_into=lambda target, rows: target)
-				source = [frappe._dict(name="POS", posting_date=FIRST)]
-				if is_return:
-					log.process_merging_into_credit_notes({"Original": source})
-					self.assertEqual(document.return_against, "Original")
-				else:
-					log.process_merging_into_sales_invoice(source)
-				document.submit.assert_called_once()
-				self.assertEqual(document.posting_date, FIRST)
+			for source_day, close_time, expected in (
+				(FIRST, "01:30:00", time(21)),
+				(SECOND, "19:00:00", time(21)),
+				(SECOND, "22:15:00", time(22, 15)),
+				(SECOND, None, time(21)),
+			):
+				with self.subTest(is_return=is_return, source_day=source_day, close_time=close_time):
+					log = object.__new__(CustomPOSInvoiceMergeLog)
+					document = frappe._dict(name="Consolidated", save=Mock(), submit=Mock())
+					log.__dict__.update(
+						posting_date=source_day,
+						posting_time="01:30:00",
+						pos_invoices=[],
+						pos_closing_entry="Closing",
+						get_new_sales_invoice=lambda: document,
+						merge_pos_invoice_into=lambda target, rows: target,
+					)
+					source = [
+						frappe._dict(name="Later", posting_date=source_day, posting_time=timedelta(hours=21)),
+						frappe._dict(name="Earlier", posting_date=source_day, posting_time="20:00:00"),
+					]
+					closing = frappe._dict(posting_date=SECOND, posting_time=close_time)
+					with patch.object(frappe, "db", Mock()) as db:
+						db.get_value.return_value = closing
+						if is_return:
+							log.process_merging_into_credit_notes({"Original": source})
+							self.assertEqual(document.return_against, "Original")
+						else:
+							log.process_merging_into_sales_invoice(source)
+					document.submit.assert_called_once()
+					self.assertEqual(document.posting_date, source_day)
+					self.assertEqual(document.posting_time, expected)

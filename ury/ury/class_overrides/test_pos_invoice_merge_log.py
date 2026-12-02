@@ -1,16 +1,19 @@
 import unittest
 from datetime import date, time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
 
 from ury.ury.class_overrides.pos_invoice_merge_log import CustomPOSInvoiceMergeLog
 
 
-class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
+class TestCustomPOSInvoiceMergeLog(unittest.TestCase):
+	def setUp(self):
+		self.enterContext(patch.object(frappe, "db", Mock()))
+		self.enterContext(patch("frappe.translate.get_all_translations", return_value={}))
+
 	def test_configured_closing_time_preserves_invoice_date(self):
-		log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
+		log = object.__new__(CustomPOSInvoiceMergeLog)
 		log.pos_closing_entry = "Closing"
 		log.pos_invoices = [frappe._dict(pos_invoice="POS", posting_date=date(2026, 12, 1))]
 		log.posting_time = "14:30:00"
@@ -25,7 +28,9 @@ class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
 		with (
 			patch("frappe.db.has_column", side_effect=lambda dt, field: field == "custom_sales_closing_time"),
 			patch("frappe.db.get_value", side_effect=value),
-			patch("erpnext.accounts.doctype.pos_invoice_merge_log.pos_invoice_merge_log.POSInvoiceMergeLog.validate"),
+			patch(
+				"erpnext.accounts.doctype.pos_invoice_merge_log.pos_invoice_merge_log.POSInvoiceMergeLog.validate"
+			),
 		):
 			log.validate()
 		self.assertEqual(log.posting_date, date(2026, 12, 1))
@@ -67,7 +72,7 @@ class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
 				return ["Debtors USD - MHL"]
 			return []
 
-		merge_log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
+		merge_log = object.__new__(CustomPOSInvoiceMergeLog)
 		merge_log.company = "Maximus Hospitality Ltd"
 		merge_log.customer = "Walk-in"
 
@@ -77,7 +82,7 @@ class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
 			patch("frappe.get_all", side_effect=mock_get_all),
 			patch("frappe.db.get_single_value", return_value=0),
 			patch(
-				"erpnext.accounts.party.get_party_gle_currency",
+				"ury.ury.class_overrides.pos_invoice_merge_log.get_party_gle_currency",
 				return_value=None,
 			),
 		):
@@ -117,7 +122,14 @@ class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
 				debit_to="Debtors - MHL",
 				party_account_currency="UGX",
 			)
-			with self.assertRaisesRegex(frappe.ValidationError, r"\[POS-CLOSE-FOREIGN-RECEIVABLE\]"):
+
+			def throw(message):
+				raise frappe.ValidationError(message)
+
+			with (
+				patch("frappe.throw", side_effect=throw),
+				self.assertRaisesRegex(frappe.ValidationError, r"\[POS-CLOSE-FOREIGN-RECEIVABLE\]"),
+			):
 				merge_log._resolve_consolidated_receivable_account(
 					si_bad, [frappe._dict(debit_to="Debtors - MHL", currency="USD")]
 				)
@@ -130,11 +142,15 @@ class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
 			save=lambda: None,
 			submit=lambda: None,
 		)
-		ret_pos_1 = frappe._dict(name="POS-RET-0001", is_return=1, posting_date=date(2026, 12, 1))
-		ret_pos_2 = frappe._dict(name="POS-RET-0002", is_return=1, posting_date=date(2026, 12, 1))
+		ret_pos_1 = frappe._dict(
+			name="POS-RET-0001", is_return=1, posting_date=date(2026, 12, 1), posting_time="21:00:00"
+		)
+		ret_pos_2 = frappe._dict(
+			name="POS-RET-0002", is_return=1, posting_date=date(2026, 12, 1), posting_time="21:00:00"
+		)
 
 		with patch("frappe.db.has_column", return_value=False):
-			merge_log = CustomPOSInvoiceMergeLog({"doctype": "POS Invoice Merge Log"})
+			merge_log = object.__new__(CustomPOSInvoiceMergeLog)
 			merge_log.posting_date = date(2026, 12, 2)
 			merge_log.posting_time = time(14)
 			merge_log.get_new_sales_invoice = lambda: mock_credit_note
@@ -149,4 +165,3 @@ class TestCustomPOSInvoiceMergeLog(FrappeTestCase):
 				credit_notes,
 				{"ACC-SINV-RET-2026-00001": ["POS-RET-0001", "POS-RET-0002"]},
 			)
-

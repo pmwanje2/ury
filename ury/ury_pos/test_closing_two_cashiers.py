@@ -140,9 +140,9 @@ class TestClosingConsolidatesEveryCashier(IntegrationTestCase):
 		entry.submit()
 		return entry
 
-	def _bill_as(self, user, rate):
+	def _bill_as(self, user, rate, item=ITEM, posting_at=None):
 		price = frappe.db.get_value(
-			"Item Price", {"item_code": ITEM, "price_list": "Standard Selling"}, "name"
+			"Item Price", {"item_code": item, "price_list": "Standard Selling"}, "name"
 		)
 		if price:
 			frappe.db.set_value("Item Price", price, "price_list_rate", rate)
@@ -150,7 +150,7 @@ class TestClosingConsolidatesEveryCashier(IntegrationTestCase):
 			frappe.get_doc(
 				{
 					"doctype": "Item Price",
-					"item_code": ITEM,
+					"item_code": item,
 					"price_list": "Standard Selling",
 					"price_list_rate": rate,
 				}
@@ -162,11 +162,13 @@ class TestClosingConsolidatesEveryCashier(IntegrationTestCase):
 			invoice.company = COMPANY
 			invoice.customer = CUSTOMER
 			invoice.is_pos = 1
-			invoice.update_stock = 0
+			if posting_at:
+				invoice.set_posting_time = 1
+				invoice.posting_date, invoice.posting_time = posting_at.split()
 			invoice.append(
 				"items",
 				{
-					"item_code": ITEM,
+					"item_code": item,
 					"qty": 1,
 					"rate": rate,
 					"price_list_rate": rate,
@@ -290,3 +292,67 @@ class TestClosingConsolidatesEveryCashier(IntegrationTestCase):
 			self.assertFalse(bill.reload().consolidated_invoice)
 		for name in vouchers:
 			self.assertEqual(frappe.db.get_value("Sales Invoice", name, "docstatus"), 2)
+
+	def test_cross_midnight_close_deducts_stock_after_receipt(self):
+		from datetime import datetime
+
+		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+
+		frappe.db.savepoint("stock_close")
+		self.addCleanup(frappe.db.rollback, save_point="stock_close")
+		frappe.db.set_single_value("Stock Settings", "allow_negative_stock", 0)
+		item = frappe.get_doc(
+			dict(
+				doctype="Item",
+				item_code="_Test Overnight Stock",
+				item_group="All Item Groups",
+				stock_uom="Nos",
+				is_stock_item=1,
+			)
+		).insert()
+		warehouse = self.profile.warehouse
+		make_stock_entry(
+			company=COMPANY,
+			item_code=item.name,
+			qty=5,
+			rate=100,
+			to_warehouse=warehouse,
+			expense_account=self.profile.expense_account,
+			posting_date="2026-12-01",
+			posting_time="10:00:00",
+		)
+		opening = self._open_till()
+		opening.db_set("period_start_date", "2026-12-01 09:00:00")
+		sale = self._bill_as("Administrator", 200, item=item.name, posting_at="2026-12-01 21:00:00")
+		self.assertEqual(
+			frappe.utils.get_datetime(f"{sale.posting_date} {sale.posting_time}"), datetime(2026, 12, 1, 21)
+		)
+
+		closing = frappe.new_doc("POS Closing Entry")
+		closing.update(
+			dict(
+				pos_opening_entry=opening.name,
+				pos_profile=POS_PROFILE,
+				company=COMPANY,
+				user=HOLDER,
+				period_start_date=opening.period_start_date,
+				period_end_date="2026-12-02 01:30:00",
+				posting_date="2026-12-02",
+				posting_time="01:30:00",
+			)
+		)
+		closing.append("payment_reconciliation", {"mode_of_payment": "Cash", "closing_amount": 200})
+		closing.insert(ignore_permissions=True).submit()
+		voucher = sale.reload().consolidated_invoice
+		self.assertEqual(frappe.db.get_value("Sales Invoice", voucher, "update_stock"), 1)
+		entries = frappe.get_all(
+			"Stock Ledger Entry",
+			filters={"item_code": item.name, "warehouse": warehouse, "is_cancelled": 0},
+			fields=["posting_datetime", "actual_qty", "qty_after_transaction", "voucher_no"],
+			order_by="posting_datetime",
+		)
+		self.assertEqual(
+			[(row.posting_datetime, row.actual_qty, row.qty_after_transaction) for row in entries],
+			[(datetime(2026, 12, 1, 10), 5, 5), (datetime(2026, 12, 1, 21), -1, 4)],
+		)
+		self.assertEqual(entries[1].voucher_no, voucher)
