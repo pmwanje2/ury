@@ -3565,12 +3565,7 @@ def _closed_invoice(name, branch, *, for_update=False):
     return doc
 
 
-@frappe.whitelist()
-def search_settled_bills(branch: str | None = None, pos_profile: str | None = None,
-                         date_from: str | None = None, date_to: str | None = None,
-                         bill_no: str | None = None, table: str | None = None,
-                         start: int = 0, page_length: int = 20):
-    branch = _closed_branch(branch)
+def _closed_check_filters(branch, pos_profile, date_from, date_to, bill_no, table):
     filters = {'branch': branch, 'docstatus': 1, 'status': ['in', _CLOSED_STATUSES]}
     if date_from and date_to:
         if date.fromisoformat(date_from) > date.fromisoformat(date_to):
@@ -3584,27 +3579,128 @@ def search_settled_bills(branch: str | None = None, pos_profile: str | None = No
         filters['restaurant_table'] = table
     if pos_profile:
         filters['pos_profile'] = pos_profile
-    names = frappe.get_list('POS Invoice', filters=filters, fields=['name'], start=max(0, cint(start)),
-                            page_length=max(1, min(50, cint(page_length))), order_by='posting_date desc, posting_time desc, name desc')
+    return filters
+
+
+def _closed_check_names(filters, start, length):
+    return frappe.get_list('POS Invoice', filters=filters, fields=['name'], start=start,
+                            page_length=length, order_by='posting_date desc, posting_time desc, name desc')
+
+
+@frappe.whitelist()
+def search_settled_bills(branch: str | None = None, pos_profile: str | None = None,
+                         date_from: str | None = None, date_to: str | None = None,
+                         bill_no: str | None = None, table: str | None = None,
+                         start: int = 0, page_length: int = 20):
+    branch = _closed_branch(branch)
+    filters = _closed_check_filters(branch, pos_profile, date_from, date_to, bill_no, table)
+    names = _closed_check_names(filters, max(0, cint(start)), max(1, min(50, cint(page_length))))
     rows = []
     for row in names:
         try:
             doc = _closed_invoice(row.name, branch)
         except frappe.PermissionError:
             continue
-        data = {key: doc.get(key) for key in ('name', 'posting_date', 'posting_time', 'branch', 'restaurant_table',
-                'pos_profile', 'customer', 'cashier', 'waiter', 'currency', 'grand_total', 'net_total', 'rounded_total',
-                'order_type', 'custom_business_date', 'custom_charged_tip', 'custom_is_complimentary',
-                'custom_comp_type', 'custom_comp_reason', 'custom_comp_approver', 'discount_amount', 'additional_discount_percentage', 'paid_amount', 'change_amount', 'room_number',
-                'is_return', 'return_against', 'custom_reopened_from', 'efris_irn', 'efris_status',
-                'total_taxes_and_charges', 'outstanding_amount', 'status', 'consolidated_invoice')}
-        for child, fields in [('items', ('name', 'item_code', 'item_name', 'qty', 'rate', 'amount', 'custom_is_complimentary', 'discount_percentage')), ('taxes', ('description', 'tax_amount')),
-                              ('payments', ('mode_of_payment', 'amount', 'reference_no', 'reference_date',
-                                            'custom_tender_currency', 'custom_tender_amount',
-                                            'custom_exchange_rate', 'custom_exchange_rate_date'))]:
-            data[child] = [{key: entry.get(key) for key in fields} for entry in doc.get(child) or []]
-        rows.append(data)
+        rows.append(_closed_check_data(doc))
     return rows
+
+
+def _closed_check_data(doc):
+    data = {key: doc.get(key) for key in ('name', 'posting_date', 'posting_time', 'branch', 'restaurant_table',
+            'pos_profile', 'customer', 'cashier', 'waiter', 'currency', 'grand_total', 'net_total', 'rounded_total',
+            'order_type', 'custom_business_date', 'custom_charged_tip', 'custom_is_complimentary',
+            'custom_comp_type', 'custom_comp_reason', 'custom_comp_approver', 'discount_amount', 'additional_discount_percentage', 'paid_amount', 'change_amount', 'room_number',
+            'is_return', 'return_against', 'custom_reopened_from', 'efris_irn', 'efris_status',
+            'total_taxes_and_charges', 'outstanding_amount', 'status', 'consolidated_invoice')}
+    for child, fields in [('items', ('name', 'item_code', 'item_name', 'qty', 'rate', 'amount', 'custom_is_complimentary', 'discount_percentage')), ('taxes', ('description', 'tax_amount')),
+                          ('payments', ('mode_of_payment', 'amount', 'reference_no', 'reference_date',
+                                        'custom_tender_currency', 'custom_tender_amount',
+                                        'custom_exchange_rate', 'custom_exchange_rate_date'))]:
+        data[child] = [{key: entry.get(key) for key in fields} for entry in doc.get(child) or []]
+    return data
+
+
+_CHECK_CATEGORIES = ('paid', 'unpaid', 'room_charge', 'complimentary', 'returns')
+_CHECK_AMOUNTS = ('gross_sales', 'net_sales', 'total_tax', 'unpaid_total', 'paid_total')
+
+
+def _closed_check_categories(doc):
+    due = flt(doc.get('outstanding_amount'))
+    returned = cint(doc.get('is_return')) == 1
+    comp = cint(doc.get('custom_is_complimentary')) == 1
+    categories = {
+        'paid': doc.status in ('Paid', 'Consolidated') and due <= 0 and not returned and not comp,
+        'unpaid': due > 0,
+        'returns': returned,
+        'complimentary': comp,
+        'room_charge': doc.get('room_number') or any(
+            flt(p.get('amount')) and 'room charge' in (p.get('mode_of_payment') or '').lower()
+            for p in doc.get('payments') or []
+        ),
+    }
+    return [key for key, matches in categories.items() if matches]
+
+
+@frappe.whitelist()
+def list_settled_bills(branch: str | None = None, pos_profile: str | None = None,
+                       date_from: str | None = None, date_to: str | None = None,
+                       bill_no: str | None = None, table: str | None = None,
+                       start: int = 0, page_length: int = 20, business_date: str | None = None,
+                       status_filter: str | None = None):
+    """Count all visible checks in scope. Gross and net sales include signed returns.
+
+    Status limits the rows and total_count. All pill counts and currency subtotals
+    describe the same unfiltered scope, regardless of the requested page.
+    """
+    branch = _closed_branch(branch)
+    filters = _closed_check_filters(branch, pos_profile, date_from, date_to, bill_no, table)
+    if business_date:
+        field = 'custom_business_date' if frappe.get_meta('POS Invoice').has_field('custom_business_date') else 'posting_date'
+        filters[field] = date.fromisoformat(business_date)
+    if status_filter and status_filter not in ('all', *_CHECK_CATEGORIES):
+        frappe.throw(_('Unknown closed check status filter.'))
+
+    start = max(0, cint(start))
+    length = max(1, min(50, cint(page_length)))
+    summary = dict.fromkeys(_CHECK_AMOUNTS, 0)
+    summary.update({key + '_count': 0 for key in _CHECK_CATEGORIES})
+    summary.update(total_checks=0, by_currency={})
+    rows = []
+    total_count = 0
+    offset = 0
+    while True:
+        names = _closed_check_names(filters, offset, 200)
+        for row in names:
+            try:
+                doc = _closed_invoice(row.name, branch)
+            except frappe.PermissionError:
+                continue
+            categories = _closed_check_categories(doc)
+            summary['total_checks'] += 1
+            for key in categories:
+                summary[key + '_count'] += 1
+            amounts = {
+                'gross_sales': flt(doc.get('rounded_total') or doc.get('grand_total')),
+                'net_sales': flt(doc.get('net_total')),
+                'total_tax': flt(doc.get('total_taxes_and_charges')),
+                'unpaid_total': max(0, flt(doc.get('outstanding_amount'))),
+                'paid_total': flt(doc.get('paid_amount')),
+            }
+            currency = doc.get('currency') or ''
+            if currency not in summary['by_currency']:
+                summary['by_currency'][currency] = dict.fromkeys(_CHECK_AMOUNTS, 0)
+            for key, value in amounts.items():
+                summary[key] += value
+                summary['by_currency'][currency][key] += value
+            if status_filter in (None, '', 'all') or status_filter in categories:
+                if start <= total_count < start + length:
+                    rows.append(_closed_check_data(doc))
+                total_count += 1
+        if len(names) < 200:
+            break
+        offset += len(names)
+    return {'rows': rows, 'total_count': total_count, 'summary': summary}
+
 
 
 def _resolve_invoice_letter_head(doc) -> str | None:

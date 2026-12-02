@@ -1,5 +1,7 @@
 {
   "inquiry": {
+    "Custom": "مخصص",
+    "Page range": "{{range}} من {{total}}",
     "Business Date": "تاريخ العمل",
     "Today": "اليوم",
     "Yesterday": "أمس",

@@ -1,5 +1,7 @@
 {
   "inquiry": {
+    "Custom": "Personalizado",
+    "Page range": "{{range}} de {{total}}",
     "Business Date": "Fecha operativa",
     "Today": "Hoy",
     "Yesterday": "Ayer",

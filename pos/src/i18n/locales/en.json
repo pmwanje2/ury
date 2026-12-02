@@ -1,5 +1,7 @@
 {
   "inquiry": {
+    "Custom": "Custom",
+    "Page range": "{{range}} of {{total}}",
     "Business Date": "Business Date",
     "Today": "Today",
     "Yesterday": "Yesterday",

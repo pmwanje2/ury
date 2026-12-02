@@ -15,8 +15,8 @@ import * as printLib from "../lib/print";
 import { call, printWithQz } from "@ury/core";
 import type { PosProfileCombined } from "../lib/pos-profile-api";
 
-vi.mock("@ury/ui", () => ({
-  Input: (props: ComponentPropsWithoutRef<"input">) => <input {...props} />,
+vi.mock("@ury/ui", async (importOriginal) => ({
+  Input: (await importOriginal<typeof import("@ury/ui")>()).Input,
   Spinner: () => <div data-testid="spinner" />,
   Button: ({ children, ...props }: ComponentPropsWithoutRef<"button">) => <button {...props}>{children}</button>,
   Badge: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -97,7 +97,8 @@ vi.mock("react-router-dom", () => ({
   Link: ({ children, to }: { children?: ReactNode; to: string }) => <a href={to}>{children}</a>,
 }));
 
-vi.mock("@ury/core", () => ({
+vi.mock("@ury/core", async (importOriginal) => ({
+  currencyFractionDigits: (await importOriginal<typeof import("@ury/core")>()).currencyFractionDigits,
   getSessionUser: () => mockRootState.ordersOwner,
   formatCurrency: (amount: number) => `UGX ${amount}`,
   normalizeFrappeTime: (time?: string) => time || "2026-11-23 12:00:00",

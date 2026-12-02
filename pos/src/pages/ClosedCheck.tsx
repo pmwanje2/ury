@@ -1,62 +1,6 @@
-import { t } from '../i18n';
+import { Button } from '@ury/ui';
+import { label, type Bill, type InquirySummary } from './closed-check-data';
 import { formatMoneyAmount } from '../lib/void-return-api';
-export type Bill = {
-  name: string;
-  customer: string;
-  status: string;
-  posting_date: string;
-  posting_time: string;
-  currency: string;
-  restaurant_table: string;
-  pos_profile: string;
-  consolidated_invoice: string | null;
-  is_return?: number;
-  return_against?: string | null;
-  custom_reopened_from?: string | null;
-  room_number?: string | null;
-  efris_irn?: string | null;
-  efris_status?: string | null;
-  grand_total: number;
-  rounded_total: number;
-  outstanding_amount: number;
-  total_taxes_and_charges: number;
-  custom_charged_tip?: number;
-  order_type?: string;
-  cashier?: string;
-  custom_business_date?: string;
-  custom_is_complimentary?: number;
-  custom_comp_type?: string;
-  custom_comp_reason?: string;
-  custom_comp_approver?: string;
-  net_total?: number;
-  discount_amount?: number;
-  paid_amount?: number;
-  change_amount?: number;
-  waiter?: string;
-  items: {
-    name?: string;
-    custom_is_complimentary?: number;
-    discount_percentage?: number;
-    item_code?: string;
-    item_name: string;
-    qty: number;
-    rate?: number;
-    amount: number;
-  }[];
-  taxes: { description: string; tax_amount: number }[];
-  payments: {
-    mode_of_payment: string;
-    amount: number;
-    reference_no?: string | null;
-    reference_date?: string | null;
-    custom_tender_currency?: string | null;
-    custom_tender_amount?: number | null;
-    custom_exchange_rate?: number | null;
-  }[];
-};
-
-export const label = (key: string) => t('inquiry.' + key);
-export const quickFilters = ['All', 'Paid', 'On Account / Unpaid', 'Room Charge', 'Complimentary', 'Returns'];
 const returned = (b: Bill) => Number(b.is_return) === 1;
 const comp = (b: Bill) => Number(b.custom_is_complimentary) === 1;
 const tenders = (b: Bill) => b.payments.filter((p) => Number(p.amount) !== 0);
@@ -64,22 +8,6 @@ const total = (b: Bill) => Number(b.rounded_total || b.grand_total || 0);
 const paid = (b: Bill) => Number(b.paid_amount ?? tenders(b).reduce((sum, p) => sum + Number(p.amount), 0));
 const consolidated = (b: Bill) => Boolean(b.consolidated_invoice || b.status === 'Consolidated');
 
-export function matches(b: Bill, filter: string) {
-  switch (filter) {
-    case 'Paid':
-      return b.status === 'Paid' && !(b.outstanding_amount > 0) && !returned(b);
-    case 'On Account / Unpaid':
-      return b.outstanding_amount > 0;
-    case 'Room Charge':
-      return !!b.room_number || tenders(b).some((p) => /room charge/i.test(p.mode_of_payment));
-    case 'Complimentary':
-      return comp(b);
-    case 'Returns':
-      return returned(b);
-    default:
-      return true;
-  }
-}
 function status(b: Bill) {
   if (returned(b)) return 'Return';
   if (comp(b)) return 'Complimentary';
@@ -121,19 +49,18 @@ function Badges({ b, detail = false }: { b: Bill; detail?: boolean }) {
   );
 }
 
-export function Summary({ rows }: { rows: Bill[] }) {
-  const sums = (value: (b: Bill) => number) => {
-    const grouped = new Map<string, number>();
-    for (const b of rows) grouped.set(b.currency, (grouped.get(b.currency) || 0) + Number(value(b) || 0));
-    return Array.from(grouped, ([currency, n]) => formatMoneyAmount(n, currency)).join(' / ') || '0';
-  };
-  const returns = rows.filter(returned).length;
+export function Summary({ summary }: { summary: InquirySummary }) {
+  const sums = (field: keyof InquirySummary['by_currency'][string]) =>
+    Object.entries(summary.by_currency)
+      .map(([currency, amounts]) => formatMoneyAmount(amounts[field], currency))
+      .join(' / ') || '0';
+  const returns = summary.returns_count;
   const stats = [
-    ['Checks', String(rows.length) + (returns ? ' · ' + returns + ' ' + label('Returns') : '')],
-    ['Net Sales', sums(total)],
-    ['Collected / Paid', sums(paid)],
-    ['On Account / Due', sums((b) => b.outstanding_amount)],
-    ['VAT / Tax', sums((b) => b.total_taxes_and_charges)],
+    ['Checks', String(summary.total_checks) + (returns ? ' · ' + returns + ' ' + label('Returns') : '')],
+    ['Net Sales', sums('net_sales')],
+    ['Collected / Paid', sums('paid_total')],
+    ['On Account / Due', sums('unpaid_total')],
+    ['VAT / Tax', sums('total_tax')],
   ];
   return (
     <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -142,7 +69,7 @@ export function Summary({ rows }: { rows: Bill[] }) {
           key={title}
           className={
             'rounded-lg border p-3 ' +
-            (title === 'On Account / Due' && rows.some((b) => b.outstanding_amount > 0)
+            (title === 'On Account / Due' && summary.unpaid_total > 0
               ? 'border-amber-300 bg-amber-50'
               : 'bg-white')
           }
@@ -198,14 +125,15 @@ export function CheckList({
               }}
             >
               <td>
-                <button
+                <Button
+                  variant="link"
                   type="button"
                   disabled={busy}
                   aria-pressed={selected?.name === b.name}
                   className="min-h-11 font-mono font-bold text-blue-800"
                 >
                   {b.name}
-                </button>
+                </Button>
                 <Badges b={b} />
               </td>
               <td className="tabular-nums">
@@ -282,6 +210,11 @@ export function Receipt({ bill: b }: { bill: Bill }) {
             <tr key={r.name || i}>
               <td>
                 {r.item_name}{' '}
+                {Number(r.discount_percentage) > 0 && (
+                  <small className="block text-slate-600">
+                    {label('Discount')} {r.discount_percentage}%
+                  </small>
+                )}
                 {Number(r.custom_is_complimentary) === 1 && (
                   <span className={pill + ' bg-purple-100'}>{label('Comp')}</span>
                 )}

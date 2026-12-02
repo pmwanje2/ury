@@ -49,8 +49,8 @@ const open = () => render(<MemoryRouter initialEntries={['/orders/settled']}><Or
 
 it('reads full-scope KPIs and counts and requests each server-filtered first page', async () => {
   const get = vi.spyOn(call, 'get').mockImplementation(async (_method, params) =>
-    settledPage([{...bill, name: params.status_filter === 'unpaid' ? 'LATE-UNPAID' : bill.name}],
-      params.status_filter === 'all' ? 27 : 1));
+    settledPage([{...bill, name: params?.status_filter === 'unpaid' ? 'LATE-UNPAID' : bill.name}],
+      params?.status_filter === 'all' ? 27 : 1));
   open();
   await screen.findByText('1–1 of 27');
   for (const [title,value] of [['Net Sales','UGX 825'],['VAT / Tax','UGX 165'],['Collected / Paid','UGX 915'],['On Account / Due','UGX 75']]) {
@@ -86,6 +86,7 @@ it('tracks hydrated and rolling business dates until the operator changes the da
       await vi.waitFor(() => expect(get).toHaveBeenLastCalledWith(inquiry,expect.objectContaining({business_date})));
       expect(get.mock.lastCall?.[1]).not.toHaveProperty('date_from');
       expect(get.mock.lastCall?.[1]).not.toHaveProperty('date_to');
+      await screen.findByText(bill.name);
     }
     for (const [name,from,to] of [['Today',day(0),day(0)],['Yesterday',day(-1),day(-1)],['Last 7 Days',day(-6),day(0)]]) {
       fireEvent.click(screen.getByRole('button',{name}));
