@@ -352,9 +352,12 @@ def _staff_context(doc):
     candidates = list(outlet_policies(branch))
     if not candidates and not doc.get("custom_staff_beneficiary"):
         return None, None
-    employee = doc.get("custom_staff_beneficiary") or customer_employee(doc.get("customer"))
+    employee = doc.get("custom_staff_beneficiary")
     customer = doc.get("customer")
-    if doc.get("custom_staff_beneficiary") and customer_employee(customer) != employee:
+    linked_employee = customer_employee(customer)
+    if not employee and linked_employee:
+        employee = canonical_staff_beneficiary(linked_employee)
+    elif employee and linked_employee != employee:
         from ury.ury.doctype.staff_discount_policy.staff_discount_policy import linked_customer
         customer = linked_customer(employee)
     policy = resolve_policy(customer, employee, branch, None, doc.get("custom_business_date") or doc.posting_date, candidates)
@@ -497,6 +500,33 @@ def _header_benefit(doc):
                         for i in doc.get("items") or [])
 
 
+def _has_staff_beneficiary_column():
+    return frappe.db.table_exists("POS Invoice") and frappe.db.has_column("POS Invoice", "custom_staff_beneficiary")
+
+
+def rename_staff_beneficiary(doc, method, old_name, new_name, merge=False):
+    if _has_staff_beneficiary_column():
+        frappe.db.set_value(
+            "POS Invoice", {"custom_staff_beneficiary": old_name}, "custom_staff_beneficiary", new_name,
+            update_modified=False,
+        )
+
+
+def check_staff_beneficiary_links(doc, method=None):
+    if _has_staff_beneficiary_column() and frappe.db.exists(
+        "POS Invoice", {"custom_staff_beneficiary": doc.name, "docstatus": ["!=", 2]}
+    ):
+        frappe.throw("Cannot delete an Employee referenced as Staff Beneficiary on a POS Invoice.", frappe.LinkExistsError)
+
+
+def canonical_staff_beneficiary(beneficiary, error="Staff Beneficiary must be an existing Employee."):
+    if isinstance(beneficiary, str):
+        canonical = frappe.db.get_value("Employee", {"name": beneficiary}, "name")
+        if canonical:
+            return canonical
+    frappe.throw(error)
+
+
 def _lock_beneficiary(employee):
     frappe.db.sql(_CURRENT_READ + "SELECT name FROM `tabEmployee` WHERE name = %s FOR UPDATE", (employee,))
 
@@ -524,9 +554,9 @@ def _attribute_staff_return(doc):
         basis = _tax_basis(source, original)
         credit += abs(flt(item.qty) * flt(original.discount_amount)) * basis.gross / basis.printed
     credit = round(credit, _precision(doc))
-    employee = source.custom_staff_beneficiary
-    if employee != doc.get("custom_staff_beneficiary") and not frappe.db.exists("Employee", employee):
-        frappe.throw("The original staff check references a missing Employee.")
+    employee = canonical_staff_beneficiary(
+        source.custom_staff_beneficiary, "The original staff check references a missing Employee."
+    )
     _lock_beneficiary(employee)
     prior = frappe.db.sql(_CURRENT_READ + """
         SELECT COALESCE(SUM(ABS(custom_staff_discount_amount)), 0) FROM `tabPOS Invoice`
@@ -542,8 +572,8 @@ def _attribute_staff_return(doc):
 
 def apply_staff_discount_policy(doc, method=None):
     beneficiary = doc.get("custom_staff_beneficiary")
-    if beneficiary and (not isinstance(beneficiary, str) or not frappe.db.exists("Employee", beneficiary)):
-        frappe.throw("Staff Beneficiary must be an existing Employee.")
+    if beneficiary not in (None, ""):
+        doc.custom_staff_beneficiary = canonical_staff_beneficiary(beneficiary)
     if doc.get("is_return"):
         _attribute_staff_return(doc)
         return

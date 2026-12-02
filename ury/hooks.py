@@ -287,6 +287,10 @@ before_migrate = ["ury.ury.workflow.ury_sales_plan.install.before_migrate"]
 # Hook on document methods and events
 
 doc_events = {
+    "Employee": {
+        "after_rename": "ury.ury.hooks.ury_pos_invoice.rename_staff_beneficiary",
+        "on_trash": "ury.ury.hooks.ury_pos_invoice.check_staff_beneficiary_links",
+    },
     "WhatsApp Message": {
         "after_insert": "ury.ury.api.chairman_whatsapp.on_incoming",
     },
