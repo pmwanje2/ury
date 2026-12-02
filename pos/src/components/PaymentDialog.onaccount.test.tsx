@@ -39,3 +39,5 @@ it.each([['credit_hold', 'Credit hold'], ['overdue_blocked', 'Overdue']])(
     expect(result).toBeDisabled();
   },
 );
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));

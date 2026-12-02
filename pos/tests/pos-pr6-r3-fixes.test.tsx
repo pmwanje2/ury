@@ -439,3 +439,5 @@ describe('POS-PR-6 R3 RED -> GREEN: Controlled Close FX, UI layout, ReDoS guard,
     expect(screen.getByTestId('ctx-error').textContent).toBe('');
   });
 });
+
+vi.mock('../src/lib/business-date-refresh', () => import('../src/test/current-shift'));

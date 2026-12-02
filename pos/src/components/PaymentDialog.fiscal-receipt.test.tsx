@@ -447,3 +447,5 @@ describe("PaymentDialog fiscal receipt order", () => {
     expect(callOrder(SUBMIT)).toBeLessThan(vi.mocked(printOrder).mock.invocationCallOrder[0]);
   });
 });
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));

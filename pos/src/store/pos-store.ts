@@ -12,7 +12,7 @@ import type {
   BundleOverride,
   SelectedModifier,
 } from '../lib/menu-api';
-import { getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
+import { type BusinessDateSnapshot, getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
 import { getAvailableOutlets, setActiveOutlet, type AvailableOutlet } from '../lib/outlet-api';
 import { getMenuCourses } from '../lib/menu-course-api';
 import { t } from '../i18n';
@@ -284,6 +284,8 @@ interface POSStore extends POSState {
   initializeCart: () => Promise<void>;
   processPayment: (paymentMode: string, amount: number) => Promise<void>;
   updateOrderStatus: (orderId: string, status: Order['status']) => Promise<void>;
+  latestShift?: {profile: PosProfileCombined; data: BusinessDateSnapshot};
+  applyShiftSnapshot: (profile: string, snapshot: BusinessDateSnapshot) => void;
   fetchPosProfile: () => Promise<void>;
   fetchAvailableOutlets: () => Promise<void>;
   switchOutlet: (posProfileName: string) => Promise<void>;
@@ -523,6 +525,11 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       );
     }
   },
+
+  applyShiftSnapshot: (name, snapshot) => set(state => {
+    if (state.posProfile?.name !== name) return state;
+    return {latestShift: {profile: state.posProfile, data: snapshot}};
+  }),
 
   fetchPosProfile: async () => {
     try {

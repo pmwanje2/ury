@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import PaymentDialog from "./PaymentDialog";
 import { printOrder } from "../lib/print";
 import { call } from "@ury/core";
@@ -19,6 +19,7 @@ vi.mock("@ury/core", () => ({
   formatCurrency: (amount: number) => `Rs. ${amount.toFixed(2)}`,
   parseFrappeError: vi.fn((err: any, fallback: string) => err?.message || fallback),
   call: {
+    get: vi.fn(),
     post: vi.fn().mockResolvedValue({ ok: true }),
   },
 }));
@@ -49,6 +50,29 @@ describe("PaymentDialog", () => {
       fetchPaymentModes: vi.fn(),
       posProfile: { default_payment_mode: "Cash", enable_discount: 1, enable_payment_without_printing: 0 },
     });
+  });
+
+  it("blocks tender on a newly closed business date", async () => {
+    vi.mocked(call.get).mockResolvedValueOnce({ message: { business_date_state: "closed" } });
+    render(
+      <PaymentDialog
+        onClose={vi.fn()}
+        grandTotal={1000}
+        roundedTotal={1000}
+        invoice="INV001"
+        customer="CUST001"
+        posProfile="POS001"
+        table={null}
+        cashier="user1"
+        owner="user1"
+        fetchOrders={vi.fn()}
+        clearSelectedOrder={vi.fn()}
+      />
+    );
+    
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(call.get).toHaveBeenCalledWith("ury.ury_pos.api.get_shift_state", { pos_profile: "POS001" });
+    expect(screen.getByRole("button", { name: /floor.close_carry/ })).toBeVisible();
   });
 
   it("renders payment dialog", () => {
@@ -303,6 +327,7 @@ describe("PaymentDialog", () => {
         clearSelectedOrder={vi.fn()}
       />
     );
+    await act(async () => {});
 
     const checkbox = screen.getByRole("checkbox");
     expect((checkbox as HTMLInputElement).checked).toBe(true);
@@ -352,6 +377,7 @@ describe("PaymentDialog", () => {
         clearSelectedOrder={vi.fn()}
       />
     );
+    await act(async () => {});
 
     const payButton = screen.getByText(/payment.pay_button/);
     fireEvent.click(payButton);
@@ -395,6 +421,7 @@ describe("PaymentDialog", () => {
         order={{ invoice_printed: 0 }}
       />
     );
+    await act(async () => {});
 
     const checkbox = screen.getByRole("checkbox");
     fireEvent.click(checkbox);
@@ -437,6 +464,7 @@ describe("PaymentDialog", () => {
         order={{ invoice_printed: 1 }}
       />
     );
+    await act(async () => {});
 
     // Print receipt checkbox stays visible and checked so the fiscal receipt is never silently dropped
     const checkbox = screen.getByRole("checkbox") as HTMLInputElement;
@@ -482,6 +510,7 @@ describe("PaymentDialog", () => {
         order={{ invoice_printed: 1 }}
       />
     );
+    await act(async () => {});
 
     const checkbox = screen.getByRole("checkbox");
     fireEvent.click(checkbox);
@@ -530,6 +559,7 @@ describe("PaymentDialog", () => {
         order={{ invoice_printed: 1 }}
       />
     );
+    await act(async () => {});
 
     const checkbox = screen.getByRole("checkbox");
     fireEvent.click(checkbox);
@@ -648,6 +678,7 @@ describe("PaymentDialog", () => {
           order={{ invoice_printed: 1 }}
         />
       );
+      await act(async () => {});
 
       const checkbox = screen.getByRole("checkbox");
       fireEvent.click(checkbox);

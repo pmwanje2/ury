@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
-import type { PosProfileCombined } from './pos-profile-api';
+import type { BusinessDateSnapshot } from './pos-profile-api';
 
 // Frappe sends site-local timestamps with up to six fractional digits.
 function microseconds(stamp?: string | null) {
   if (!stamp) return NaN;
-  const fraction = (stamp.split('.')[1] ?? '').padEnd(6, '0');
-  return Date.parse(stamp.replace(' ', 'T') + 'Z') * 1000 + Number(fraction.slice(3, 6));
+  const iso = stamp.replace(' ', 'T');
+  const fraction = (iso.match(/\.(\d+)/)?.[1] ?? '').padEnd(6, '0');
+  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + 'Z';
+  return Date.parse(zoned) * 1000 + Number(fraction.slice(3, 6));
 }
 
-export function useShiftState(profile: PosProfileCombined | null) {
+export function useShiftState(profile: BusinessDateSnapshot | null) {
   const [, tick] = useState(0);
   const elapsed = Date.now() - (profile?.shift_clock_received_at ?? NaN);
   const clock = microseconds(profile?.shift_clock);
@@ -22,8 +24,18 @@ export function useShiftState(profile: PosProfileCombined | null) {
     const timer = setTimeout(() => tick(n => n + 1), Math.min(next, 2147483647));
     return () => clearTimeout(timer);
   }, [next]);
-  if (remaining <= 0) return 'expired';
-  if (remaining < 3600000) return 'expiring';
+  const state = profile?.business_date_state;
+  if (state === 'closed' || profile?.business_date_closed) return 'closed';
+  if (!state || state === 'unknown') return 'unknown';
+  if (profile?.shift_clock_received_at !== undefined || profile?.shift_clock != null) {
+    if (!Number.isFinite(clock) || !Number.isFinite(elapsed)) return 'unknown';
+    if (profile.shift_post_until && !Number.isFinite(remaining)) return 'unknown';
+  } else if (state === 'current' || state === 'audit_overdue') {
+    return 'unknown';
+  }
+  if (state === 'expired' || remaining <= 0) return 'expired';
+  if (state === 'expiring' || remaining < 3600000) return 'expiring';
+  // Pre-188 cached profiles can carry the retired transition until the first refresh.
   if (untilLagging <= 0) return 'lagging';
-  return profile?.business_date_state ?? 'current';
+  return profile?.audit_overdue ? 'audit_overdue' : state;
 }

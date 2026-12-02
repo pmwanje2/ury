@@ -1,3 +1,4 @@
+import { readOpeningFloat, clearOpeningFloat } from '../lib/next-opening-defaults';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Store, RefreshCw, AlertTriangle, Lock, LogOut } from 'lucide-react';
 import { Button, Badge, Select, SelectItem, Spinner, showToast } from '@ury/ui';
@@ -86,6 +87,12 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
       if (sequence !== closeSequence?.current && (data.daily_close_pending || data.occupied_entry)) {
         return void loadContext(posProfile);
       }
+      const defaults = readOpeningFloat(data.selected_profile ?? '');
+      setBalances(data.payment_modes.map(mode => ({
+        mode_of_payment: mode.mode_of_payment,
+        opening_amount: defaults.find(row => row.mode_of_payment === mode.mode_of_payment)?.opening_amount ?? mode.opening_amount ?? 0,
+      })));
+      setZeroBalanceConfirmed(false);
       setContext(data);
       if (data.daily_close_pending && data.selected_profile === activeProfile) {
         onError?.('dailyClosePending', undefined, dailyCloseOpeningId(data));
@@ -107,18 +114,6 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
   useEffect(() => {
     loadContext(activeProfile);
   }, []);
-
-  useEffect(() => {
-    if (!context) return;
-
-    setBalances(
-      context.payment_modes.map((mode) => ({
-        mode_of_payment: mode.mode_of_payment,
-        opening_amount: mode.opening_amount ?? 0,
-      }))
-    );
-    setZeroBalanceConfirmed(false);
-  }, [context]);
 
   const handleProfileChange = async (value: string) => {
     if (value === context?.selected_profile) return;
@@ -165,7 +160,7 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
     return BLOCKING_ERROR_NONE;
   }, [context, isLoading]);
 
-  const canSubmit =
+  const canSubmit = !context?.business_date_closed &&
     !isLoading &&
     !isSubmitting &&
     blockingError === BLOCKING_ERROR_NONE &&
@@ -230,6 +225,7 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
       });
 
       if (request !== requestRef.current) return;
+      clearOpeningFloat(context.selected_profile);
       showToast.success(t('pos_opening.session_opened_success'));
       onSuccess?.();
     } catch (err) {
@@ -360,6 +356,9 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
         </div>
 
         <div className="px-8 py-6 space-y-8">
+          {(context?.business_date_preview || context?.expected_business_date) && <p>{t('floor.date_label')} <strong>{context.business_date_preview || context.expected_business_date}</strong></p>}
+          {context?.business_date_closed ? <div role="alert" className="rounded bg-red-100 p-3 text-red-900">HSP-OUT-009 · {t('floor.closed')}</div> :
+            context?.audit_overdue && <div role="status" className="rounded bg-amber-100 p-3 text-amber-900">{t('floor.audit_pending', {date: context.business_date_preview || context.expected_business_date || ''})}</div>}
           {/* Session Details */}
           <section className="space-y-4">
             <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wider">

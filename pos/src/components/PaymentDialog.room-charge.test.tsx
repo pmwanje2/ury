@@ -213,3 +213,5 @@ describe("Room Charge with a room lookup method on the POS Profile", () => {
     expect(checkRoomButton()).toBeNull();
   });
 });
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));

@@ -1,4 +1,4 @@
-import { storageClose, admissionOvertaken, reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
+import { storageClose, admissionOvertaken, reconcileOnlineOpening, openingRevocationSnapshot, clearConfirmedOpening, POS_SHIFT_CLOSED, isOpeningRevoked, writeConfirmedOpening, REVOCATIONS, readConfirmedOpening, readConfirmedProfileOpening, REVOKED_OPENING_PREFIX } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
@@ -370,9 +370,9 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       setIsLoading(false);
     } catch (error) {
       if (!isCurrent()) return;
-      const confirmed = !verifyContinue && isLinkDown(error) && offlineCaptureEnabled(posProfile) ? readConfirmedOpening(key) : null;
-      if (confirmed && !closed.has(confirmed.name) && confirmed.pos_profile === posProfile.name && confirmed.company === posProfile.company &&
-          (posProfile.custom_daily_pos_close !== 1 || confirmed.daily_pos_close === true)) {
+      const confirmed = !verifyContinue && isLinkDown(error) && offlineCaptureEnabled(posProfile)
+        ? readConfirmedProfileOpening(key, posProfile) : null;
+      if (confirmed && !closed.has(confirmed.name)) {
         if (confirmed.daily_pos_close && confirmed.business_day_end_ms !== undefined) {
           setActiveCutoff({ deadline: confirmed.business_day_end_ms, offline: true });
         }

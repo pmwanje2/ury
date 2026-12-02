@@ -1,3 +1,5 @@
+import { withEmptyOutbox } from '../offline/outbox';
+import { assertOfflineActionAllowed } from '../offline/cashier';
 import { call } from '@ury/core';
 import { listReasons, type OverrideReason } from './override-api';
 import type { CashMovementType } from './till-cash-api';
@@ -105,6 +107,11 @@ export interface ClosedTillRow {
 }
 
 export interface TillClosePreview {
+  open_checks_amount?: number;
+  needs_carry_approval?: boolean;
+  carry_privilege?: string;
+  is_other_till?: boolean;
+  business_date_state?: string;
   pos_profile: string;
   pos_opening_entry: string;
   opening_user: string;
@@ -321,7 +328,16 @@ export interface ControlledCloseTipDeclaration {
   remarks?: string;
 }
 
+interface ControlledCloseResult {
+  name: string;
+  docstatus: number;
+  next_opening_defaults?: import('./next-opening-defaults').OpeningFloat[];
+}
+
 export async function closeTillWithControls(payload: {
+  carry_open_checks?: number;
+  carry_approval_token?: string;
+  carry_reason?: string;
   pos_profile: string;
   pos_opening_entry: string;
   counted_payments: Array<{
@@ -335,12 +351,15 @@ export async function closeTillWithControls(payload: {
   close_other_reason?: string;
   period_end_date?: string;
   tip_declarations?: ControlledCloseTipDeclaration[];
-}): Promise<{ name: string; docstatus: number }> {
+}): Promise<ControlledCloseResult> {
   const body: Record<string, unknown> = {
     pos_profile: payload.pos_profile,
     pos_opening_entry: payload.pos_opening_entry,
     counted_payments: payload.counted_payments,
   };
+  if (payload.carry_open_checks) body.carry_open_checks = 1;
+  if (payload.carry_reason) body.carry_reason = payload.carry_reason;
+  if (payload.carry_approval_token) body.carry_approval_token = payload.carry_approval_token;
   if (payload.over_short_reason) body.over_short_reason = payload.over_short_reason;
   if (payload.over_short_approval_token) body.over_short_approval_token = payload.over_short_approval_token;
   if (payload.close_other_approval_token) body.close_other_approval_token = payload.close_other_approval_token;
@@ -349,11 +368,14 @@ export async function closeTillWithControls(payload: {
   if (payload.tip_declarations && payload.tip_declarations.length > 0) {
     body.tip_declarations = payload.tip_declarations;
   }
-  const res = await call.post<{ message: { name: string; docstatus: number } }>(
-    'ury.ury_pos.till_controls.close_till_with_controls',
-    body,
-  );
-  return res.message;
+  return withEmptyOutbox(async () => {
+    await assertOfflineActionAllowed('till close');
+    const res = await call.post<{ message: ControlledCloseResult }>(
+      'ury.ury_pos.till_controls.close_till_with_controls',
+      body,
+    );
+    return res.message;
+  });
 }
 
 export async function reopenTill(payload: {

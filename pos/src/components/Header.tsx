@@ -1,8 +1,10 @@
+import { useBusinessDateRefresh } from '../lib/business-date-refresh';
+import { ShiftRecovery, tillCloseBlocked } from './ShiftRecovery';
 import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-session';
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
 import { t, tUser } from '../i18n';
-import { Link, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import {
   Command,
   User,
@@ -50,6 +52,7 @@ const Header = () => {
     searchQuery,
     setSearchQuery,
     setShowVoluntaryClosing,
+    applyShiftSnapshot,
     posProfile,
     activeServingPeriod,
     activeTaxSummary,
@@ -60,6 +63,7 @@ const Header = () => {
     activeTaxSummary?.tax_category ||
     null;
   const outbox = useOutbox(posProfile, user);
+  const closeBlocked = tillCloseBlocked(outbox);
   const printStatusDisabled = isPrintStatusDisabled(posProfile);
   const { orderSearchQuery, setOrderSearchQuery } = useRootStore();
   const [orderSearchInput, setOrderSearchInput] = useState(orderSearchQuery);
@@ -70,8 +74,11 @@ const Header = () => {
   const [showShiftReport, setShowShiftReport] = useState(false);
   const posProfileName = posProfile?.name;
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
-  const shiftState = useShiftState(posProfile);
-  const activeBusinessDate = posProfile?.active_business_date || null;
+  const {data} = useBusinessDateRefresh(posProfileName, posProfile?.branch, true, applyShiftSnapshot);
+  const shift = data ?? posProfile;
+  const shiftState = useShiftState(shift);
+  const activeBusinessDate = data?.business_date_state === 'unknown'
+    ? posProfile?.active_business_date : shift?.active_business_date;
   const shiftReportAvailable = Boolean(posProfile?.shift_report_available);
 
   // Determine placeholder and handlers based on route
@@ -261,12 +268,12 @@ const Header = () => {
           )}
 
           {/* G44: Operational Business Date badge (hidden when siteops#8609 absent) */}
-          {shiftState === 'expired' && <div role="alert" className="rounded bg-red-700 px-2 py-1 text-white">
-            <strong>{t('floor.expired')}</strong> {!outbox.offline && !outbox.replaying && !outbox.rows.length && <Link className="underline" to="/settings#close-shift">{t('header.close_shift')}</Link>}
-          </div>}
-          {shiftState === 'expiring' && <span className="rounded bg-red-100 px-2 py-1 text-red-800">{t('floor.expires', { time: posProfile?.shift_post_until?.slice(11, 16) ?? '' })}</span>}
+          {(shiftState === 'closed' || shiftState === 'expired') && <ShiftRecovery closeBlocked={closeBlocked} data={shift} expired={shiftState === 'expired'} close={() => setShowVoluntaryClosing(true)} />}
+          {shiftState === 'unknown' && <span className="rounded bg-gray-100 px-2 text-gray-700">{t('floor.date_unknown')}</span>}
+          {shiftState === 'audit_overdue' && <span className="rounded bg-amber-100 px-2 text-amber-900">{t('floor.audit_pending', {date: activeBusinessDate ?? shift?.expected_business_date ?? ''})}</span>}
+          {shiftState === 'expiring' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">{t('floor.expires', { time: shift?.shift_post_until?.slice(11, 16) ?? '' })}</span>}
           {shiftState === 'lagging' && <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">{t('floor.day_close')}</span>}
-          {shiftState === 'current' && activeBusinessDate && (
+          {(shiftState === 'current' || shiftState === 'unknown') && activeBusinessDate && (
             shiftReportAvailable ? (
               <button
                 type="button"
@@ -361,7 +368,7 @@ const Header = () => {
                   <Button
                     variant="ghost"
                     className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
-                    disabled={outbox.offline || outbox.replaying || outbox.rows.length > 0}
+                    disabled={closeBlocked}
                     onClick={handleCloseShift}
                   >
                     <Lock className="w-4 h-4 me-3" />

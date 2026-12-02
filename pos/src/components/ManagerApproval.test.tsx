@@ -308,6 +308,20 @@ describe('ManagerApproval (B2a unified Simphony/SAP prompt)', () => {
     );
   });
 
+  it('surfaces a reason-list outage and lets the manager retry', async () => {
+    mockServer({requiresReason: true});
+    const get = vi.mocked(call.get);
+    const original = get.getMockImplementation()!;
+    get.mockImplementation((method, params) => method.endsWith('.list_reasons')
+      ? Promise.reject(new Error('Gateway unavailable')) : original(method, params));
+    render(<ManagerApproval open posProfile="Main Till" privilege="close_other_till" reference="OPE-1"
+      summaryLines={[]} claim={{}} onApproved={vi.fn()} onCancel={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(t('manager_approval.load_failed'));
+    get.mockImplementation(original);
+    await userEvent.click(screen.getByRole('button', {name: t('common.retry')}));
+    expect(await screen.findByRole('option', {name: 'Other'})).toBeInTheDocument();
+  });
+
   it('retries both lookups after an approver request fails', async () => {
     mockServer();
     const get = vi.mocked(call.get);

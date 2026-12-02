@@ -1,4 +1,4 @@
-import { clearAppStorage, purgeOfflineSession } from '@ury/core';
+import { clearAppStorage, isLinkDown, purgeOfflineSession } from '@ury/core';
 import { logoutWithFloorMarker } from '../lib/floor-session';
 import { t } from '../i18n';
 import { v4 as uuid } from 'uuid';
@@ -123,10 +123,11 @@ export function resolveOfflineTender(
 }
 
 export async function submitSettlementOfflineAware<T>({ profile, user, invoice, customer, table, cashier, owner,
-  clientOrderId, amount, due, modeOfPayment, reference, referenceDate, roomNumber, discount, tip, orderType, fiscalReceiptRequested = 1, onlineSettle }: {
+  clientOrderId, amount, due, modeOfPayment, reference, referenceDate, roomNumber, discount, tip, orderType, fiscalReceiptRequested = 1, serverOnly = false, confirmedOutage = false, onlineSettle }: {
   profile: OfflineProfile; user: OfflineUser; invoice: string; customer?: string; table?: string | null;
   cashier?: string; owner?: string; clientOrderId?: string | null; amount: number; due: number; modeOfPayment: string;
   reference?: string; referenceDate?: string; roomNumber?: string; discount?: number; tip?: number; orderType?: string;
+  serverOnly?: boolean; confirmedOutage?: boolean;
   fiscalReceiptRequested?: 0 | 1;
   onlineSettle: (ids?: { clientOrderId: string; roundId: string }) => Promise<T>;
 }) {
@@ -140,9 +141,12 @@ export async function submitSettlementOfflineAware<T>({ profile, user, invoice, 
   ) || 0;
   const exceedsHalo = haloLimit > 0 && amount > haloLimit + 1e-6;
   // A short named-account settlement leaves a balance owed and stays online-only.
-  const queueable = !!kind && canSettleOffline(profile, user) && !(discount && discount > 0)
+  const queueable = !serverOnly && !!kind && canSettleOffline(profile, user) && !(discount && discount > 0)
     && !(tip && tip > 0) && !exceedsHalo && Number.isFinite(due) && amount >= due - offlineTolerance(profile.currency);
-  if (!queueable) return { offline: false as const, response: await onlineSettle() };
+  if (!queueable) {
+    if (confirmedOutage) await assertOfflineActionAllowed('online invoice settlement');
+    return { offline: false as const, response: await onlineSettle() };
+  }
   const existing = clientOrderId
     ? (await queue.list()).find((row) => row.client_order_id === clientOrderId && row.state === 'pending')
     : undefined;
@@ -150,26 +154,28 @@ export async function submitSettlementOfflineAware<T>({ profile, user, invoice, 
     clientOrderId: existing?.client_order_id || clientOrderId || uuid(),
     roundId: existing?.rounds[existing.rounds.length - 1]?.round_id || uuid(),
   };
-  try {
-    return { offline: false as const, response: await onlineSettle(ids) };
-  } catch (error) {
-    if (!gatewayStatusOf(error)) throw error;
-    queue.reachable = false;
-    const cleanedRoom = roomNumber?.trim() || undefined;
-    const settlement: OfflineSettlement = {
-      kind: kind!, mode_of_payment: modeOfPayment, amount, reference, fiscal_receipt_requested: fiscalReceiptRequested,
-      ...(referenceDate ? { reference_date: referenceDate } : {}),
-      ...(cleanedRoom ? { room_number: cleanedRoom } : {}),
-    };
-    if (existing && !existing.settlement && !existing.next_round) {
-      const entry = await queue.settle(existing.client_order_id, settlement);
-      return { offline: true as const, entry };
+  if (!confirmedOutage || navigator.onLine) {
+    try {
+      return { offline: false as const, response: await onlineSettle(ids) };
+    } catch (error) {
+      if (!(confirmedOutage ? isLinkDown(error) : gatewayStatusOf(error))) throw error;
     }
-    const entry = await queue.queueGatewaySettlement({
-      clientOrderId: ids.clientOrderId, roundId: ids.roundId, invoice, customer, table, cashier, owner, orderType, settlement,
-    });
+  }
+  queue.reachable = false;
+  const cleanedRoom = roomNumber?.trim() || undefined;
+  const settlement: OfflineSettlement = {
+    kind: kind!, mode_of_payment: modeOfPayment, amount, reference, fiscal_receipt_requested: fiscalReceiptRequested,
+    ...(referenceDate ? { reference_date: referenceDate } : {}),
+    ...(cleanedRoom ? { room_number: cleanedRoom } : {}),
+  };
+  if (existing && !existing.settlement && !existing.next_round) {
+    const entry = await queue.settle(existing.client_order_id, settlement);
     return { offline: true as const, entry };
   }
+  const entry = await queue.queueGatewaySettlement({
+    clientOrderId: ids.clientOrderId, roundId: ids.roundId, invoice, customer, table, cashier, owner, orderType, settlement,
+  });
+  return { offline: true as const, entry };
 }
 
 export const settleOfflineOrder = ({ profile, user, clientOrderId, kind, modeOfPayment, amount, reference }:

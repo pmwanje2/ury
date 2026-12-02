@@ -190,3 +190,5 @@ it('computes bill discount on pre-tip subtotal and autofills amount due includin
   fireEvent.focus(cashInput);
   expect(cashInput.value).toBe('110');
 });
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
