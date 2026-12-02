@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { showToast } from "@ury/ui";
+import type { ManagerApprovalProps } from "./ManagerApproval";
 import OrderPanel from "./OrderPanel";
 import { syncOrder } from "../lib/order-api";
 
@@ -138,4 +140,39 @@ it('blocks Send on a closed business date even with a dirty cart', () => {
     fireEvent.click(send);
     expect(syncOrder).not.toHaveBeenCalled();
   } finally { state.posProfile = saved; }
+});
+
+const approval = vi.hoisted(() => vi.fn());
+vi.mock('./ManagerApproval', () => ({
+  default: (props: ManagerApprovalProps) => {
+    approval(props);
+    return <button onClick={() => props.onApproved({token: 'PIN', approverName: 'Manager', reason: 'Reason', note: 'Note'})}>Approve</button>;
+  },
+}));
+
+it.each([
+  ['pickup_other_check', {owner_waiter: 'Sam'}, 'pickup_approval_token', 'Sam'],
+  ['order_type_change', {from_order_type: 'Delivery', to_order_type: 'Take Away'}, 'order_type_approval_token', 'Delivery → Take Away'],
+  ['guest_count_change', {from_pax: 2, to_pax: 4}, 'guest_count_approval_token', '2 → 4'],
+  ['reduce_sent_qty', {reductions: [{delta: -1}]}, 'approval_token', 'UGX 500'],
+  ['void_sent_item', {lines: [{delta: -2}]}, 'approval_token', 'UGX 500'],
+] as const)('uses the %s challenge on Orders → Edit', async (privilege, claim, token, summary) => {
+  Object.assign(state, {isUpdatingOrder: true, orderId: 'INV-1'});
+  vi.mocked(syncOrder).mockRejectedValueOnce(Object.assign(new Error('POS-AUTH-REQUIRED'), {
+    pos_auth_challenge: {privilege, claim, amount: 500},
+  }));
+  await submit();
+  expect(approval).toHaveBeenCalledWith(expect.objectContaining({privilege, claim, amount: 500,
+    summaryLines: expect.arrayContaining([expect.stringContaining(summary)])}));
+  fireEvent.click(screen.getByText('Approve'));
+  await waitFor(() => expect(syncOrder).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(syncOrder).mock.calls[1][0]).toMatchObject({[token]: 'PIN'});
+});
+
+it('asks for a reload when neither the server nor the cart identifies a reduction', async () => {
+  Object.assign(state, {isUpdatingOrder: true, orderId: 'INV-1'});
+  vi.mocked(syncOrder).mockRejectedValueOnce(new Error('POS-AUTH-REQUIRED'));
+  await submit();
+  expect(showToast.error).toHaveBeenCalledWith(expect.stringMatching(/reload the order/i));
+  expect(approval).not.toHaveBeenCalled();
 });

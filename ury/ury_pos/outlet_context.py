@@ -621,6 +621,7 @@ def shift_state(pos_profile, user=None, *, opening=None):
         "shift_end_reason": window.get("reason") or ("audit_stuck" if current_audit else None),
         "shift_has_postings": bool(start and shift_has_postings(pos_profile, start)),
         "open_checks_count": frappe.db.count("POS Invoice", {"pos_profile": pos_profile, "docstatus": 0}),
+        "shift_started_at": str(start) if start else None,
         "shift_post_until": str(deadline) if deadline else None,
         "shift_clock": str(now),
         "active_opening_entry": active_shift.get("name") if active_shift else None,

@@ -119,7 +119,7 @@ class TestShiftWindow(unittest.TestCase):
 	def test_before_opening(self):
 		self.invoice.posting_date = "2026-11-23"
 		self.invoice.posting_time = "21:30:00"
-		self.check_refused()
+		self.check_refused("001: Posting time falls before open shift Bar shift started")
 
 	def test_same_evening(self):
 		self.invoice.posting_date = "2026-11-23"
@@ -152,7 +152,7 @@ class TestShiftWindow(unittest.TestCase):
 		self.invoice.posting_time = "22:00:00"
 		self.check_allowed()
 		self.invoice.posting_time = "22:00:00.000001"
-		self.check_refused()
+		self.check_refused(r"001: Open shift Bar shift .*has exceeded 24 hours.*Close Shift")
 
 	def test_opening_date_only_delegates(self):
 		self.meta.side_effect = lambda doctype: Mock(has_field=lambda field: doctype == "POS Opening Entry")

@@ -1,6 +1,6 @@
 import { call } from '@ury/core';
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Header from "./Header";
 import { BrowserRouter } from "react-router-dom";
@@ -98,6 +98,20 @@ describe("Header", () => {
     vi.clearAllMocks();
     mockPosProfile.value = null;
     mockIsPrintStatusDisabled.mockReturnValue(false);
+  });
+
+  it('links to Sessions after the active opening exceeds 24 hours', () => {
+    vi.useFakeTimers();
+    try {
+      mockPosProfile.value = {active_opening_entry: 'OPE', shift_started_at: '2026-12-01 08:03:00',
+        shift_clock: '2026-12-02 08:03:00', shift_clock_received_at: Date.now()};
+      const {unmount} = render(<BrowserRouter><Header /></BrowserRouter>);
+      const warning = () => screen.queryByRole('link', {name: 'header.shift_expired_close'});
+      expect(warning()).toBeNull();
+      act(() => vi.advanceTimersByTime(60000));
+      expect(warning()).toHaveAttribute('href', '/sessions');
+      unmount();
+    } finally { vi.useRealTimers(); }
   });
 
   it.each([

@@ -201,6 +201,7 @@
     "clear": "مسح"
   },
   "header": {
+    "shift_expired_close": "انتهت الوردية (أكثر من ٢٤ ساعة) — إغلاق الوردية",
     "search_placeholder_default": "ابحث عن الطلبات، عناصر القائمة، أو العملاء...",
     "search_placeholder_orders": "رقم الفاتورة أو الطاولة أو الضيف أو النادل",
     "search_placeholder_menu": "ابحث في القائمة",
@@ -578,6 +579,7 @@
     "save_button": "حفظ التعليق"
   },
   "errors": {
+    "reload_stale_order": "تم تحديث الطلب على جهاز آخر. أعد تحميل الطلب قبل حفظ تغييراتك.",
     "pos_profile_not_found": "لم يتم العثور على ملف تعريف نقطة البيع",
     "pos_profile_not_loaded": "لم يتم تحميل ملف تعريف نقطة البيع بعد",
     "user_not_logged_in": "المستخدم غير مسجل الدخول",
@@ -1432,6 +1434,7 @@
     "x_report_recent_no_sales": "سجل الفتح دون بيع"
   },
   "manager_approval": {
+    "reduce_sent_summary": "تقليل الكمية في {{count}} من البنود المرسلة",
     "title": "يلزم تفويض المدير",
     "subtitle": "يعتمد المدير هذا الإجراء برقم PIN الخاص به. تبقى جلسة الصندوق الخاصة بك مسجلة الدخول.",
     "manager": "المدير",
@@ -1500,6 +1503,7 @@
     "error_wrong_password": "كلمة المرور الحالية غير مطابقة. تبقى جلسة الصندوق الخاصة بك نشطة."
   },
   "privileged_actions": {
+    "reduce_sent_qty": "الموافقة على تقليل الكمية المرسلة",
     "price_override": "تعديل السعر",
     "price_override_title": "تعديل سعر السطر",
     "open_item": "صنف بسعر مفتوح",
