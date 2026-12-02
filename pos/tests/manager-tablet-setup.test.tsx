@@ -137,6 +137,21 @@ describe('POS Header manager tablet setup access', () => {
     expect(container.textContent).not.toContain('Pair this tablet');
   });
 
+  it('unpairs a paired manager browser and returns to /pos', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('window', new Proxy(window, {
+      get(target, key) {
+        if (key === 'location') return { assign };
+        if (key === 'floor_pad') return { paired: true, till_open: false };
+        return Reflect.get(target, key, target);
+      },
+    }));
+    await openManagerMenu();
+    await act(async () => button('Unpair this browser').click());
+    expect(fixtures.callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.unpair_device');
+    expect(assign).toHaveBeenCalledWith('/pos');
+  });
+
   it('shows both manager actions after the native permission lookup succeeds', async () => {
     await openManagerMenu();
 
@@ -305,6 +320,18 @@ describe('Pair this tablet dialog', () => {
 });
 
 describe('manager tablet setup translations', () => {
+  it.each([
+    ['en', 'POS manager'],
+    ['ar', 'مدير نقطة البيع'],
+    ['fr', 'responsable du point de vente'],
+    ['es', 'responsable del punto de venta'],
+  ])('explains manager recovery in %s', async (language, manager) => {
+    await initI18n(language);
+    const guidance = t('floor_pin.paired_guidance');
+    expect(guidance).toContain(manager);
+    expect(guidance).toContain('/pos');
+  });
+
   it.each([
     ['en', 'Staff PINs'],
     ['ar', 'أرقام PIN للموظفين'],

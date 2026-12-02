@@ -71,10 +71,10 @@ class TestPosFloorPad(unittest.TestCase):
                 inspect.unwrap(controller.start_floor_sso)("company")
             authorize.assert_not_called()
 
-    def check_navigation(self, path, params, site, *, cookie=None, device=None):
+    def check_navigation(self, path, params, site, *, cookie=None, device=None, client_headers=None):
         from ury.ury_pos import floor_pin
 
-        headers = {"Sec-Fetch-Dest": "document", "Sec-Fetch-Site": site}
+        headers = {"Sec-Fetch-Dest": "document", "Sec-Fetch-Site": site, **(client_headers or {})}
         if cookie:
             headers["Cookie"] = cookie
         request = Request.from_values(path=path, query_string=params, headers=headers)
@@ -84,6 +84,30 @@ class TestPosFloorPad(unittest.TestCase):
             patch.object(floor_pin, "_device", return_value=device),
         ):
             floor_pin.check_social_callback_context()
+
+    def test_paired_callback_renders_recovery_page(self):
+        path = "/api/method/frappe.integrations.oauth2_logins.custom/maximus"
+        with self.assertRaises(HTTPException) as refused:
+            self.check_navigation(path, {"code": "private-code"}, "same-origin", device=object(),
+                                  client_headers={"Accept": "text/html"})
+        response = refused.exception.get_response()
+        self.assertEqual((response.status_code, response.mimetype), (403, "text/html"))
+        html = response.get_data(as_text=True)
+        for text in ("local POS PIN or password", "ask a POS manager", "/pos", 'href="/login"', "Back to Sign In"):
+            self.assertIn(text, html)
+        for text in ("Session Expired", "clear site cookies", "private-code"):
+            self.assertNotIn(text, html)
+
+    def test_paired_callback_returns_json_to_api_clients(self):
+        for headers in ({"Accept": "application/json"}, {"X-Requested-With": "XMLHttpRequest"}):
+            with self.subTest(headers=headers):
+                with self.assertRaises(HTTPException) as refused:
+                    self.check_navigation("/login", {"cmd": "frappe.integrations.oauth2_logins.login_via_google"},
+                                          "same-origin", device=object(), client_headers=headers)
+                response = refused.exception.get_response()
+                self.assertEqual((response.status_code, response.mimetype), (403, "application/json"))
+                self.assertIn("URY_FLOOR_SSO_PAIRED_FORBIDDEN", response.get_json()["message"])
+                self.assertIn("POS manager", response.get_json()["message"])
 
     def test_callback_requests_cookie_check_regardless_of_fetch_metadata(self):
         params = {"code": "code", "state": "state"}
@@ -105,7 +129,9 @@ class TestPosFloorPad(unittest.TestCase):
     def test_callback_reentry_requires_device_or_probe(self):
         path = "/api/method/frappe.integrations.oauth2_logins.custom/id"
         returned = {"code": "code", "state": "state", "_ury_cookie_check": "1"}
-        self.check_navigation(path, returned, "cross-site", device=object())
+        with self.assertRaises(HTTPException) as refused:
+            self.check_navigation(path, returned, "cross-site", device=object())
+        self.assertEqual(refused.exception.get_response().status_code, 403)
         self.check_navigation(path, returned, "same-origin", cookie="__Host-ury-social-cookie-check=1")
         with self.assertRaises(frappe.AuthenticationError):
             self.check_navigation(path, returned, "same-origin")

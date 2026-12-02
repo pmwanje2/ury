@@ -18,6 +18,7 @@ Refusal ids (closed, append-only):
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -156,13 +157,39 @@ def _social_logins():
 		return []
 
 
-PAIRED_SSO_REFUSAL = "Central sign-in is disabled on paired floor tablets. Sign in with a floor PIN or use a workstation."
+PAIRED_SSO_REFUSAL = (
+	"This browser is paired as a POS floor device. Sign in with your local POS PIN or password, "
+	"or ask a POS manager to unpair this browser from /pos."
+)
 
 
 def restrict_floor_login_context(context):
-	"""Remove the native /login provider links before rendering a paired tablet's page."""
+	"""Hide native SSO entry points on paired tablets before an IdP session can start."""
 	if context.get("provider_logins") and _device() is not None:
 		context.update(provider_logins=[], social_login=False)
+
+
+def _reject_paired_social_callback(request):
+	from werkzeug.exceptions import Forbidden
+	from werkzeug.wrappers import Response
+
+	message = frappe._(PAIRED_SSO_REFUSAL)
+	if (request.headers.get("X-Requested-With") == "XMLHttpRequest"
+		or request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json"):
+		content = json.dumps({"message": f"URY_FLOOR_SSO_PAIRED_FORBIDDEN: {message}"})
+		mimetype = "application/json"
+	else:
+		title = escape(frappe._("Sign-in unavailable"))
+		link = escape(frappe._("Back to Sign In"))
+		content = (f'<!doctype html><meta charset="utf-8"><title>{title}</title>'
+			f'<main><h1>{title}</h1><p>{escape(message)}</p><a href="/login">{link}</a></main>')
+		mimetype = "text/html"
+
+	raise Forbidden(response=Response(content, status=403, mimetype=mimetype, headers={
+		"Cache-Control": "no-store",
+		"Referrer-Policy": "no-referrer",
+		"Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+	}))
 
 
 def check_social_callback_context():
@@ -182,7 +209,9 @@ def check_social_callback_context():
 		):
 			return
 	if _device() is not None:
-		return  # The login template and on_social_login both have the device cookie.
+		if callback:
+			_reject_paired_social_callback(request)
+		return
 	probe = "__Host-ury-social-cookie-check"
 	if request.cookies.get(probe) == "1":
 		return  # This Strict cookie arrived, so the Strict pairing cookie could arrive too.
@@ -276,6 +305,32 @@ def pair_device(pos_profile, label):
 		httponly=True, secure=True, samesite="Strict", max_age=400 * 86400,
 	)
 	profile.add_comment("Info", f"Floor tablet '{escape(label)}' paired by {escape(frappe.session.user)}")
+
+
+@frappe.whitelist(methods=["POST"])
+def unpair_device():
+	user = frappe.session.user
+	if not user or user == "Guest":
+		_not_permitted("Sign in to unpair this browser.")
+
+	device = _device()
+	if device:
+		profile, _, label = device
+		if not frappe.has_permission("POS Profile", "write", profile):
+			_not_permitted("This tablet cannot be unpaired.")
+		profile.add_comment("Info", f"Floor tablet '{escape(label)}' unpaired by {escape(user)}")
+	else:
+		# A stale or invalid cookie cannot establish which profile to authorize.
+		profiles = frappe.get_list("POS Profile", pluck="name", limit_page_length=0)
+		if not any(frappe.has_permission("POS Profile", "write", name) for name in profiles):
+			_not_permitted("This tablet cannot be unpaired.")
+		if not frappe.request.cookies.get(DEVICE_COOKIE):
+			return
+		add_authentication_log(f"Stale floor tablet pairing cleared by {escape(user)}", user)
+
+	frappe.local.cookie_manager.set_cookie(
+		DEVICE_COOKIE, "", max_age=0, httponly=True, secure=True, samesite="Strict",
+	)
 
 
 def _managed_profile(pos_profile):

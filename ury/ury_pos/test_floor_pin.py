@@ -304,7 +304,6 @@ class TestFloorPin(unittest.TestCase):
 		from ury import hooks
 		self.assertIn("ury.ury_pos.floor_pin.check_social_callback_context", hooks.before_request)
 		self.assertIn("ury.ury_pos.floor_pin.validate_floor_sso_login", hooks.on_social_login)
-		self.assertIn("ury.ury_pos.floor_pin.restrict_floor_login_context", hooks.update_website_context)
 
 	def test_paired_tablet_refuses_native_and_pos_social_login(self):
 		api = self.pair()
@@ -329,16 +328,61 @@ class TestFloorPin(unittest.TestCase):
 					api.validate_floor_sso_login(self.user, provider, {"auth_time": 1000})
 				cache.delete.assert_called_with("ury_floor_sso_state:abc")
 
-	def test_native_login_page_hides_providers_on_paired_device(self):
+	def test_login_context_hides_providers_only_while_paired(self):
+		from ury import hooks
 		api = self.pair()
-		context = {"provider_logins": [{"name": "id"}], "social_login": True}
-		api.restrict_floor_login_context(context)
-		self.assertEqual(context, {"provider_logins": [], "social_login": False})
+		self.assertIn("ury.ury_pos.floor_pin.restrict_floor_login_context",
+			getattr(hooks, "update_website_context", []))
+		providers = [{"name": "maximus"}]
+		for paired in (True, False):
+			with self.subTest(paired=paired):
+				if not paired:
+					self.frappe.request.cookies.clear()
+				context = {"provider_logins": providers.copy(), "social_login": True}
+				api.restrict_floor_login_context(context)
+				self.assertEqual(context["provider_logins"], [] if paired else providers)
+				self.assertEqual(context["social_login"], not paired)
 
-	def test_native_login_page_keeps_providers_on_unpaired_device(self):
-		context = {"provider_logins": [{"name": "id"}], "social_login": True}
-		self.api().restrict_floor_login_context(context)
-		self.assertEqual(context, {"provider_logins": [{"name": "id"}], "social_login": True})
+	def test_unpair_refuses_guest_and_nonwriters_without_expiring_cookie(self):
+		api = self.pair()
+		for role in ("Guest", "URY Captain", "Cashier"):
+			with self.subTest(role=role):
+				self.frappe.session.user = role
+				self.frappe.has_permission.side_effect = lambda *args: role == "Guest"
+				self.frappe.local.cookie_manager.set_cookie.reset_mock()
+				self.refused("URY_FLOOR_PIN_NOT_PERMITTED", Denied, lambda: api.unpair_device())
+				self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+
+	def test_unpair_checks_exact_profile_expires_cookie_and_audits(self):
+		api = self.pair()
+		self.profile.add_comment.reset_mock()
+		self.frappe.has_permission.reset_mock()
+		api.unpair_device()
+		self.frappe.has_permission.assert_called_with("POS Profile", "write", self.profile)
+		self.frappe.local.cookie_manager.set_cookie.assert_called_with(
+			"ury_floor_device", "", max_age=0, httponly=True, secure=True, samesite="Strict")
+		comment = self.profile.add_comment.call_args.args[1]
+		for detail in ("Floor tablet A", "unpaired", self.frappe.session.user):
+			self.assertIn(detail, comment)
+
+	def test_revoked_cookie_requires_a_writable_profile(self):
+		api = self.pair()
+		self.profile.custom_floor_device_epoch = 1
+		self.frappe.get_list.return_value = ["Floor POS"]
+		self.frappe.has_permission.side_effect = lambda *args: False
+		self.refused("URY_FLOOR_PIN_NOT_PERMITTED", Denied, lambda: api.unpair_device())
+		self.frappe.has_permission.side_effect = lambda *args: True
+		api.unpair_device()
+		self.assertEqual(self.frappe.local.cookie_manager.set_cookie.call_args.kwargs["max_age"], 0)
+		self.audit.assert_called_once_with("Stale floor tablet pairing cleared by manager@example.test",
+			"manager@example.test")
+
+	def test_unpair_without_cookie_changes_nothing_for_writer(self):
+		self.frappe.get_list.return_value = ["Floor POS"]
+		self.api().unpair_device()
+		self.audit.assert_not_called()
+		self.profile.add_comment.assert_not_called()
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
 
 	def test_personal_social_login_does_not_require_auth_time_but_keeps_callback_identity(self):
 		api = self.api()
