@@ -179,6 +179,7 @@ def _offers(doc, policy):
 
 
 def _preview(doc, outlet, employee):
+    employee = invoices.canonical_staff_beneficiary(employee)
     emp = frappe.get_doc("Employee", employee)
     if emp.status != "Active" or emp.company != outlet["company"]:
         frappe.throw(frappe._("Choose an active employee in this outlet’s company."), frappe.PermissionError)
@@ -223,6 +224,7 @@ def apply_staff_discount(invoice, employee, approval_token=None, reason=None):
     preview = _preview(doc, outlet, employee)
     if not preview.eligible:
         frappe.throw(preview.refusal_message)
+    employee = preview.beneficiary
     user = frappe.db.get_value("Employee", employee, "user_id")
     excluded = {user.casefold()} if user else set()
     actors = _actors(doc)

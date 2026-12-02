@@ -260,10 +260,13 @@ override_doctype_class = {
 	# site; each URY report now supplies its own optional-filter defaults instead.
 }
 
+after_sync = ["ury.patches.v3_46.convert_staff_beneficiary.ensure_index"]
+
 # HUF-optional: seeds/self-heals the "URY Dashboard Assistant" Agent record
 # on every migrate. Safe to define even when huf is not installed — the
 # function itself no-ops when "huf" isn't in the installed apps list.
 after_migrate = [
+    "ury.patches.v3_46.convert_staff_beneficiary.ensure_index",
     "ury.ury.ai_tools.agent_seeding.after_migrate",
     # Maximus fork: hide_setup_sidebar_options is not run on migrate. On every migrate it hid
     # Role Permissions, User Permissions and Data Import, which site governance depends on.
@@ -284,6 +287,10 @@ before_migrate = ["ury.ury.workflow.ury_sales_plan.install.before_migrate"]
 # Hook on document methods and events
 
 doc_events = {
+    "Employee": {
+        "after_rename": "ury.ury.hooks.ury_pos_invoice.rename_staff_beneficiary",
+        "on_trash": "ury.ury.hooks.ury_pos_invoice.check_staff_beneficiary_links",
+    },
     "WhatsApp Message": {
         "after_insert": "ury.ury.api.chairman_whatsapp.on_incoming",
     },

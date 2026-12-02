@@ -169,6 +169,45 @@ class StaffCheck(unittest.TestCase):
         with self.assertRaisesRegex(frappe.ValidationError, "30"):
             staff.apply_staff_discount(following.name, self.colleague)
 
+    def test_preview_and_apply_use_canonical_employee(self):
+        from ury.ury_pos import staff_discount as staff
+
+        sale = self.sale()
+        variant = self.colleague.lower() + " "
+        self.assertEqual(staff.preview_staff_discount(sale.name, variant).beneficiary, self.colleague)
+        self.assertEqual(staff.apply_staff_discount(sale.name, variant)["beneficiary"], self.colleague)
+        self.assertEqual(sale.reload().custom_staff_beneficiary, self.colleague)
+
+    def test_employee_rename_then_merge_carries_submitted_usage(self):
+        from frappe.model.rename_doc import rename_doc
+        from ury.ury_pos import staff_discount as staff
+
+        sale = self.discounted_meal()
+        sale.payments[0].amount = sale.grand_total
+        sale.submit()
+        following = self.sale()
+        frappe.set_user("Administrator")
+        renamed = rename_doc("Employee", self.colleague, self.prefix + "-Renamed")
+        self.assertEqual(sale.reload().custom_staff_beneficiary, renamed)
+        merged = self.employee("Survivor")
+        rename_doc("Employee", renamed, merged, merge=True)
+        self.assertEqual(sale.reload().custom_staff_beneficiary, merged)
+        self.assertEqual(staff.preview_staff_discount(following.name, merged).used_in_period, 90)
+
+    def test_employee_deletion_respects_invoice_status(self):
+        sale = self.discounted_meal()
+        frappe.set_user("Administrator")
+        for status in (0, 1):
+            sale.db_set("docstatus", status)
+            with self.assertRaises(frappe.LinkExistsError):
+                frappe.delete_doc("Employee", self.colleague)
+        sale.db_set("docstatus", 2)
+        frappe.delete_doc("Employee", self.colleague)
+        self.assertFalse(frappe.db.exists("Employee", self.colleague))
+        unrelated = self.employee("Unreferenced")
+        frappe.delete_doc("Employee", unrelated)
+        self.assertFalse(frappe.db.exists("Employee", unrelated))
+
     def test_short_search(self):
         from ury.ury_pos import staff_discount as staff
         for short in ("", " ", "a"):
