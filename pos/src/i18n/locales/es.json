@@ -207,7 +207,7 @@
     "open_workspace": "Ir al escritorio",
     "search_placeholder_reservations": "Buscar reservas por cliente, mesa...",
     "switch_waiter": "Cambiar de mesero",
-    "unpair_browser": "Desvincular este navegador",
+    "unpair_browser": "Desvincular este dispositivo",
     "pair_tablet": "Vincular esta tableta",
     "staff_pins": "PIN del personal",
     "till_cash": "Caja",
@@ -1020,7 +1020,9 @@
     "refused": "Ese PIN no funcionó. Pide un PIN nuevo a un encargado.",
     "locked": "El acceso con PIN está pausado en esta tableta. Avisa a un encargado.",
     "provider": "Iniciar sesión con {{name}}",
-    "paired_guidance": "Este navegador está vinculado como dispositivo de sala del punto de venta. Inicia sesión con tu PIN o contraseña local del punto de venta, o pide al responsable del punto de venta que desvincule este navegador desde /pos.",
+    "manager_pin": "PIN de sala del responsable",
+    "confirm_unpair": "¿Desvincular este dispositivo y cerrar sesión? Se desactivará el acceso con PIN.",
+    "paired_guidance": "Para acceder con Maximus, pide al responsable del punto de venta que desvincule el dispositivo desde /pos.",
     "local_password": "O inicia sesión con la contraseña local",
     "retry_pin": "Volver a intentar con PIN",
     "till_closed": "El turno de caja está cerrado. Inicia sesión en el equipo de un gerente para abrirlo o vuelve a intentar con PIN cuando esté abierto.",
@@ -1030,6 +1032,7 @@
     "try_again": "No se pudo comprobar el PIN. Inténtalo de nuevo."
   },
   "pair_tablet": {
+    "warning": "La vinculación desactiva el acceso con Maximus en este navegador. Usa un dispositivo de caja compartido. Un responsable debe autorizar la desvinculación.",
     "description": "Pon un nombre a esta tableta de sala para que el personal entre con PIN. No vincules una caja.",
     "label": "Nombre de la tableta",
     "placeholder": "Tableta de sala 1",

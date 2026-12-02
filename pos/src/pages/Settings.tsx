@@ -1,3 +1,5 @@
+import UnpairDeviceButton from '../components/UnpairDeviceButton';
+import { getFloorPad } from '../lib/floor-session';
 import { useState } from 'react';
 import { Badge, Button, Card, CardContent } from '@ury/ui';
 import { t } from '../i18n';
@@ -33,6 +35,7 @@ function SecurityControls({ userName, posProfileName }: { userName: string; posP
           </CardContent>
         </Card>
       )}
+      {canManagePins && getFloorPad().paired && <UnpairDeviceButton user={userName} />}
       {canManagePins && posProfileName && (
         <Card>
           <CardContent className="space-y-3 p-4">

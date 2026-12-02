@@ -106,6 +106,11 @@ export function clearTabConfirmation(): void {
   sessionStorage.removeItem(RECOVERY_MARKER);
 }
 
+export function resetGuestTab(): void {
+  clearTabConfirmation();
+  if (window.name === LOCKED_TAB_NAME) window.name = '';
+}
+
 export function needsFloorReconciliation(): boolean {
   try {
     return !!sessionStorage.getItem(RECOVERY_MARKER);

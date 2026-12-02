@@ -141,14 +141,15 @@ describe('POS Header manager tablet setup access', () => {
     const assign = vi.fn();
     vi.stubGlobal('window', new Proxy(window, {
       get(target, key) {
+        if (key === 'confirm') return () => true;
         if (key === 'location') return { assign };
         if (key === 'floor_pad') return { paired: true, till_open: false };
         return Reflect.get(target, key, target);
       },
     }));
     await openManagerMenu();
-    await act(async () => button('Unpair this browser').click());
-    expect(fixtures.callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.unpair_device');
+    await act(async () => button('Unpair this device').click());
+    expect(fixtures.callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.unpair_device', { expected_user: fixtures.root.user.name });
     expect(assign).toHaveBeenCalledWith('/pos');
   });
 
@@ -263,6 +264,7 @@ describe('Pair this tablet dialog', () => {
   it('requires a non-blank label and refuses labels over 80 characters before posting', async () => {
     const PairTabletDialog = await dialog('PairTabletDialog');
     await render(<PairTabletDialog open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
+    expect(container.textContent).toContain('disables Sign in with Maximus');
     const input = container.querySelector<HTMLInputElement>('input[name="tablet_label"]')!;
     const form = container.querySelector('form')!;
 

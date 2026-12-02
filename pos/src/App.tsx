@@ -33,13 +33,14 @@ import ChatWidget, {
   type ChatWidgetHandle,
 } from './components/chat/ChatWidget';
 
-function useAiSettings() {
+function useAiSettings(authenticated: boolean) {
   // Fail-closed: no AI surface renders until the backend explicitly says
   // {enabled: true}. Any fetch failure (network, permissions, etc.) leaves
   // this false rather than defaulting open.
   const [aiEnabled, setAiEnabled] = useState(false);
 
   useEffect(() => {
+    if (!authenticated) return;
     let cancelled = false;
 
     (async () => {
@@ -58,9 +59,9 @@ function useAiSettings() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [authenticated]);
 
-  return aiEnabled;
+  return authenticated && aiEnabled;
 }
 
 
@@ -145,18 +146,19 @@ function TableRoute() {
   return <Table transfer={useLocation().state?.transfer} />;
 }
 
-function App() {
+function Workspace() {
   const user = useRootStore((state) => state.user);
   const {
     initializeApp, posProfile
   } = usePOSStore();
   const chatRef = useRef<ChatWidgetHandle>(null);
-  const aiEnabled = useAiSettings();
+  const authenticated = !!user && user.name !== 'Guest' && !user.provisional;
+  const aiEnabled = useAiSettings(authenticated);
   const provisional = useRootStore((state) => state.user?.provisional);
 
   useEffect(() => {
-    initializeApp();
-  }, [initializeApp]);
+    if (user && user.name !== 'Guest') initializeApp();
+  }, [initializeApp, user?.name]);
 
   useEffect(() => {
     return installDrawerKickListener({
@@ -179,6 +181,73 @@ function App() {
     });
   }, []);
 
+  return (
+    <PrinterWatchProvider>
+      <KotAlertListener />
+      <POSOpeningProvider>
+        {/*
+          PLAN.md item 4: ActiveReportProvider + the floating ChatWidget
+          are mounted once here, wrapping the whole routed app shell, so
+          every page under both the pos/ dashboard routes and the
+          captain "Order" routes shares one chat instance and one
+          active-report context. ChatWidgetRefProvider hands the same
+          instance's ref down to any page's ⌘K AskBar (see
+          components/chat/AskBar.tsx) without prop-threading it through
+          AppLayout.
+        */}
+        <ActiveReportProvider>
+          <AiEnabledProvider enabled={aiEnabled}>
+            <ChatWidgetRefProvider chatRef={chatRef}>
+              <Routes>
+                <Route element={<AppLayout />}>
+                  <Route index element={<Navigate to={provisional ? "/register" : homePath(user, posProfile)} replace />} />
+                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/register" element={<RegisterRoute />} />
+                  <Route path="/tables" element={<TableRoute />} />
+                  <Route path="/table" element={<TableRoute />} />
+                  <Route path="/orders" element={<Orders />} />
+                  <Route path="/orders/settled" element={<Orders />} />
+                  <Route path="/reservations" element={<Reservations />} />
+                  <Route path="/settings" element={<Settings />} />
+                  <Route path="/sessions" element={<OpenEntries />} />
+                  <Route path="/open-entries" element={<OpenEntries />} />
+                </Route>
+                {/*
+                  Captain "Order" module — its own shell, sibling to the
+                  Cashier POS routes above, not nested under AppLayout
+                  (PLAN.md §6/§10: own navigation, mobile-first, not the
+                  desktop Header/Footer shell). This Router (basename
+                  "/ury") is already the outer app-nesting layer that mounts
+                  "/pos" today, so "/order" sits alongside it here rather
+                  than in a separate outer router file.
+                */}
+                <Route
+                  path="/order"
+                  element={
+                    <CaptainRouteGuard>
+                      <CaptainTables />
+                    </CaptainRouteGuard>
+                  }
+                />
+                <Route
+                  path="/order/table/:table"
+                  element={
+                    <CaptainRouteGuard>
+                      <CaptainOrder />
+                    </CaptainRouteGuard>
+                  }
+                />
+              </Routes>
+              {aiEnabled && <ChatWidget ref={chatRef} />}
+            </ChatWidgetRefProvider>
+          </AiEnabledProvider>
+        </ActiveReportProvider>
+      </POSOpeningProvider>
+    </PrinterWatchProvider>
+  );
+}
+
+export default function App() {
   useEffect(() => {
     const lang = getActiveLanguage();
     // Direction comes from the locale file's _meta.direction, not a hardcoded language list.
@@ -186,77 +255,12 @@ function App() {
     document.documentElement.dir = isRtl ? 'rtl' : 'ltr';
     document.documentElement.lang = lang || 'en';
   }, []);
-  return (
-    <PrinterWatchProvider>
-      <ToastProvider />
-      <KotAlertListener />
-      <Router basename="/pos">
-        <RoutedScreenSizeProvider>
-          <AuthGuard>
-            <POSOpeningProvider>
-              {/*
-                PLAN.md item 4: ActiveReportProvider + the floating ChatWidget
-                are mounted once here, wrapping the whole routed app shell, so
-                every page under both the pos/ dashboard routes and the
-                captain "Order" routes shares one chat instance and one
-                active-report context. ChatWidgetRefProvider hands the same
-                instance's ref down to any page's ⌘K AskBar (see
-                components/chat/AskBar.tsx) without prop-threading it through
-                AppLayout.
-              */}
-              <ActiveReportProvider>
-                <AiEnabledProvider enabled={aiEnabled}>
-                  <ChatWidgetRefProvider chatRef={chatRef}>
-                    <Routes>
-                      <Route element={<AppLayout />}>
-                        <Route index element={<Navigate to={provisional ? "/register" : homePath(user, posProfile)} replace />} />
-                        <Route path="/dashboard" element={<Dashboard />} />
-                        <Route path="/register" element={<RegisterRoute />} />
-                        <Route path="/tables" element={<TableRoute />} />
-                        <Route path="/table" element={<TableRoute />} />
-                        <Route path="/orders" element={<Orders />} />
-                        <Route path="/orders/settled" element={<Orders />} />
-                        <Route path="/reservations" element={<Reservations />} />
-                        <Route path="/settings" element={<Settings />} />
-                        <Route path="/sessions" element={<OpenEntries />} />
-                        <Route path="/open-entries" element={<OpenEntries />} />
-                      </Route>
-                      {/*
-                        Captain "Order" module — its own shell, sibling to the
-                        Cashier POS routes above, not nested under AppLayout
-                        (PLAN.md §6/§10: own navigation, mobile-first, not the
-                        desktop Header/Footer shell). This Router (basename
-                        "/ury") is already the outer app-nesting layer that mounts
-                        "/pos" today, so "/order" sits alongside it here rather
-                        than in a separate outer router file.
-                      */}
-                      <Route
-                        path="/order"
-                        element={
-                          <CaptainRouteGuard>
-                            <CaptainTables />
-                          </CaptainRouteGuard>
-                        }
-                      />
-                      <Route
-                        path="/order/table/:table"
-                        element={
-                          <CaptainRouteGuard>
-                            <CaptainOrder />
-                          </CaptainRouteGuard>
-                        }
-                      />
-                    </Routes>
-                    {aiEnabled && <ChatWidget ref={chatRef} />}
-                  </ChatWidgetRefProvider>
-                </AiEnabledProvider>
-              </ActiveReportProvider>
-            </POSOpeningProvider>
-          </AuthGuard>
-        </RoutedScreenSizeProvider>
-      </Router>
-    </PrinterWatchProvider>
-  );
+  return <>
+    <ToastProvider />
+    <Router basename="/pos">
+      <RoutedScreenSizeProvider>
+        <AuthGuard><Workspace /></AuthGuard>
+      </RoutedScreenSizeProvider>
+    </Router>
+  </>;
 }
-
-export default App;

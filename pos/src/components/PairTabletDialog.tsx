@@ -75,6 +75,7 @@ const PairTabletDialog = ({ open, onOpenChange, posProfile }: PairTabletDialogPr
             <DialogDescription>{t('pair_tablet.description')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-2 px-6 pb-6">
+            <p className="text-sm text-amber-800">{t('pair_tablet.warning')}</p>
             <label htmlFor="tablet_label" className="block text-sm font-medium text-gray-700">
               {t('pair_tablet.label')}
             </label>

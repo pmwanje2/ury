@@ -3,7 +3,7 @@ import { v4 as uuid } from 'uuid';
 import { readGeneration, writeGeneration, readLogoutMarker, readLogoutOwner, writeLogoutMarker } from './logout-store';
 import { hasWebLocks, queuedOrderOwner, withEmptyOutbox, withOutboxLogin } from '../offline/outbox';
 import { showToast } from '@ury/ui';
-import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedByPin, type FloorAuthMethod, confirmedTabUser, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation, setFloorSessionMarker } from './floor-tab';
+import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedByPin, type FloorAuthMethod, confirmedTabUser, clearTabConfirmation, resetGuestTab, observeTabGeneration, revokeTabConfirmation, setFloorSessionMarker } from './floor-tab';
 export { hasFloorSessionMarker, hasRecoveryConfirmation, needsFloorReconciliation, setFloorSessionMarker } from './floor-tab';
 import { useEffect } from 'react';
 import { call, disconnectQzPrinter, getSessionUser, logout, watchIdle } from '@ury/core';
@@ -131,7 +131,7 @@ function newestGeneration(durable: string | undefined): string {
 }
 
 export async function currentFloorGeneration(): Promise<string> {
-  return newestGeneration(await readGeneration());
+  return newestGeneration(typeof indexedDB === 'undefined' ? undefined : await readGeneration());
 }
 
 async function rotateGeneration(current: string): Promise<string> {
@@ -194,6 +194,49 @@ export async function clearFloorLogoutFailureMarker(): Promise<void> {
   clearLogoutMirrors();
 }
 
+// A fresh page may inherit a locked tab even after the server ended its session.
+export async function recoverGuestBoot(generation: string, stillBooting: () => boolean): Promise<boolean> {
+  try {
+    return await withEmptyOutbox(async () => {
+      const guest = await call.get<{ message: boolean }>('ury.ury_pos.floor_pin.is_guest_session');
+      if (guest.message !== true || generation !== await currentFloorGeneration() || !stillBooting()) return false;
+      await clearFloorLogoutFailureMarker();
+      if (generation !== await currentFloorGeneration() || !stillBooting()) return false;
+      resetGuestTab();
+      sessionStorage.removeItem(SSO_PENDING);
+      observeTabGeneration(generation);
+      return true;
+    });
+  } catch { return false; }
+}
+
+export async function unpairFloorDevice(expectedUser: string, pin?: string): Promise<void> {
+  await withEmptyOutbox(async () => {
+    const generation = await currentFloorGeneration();
+    const bound = boundTabGeneration();
+    if (expectedUser !== 'Guest' && (bound === null || (bound ?? '') !== generation)) {
+      revokeTabConfirmation();
+      window.dispatchEvent(new Event(FLOOR_TAB_LOCKED));
+      throw new Error('URY_FLOOR_SESSION_MISMATCH');
+    }
+    try {
+      await call.post('ury.ury_pos.floor_pin.unpair_device', { expected_user: expectedUser, ...(pin ? { pin } : {}) });
+    } catch (error) {
+      // A refused unpair leaves this session intact. Fence a concurrent cookie change.
+      await checkSessionGeneration(generation);
+      throw error;
+    }
+    let next: string | undefined;
+    try {
+      next = await rotateGeneration(await currentFloorGeneration());
+    } finally {
+      announceSessionChange('logout', next);
+      try { revokeTabConfirmation(); }
+      finally { window.location.assign(FLOOR_HOME); }
+    }
+  });
+}
+
 // A login POST may replace the shared cookie even when its response never arrives.
 export async function beginFloorLogin(): Promise<string> {
   return rotateGeneration(await currentFloorGeneration());
@@ -203,10 +246,17 @@ export async function beginFloorLogin(): Promise<string> {
 // The browser can apply Set-Cookie before JavaScript gets to inspect the result.
 export async function requestFloorLogin<T>(request: () => Promise<T>): Promise<{ result: T; generation: string }> {
   const generation = await beginFloorLogin();
-  const result = await request().finally(async () => {
-    const current = await currentFloorGeneration().catch(() => undefined);
-    if (current === generation) return;
+  observeTabGeneration(generation);
+  try {
+    return { result: await request(), generation };
+  } finally {
+    await checkSessionGeneration(generation);
+  }
+}
 
+async function checkSessionGeneration(generation: string): Promise<void> {
+  const current = await currentFloorGeneration().catch(() => undefined);
+  if (current !== generation) {
     let fence: string | undefined;
     try {
       fence = await rotateGeneration(current ?? newestGeneration(generation));
@@ -214,8 +264,7 @@ export async function requestFloorLogin<T>(request: () => Promise<T>): Promise<{
       announceSessionChange('invalidate', fence);
     }
     throw new Error('Sign-in was superseded');
-  });
-  return { result, generation };
+  }
 }
 
 export async function confirmVerifiedLogin(user: string, recovery: boolean, generation: string, method: FloorAuthMethod = 'full'): Promise<void> {

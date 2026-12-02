@@ -8,9 +8,10 @@ import { t } from '../i18n'
 import FloorPinPad from './FloorPinPad';
 import OutboxPanel from './OutboxPanel';
 import { assertOutboxEmpty, onOutboxMembershipChange, queuedProfilesFor, type OfflineProfile, type OfflineUser } from '../offline/outbox';
-import { FLOOR_TAB_LOCKED, boundTabGeneration, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation } from '../lib/floor-tab';
+import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedTabUser, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation } from '../lib/floor-tab';
 import { getPosProfileFull } from '../lib/pos-profile-api';
 import {
+  recoverGuestBoot,
   retryFloorSignOut,
   finishFloorSso,
   needsFloorReconciliation,
@@ -129,7 +130,7 @@ function ColdBootSignOut({ profile, user, passwordOnly, failedLogout }: { failed
     if (result !== 'cancelled') setState(result);
   }, failedLogout, user.name), [failedLogout, user.name]);
 
-  if (state === 'signed_out' || state === 'logout_failed') return <FloorPinPad usernameOnly={passwordOnly || state === 'logout_failed'} />;
+  if (state === 'signed_out' || state === 'logout_failed') return <FloorPinPad guestSignIn={state === 'signed_out'} usernameOnly={passwordOnly || state === 'logout_failed'} />;
   if (state === 'checking') return <Spinner message={t('common.loading')} />;
   if (failedLogout || !hasRecoveryConfirmation(user.name) || hasFloorLogoutFailureMarker()) {
     return <OwnerSignIn user={user} passwordOnly={passwordOnly} />;
@@ -155,6 +156,8 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   // State to track if we're rechecking permissions
   const [isRechecking, setIsRechecking] = useState(false);
   useLayoutEffect(() => disposeFloorRequests, []);
+  const currentUser = React.useRef(user);
+  currentUser.current = user;
   const floorPadActive = isFloorPadActive();
   const [gate, setGate] = useState<'checking' | 'ready' | 'failed' | 'revoked'>('checking');
   useEffect(() => {
@@ -169,12 +172,32 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
       closeWorkspace();
       revokeTabConfirmation();
     };
+    let initialCheck = true;
+    let recovering = false;
     const check = async () => {
-      if (locked) return;
+      if (locked || recovering) return;
       try {
+        const previousBinding = boundTabGeneration();
         const [failed, generation] = await Promise.all([readFloorLogoutFailureMarker(), currentFloorGeneration()]);
-        if (!active || locked) return;
+        if (!active || locked || recovering) return;
         const bound = boundTabGeneration();
+        if (bound !== previousBinding) return;
+        const stale = failed || (bound !== undefined && bound !== generation) || needsFloorReconciliation() || !!confirmedTabUser();
+        if (initialCheck && !currentUser.current && stale) {
+          initialCheck = false;
+          recovering = true;
+          const recovered = await recoverGuestBoot(generation, () => active && !locked && !admitted && !currentUser.current);
+          recovering = false;
+          if (recovered) {
+            admitted = true;
+            setGate('ready');
+            return;
+          }
+          // Recovery consulted the server. Re-read the shared state before admission.
+          if (active && !locked) await check();
+          return;
+        }
+        initialCheck = false;
         if (revokeStaleLogoutRetry(generation)) {
           locked = true;
           setGate('revoked');
@@ -301,11 +324,11 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   }
 
   if (showFloorPad) {
-    return <FloorPinPad offline={user?.provisional} />;
+    return <FloorPinPad guestSignIn={!user} offline={user?.provisional} />;
   }
 
   if (!user) {
-    return <FloorPinPad usernameOnly />;
+    return <FloorPinPad guestSignIn usernameOnly />;
   }
 
   if (requiresOutletSelection && !posProfile) {

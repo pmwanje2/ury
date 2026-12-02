@@ -17,3 +17,16 @@ export function floorPinError(message: string, surface: FloorPinSurface): string
   const match = managerRefusalCopy(surface).find(([code]) => message.includes(code));
   return match ? t(match[1]) : message;
 }
+
+// Stable server refusal ids (ury/ury_pos/floor_pin.py) -> localized copy.
+const REFUSAL_COPY: Array<[string, string]> = [
+  ['URY_FLOOR_PIN_LOCKED', 'floor_pin.locked'],
+  ['URY_FLOOR_TILL_CLOSED', 'floor_pin.till_closed'],
+  ['URY_FLOOR_DEVICE_NOT_PAIRED', 'floor_pin.device_not_paired'],
+  ['URY_FLOOR_PIN_NOT_PERMITTED', 'errors.floor_pin_not_permitted'],
+  ['URY_FLOOR_PIN_REFUSED', 'floor_pin.refused'],
+];
+
+export function floorPinRefusal(message: string) {
+  return REFUSAL_COPY.find(([code]) => message.includes(code));
+}
