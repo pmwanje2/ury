@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { call, db } from '@ury/core';
+import { closeTillWithControls } from '../src/lib/till-controls-api';
+import { writeConfirmedOpening } from '../src/lib/confirmed-opening';
 import { testLocks } from './offline-locks';
 import { showToast } from '@ury/ui';
 import { initI18n } from '../src/i18n';
@@ -168,9 +170,77 @@ test.each([
   expect(db.createDoc).not.toHaveBeenCalled(); expect(db.updateDoc).not.toHaveBeenCalled();
 });
 
+async function renderCashPayment() {
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn()});
+  await act(async () => root.render(<PaymentDialog order={{invoice_printed: 1}} onClose={vi.fn()}
+    grandTotal={100} roundedTotal={100} invoice="INV-A" customer="Guest A" posProfile="Till A"
+    table={null} cashier="cashier@example.com" owner="cashier@example.com" fetchOrders={vi.fn()} clearSelectedOrder={vi.fn()} />));
+}
+
+test('controlled close refuses a pending outbox before posting the counted drawer', async () => {
+  await queued();
+  Object.defineProperty(navigator, 'onLine', {configurable: true, value: true});
+  const post = vi.spyOn(call, 'post').mockResolvedValue({message: {name: 'CLOSE-1'}});
+  await expect(closeTillWithControls({pos_profile: 'Till A', pos_opening_entry: 'OPE-1',
+    counted_payments: [], ...{carry_open_checks: 1}})).rejects.toThrow(/outbox|pending/i);
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('payment recovery disables close and explains the pending outbox', async () => {
+  await queued();
+  Object.defineProperty(navigator, 'onLine', {configurable: true, value: true});
+  vi.mocked(call.get).mockResolvedValue({message: {business_date_state: 'closed'}});
+  await renderCashPayment();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(button(/Close shift & carry over/i)).toBeDisabled();
+    expect(container.ownerDocument.querySelector('[role="alert"]')).toHaveTextContent(/outbox/i);
+  });
+});
+
+test('payment explains the disabled Pay while checking shift status', async () => {
+  vi.mocked(call.get).mockReturnValue(new Promise(() => {}));
+  await renderCashPayment();
+  expect(document.body).toHaveTextContent('Checking shift status…');
+  expect(button(/^Pay /)).toBeDisabled();
+});
+
+test.each(['POS-SHIFT-002', 'Outdated POS Opening Entry', 'POS-SHIFT-BUSY'])(
+  'payment handles a server %s refusal before another capture', async code => {
+    Object.defineProperty(navigator, 'onLine', {configurable: true, value: true});
+    vi.mocked(call.get).mockResolvedValue({message: {business_date_state: 'current', shift_clock: '2026-12-01 09:00:00'}});
+    vi.spyOn(call, 'post').mockRejectedValue(new Error(code));
+    await renderCashPayment();
+    await act(async () => button(/^Pay /).click());
+    if (code === 'POS-SHIFT-BUSY') {
+      expect(document.body).toHaveTextContent(/shift is busy.*retry payment/i);
+    } else {
+      expect(button(/Close shift & carry over/i)).toBeVisible();
+      expect(button(/^Pay /)).toBeDisabled();
+      expect(document.querySelector('[role="alert"]')).not.toHaveTextContent(/night audit/i);
+      expect(vi.mocked(call.get).mock.calls.filter(([method]) => method.endsWith('.get_shift_state'))).toHaveLength(2);
+    }
+  });
+
+test('payment blocks locally expired shifts during a preflight outage', async () => {
+  vi.mocked(call.get).mockRejectedValue({httpStatus: 502});
+  const snapshot = {business_date_state: 'current', shift_clock: '2026-12-01 10:00:00',
+    shift_clock_received_at: Date.now() - 2000, shift_post_until: '2026-12-01 10:00:01',
+    shift_end_reason: 'business_day_end'} as const;
+  usePOSStore.setState({posProfile: {...usePOSStore.getState().posProfile!, ...snapshot}});
+  await renderCashPayment();
+  expect(button(/^Pay /)).toBeDisabled();
+  expect(button(/Close shift & carry over/i)).toBeVisible();
+});
+
 test('a gateway loss after a full cash settlement queues the same invoice and id without refreshing live orders', async () => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   usePOSStore.setState({ paymentModes: ['Cash'], fetchPaymentModes: vi.fn() });
+  vi.mocked(call.get).mockRejectedValue({httpStatus: 502});
+  const key = 'ury_offline_opening:cashier@example.com';
+  await writeConfirmedOpening(key, {name: 'OPE-1', company: 'Hotel', pos_profile: 'Till A',
+    daily_pos_close: true, business_day_end_ms: Date.now() + 3600000}, () => true);
+  usePOSStore.setState({posProfile: {...usePOSStore.getState().posProfile!, company: 'Hotel', ...{active_opening_entry: 'OPE-1'}}});
   const clientId = '22222222-2222-4222-8222-222222222222';
   const post = vi.spyOn(call, 'post').mockRejectedValue({ httpStatus: 502 });
   const refresh = vi.fn();
@@ -179,6 +249,8 @@ test('a gateway loss after a full cash settlement queues the same invoice and id
   const q = new OfflineOutbox({ profile: usePOSStore.getState().posProfile!, user: useRootStore.getState().user! });
   await vi.waitFor(async () => expect(await q.list()).toEqual([expect.objectContaining({ client_order_id: clientId, server_invoice: 'INV-A' })]));
   expect(post).toHaveBeenCalledWith(expect.stringContaining('make_invoice'), expect.objectContaining({client_order_id: clientId, submit_invoice: 1}));
+  expect(call.get).toHaveBeenCalledWith('ury.ury_pos.api.get_shift_state', {pos_profile: 'Till A'});
+  sessionStorage.removeItem(key);
   expect(refresh).not.toHaveBeenCalled();
 });
 
