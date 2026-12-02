@@ -25,8 +25,10 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 
 	@staticmethod
 	def source_date(rows):
-		dates = {getdate(row.posting_date or frappe.db.get_value("POS Invoice", row.pos_invoice, "posting_date"))
-		         for row in rows}
+		dates = {
+			getdate(row.posting_date or frappe.db.get_value("POS Invoice", row.pos_invoice, "posting_date"))
+			for row in rows
+		}
 		if len(dates) != 1:
 			frappe.throw(_("A POS Invoice Merge Log requires invoices with a single posting date."))
 		return dates.pop()
@@ -139,6 +141,20 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 			)
 		)
 
+	def set_voucher_posting_datetime(self, voucher, invoices):
+		voucher.posting_date = self.source_date(invoices)
+		latest_time = max(get_time(invoice.posting_time) for invoice in invoices)
+		# validate() has already dated the merge log to the source day. Only
+		# the closing entry tells us which day its clock time belongs to.
+		if self.get("pos_closing_entry"):
+			closing = frappe.db.get_value(
+				"POS Closing Entry", self.pos_closing_entry, ["posting_date", "posting_time"], as_dict=True
+			)
+			same_day = getdate(closing.posting_date) == voucher.posting_date
+			if same_day and closing.posting_time not in (None, ""):
+				latest_time = max(latest_time, get_time(closing.posting_time))
+		voucher.posting_time = latest_time
+
 	def process_merging_into_sales_invoice(self, data):
 		sales_invoice = self.get_new_sales_invoice()
 		sales_invoice = self.merge_pos_invoice_into(sales_invoice, data)
@@ -149,8 +165,7 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 			sales_invoice.flags.is_consolidated = True
 		sales_invoice.set_posting_time = 1
 
-		sales_invoice.posting_date = self.source_date(data)
-		sales_invoice.posting_time = get_time(self.posting_time)
+		self.set_voucher_posting_datetime(sales_invoice, data)
 
 		sales_invoice.save()
 		sales_invoice.submit()
@@ -175,8 +190,7 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 			if getattr(credit_note, "flags", None) is not None:
 				credit_note.flags.is_consolidated = True
 			credit_note.set_posting_time = 1
-			credit_note.posting_date = self.source_date(value)
-			credit_note.posting_time = get_time(self.posting_time)
+			self.set_voucher_posting_datetime(credit_note, value)
 			credit_note.save()
 			credit_note.submit()
 			self.consolidated_credit_note = credit_note.name
