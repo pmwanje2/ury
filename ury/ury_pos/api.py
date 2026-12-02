@@ -3622,9 +3622,98 @@ def _closed_check_data(doc):
 
 _CHECK_CATEGORIES = ('paid', 'unpaid', 'room_charge', 'complimentary', 'returns')
 _CHECK_AMOUNTS = ('gross_sales', 'net_sales', 'total_tax', 'unpaid_total', 'paid_total')
+_MAX_INQUIRY_CHECKS = 2000
 
 
-def _closed_check_categories(doc):
+def _validate_inquiry_dates(business_date, date_from, date_to, bill_no):
+    if not business_date and not date_from and not date_to and not bill_no:
+        frappe.throw('Enter both dates, a business date, or a bill number.', frappe.ValidationError)
+    if bool(date_from) != bool(date_to):
+        frappe.throw('Enter both the start date and end date.', frappe.ValidationError)
+    try:
+        if business_date:
+            date.fromisoformat(business_date)
+        if date_from:
+            days = (date.fromisoformat(date_to) - date.fromisoformat(date_from)).days
+            if not 0 <= days <= 31:
+                frappe.throw('Choose an ordered date range spanning at most 31 days.', frappe.ValidationError)
+    except ValueError:
+        frappe.throw('Enter a valid calendar date.', frappe.ValidationError)
+
+
+def _visible_inquiry_rows(rows, branch):
+    """Apply the URY ownership, till, role and room rules to permission-filtered scalar rows.
+
+    The list query enforces Frappe read permissions. _closed_invoice repeats the
+    document and URY checks on every receipt before serializing its child tables.
+    """
+    user = frappe.session.user
+    roles = frappe.get_roles()
+    profiles = {r.pos_profile for r in rows if r.pos_profile}
+    allowed_profiles = set()
+    if profiles:
+        allowed_profiles.update(frappe.get_all('POS Profile User', filters={
+            'parent': ['in', list(profiles)], 'user': user,
+        }, pluck='parent', distinct=True, order_by='parent'))
+        allowed_profiles.update(frappe.get_all('Role Permitted', filters={
+            'parenttype': 'POS Profile', 'parent': ['in', list(profiles)],
+            'parentfield': ['in', ['transfer_role_permissions', 'role_allowed_for_billing']],
+            'role': ['in', roles],
+        }, pluck='parent', distinct=True, order_by='parent'))
+
+    super_user = user == 'Administrator' or 'System Manager' in roles
+    room_checks = []
+    allowed = set()
+    for row in rows:
+        if row.branch != branch:
+            continue
+        if row.pos_profile in allowed_profiles or user in (row.owner, row.cashier):
+            allowed.add(row.name)
+        elif super_user or row.waiter == user:
+            if row.restaurant_table:
+                room_checks.append(row)
+            else:
+                allowed.add(row.name)
+    if room_checks:
+        tables = {r.restaurant_table for r in room_checks}
+        table_rooms = {r.name: r.restaurant_room for r in frappe.get_all(
+            'URY Table', filters={'name': ['in', list(tables)]}, fields=['name', 'restaurant_room'])}
+        try:
+            assigned = {r.get('name') for r in getRoom()}
+        except frappe.ValidationError:
+            assigned = {None} if super_user else set()
+        for row in room_checks:
+            room = table_rooms.get(row.restaurant_table)
+            if not room or None in assigned or room in assigned:
+                allowed.add(row.name)
+    return [r for r in rows if r.name in allowed]
+
+
+def _inquiry_candidates(filters, branch, meta, scan_limit):
+    fields = ['name', 'branch', 'owner', 'pos_profile', 'currency', 'status', 'is_return',
+              'outstanding_amount', 'rounded_total', 'grand_total', 'net_total',
+              'total_taxes_and_charges', 'paid_amount']
+    fields.extend(key for key in ('waiter', 'cashier', 'restaurant_table', 'room_number',
+                                  'custom_room_number', 'custom_is_complimentary') if meta.has_field(key))
+    rows = frappe.get_list('POS Invoice', filters=filters, fields=fields,
+                           order_by='posting_date desc, posting_time desc, name desc',
+                           limit_page_length=scan_limit + 1)
+    if len(rows) > scan_limit:
+        frappe.throw('Too many closed checks. Narrow the date range or bill search.', frappe.ValidationError)
+    return _visible_inquiry_rows(rows, branch)
+
+
+def _room_charge_parents(rows, meta):
+    if not rows:
+        return set()
+    # Restrict the child query to already-authorized invoices and return at most one row per check.
+    return set(frappe.get_all(meta.get_field('payments').options, filters={
+        'parenttype': 'POS Invoice', 'parentfield': 'payments', 'parent': ['in', [r.name for r in rows]],
+        'amount': ['!=', 0], 'mode_of_payment': ['like', '%room charge%'],
+    }, pluck='parent', distinct=True, order_by='parent'))
+
+
+def _closed_check_categories(doc, charged_parents):
     due = flt(doc.get('outstanding_amount'))
     returned = cint(doc.get('is_return')) == 1
     comp = cint(doc.get('custom_is_complimentary')) == 1
@@ -3633,10 +3722,7 @@ def _closed_check_categories(doc):
         'unpaid': due > 0,
         'returns': returned,
         'complimentary': comp,
-        'room_charge': doc.get('room_number') or any(
-            flt(p.get('amount')) and 'room charge' in (p.get('mode_of_payment') or '').lower()
-            for p in doc.get('payments') or []
-        ),
+        'room_charge': doc.get('room_number') or doc.get('custom_room_number') or doc.name in charged_parents,
     }
     return [key for key, matches in categories.items() if matches]
 
@@ -3653,54 +3739,60 @@ def list_settled_bills(branch: str | None = None, pos_profile: str | None = None
     describe the same unfiltered scope, regardless of the requested page.
     """
     branch = _closed_branch(branch)
+    bill_no = (bill_no or '').strip()
+    _validate_inquiry_dates(business_date, date_from, date_to, bill_no)
+    meta = frappe.get_meta('POS Invoice')
     filters = _closed_check_filters(branch, pos_profile, date_from, date_to, bill_no, table)
     if business_date:
-        field = 'custom_business_date' if frappe.get_meta('POS Invoice').has_field('custom_business_date') else 'posting_date'
+        field = 'custom_business_date' if meta.has_field('custom_business_date') else 'posting_date'
         filters[field] = date.fromisoformat(business_date)
     if status_filter and status_filter not in ('all', *_CHECK_CATEGORIES):
         frappe.throw(_('Unknown closed check status filter.'))
 
     start = max(0, cint(start))
-    length = max(1, min(50, cint(page_length)))
+    length = max(1, min(100, cint(page_length)))
+    scan_limit = _MAX_INQUIRY_CHECKS
+    if not business_date and not date_from:
+        # Without a date index range, only allow a primary-key lookup.
+        filters['name'] = bill_no
+        scan_limit = 1
+    candidates = _inquiry_candidates(filters, branch, meta, scan_limit)
+    charged_parents = _room_charge_parents(candidates, meta)
+    classified = [(row, _closed_check_categories(row, charged_parents)) for row in candidates]
+    matches = [row for row, categories in classified
+               if not status_filter or status_filter == 'all' or status_filter in categories]
+
+    rows = []
+    denied = set()
+    for row in matches[start:start + length]:
+        try:
+            rows.append(_closed_check_data(_closed_invoice(row.name, branch)))
+        except frappe.PermissionError:
+            denied.add(row.name)
+
     summary = dict.fromkeys(_CHECK_AMOUNTS, 0)
     summary.update({key + '_count': 0 for key in _CHECK_CATEGORIES})
     summary.update(total_checks=0, by_currency={})
-    rows = []
-    total_count = 0
-    offset = 0
-    while True:
-        names = _closed_check_names(filters, offset, 200)
-        for row in names:
-            try:
-                doc = _closed_invoice(row.name, branch)
-            except frappe.PermissionError:
-                continue
-            categories = _closed_check_categories(doc)
-            summary['total_checks'] += 1
-            for key in categories:
-                summary[key + '_count'] += 1
-            amounts = {
-                'gross_sales': flt(doc.get('rounded_total') or doc.get('grand_total')),
-                'net_sales': flt(doc.get('net_total')),
-                'total_tax': flt(doc.get('total_taxes_and_charges')),
-                'unpaid_total': max(0, flt(doc.get('outstanding_amount'))),
-                'paid_total': flt(doc.get('paid_amount')),
-            }
-            currency = doc.get('currency') or ''
-            if currency not in summary['by_currency']:
-                summary['by_currency'][currency] = dict.fromkeys(_CHECK_AMOUNTS, 0)
-            for key, value in amounts.items():
-                summary[key] += value
-                summary['by_currency'][currency][key] += value
-            if status_filter in (None, '', 'all') or status_filter in categories:
-                if start <= total_count < start + length:
-                    rows.append(_closed_check_data(doc))
-                total_count += 1
-        if len(names) < 200:
-            break
-        offset += len(names)
-    return {'rows': rows, 'total_count': total_count, 'summary': summary}
-
+    for row, categories in classified:
+        if row.name in denied:
+            continue
+        summary['total_checks'] += 1
+        for key in categories:
+            summary[key + '_count'] += 1
+        amounts = {
+            'gross_sales': flt(row.get('rounded_total') or row.get('grand_total')),
+            'net_sales': flt(row.get('net_total')),
+            'total_tax': flt(row.get('total_taxes_and_charges')),
+            'unpaid_total': max(0, flt(row.get('outstanding_amount'))),
+            'paid_total': flt(row.get('paid_amount')),
+        }
+        currency = row.get('currency') or ''
+        if currency not in summary['by_currency']:
+            summary['by_currency'][currency] = dict.fromkeys(_CHECK_AMOUNTS, 0)
+        for key, value in amounts.items():
+            summary[key] += value
+            summary['by_currency'][currency][key] += value
+    return {'rows': rows, 'total_count': len(matches) - len(denied), 'summary': summary}
 
 
 def _resolve_invoice_letter_head(doc) -> str | None:

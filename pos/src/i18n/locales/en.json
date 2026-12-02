@@ -1,5 +1,7 @@
 {
   "inquiry": {
+    "Date scope required": "Enter both dates, or clear both dates and enter a full bill number.",
+    "Date span invalid": "Choose a date range of up to 31 days with the end date on or after the start date.",
     "Custom": "Custom",
     "Page range": "{{range}} of {{total}}",
     "Business Date": "Business Date",

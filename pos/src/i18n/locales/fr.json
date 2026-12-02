@@ -1,5 +1,7 @@
 {
   "inquiry": {
+    "Date scope required": "Saisissez les deux dates, ou effacez-les et indiquez le numéro de note complet.",
+    "Date span invalid": "Choisissez une période de 31 jours maximum dont la fin est postérieure ou égale au début.",
     "Custom": "Personnalisé",
     "Page range": "{{range}} sur {{total}}",
     "Business Date": "Date d’exploitation",

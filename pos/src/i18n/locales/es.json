@@ -1,5 +1,7 @@
 {
   "inquiry": {
+    "Date scope required": "Introduzca ambas fechas, o borre las dos e indique el número de cuenta completo.",
+    "Date span invalid": "Seleccione un intervalo de hasta 31 días con fecha final igual o posterior a la inicial.",
     "Custom": "Personalizado",
     "Page range": "{{range}} de {{total}}",
     "Business Date": "Fecha operativa",

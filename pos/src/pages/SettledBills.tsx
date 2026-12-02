@@ -67,7 +67,10 @@ export default function SettledBills() {
     }
   }, [bill]);
   const [start, setStart] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [acting, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const busy = acting || loading;
+  const [scopeError, setScopeError] = useState('');
   const [message, setMessage] = useState('');
   const copies = usePendingBillCopies();
   const displayedRetry = bill ? copies.pending(bill.name) : null;
@@ -82,15 +85,18 @@ export default function SettledBills() {
   const [showTipDialog, setShowTipDialog] = useState(false);
 
   const search = useCallback(
-    async (params: Record<string, string>, offset: number) => {
+    async (params: Record<string, string>, offset: number, preserveSelection = false) => {
       applied.current = params;
       const id = ++request.id;
       setFilters(params);
       setStart(offset);
-      setBusy(true);
-      select(null);
-      setPage(null);
-      setMessage('');
+      setLoading(true);
+      if (!preserveSelection) {
+        select(null);
+        setPage(null);
+        setMessage('');
+      }
+      setScopeError('');
       try {
         const response = await call.get<{ message: CheckPage }>(method + 'list_settled_bills', {
           ...params,
@@ -101,7 +107,7 @@ export default function SettledBills() {
       } catch (error) {
         if (id === request.id) setMessage(parseFrappeError(error));
       } finally {
-        if (id === request.id) setBusy(false);
+        if (id === request.id) setLoading(false);
       }
     },
     [request],
@@ -113,10 +119,14 @@ export default function SettledBills() {
     },
     [request],
   );
+  const outlet = profile?.name;
+  const previousOutlet = useRef(outlet);
   useEffect(() => {
+    const sameOutlet = previousOutlet.current === outlet;
+    previousOutlet.current = outlet;
     if (!followsBusinessDate.current) return;
-    void search(businessScope(applied.current, activeDate), 0);
-  }, [activeDate, search]);
+    void search(businessScope(applied.current, activeDate), 0, sameOutlet);
+  }, [activeDate, outlet, search]);
 
   function applyDraft(
     next: Record<string, string>,
@@ -129,6 +139,20 @@ export default function SettledBills() {
         .filter(([, v]) => v),
     );
     const scope = selected === 'Business Date' ? businessScope(params, activeDate) : params;
+    if (!scope.business_date) {
+      const {date_from: from, date_to: to} = scope;
+      if ((!from || !to) && (from || to || !scope.bill_no)) {
+        setScopeError(label('Date scope required'));
+        return;
+      }
+      if (from && to) {
+        const days = (Date.parse(to) - Date.parse(from)) / 86400000;
+        if (!(days >= 0 && days <= 31)) {
+          setScopeError(label('Date span invalid'));
+          return;
+        }
+      }
+    }
     void search({ ...scope, status_filter: status }, 0);
   }
 
@@ -284,6 +308,7 @@ export default function SettledBills() {
           {label('Working')}
         </p>
       )}
+      {scopeError && <p role="alert" className="text-sm text-red-700">{scopeError}</p>}
       {message && <p role="status">{message}</p>}
       {rows && page && (
         <>
