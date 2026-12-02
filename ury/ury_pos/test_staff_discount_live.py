@@ -27,6 +27,9 @@ class StaffCheck(unittest.TestCase):
         # The cashiers ring and submit sales, and can remove a benefit at this test outlet.
         frappe.get_doc("User", cls.cashier).add_roles("Sales User", "Accounts User")
         profile = frappe.get_doc("POS Profile", cls.profile)
+        price_list = record("Price List", price_list_name=cls.prefix, currency=profile.currency, selling=1, enabled=1)
+        auth.created.append(("Price List", price_list.name))
+        profile.selling_price_list = price_list.name
         for role in ("URY Cashier", "URY Manager"):
             profile.append("role_allowed_for_billing", dict(role=role))
         for manager in (cls.manager, cls.supervisor):
