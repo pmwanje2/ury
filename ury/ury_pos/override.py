@@ -1652,7 +1652,7 @@ def _open_item_claim_amount(claim):
     return abs(rate * qty) if rate is not None and qty is not None else _parse_optional_number(claim.get("amount"))
 
 
-def _discount_claim_amount(invoice, profile, claim):
+def _discount_claim_amount(invoice, profile, claim, *, is_complimentary):
     try:
         from ury.ury_pos import discount
     except ImportError:
@@ -1668,6 +1668,7 @@ def _discount_claim_amount(invoice, profile, claim):
         spec = discount.parse_discount_request(
             discount_percent=percent or None, discount_amount=amount or None,
             coupon_code=coupon, line_discounts=lines or None,
+            complimentary=is_complimentary and percent == 100 and not (amount or coupon or lines),
         )
         partner_name = invoice.get("custom_merged_pos_invoice")
         partner = frappe.get_doc("POS Invoice", partner_name) if partner_name else None
@@ -1839,7 +1840,7 @@ def _claim_approval_amount(reference_doctype, reference_name, profile, privilege
     elif privilege == "discount" or (privilege == "complimentary" and "lines" in claim):
         if claim.get("coupon") or claim.get("lines") or _parse_optional_number(claim.get("percent")):
             doc = frappe.get_doc("POS Invoice", reference_name)
-            amount = _discount_claim_amount(doc, profile, claim)
+            amount = _discount_claim_amount(doc, profile, claim, is_complimentary=privilege == "complimentary")
     elif privilege in _SENT_ITEM_APPROVALS and any(claim.get(key) for key in ("item_row_name", "reductions", "items")):
         doc = frappe.get_doc("POS Invoice", reference_name)
         computed = _sent_item_claim_amount(doc, claim)
