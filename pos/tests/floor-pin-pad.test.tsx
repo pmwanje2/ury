@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../src/i18n';
 import { beginFloorLogin, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
+import { showToast } from '@ury/ui';
+import FloorPinPad from '../src/components/FloorPinPad';
 import AuthGuard from '../src/components/AuthGuard';
 
 // Theme T4 (fork #62): paired floor tablets show an in-app PIN pad while the till is open.
@@ -188,12 +190,17 @@ describe('paired floor tablet sign-in', () => {
     const release = bindFloorRequestUser('first', vi.fn());
     release();
     try {
+      const endpoint = '/api/method/ury.ury_pos.floor_pin.unpair_device';
+      expect(sdkFloorRequestUser(endpoint, { expected_user: 'Guest' })).toBeUndefined();
+      expect(() => sdkFloorRequestUser(endpoint + '_extra', { expected_user: 'Guest' })).toThrow();
+      expect(() => sdkFloorRequestUser(endpoint, { expected_user: 'manager' })).toThrow();
       expect(sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso')).toBeUndefined();
       expect(() => sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso_extra')).toThrow();
     } finally { disposeFloorRequests(); }
   });
 
   it('keeps SSO off both paired forms and restores the keypad after local sign-in is dismissed', async () => {
+    boundary.callGet.mockResolvedValue({ message: true });
     setFloorPad({ paired: true, till_open: true, social_logins: [{ name: 'id', provider_name: 'Company ID' }] } as NonNullable<Window['floor_pad']>);
     boundary.callPost.mockRejectedValueOnce(new Error('URY_FLOOR_PIN_REFUSED'));
     await render();
@@ -240,7 +247,56 @@ describe('paired floor tablet sign-in', () => {
     } finally { window.name = ''; }
   });
 
+  it('abandons Guest recovery when an authenticated user arrives before the server replies', async () => {
+    let finish!: (value: { message: boolean }) => void;
+    boundary.callGet.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    sessionStorage.setItem('userAuth', 'revoked');
+    localStorage.setItem('ury_floor_logout_failed', 'owner');
+    await render();
+    expect(boundary.callGet).toHaveBeenCalledWith('ury.ury_pos.floor_pin.is_guest_session');
+    boundary.state.user = { name: 'manager', roles: [] };
+    await render();
+    await act(async () => finish({ message: true }));
+    expect(sessionStorage.getItem('userAuth')).toBe('revoked');
+    expect(localStorage.getItem('ury_floor_logout_failed')).toBe('owner');
+    expect(container.textContent).not.toContain('Captain shell');
+  });
+
+  it.each(['revoked', 'failed logout', 'owner', 'surviving cookie'])('hides Guest unpair on the %s form', async kind => {
+    if (kind === 'revoked') {
+      boundary.state.user = { name: 'manager', roles: [] };
+      sessionStorage.setItem('userAuth', 'revoked');
+    }
+    if (kind === 'failed logout') localStorage.setItem('ury_floor_logout_failed', 'manager');
+    if (kind === 'owner') {
+      await act(async () => root.render(<FloorPinPad recoveryOwner="owner" usernameOnly />));
+    } else {
+      await render();
+      if (kind === 'surviving cookie') await openUsernameForm();
+    }
+    expect(container.querySelector('input[type=password]')).toBeTruthy();
+    expect(container.textContent).not.toContain('Unpair this device');
+    if (kind === 'revoked') expect(boundary.callGet).not.toHaveBeenCalled();
+  });
+
+  it('localizes a refused manager PIN on the unpair form', async () => {
+    boundary.callGet.mockResolvedValue({ message: true });
+    const error = vi.spyOn(showToast, 'error').mockImplementation(() => undefined as never);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      await render();
+      await openUsernameForm();
+      await act(async () => digit('Unpair this device').click());
+      const pin = container.querySelector<HTMLInputElement>('input[name="manager_pin"]')!;
+      await act(async () => setInput(pin, '0527'));
+      boundary.callPost.mockRejectedValueOnce(new Error('URY_FLOOR_PIN_LOCKED: server refusal'));
+      await act(async () => pin.form!.requestSubmit());
+      expect(error).toHaveBeenCalledWith('PIN sign-in is paused on this tablet. Ask a manager.');
+    } finally { error.mockRestore(); confirm.mockRestore(); }
+  });
+
   it('confirms unpairing before returning the Guest to a fresh sign-in', async () => {
+    boundary.callGet.mockResolvedValue({ message: true });
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     try {
       await render();

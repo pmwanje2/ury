@@ -12,7 +12,7 @@ import OutboxPanel from '../src/components/OutboxPanel';
 import { cashierOutbox, clearCashierStorage } from '../src/offline/cashier';
 import { onOutboxMembershipChange, withOutboxLogin } from '../src/offline/outbox';
 import { useOutbox } from '../src/offline/use-outbox';
-import { beginFloorLogin, clearFloorLogoutFailureMarker, confirmVerifiedLogin, currentFloorGeneration, floorSignOut, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
+import { beginFloorLogin, clearFloorLogoutFailureMarker, confirmVerifiedLogin, currentFloorGeneration, floorSignOut, recoverGuestBoot, unpairFloorDevice, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
 import * as logoutStore from '../src/lib/logout-store';
 import { readLogoutMarker, writeLogoutMarker } from '../src/lib/logout-store';
 import { isFloorSessionConfirmedForTab } from '../src/lib/floor-tab';
@@ -810,4 +810,89 @@ it.each([
     expect(sessionStorage.getItem('userAuth')).toBe('revoked');
   }
   expect((await cashierOutbox(state.posProfile, state.user).list()).map(row => row.client_order_id)).toEqual([entry.client_order_id]);
+});
+
+
+it('preserves the revoked Guest tab and queued order when recovery or unpair is requested', async () => {
+  const row = await capture();
+  sessionStorage.setItem('userAuth', 'revoked');
+  const get = vi.spyOn(core.call, 'get').mockResolvedValue({ message: true });
+  const post = vi.spyOn(core.call, 'post').mockResolvedValue({});
+  await expect(recoverGuestBoot(await currentFloorGeneration(), () => true)).resolves.toBe(false);
+  await expect(unpairFloorDevice('Guest', '0527')).rejects.toThrow();
+  expect(get).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem('userAuth')).toBe('revoked');
+  expect((await cashierOutbox(state.posProfile, state.user).list()).map(r => r.client_order_id)).toEqual([row.client_order_id]);
+});
+
+it.each(['Guest check', 'marker cleanup'])('aborts Guest recovery when the generation advances during %s', async phase => {
+  sessionStorage.setItem('userAuth', 'revoked');
+  await writeLogoutMarker(state.user.name);
+  const initial = await beginFloorLogin();
+  vi.spyOn(core.call, 'get').mockImplementation(async () => {
+    if (phase === 'Guest check') await beginFloorLogin();
+    return { message: true };
+  });
+  const write = logoutStore.writeLogoutMarker;
+  const cleanup = vi.spyOn(logoutStore, 'writeLogoutMarker').mockImplementation(async value => {
+    if (phase === 'marker cleanup') await beginFloorLogin();
+    await write(value);
+  });
+  await expect(recoverGuestBoot(initial, () => true)).resolves.toBe(false);
+  expect(cleanup).toHaveBeenCalledTimes(phase === 'marker cleanup' ? 1 : 0);
+  expect(sessionStorage.getItem('userAuth')).toBe('revoked');
+});
+
+it('retains the lock when authentication completes during logout-marker cleanup', async () => {
+  sessionStorage.setItem('userAuth', 'revoked');
+  await writeLogoutMarker(state.user.name);
+  let signedOut = true;
+  vi.spyOn(core.call, 'get').mockResolvedValue({ message: true });
+  const write = logoutStore.writeLogoutMarker;
+  vi.spyOn(logoutStore, 'writeLogoutMarker').mockImplementation(async value => {
+    await write(value);
+    signedOut = false;
+  });
+  await expect(recoverGuestBoot(await currentFloorGeneration(), () => signedOut)).resolves.toBe(false);
+  expect(sessionStorage.getItem('userAuth')).toBe('revoked');
+});
+
+it.each(['revoked', 'stale'])('blocks signed-in unpair from a %s tab before the request', async kind => {
+  if (kind === 'revoked') sessionStorage.setItem('userAuth', 'revoked');
+  else {
+    setFloorSessionMarker(state.user.name, false);
+    await beginFloorLogin();
+  }
+  const generation = await currentFloorGeneration();
+  const post = vi.spyOn(core.call, 'post').mockResolvedValue({});
+  await expect(unpairFloorDevice(state.user.name)).rejects.toThrow('URY_FLOOR_SESSION_MISMATCH');
+  expect(post).not.toHaveBeenCalled();
+  expect(await currentFloorGeneration()).toBe(generation);
+  expect(sessionStorage.getItem('userAuth')).toBe('revoked');
+});
+
+it('keeps the active manager workspace through a refused unpair and the next focus check', async () => {
+  const generation = await beginFloorLogin();
+  setFloorSessionMarker(state.user.name, false, generation);
+  render(<AuthGuard><main>Manager workspace</main></AuthGuard>);
+  await screen.findByText('Manager workspace');
+  vi.spyOn(core.call, 'post').mockRejectedValue(new Error('Permission denied'));
+  await expect(unpairFloorDevice(state.user.name)).rejects.toThrow('Permission denied');
+  expect(await currentFloorGeneration()).toBe(generation);
+  await act(async () => { window.dispatchEvent(new Event('focus')); await currentFloorGeneration(); });
+  expect(screen.getByText('Manager workspace')).toBeTruthy();
+  expect(hasFloorSessionMarker(state.user.name)).toBe(true);
+});
+
+it('invalidates sibling sessions and revokes local confirmation after successful unpair', async () => {
+  const generation = await beginFloorLogin();
+  setFloorSessionMarker(state.user.name, false, generation);
+  const postMessage = vi.fn();
+  vi.stubGlobal('BroadcastChannel', class { postMessage = postMessage; close() {} });
+  vi.spyOn(core.call, 'post').mockResolvedValue({});
+  await unpairFloorDevice(state.user.name);
+  expect(await currentFloorGeneration()).not.toBe(generation);
+  expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'logout' }));
+  expect(sessionStorage.getItem('userAuth')).toBe('revoked');
 });

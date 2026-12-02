@@ -93,7 +93,17 @@ class TestFloorPin(unittest.TestCase):
 			self.user if isinstance(filters, dict) and filters.get("enabled") == 1 else 1)
 		self.frappe.sessions.get_csrf_token.return_value = "fresh-csrf"
 		self.frappe.utils.get_fullname.return_value = "Waiter"
-		self.rate_limit = MagicMock(side_effect=lambda **kw: lambda fn: fn)
+		self.limited_calls = []
+		def rate_limit(**options):
+			def decorate(fn):
+				from functools import wraps
+				@wraps(fn)
+				def limited(*args, **kwargs):
+					self.limited_calls.append((fn.__name__, options))
+					return fn(*args, **kwargs)
+				return limited
+			return decorate
+		self.rate_limit = MagicMock(side_effect=rate_limit)
 		modules = {"frappe": self.frappe, "frappe.sessions": self.frappe.sessions,
 			"frappe.auth": SimpleNamespace(LoginAttemptTracker=Tracker),
 			"frappe.rate_limiter": SimpleNamespace(rate_limit=self.rate_limit),
@@ -346,6 +356,82 @@ class TestFloorPin(unittest.TestCase):
 				api.restrict_floor_login_context(context)
 				self.assertEqual(context["provider_logins"], [] if paired else providers)
 				self.assertEqual(context["social_login"], not paired)
+
+	def test_unpair_checks_exact_profile_expires_cookie_and_audits(self):
+		api = self.pair()
+		self.frappe.has_permission.reset_mock()
+		api.unpair_device()
+		self.frappe.has_permission.assert_called_with("POS Profile", "write", self.profile)
+		self.frappe.local.cookie_manager.set_cookie.assert_called_with(
+			"ury_floor_device", "", max_age=0, httponly=True, secure=True, samesite="Strict")
+		self.assertIn("Floor tablet A", self.profile.add_comment.call_args.args[1])
+		self.assertIn(self.frappe.session.user, self.audit.call_args.args[0])
+
+	def test_revoked_cookie_requires_a_writable_profile(self):
+		api = self.pair()
+		self.profile.custom_floor_device_epoch = 1
+		self.frappe.get_list.return_value = [self.profile.name]
+		self.frappe.local.cookie_manager.set_cookie.reset_mock()
+		self.frappe.has_permission.side_effect = lambda *args: False
+		with self.assertRaises(Denied):
+			api.unpair_device()
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+		self.frappe.has_permission.side_effect = lambda *args: True
+		api.unpair_device()
+		self.frappe.has_permission.assert_called_with("POS Profile", "write", self.profile.name)
+		self.assertEqual(self.frappe.local.cookie_manager.set_cookie.call_args.kwargs["max_age"], 0)
+		self.audit.assert_called_once()
+
+	def test_is_guest_session_reflects_server_identity(self):
+		api = self.api()
+		for user in ("Guest", self.user):
+			self.frappe.session.user = user
+			self.assertIs(api.is_guest_session(), user == "Guest")
+
+	def manager_unpair_fixture(self):
+		api = self.pair()
+		self.frappe.session.user = "Guest"
+		self.frappe.get_roles.return_value = ["URY Manager"]
+		self.profile.custom_floor_pin_roles.append(Doc(role="URY Manager"))
+		self.frappe.has_permission.side_effect = lambda *args, **kwargs: True
+		self.frappe.local.cookie_manager.set_cookie.reset_mock()
+		return api
+
+	def test_unpair_checks_manager_write_as_pin_owner_on_paired_profile(self):
+		api = self.manager_unpair_fixture()
+		self.frappe.has_permission.side_effect = lambda *args, user=None: False
+		with self.assertRaises(Unauthenticated):
+			api.unpair_device(pin="0527")
+		self.frappe.has_permission.assert_called_with("POS Profile", "write", self.profile, user=self.user)
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+
+	def test_unpair_refuses_stay_role_writer_without_manager_role(self):
+		api = self.manager_unpair_fixture()
+		self.frappe.get_roles.return_value = ["Supervisor"]
+		self.profile.custom_floor_pin_roles.append(Doc(role="Supervisor"))
+		self.profile.custom_floor_stay_signed_in_roles.append(Doc(role="Supervisor"))
+		with self.assertRaises(Unauthenticated):
+			api.unpair_device(pin="0527")
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+
+	def test_unpair_refuses_manager_outside_branch_or_profile_scope(self):
+		api = self.manager_unpair_fixture()
+		for missing in ("branch", "profile"):
+			with self.subTest(missing=missing):
+				self.frappe.db.exists.side_effect = lambda dt, *args: dt != "URY User" or missing != "branch"
+				self.profile.applicable_for_users = [Doc(user="other")] if missing == "profile" else []
+				with self.assertRaises(Unauthenticated):
+					api.unpair_device(pin="0527")
+				self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+
+	def test_refused_unpair_locks_both_operations_on_this_device(self):
+		api = self.manager_unpair_fixture()
+		for _ in range(5):
+			self.refused("URY_FLOOR_PIN_REFUSED", Unauthenticated, lambda: api.unpair_device(pin="bad"))
+		self.refused("URY_FLOOR_PIN_LOCKED", Unauthenticated, self.sign_in)
+		self.refused("URY_FLOOR_PIN_LOCKED", Unauthenticated, lambda: api.unpair_device(pin="0527"))
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+		self.assertIn(("_unpair_device", {"limit": 10, "seconds": 60}), self.limited_calls)
 
 	def test_manager_pin_unpairs_only_this_browser_and_restores_providers(self):
 		api = self.pair()
@@ -870,7 +956,7 @@ class TestFloorPin(unittest.TestCase):
 		self.assertEqual(result, {"user": self.user, "full_name": "Waiter", "csrf_token": "fresh-csrf"})
 		self.assertNotIn("pin", self.frappe.form_dict)
 		self.assertNotIn("0527", str(result))
-		self.rate_limit.assert_any_call(limit=60, seconds=60)
+		self.assertIn(("_sign_in", {"limit": 60, "seconds": 60}), self.limited_calls)
 
 
 if __name__ == "__main__":
