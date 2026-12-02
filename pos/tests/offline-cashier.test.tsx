@@ -379,3 +379,23 @@ test.each(['Take Away', 'Dine In'])('anonymous offline %s without a profile cust
   expect(container.textContent).toContain('Tea');
   expect(button(/^Send$/).disabled).toBe(false);
 });
+
+test.each([true, false])('a confirmed till queues cash when the transport drops (browser online %s)', async online => {
+  Object.defineProperty(navigator, 'onLine', {configurable: true, value: online});
+  const outage = new TypeError('Failed to fetch');
+  vi.mocked(call.get).mockRejectedValue(outage);
+  vi.spyOn(call, 'post').mockRejectedValue(outage);
+  const key = 'ury_offline_opening:cashier@example.com';
+  await writeConfirmedOpening(key, {name: 'OPEN-A', pos_profile: 'Till A', company: 'Hotel',
+    daily_pos_close: true, business_day_end_ms: Date.now() + 3600000}, () => true);
+  const profile = {...usePOSStore.getState().posProfile!, company: 'Hotel', active_opening_entry: 'OPEN-A'};
+  usePOSStore.setState({posProfile: profile});
+  const queue = new OfflineOutbox({profile, user: useRootStore.getState().user!});
+  try {
+    await renderCashPayment();
+    await act(async () => button(/^Pay /).click());
+    await vi.waitFor(async () => expect(await queue.list()).toEqual([expect.objectContaining({
+      server_invoice: 'INV-A', settlement: expect.objectContaining({kind: 'cash', amount: 100}),
+    })]));
+  } finally { sessionStorage.removeItem(key); }
+});
