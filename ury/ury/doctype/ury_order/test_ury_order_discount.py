@@ -3166,3 +3166,75 @@ class TestForeignDiscountAmountCap(DiscountBase):
             except Refused as exc:
                 self.fail(f"The valid selling quote was rejected: {exc}")
         self.assertEqual(self.invoice.conversion_rate, rates["for_selling"])
+
+
+class TestComplimentarySettlement(DiscountBase):
+    def setUp(self):
+        super().setUp()
+        self.pricing = importlib.import_module("ury.ury_pos.pricing_actions")
+        self.check = self._register_check(FakePOSInvoice(
+            items=[_item("meal", "FISH", 1, 20000), _item("side", "RICE", 1, 60000)]
+        ))
+        self.enterContext(patch.object(self.pricing, "_load_invoice_and_profile",
+                                      return_value=(self.check, self.profile)))
+        self.auth = self.enterContext(patch.object(self.pricing, "authorize_or_perform", return_value={
+            "approver": "manager@example.com", "reason": "VIP", "reason_note": "", "via_pin": True,
+        }))
+        self.enterContext(patch.object(self.pricing, "sync_service_charge"))
+        self._patch_settlement_helpers(self.check)
+        self.enterContext(patch.dict(sys.modules, {"ury.ury_pos.till_controls": _stub(
+            "ury.ury_pos.till_controls", lock_open_shift_for_settlement=MagicMock(),
+            validate_offline_settlement_shift=MagicMock(),
+        )}))
+
+    def apply(self, scope):
+        return self.pricing.apply_complimentary(
+            self.check.name, scope=scope, item_row_name="meal" if scope == "item" else None,
+            reason="VIP", approval_token="verified-token",
+        )
+
+    def settle(self, scope, balance, percent):
+        from copy import deepcopy
+
+        doc = self.check
+        # The document double dispatches the same discount hook on save and submit.
+        doc._doc_before_save = deepcopy(doc)
+        with patch.object(doc, "save", side_effect=lambda: self.hook.validate_pos_discount(doc)):
+            self.apply(scope)
+        self.assertEqual(self.auth.call_args.kwargs["always_second_person"], True)
+        self.assertEqual(doc.grand_total, balance)
+        self.assertEqual(doc.custom_discount_approver, "manager@example.com")
+        self.assertEqual(doc.custom_discount_approved_percent, percent)
+        self.assertIsNone(getattr(doc.flags, "discount_approval", None))
+
+        doc._doc_before_save = deepcopy(doc)
+        def submit():
+            self.hook.validate_pos_discount(doc)
+            FakePOSInvoice.submit(doc)
+
+        with (patch.object(doc, "save", side_effect=lambda: self.hook.validate_pos_discount(doc)) as save,
+              patch.object(doc, "submit", side_effect=submit)):
+            result = self.order.make_invoice(
+                invoice=doc.name, customer=doc.customer, pos_profile=self.profile.name,
+                cashier=doc.cashier, owner=doc.owner, payments=[{"mode_of_payment": "Cash", "amount": balance}],
+                submit_invoice=1, fiscal_receipt_requested=0,
+            )
+        save.assert_called_once()
+        self.assertEqual(result["status"], "Submitted")
+        self.assertEqual(doc.docstatus, 1)
+        self.assertEqual(doc.paid_amount, balance)
+        self.assertEqual(doc.outstanding_amount, 0)
+        self.auth.assert_called_once()
+
+    def test_check_comp_settles_with_zero_cash(self):
+        self.settle("check", 0, 100)
+
+    def test_item_comp_settles_with_remaining_cash(self):
+        self.settle("item", 60000, 25)
+
+    def test_approving_owner_cannot_comp_another_cashiers_check(self):
+        self.check.owner = "manager@example.com"
+        with patch.object(self.check, "save", side_effect=lambda: self.hook.validate_pos_discount(self.check)):
+            with self.assertRaisesRegex(NotPermitted, "POS-AUTH-SELF"):
+                self.apply("check")
+        self.assertIsNone(getattr(self.check.flags, "discount_approval", None))
