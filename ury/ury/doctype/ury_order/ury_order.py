@@ -5617,6 +5617,8 @@ def sync_order(
             _offline_refusal("URY_CLIENT_ORDER_ID_IN_USE", _("This client order is already being saved; retry."))
         frappe.throw(f"Error while updating order: {e}")
     except Exception as e:
+        if str(e).startswith("POS-SHIFT-001:"):
+            raise
         frappe.throw(f"Error while updating order: {e}")
     finally:
         if staff_invalidated:

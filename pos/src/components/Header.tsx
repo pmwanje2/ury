@@ -4,7 +4,7 @@ import { getFloorPad, floorSignOut, isFloorPadActive, isStaySignedIn } from '../
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
 import { t, tUser } from '../i18n';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Command,
   User,
@@ -33,7 +33,7 @@ import PairTabletDialog from './PairTabletDialog';
 import StaffPinsDialog from './StaffPinsDialog';
 import TillCashDialog from './TillCashDialog';
 import { useApprovalPin } from './ApprovalPinProvider';
-import { useShiftState } from '../lib/shift-state';
+import { isOpeningExpired, useShiftState } from '../lib/shift-state';
 import FloorAlertsBell from './FloorAlertsBell';
 import OutletSwitcher from './OutletSwitcher';
 import TimeclockButton from './TimeclockButton';
@@ -87,6 +87,13 @@ const Header = () => {
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
   const {data} = useBusinessDateRefresh(posProfileName, posProfile?.branch, true, applyShiftSnapshot);
   const shift = data ?? posProfile;
+  const opening = data?.business_date_state === 'unknown' ? posProfile : shift;
+  const [, tickMinute] = useState(0);
+  useEffect(() => {
+    if (!opening?.shift_started_at) return;
+    const timer = setInterval(() => tickMinute(n => n + 1), 60_000);
+    return () => clearInterval(timer);
+  }, [opening?.shift_started_at]);
   const shiftState = useShiftState(shift);
   const activeBusinessDate = data?.business_date_state === 'unknown'
     ? posProfile?.active_business_date : shift?.active_business_date;
@@ -178,6 +185,12 @@ const Header = () => {
   return (
     <>
     <header className="sticky top-0 z-40 bg-header text-header-foreground border-b border-header-border">
+      {isOpeningExpired(opening, Date.now()) && (
+        <Link to="/sessions" onClick={() => { if (!closeBlocked) setShowVoluntaryClosing(true); }}
+          className="block bg-amber-300 px-4 py-2 text-center font-bold text-amber-950 underline">
+          {t('header.shift_expired_close')}
+        </Link>
+      )}
       <div className="flex items-center justify-between gap-2 h-12 px-2 sm:px-4 md:px-6">
         {/* Logo */}
         <div className="flex shrink-0 items-center">

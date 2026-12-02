@@ -147,10 +147,9 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   }, [activeOrders.length]);
   const [showServiceChargeDialog, setShowServiceChargeDialog] = useState(false);
   const [pendingSyncVoidApproval, setPendingSyncVoidApproval] = useState<{
-    privilege: 'void_sent_item' | 'guest_count_change' | 'order_type_change' | 'pickup_other_check';
+    privilege: 'void_sent_item' | 'reduce_sent_qty' | 'guest_count_change' | 'order_type_change' | 'pickup_other_check';
     orderData: SyncOrderRequest;
     amount?: number;
-    linesCount: number;
     claim: Record<string, unknown>;
     summaryLines: string[];
   } | null>(null);
@@ -371,12 +370,12 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
     return {
       amount: roundedAmount,
       linesCount: lines.length,
-      claim: {
+      claim: lines.length ? {
         action: 'sync_order_void_sent_item',
         lines,
         amount: roundedAmount,
         reason: orderData.void_reason || '',
-      },
+      } : undefined,
     };
   };
 
@@ -442,92 +441,60 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
         return;
       }
       if (allowPromptOnAuthRequired && isUpdatingOrder && orderId && isAuthRequiredError(error)) {
+        const challenge = extractAuthChallenge(error);
         const voidInfo = buildSyncVoidClaim(orderData);
-        const serverClaim = extractAuthChallenge(error)?.claim;
-        if (voidInfo.linesCount > 0) {
-          setPendingSyncVoidApproval({
-            privilege: 'void_sent_item',
-            orderData,
-            amount: extractAuthChallenge(error)?.amount ?? undefined,
-            linesCount: voidInfo.linesCount,
-            claim: serverClaim && Object.keys(serverClaim).length ? serverClaim : voidInfo.claim,
-            summaryLines: [
-              t('manager_approval.void_sent_order_summary', { count: voidInfo.linesCount }),
-              t('manager_approval.amount_line', { amount: formatCurrency(voidInfo.amount, activeCurrency) }),
-              t('manager_approval.check_line', { check: orderId }),
-            ],
-          });
+        const existing = tableOrder?.message?.name === orderId ? tableOrder.message : null;
+        let privilege = challenge?.privilege;
+        if (!privilege) {
+          if (voidInfo.linesCount) privilege = 'void_sent_item';
+          else if (existing?.order_type && existing.order_type !== orderData.order_type) privilege = 'order_type_change';
+          else if (existing?.no_of_pax && Number(existing.no_of_pax) !== Number(orderData.no_of_pax)) privilege = 'guest_count_change';
+          else if (existing?.waiter && existing.waiter !== user.name) privilege = 'pickup_other_check';
+          else privilege = 'void_sent_item';
+        }
+
+        const serverClaim = challenge?.claim && Object.keys(challenge.claim).length ? challenge.claim : undefined;
+        let claim: Record<string, unknown> | undefined;
+        const summaryLines: string[] = [];
+        const amount = challenge?.amount ?? undefined;
+        switch (privilege) {
+          case 'pickup_other_check':
+            claim = serverClaim ?? (existing?.waiter ? {action: privilege, invoice: orderId, owner_waiter: existing.waiter} : undefined);
+            if (claim?.owner_waiter) summaryLines.push(String(claim.owner_waiter));
+            break;
+          case 'order_type_change':
+            claim = serverClaim ?? (existing?.order_type ? {action: privilege, invoice: orderId, from_order_type: existing.order_type, to_order_type: orderData.order_type} : undefined);
+            if (claim) summaryLines.push(`${claim.from_order_type} → ${claim.to_order_type}`);
+            break;
+          case 'guest_count_change':
+            claim = serverClaim ?? (existing?.no_of_pax ? {action: privilege, invoice: orderId, from_pax: Number(existing.no_of_pax), to_pax: Number(orderData.no_of_pax)} : undefined);
+            if (claim) summaryLines.push(`${claim.from_pax} → ${claim.to_pax}`);
+            break;
+          case 'void_sent_item':
+          case 'reduce_sent_qty': {
+            const rows = [serverClaim?.reductions, serverClaim?.lines].find(rows => Array.isArray(rows) && rows.length);
+            const count = Array.isArray(rows) ? rows.length : voidInfo.linesCount;
+            if (count) {
+              claim = serverClaim ?? voidInfo.claim;
+              summaryLines.push(t(privilege === 'reduce_sent_qty' ? 'manager_approval.reduce_sent_summary' : 'manager_approval.void_sent_order_summary', {count}));
+              const displayAmount = amount ?? (voidInfo.linesCount ? voidInfo.amount : undefined);
+              if (displayAmount !== undefined) {
+                const currency = amount === undefined ? activeCurrency : posProfile.approval_currency || activeCurrency;
+                summaryLines.push(t('manager_approval.amount_line', {amount: formatCurrency(displayAmount, currency)}));
+              }
+            }
+            break;
+          }
+          default:
+            showToast.error(overrideActionErrorMessage(error, 'errors.failed_process_order'));
+            return;
+        }
+        if (!claim) {
+          showToast.error(t('errors.reload_stale_order'));
           return;
         }
-        const existingInv = tableOrder?.message?.name === orderId ? tableOrder.message : null;
-        if (existingInv?.order_type && orderData.order_type && existingInv.order_type !== orderData.order_type) {
-          setPendingSyncVoidApproval({
-            privilege: 'order_type_change',
-            orderData,
-            amount: 0,
-            linesCount: 0,
-            claim: {
-              action: 'order_type_change',
-              invoice: orderId,
-              from_order_type: existingInv.order_type,
-              to_order_type: orderData.order_type,
-            },
-            summaryLines: [
-              `${existingInv.order_type} → ${orderData.order_type}`,
-              t('manager_approval.check_line', { check: orderId }),
-            ],
-          });
-          return;
-        }
-        if (existingInv?.no_of_pax && Number(existingInv.no_of_pax) !== Number(orderData.no_of_pax)) {
-          setPendingSyncVoidApproval({
-            privilege: 'guest_count_change',
-            orderData,
-            amount: 0,
-            linesCount: 0,
-            claim: {
-              action: 'guest_count_change',
-              invoice: orderId,
-              from_pax: Number(existingInv.no_of_pax),
-              to_pax: Number(orderData.no_of_pax),
-            },
-            summaryLines: [
-              `${existingInv.no_of_pax} → ${orderData.no_of_pax}`,
-              t('manager_approval.check_line', { check: orderId }),
-            ],
-          });
-          return;
-        }
-        if (existingInv?.waiter && existingInv.waiter !== user.name) {
-          setPendingSyncVoidApproval({
-            privilege: 'pickup_other_check',
-            orderData,
-            amount: 0,
-            linesCount: 0,
-            claim: {
-              action: 'pickup_other_check',
-              invoice: orderId,
-              owner_waiter: existingInv.waiter,
-            },
-            summaryLines: [
-              `${t('privileged_actions.pickup_other_check')}: ${existingInv.waiter}`,
-              t('manager_approval.check_line', { check: orderId }),
-            ],
-          });
-          return;
-        }
-        setPendingSyncVoidApproval({
-          privilege: 'void_sent_item',
-          orderData,
-          amount: extractAuthChallenge(error)?.amount ?? undefined,
-          linesCount: voidInfo.linesCount,
-          claim: voidInfo.claim,
-          summaryLines: [
-            t('manager_approval.void_sent_order_summary', { count: voidInfo.linesCount || 1 }),
-            t('manager_approval.amount_line', { amount: formatCurrency(voidInfo.amount, activeCurrency) }),
-            t('manager_approval.check_line', { check: orderId }),
-          ],
-        });
+        summaryLines.push(t('manager_approval.check_line', {check: orderId}));
+        setPendingSyncVoidApproval({privilege, orderData, amount, claim, summaryLines});
         return;
       }
       console.error('Failed to sync order:', error);

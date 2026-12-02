@@ -218,6 +218,7 @@ function App() {
                         <Route path="/orders/settled" element={<Orders />} />
                         <Route path="/reservations" element={<Reservations />} />
                         <Route path="/settings" element={<Settings />} />
+                        <Route path="/sessions" element={<OpenEntries />} />
                         <Route path="/open-entries" element={<OpenEntries />} />
                       </Route>
                       {/*

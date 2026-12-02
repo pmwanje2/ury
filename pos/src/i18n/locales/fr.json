@@ -119,6 +119,7 @@
     "dismiss": "Fermer"
   },
   "header": {
+    "shift_expired_close": "Service expiré (>24 h) — Clôturer le service",
     "search_placeholder_default": "Rechercher commandes, articles ou clients...",
     "search_placeholder_orders": "N° de note, table, client ou serveur",
     "search_placeholder_menu": "Rechercher dans le menu",
@@ -382,6 +383,7 @@
     "save_button": "Enregistrer le commentaire"
   },
   "errors": {
+    "reload_stale_order": "La commande a été modifiée sur un autre terminal. Rechargez-la avant d’enregistrer vos modifications.",
     "pos_profile_not_found": "Profil PDV introuvable",
     "pos_profile_not_loaded": "Le profil PDV n'est pas encore chargé",
     "user_not_logged_in": "Utilisateur non connecté",
@@ -1153,6 +1155,7 @@
     "open_desk": "Ouvrir le back-office"
   },
   "manager_approval": {
+    "reduce_sent_summary": "Réduire la quantité sur {{count}} ligne(s) envoyée(s)",
     "title": "Autorisation du responsable requise",
     "subtitle": "Un responsable valide avec son PIN. Votre session de caisse reste ouverte.",
     "manager": "Responsable",
@@ -1221,6 +1224,7 @@
     "error_wrong_password": "Votre mot de passe actuel ne correspond pas. Votre session de caisse reste ouverte."
   },
   "privileged_actions": {
+    "reduce_sent_qty": "Autoriser la réduction de quantité envoyée",
     "price_override": "Modifier le prix",
     "price_override_title": "Ajuster le prix de la ligne",
     "open_item": "Article à prix libre",
