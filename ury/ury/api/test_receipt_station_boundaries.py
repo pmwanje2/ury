@@ -1,5 +1,6 @@
 """Transaction and permission contracts on the disposable Frappe site."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Barrier
 from types import SimpleNamespace
 from pathlib import Path
@@ -18,6 +19,22 @@ def row(doctype, **fields):
     doc = frappe.get_doc(dict(doctype=doctype, **fields))
     doc.db_insert()
     return doc
+
+
+@contextmanager
+def occupied_table_with_two_checks(table):
+    from ury.ury.doctype.ury_order import ury_order as order
+
+    printed, unprinted = table + "-1", table + "-2"
+    row("URY Table", name=table, occupied=1, seating_checks=frappe.as_json([printed, unprinted]))
+    for name, printed_flag, waiter in ((printed, 1, "other-waiter"), (unprinted, 0, "waiter-001")):
+        row("POS Invoice", name=name, restaurant_table=table, invoice_printed=printed_flag,
+            waiter=waiter, docstatus=0, customer="Guest A", custom_tax_exempt=1,
+            custom_serving_period="Dinner", selling_price_list="Standard Selling")
+    with patch.object(order, "getBranch", return_value=None), patch.object(
+        order, "get_restaurant_and_menu_name", return_value=(None, None, None)
+    ), patch.object(order, "_active_captain_profile", return_value=None):
+        yield order
 
 
 class SiteContracts(TestCase):
@@ -195,22 +212,20 @@ class SiteContracts(TestCase):
         self.assertFalse(doc.reload().invoice_printed)
         self.assertFalse(doc.custom_bill_print_count)
 
-    def test_floor_resolves_printed_draft_in_current_occupied_seating(self):
-        from ury.ury.doctype.ury_order import ury_order as order
-        self.table = row("URY Table", name=self.prefix, occupied=1, seating_checks=frappe.as_json([self.prefix]))
-        row("POS Invoice", name=self.prefix, restaurant_table=self.prefix, invoice_printed=1, docstatus=0)
-        original = order._oldest_table_invoice
-        class Found(Exception):
-            pass
-        def lookup(table, filters):
-            self.assertEqual(original(table, filters), self.prefix)
-            raise Found()
-        with patch.object(order, "getBranch", return_value=None), patch.object(
-            order, "get_restaurant_and_menu_name", return_value=(None, None, None)
-        ), patch.object(order, "_oldest_table_invoice", side_effect=lookup):
-            for entry in (order.get_order_invoice, order.get_table_order_context):
-                with self.subTest(entry=entry.__name__), self.assertRaises(Found):
-                    entry(self.prefix)
+    def test_table_routing_prefers_unprinted_seated_check_and_reopens_printed_draft(self):
+        printed, unprinted = self.prefix + "-1", self.prefix + "-2"
+        with occupied_table_with_two_checks(self.prefix) as order:
+            self.assertEqual(order.get_order_invoice(self.prefix, invoiceNo=printed).name, printed)
+            for entry in ("register", "floor"):
+                with self.subTest(entry=entry, seating="mixed"):
+                    selected = (order.get_order_invoice(self.prefix).name if entry == "register"
+                                else order.get_table_order_context(self.prefix)["order"]["name"])
+                    self.assertEqual(selected, unprinted)
+
+            # The unprinted draft still exists on this table but has left the current seating.
+            frappe.db.set_value("URY Table", self.prefix, "seating_checks", frappe.as_json([printed]))
+            self.assertEqual(order.get_order_invoice(self.prefix).name, printed)
+            self.assertEqual(order.get_table_order_context(self.prefix)["order"]["name"], printed)
 
     def test_ungrouped_check_reports_current_print_state(self):
         from ury.ury_pos import api
