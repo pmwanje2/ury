@@ -38,7 +38,7 @@ class StaffCheck(unittest.TestCase):
         record("POS Privilege Rule", company=cls.company, pos_profile=cls.profile, privilege="discount_remove",
                role="URY Cashier", may_perform=1)
         from ury.ury_pos import override
-        for manager in (cls.manager, cls.supervisor):
+        for manager in (cls.cashier, cls.manager, cls.supervisor):
             frappe.set_user(manager)
             override.set_my_pin(f"Pass-{auth.suffix}!", "2580")
         frappe.set_user("Administrator")
@@ -98,12 +98,13 @@ class StaffCheck(unittest.TestCase):
                       selling=1, company=self.company, currency=self.till.currency, for_price_list=self.till.selling_price_list,
                       price_or_product_discount="Price", rate_or_discount="Discount Percentage", discount_percentage=pct).name
 
-    def sale(self):
+    def sale(self, indices=(0, 1, 2)):
         doc = frappe.new_doc("POS Invoice")
         doc.update(dict(pos_profile=self.profile, company=self.company, branch=self.branch,
                         customer=self.guest, is_pos=1, update_stock=0, waiter=self.cashier,
                         selling_price_list=self.till.selling_price_list, currency=self.till.currency))
-        for code, price in zip(self.items, (220, 300, 60)):
+        for index in indices:
+            code, price = self.items[index], (220, 300, 60)[index]
             doc.append("items", dict(item_code=code, qty=1, rate=price, price_list_rate=price, warehouse=self.till.warehouse))
         doc.append("payments", dict(mode_of_payment=self.mop, amount=0))
         doc.insert()
@@ -361,23 +362,171 @@ class StaffCheck(unittest.TestCase):
             with self.subTest(guard="Choose the beneficiary"), self.assertRaisesRegex(frappe.PermissionError, "Choose the beneficiary"):
                 validate(before)
 
-    def test_excluded_group_offer_is_restored_only_on_remove(self):
+    def test_excluded_wine_keeps_its_promotion_through_submit(self):
         from ury.ury_pos import staff_discount as staff
         frappe.set_user("Administrator")
         wine_offer = self.pricing_rule(self.items[2], 15)
         frappe.set_user(self.cashier)
-        doc = self.sale()
-        self.assertEqual(doc.items[2].rate, 51)
-        line = staff.preview_staff_discount(doc.name, self.colleague).lines[2]
-        self.assertTrue(line["excluded"])
-        self.assertFalse(line["kept_better_offer"])
+        doc = self.sale((1, 2))
+        preview = staff.preview_staff_discount(doc.name, self.colleague)
+        wine = preview.lines[1]
+        self.assertTrue(wine["excluded"])
+        self.assertEqual(wine["staff_discount_amount"], 0)
+        self.assertEqual(doc.grand_total - preview.proposed_discount, 261)
+        with self.subTest(stage="preview"):
+            self.assertTrue(wine["kept_better_offer"])
         staff.apply_staff_discount(doc.name, self.colleague)
-        wine = doc.reload().items[2]
-        self.assertEqual((wine.rate, wine.discount_percentage, wine.discount_amount), (60, 0, 0))
-        remove_check_discount(doc.name, self.profile)
-        wine = doc.reload().items[2]
-        self.assertEqual(wine.rate, 51)
-        self.assertIn(wine_offer, json.loads(wine.pricing_rules))
+        for stage in ("apply", "save", "submit"):
+            doc.reload()
+            if stage == "save":
+                doc.save()
+            elif stage == "submit":
+                doc.payments[0].amount = doc.grand_total
+                doc.submit()
+            doc.reload()
+            with self.subTest(stage=stage):
+                self.assertEqual((doc.grand_total, doc.custom_staff_discount_amount), (261, 90))
+                self.assertEqual((doc.items[1].rate, doc.items[1].discount_percentage), (51, 15))
+                self.assertIn(wine_offer, json.loads(doc.items[1].pricing_rules))
+
+    def discounted_meal(self):
+        from ury.ury_pos import staff_discount as staff
+        frappe.set_user("Administrator")
+        self.pricing_rule(self.items[1], 10)
+        frappe.set_user(self.cashier)
+        doc = self.sale((0, 1))
+        staff.apply_staff_discount(doc.name, self.colleague)
+        self.assertEqual(doc.reload().grand_total, 298)
+        return doc
+
+    def test_edit_quantity_retains_best_offer(self):
+        doc = self.discounted_meal()
+        doc.items[0].qty = 2
+        doc.save().reload()
+        self.assertEqual(doc.grand_total, 386)
+        self.assertEqual(doc.custom_staff_discount_amount, 90)
+        self.assertEqual([r.rate for r in doc.items], [88, 210])
+        self.assertIn(self.rule, json.loads(doc.items[0].pricing_rules))
+
+    def test_new_promotional_line_on_staff_check(self):
+        doc = self.discounted_meal()
+        doc.append("items", dict(item_code=self.items[0], qty=1, warehouse=self.till.warehouse))
+        doc.save().reload()
+        self.assertEqual([r.rate for r in doc.items], [88, 210, 88])
+        self.assertEqual(doc.grand_total, 386)
+        self.assertIn(self.rule, json.loads(doc.items[2].pricing_rules))
+        self.assertEqual(doc.custom_staff_discount_amount, 90)
+
+    def sync_meal(self, doc, rows):
+        from ury.ury.doctype.ury_order.ury_order import sync_order
+        frappe.set_user("Administrator")
+        self.till.db_set("custom_kot_naming_series", self.prefix + "-.#####")
+        kitchen = record("URY Production Department", department_name=self.prefix, company=self.company,
+                         branch=self.branch, department_warehouse=self.till.warehouse, cost_center=self.till.cost_center)
+        record("URY Production Unit", production=self.prefix, department=kitchen.name, company=self.company,
+               pos_profile=self.profile, branch=self.branch, warehouse=self.till.warehouse,
+               item_groups=[dict(item_group="Services")])
+        frappe.set_user(self.cashier)
+        sync_order(items=rows, cashier=self.cashier, owner=self.cashier, mode_of_payment=self.mop,
+                   customer=self.guest, no_of_pax=1, last_invoice=doc.name, waiter=self.cashier,
+                   pos_profile=self.profile, invoice=doc.name, order_type="Take Away", last_modified_time=doc.modified)
+        doc.reload()
+
+    def test_sync_edit_invalidates_staff_and_prices_same_save(self):
+        from ury.ury_pos import staff_discount as staff
+        doc = self.sale((0, 1))
+        staff.apply_staff_discount(doc.name, self.colleague)
+        doc.reload()
+        rows = [dict(name=r.name, item=r.item_code, qty=1) for r in doc.items]
+        self.sync_meal(doc, [*rows, dict(item=self.items[0], qty=1)])
+        self.assertEqual(doc.grand_total, 476)
+        self.assertEqual([r.rate for r in doc.items], [88, 300, 88])
+        self.assertFalse(doc.custom_staff_beneficiary)
+        self.assertFalse(doc.staff_discount_policy)
+        self.assertEqual(doc.custom_staff_discount_amount, 0)
+        self.assertFalse(doc.ignore_pricing_rule)
+
+    def test_sync_same_basket_preserves_benefit(self):
+        doc = self.discounted_meal()
+        self.sync_meal(doc, [dict(name=r.name, item=r.item_code, qty=r.qty) for r in doc.items])
+        self.assertEqual(doc.grand_total, 298)
+        self.assertEqual(doc.custom_staff_discount_amount, 90)
+        self.assertEqual(doc.custom_staff_beneficiary, self.colleague)
+
+    def test_self_approval_requires_reason(self):
+        from ury.ury_pos import override
+        doc = self.sale()
+        privilege = "staff_discount_self"
+        claim = dict(action=privilege, invoice=doc.name, pos_profile=self.profile,
+                     policy=self.policy.name, employee=self.colleague, discount_amount=90)
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-AUTH-REASON"):
+            override.authorise(self.profile, privilege, self.manager, "2580", "POS Invoice", doc.name, claim)
+
+    def test_self_approval_rejects_cashier_pin(self):
+        from ury.ury_pos import override
+        doc = self.sale()
+        privilege = "staff_discount_self"
+        claim = dict(action=privilege, invoice=doc.name, pos_profile=self.profile,
+                     policy=self.policy.name, employee=self.colleague, discount_amount=90, reason="Other: Meal")
+        frappe.set_user(self.manager)
+        # Isolate the cashier role from the check-owner and requester restrictions.
+        frappe.db.set_value("POS Invoice", doc.name, dict(owner=self.manager, cashier=self.manager, waiter=self.manager))
+        with self.assertRaisesRegex(frappe.PermissionError, "POS-AUTH-NOT-ELIGIBLE"):
+            override.authorise(self.profile, privilege, self.cashier, "2580", "POS Invoice", doc.name, claim)
+
+    def test_amount_limit_applies_to_staff_claim(self):
+        from ury.ury_pos import override
+        doc = self.sale()
+        for privilege in ("staff_discount", "staff_discount_self"):
+            with self.subTest(privilege=privilege):
+                frappe.set_user("Administrator")
+                record("POS Privilege Rule", company=self.company, pos_profile=self.profile, privilege=privilege,
+                       role="URY Manager", may_authorise=1, max_amount=50)
+                frappe.set_user(self.cashier)
+                claim = dict(action=privilege, invoice=doc.name, pos_profile=self.profile,
+                             policy=self.policy.name, employee=self.colleague, discount_amount=90, reason="Other: Meal")
+                with self.assertRaisesRegex(frappe.PermissionError, "POS-AUTH-NOT-ELIGIBLE"):
+                    override.authorise(self.profile, privilege, self.manager, "2580", "POS Invoice", doc.name, claim)
+                claim["discount_amount"] = 50
+                self.assertTrue(override.authorise(self.profile, privilege, self.manager, "2580",
+                                                   "POS Invoice", doc.name, claim)["token"])
+
+    def test_zero_rules_cashier_can_apply_only_non_self(self):
+        from ury.ury_pos import override, staff_discount as staff
+        doc = self.sale()
+        employee = self.restrict_cashier()
+        frappe.db.delete("POS Privilege Rule", {"company": self.company})
+        self.assertFalse(override.is_policy_active(self.company))
+        with self.assertRaisesRegex(frappe.PermissionError, "POS-AUTH-REQUIRED"):
+            staff.apply_staff_discount(doc.name, employee)
+        staff.apply_staff_discount(doc.name, self.colleague)
+        self.assertEqual(doc.reload().custom_staff_discount_amount, 90)
+
+    def test_amount_drift_requires_a_new_preview(self):
+        from ury.ury.hooks import ury_pos_invoice
+        from ury.ury_pos import staff_discount as staff
+        doc = self.sale()
+        apply_policy = ury_pos_invoice.apply_staff_discount_policy
+
+        def changed_amount(invoice, method=None):
+            apply_policy(invoice, method)
+            invoice.custom_staff_discount_amount += 0.01
+
+        with patch.object(ury_pos_invoice, "apply_staff_discount_policy", changed_amount):
+            with self.assertRaisesRegex(frappe.ValidationError, "changed during pricing"):
+                staff.apply_staff_discount(doc.name, self.colleague)
+
+    def test_refund_credits_only_staff_won_rows(self):
+        from ury.ury.hooks.ury_pos_invoice import _attribute_staff_return
+        doc = self.discounted_meal()
+        doc.payments[0].amount = doc.grand_total
+        doc.submit()
+        refund = frappe.new_doc("POS Invoice")
+        refund.update(dict(is_return=1, return_against=doc.name, currency=doc.currency))
+        for row, expected in zip(doc.items, (0, -90)):
+            refund.append("items", dict(pos_invoice_item=row.name, item_code=row.item_code, qty=-1))
+            _attribute_staff_return(refund)
+            self.assertEqual(refund.custom_staff_discount_amount, expected)
 
     def test_check_actor_distinct_from_beneficiary_cannot_approve(self):
         from ury.ury_pos import override, staff_discount as staff

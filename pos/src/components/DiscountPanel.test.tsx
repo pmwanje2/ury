@@ -1,6 +1,6 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { call } from "@ury/core";
 import DiscountPanel from "./DiscountPanel";
 import type { POSInvoiceItem } from "../lib/invoice-api";
@@ -839,6 +839,36 @@ describe("Staff benefit at the till", () => {
     expect(call.get).toHaveBeenCalledWith(expect.stringMatching(/preview_staff_discount$/),
       { invoice: "CHK", pos_profile: "Main Till", employee: "BEN" });
   }
+
+  it("ignores a late preview for a previously selected employee", async () => {
+    show();
+    const get = vi.mocked(call.get).getMockImplementation()!;
+    let resolveFirst!: (result: { message: typeof preview }) => void;
+    const pending = new Promise<{ message: typeof preview }>(resolve => { resolveFirst = resolve; });
+    vi.mocked(call.get).mockImplementation(async (method, args) => {
+      if (method.endsWith(".search_staff_beneficiaries")) return { message: [
+        { employee: "A", employee_name: "Alex" }, { employee: "B", employee_name: "Ali" },
+      ] };
+      if (method.endsWith(".preview_staff_discount") && args?.employee === "A") return pending;
+      return get(method, args);
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Al" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Alex · A" }));
+    await waitFor(() => expect(call.get).toHaveBeenCalledWith(expect.stringMatching(/preview_staff_discount$/),
+      expect.objectContaining({ employee: "A" })));
+    fireEvent.click(screen.getByRole("button", { name: "Ali · B" }));
+    expect(await screen.findByText("Shift meals")).toBeVisible();
+    await act(async () => { resolveFirst({ message: { ...preview, policy_name: "Old policy" } }); });
+    expect(screen.queryByText("Old policy")).toBeNull();
+    expect(screen.getByText("Shift meals")).toBeVisible();
+  });
+
+  it("shows both the staff exclusion and the retained promotion on the wine", async () => {
+    show({ lines: [{ row: "1", item_name: "Wine", item_group: "Alcohol", excluded: true, kept_better_offer: true }] });
+    await pick();
+    expect(screen.getByRole("listitem")).toHaveTextContent(/Wine.*staff_excluded.*staff_offer_kept/);
+  });
 
   it("does not search on open or on a one-character query", async () => {
     show();
