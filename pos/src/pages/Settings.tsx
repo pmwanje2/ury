@@ -35,7 +35,7 @@ function SecurityControls({ userName, posProfileName }: { userName: string; posP
           </CardContent>
         </Card>
       )}
-      {getFloorPad().paired && <UnpairDeviceButton user={userName} />}
+      {canManagePins && getFloorPad().paired && <UnpairDeviceButton user={userName} />}
       {canManagePins && posProfileName && (
         <Card>
           <CardContent className="space-y-3 p-4">

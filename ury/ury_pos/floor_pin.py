@@ -80,8 +80,12 @@ def _login_disabled(message):
 	_refuse("URY_FLOOR_PIN_LOGIN_DISABLED", message, frappe.ValidationError)
 
 
+class FloorPinAuthenticationError(frappe.AuthenticationError):
+	"""A rejected floor credential leaves the current Frappe session untouched."""
+
+
 def _sign_in_refused(code, message):
-	_refuse(code, message, frappe.AuthenticationError)
+	_refuse(code, message, FloorPinAuthenticationError)
 
 
 def _enabled(profile):
@@ -240,7 +244,7 @@ def check_social_callback_context():
 def validate_floor_sso_login(user=None, provider=None, claims=None):
 	"""Runs after native OAuth validation, before Frappe creates the login session."""
 	if _device() is not None:
-		_sign_in_refused("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL)
+		_refuse("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL, frappe.AuthenticationError)
 	state = frappe.form_dict.get("state")
 	key = f"ury_floor_sso_state:{state}"
 	meta = frappe.cache.get_value(key, use_local_cache=False) if state else None
@@ -255,7 +259,7 @@ def validate_floor_sso_login(user=None, provider=None, claims=None):
 		raise frappe.AuthenticationError(frappe._("Invalid sign-in attempt."))
 	# Reject a still-live authorization issued to a tablet before this policy change.
 	if meta.get("paired"):
-		_sign_in_refused("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL)
+		_refuse("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL, frappe.AuthenticationError)
 	frappe.flags.floor_sso_state = state
 
 
@@ -313,8 +317,13 @@ def is_guest_session():
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+def unpair_device(expected_user=None, pin=None):
+	frappe.form_dict.pop("pin", None)
+	return _unpair_device(expected_user, pin)
+
+
 @rate_limit(limit=10, seconds=60)
-def unpair_device(expected_user=None):
+def _unpair_device(expected_user, pin):
 	cookies = frappe.request.cookies
 	user = frappe.session.user
 	if expected_user is not None and expected_user != user:
@@ -322,12 +331,22 @@ def unpair_device(expected_user=None):
 	if not cookies.get(DEVICE_COOKIE):
 		return
 	device = _device()
+	actor = user
 	detail = ""
 	if device:
 		profile, _, label = device
+		if user == "Guest":
+			actor = _verify_floor_pin(pin, device, floor_pin_policy(profile), require_manager=True)
+		elif not frappe.has_permission("POS Profile", "write", profile):
+			_not_permitted("This tablet cannot be unpaired.")
 		detail = f" ({escape(label)})"
-		profile.add_comment("Info", f"Floor tablet '{escape(label)}' unpaired by {escape(user)}")
-	add_authentication_log(f"Floor tablet unpaired{detail} by {escape(user)}", user, operation="Logout")
+		profile.add_comment("Info", f"Floor tablet '{escape(label)}' unpaired by {escape(actor)}")
+	elif user == "Guest" or not any(
+		frappe.has_permission("POS Profile", "write", name)
+		for name in frappe.get_list("POS Profile", pluck="name", limit_page_length=0)
+	):
+		_not_permitted("This tablet cannot be unpaired.")
+	add_authentication_log(f"Floor tablet unpaired{detail} by {escape(actor)}", actor, operation="Logout")
 	if user != "Guest":
 		frappe.local.login_manager.logout()
 	for key in (DEVICE_COOKIE, "__Host-ury-social-cookie-check"):
@@ -436,10 +455,20 @@ def _sign_in(pin, expected_user=None):
 	device = _device()
 	if not device:
 		_sign_in_refused("URY_FLOOR_DEVICE_NOT_PAIRED", "Sign in with username to pair this tablet.")
-	profile, device_id, label = device
+	profile = device[0]
 	if not _till_open(profile):
 		_sign_in_refused("URY_FLOOR_TILL_CLOSED", "Sign in with username while the till is closed.")
 	policy = floor_pin_policy(profile)
+	user = _verify_floor_pin(pin, device, policy, expected_user=expected_user)
+	frappe.local.login_manager.login_as(user, session_end=(datetime.now(timezone.utc) + timedelta(minutes=policy["session_minutes"])).isoformat())
+	frappe.session.data.floor_auth_method = "pin"
+	frappe.local.session_obj.update(force=True)
+	frappe.sessions.clear_sessions(user, keep_current=True)
+	return {"user": user, "full_name": get_fullname(user), "csrf_token": frappe.sessions.get_csrf_token()}
+
+
+def _verify_floor_pin(pin, device, policy, expected_user=None, require_manager=False):
+	profile, device_id, label = device
 	short = LoginAttemptTracker(
 		f"ury-floor-short:{device_id}",
 		max_consecutive_login_attempts=policy["max_attempts"] - 1,
@@ -452,15 +481,13 @@ def _sign_in(pin, expected_user=None):
 	if (isinstance(pin, str) and policy["min_length"] <= len(pin) <= policy["max_length"]
 			and re.fullmatch(r"[0-9]+", pin)):
 		user = frappe.db.get_value("User", {"custom_floor_pin_hash": _digest("ury-floor-pin-v1", pin), "enabled": 1}, "name")
-	if not user or (expected_user is not None and user != expected_user) or not _eligible(user, profile):
+	if (not user or (expected_user is not None and user != expected_user) or not _eligible(user, profile)
+			or (require_manager and ("URY Manager" not in frappe.get_roles(user)
+				or not frappe.has_permission("POS Profile", "write", profile, user=user)))):
 		short.add_failure_attempt()
 		day.add_failure_attempt()
 		add_authentication_log(f"Floor PIN refused on tablet '{escape(label)}'", "Guest", status="Failed")
 		frappe.db.commit()  # As LoginManager.fail: retain the audit across the refusal rollback.
 		_sign_in_refused("URY_FLOOR_PIN_REFUSED", "That PIN didn't work.")
 	short.add_success_attempt()
-	frappe.local.login_manager.login_as(user, session_end=(datetime.now(timezone.utc) + timedelta(minutes=policy["session_minutes"])).isoformat())
-	frappe.session.data.floor_auth_method = "pin"
-	frappe.local.session_obj.update(force=True)
-	frappe.sessions.clear_sessions(user, keep_current=True)
-	return {"user": user, "full_name": get_fullname(user), "csrf_token": frappe.sessions.get_csrf_token()}
+	return user

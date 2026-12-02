@@ -1035,8 +1035,9 @@
     "refused": "Ce PIN ne fonctionne pas. Demandez un nouveau PIN à un responsable.",
     "locked": "La connexion par PIN est suspendue sur cette tablette. Demandez à un responsable.",
     "provider": "Se connecter avec {{name}}",
+    "manager_pin": "Code PIN salle du responsable",
     "confirm_unpair": "Dissocier cet appareil et vous déconnecter ? La connexion par code PIN sera désactivée.",
-    "paired_guidance": "Sur cet appareil partagé, utilisez votre code PIN ou votre mot de passe local. Sur un appareil personnel, dissociez-le pour vous connecter avec Maximus. Le responsable du point de vente peut le réassocier depuis /pos.",
+    "paired_guidance": "Pour vous connecter avec Maximus, demandez au responsable du point de vente de dissocier cet appareil depuis /pos.",
     "local_password": "Ou se connecter avec le mot de passe local",
     "retry_pin": "Réessayer le PIN",
     "till_closed": "La caisse est fermée. Connectez-vous sur un poste de responsable pour ouvrir la caisse ou réessayez le PIN après son ouverture.",
@@ -1046,6 +1047,7 @@
     "try_again": "Impossible de vérifier le PIN. Réessayez."
   },
   "pair_tablet": {
+    "warning": "L’association désactive la connexion Maximus sur ce navigateur. Utilisez un appareil de caisse partagé. Un responsable doit autoriser la dissociation.",
     "description": "Donnez un nom à cette tablette de salle pour permettre la connexion par PIN. N’appairez pas une caisse.",
     "label": "Nom de la tablette",
     "placeholder": "Tablette de salle 1",

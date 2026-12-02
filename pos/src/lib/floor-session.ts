@@ -210,7 +210,7 @@ export async function recoverGuestBoot(generation: string, stillBooting: () => b
   } catch { return false; }
 }
 
-export async function unpairFloorDevice(expectedUser: string): Promise<void> {
+export async function unpairFloorDevice(expectedUser: string, pin?: string): Promise<void> {
   await withEmptyOutbox(async () => {
     const bound = boundTabGeneration();
     if (expectedUser !== 'Guest' && (bound === null || (bound ?? '') !== await currentFloorGeneration())) {
@@ -218,7 +218,7 @@ export async function unpairFloorDevice(expectedUser: string): Promise<void> {
       window.dispatchEvent(new Event(FLOOR_TAB_LOCKED));
       throw new Error('URY_FLOOR_SESSION_MISMATCH');
     }
-    await requestFloorLogin(() => call.post('ury.ury_pos.floor_pin.unpair_device', { expected_user: expectedUser }));
+    await requestFloorLogin(() => call.post('ury.ury_pos.floor_pin.unpair_device', { expected_user: expectedUser, ...(pin ? { pin } : {}) }));
     announceSessionChange('logout');
     try {
       // The next boot verifies Guest before clearing any shared failure marker.

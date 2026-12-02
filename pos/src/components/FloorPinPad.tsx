@@ -255,12 +255,12 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
                 else { setKeypadRefused(null); setUsernameForm(false); setError(''); }
               }}>{t('floor_pin.retry_pin')}</Button>
             </>}
-            {paired && !challenge && !offline && <UnpairDeviceButton user="Guest" disabled={busy} />}
             {!challenge && !passwordOnly && <Button disabled={busy} type="button" variant="link" className="w-full" onClick={() => { setUsernameForm(false); setError(''); }}>
               {t('floor_pin.back_to_pin')}
             </Button>}
           </form>
         )}
+        {(usernameForm || passwordOnly) && paired && !challenge && !offline && <UnpairDeviceButton user="Guest" disabled={busy} />}
       </div>
     </div>
   );
