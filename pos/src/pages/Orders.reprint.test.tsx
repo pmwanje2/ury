@@ -1,3 +1,4 @@
+import { settledPage } from '../test/settled-page';
 /**
  * Orders' "Print receipt" must print COPY #n and log a URY Bill Reprint Log row
  * via print_bill_copy (including browser and QZ tills without CUPS), while
@@ -15,6 +16,7 @@ import { call, printWithQz } from "@ury/core";
 import type { PosProfileCombined } from "../lib/pos-profile-api";
 
 vi.mock("@ury/ui", () => ({
+  Input: (props: ComponentPropsWithoutRef<"input">) => <input {...props} />,
   Spinner: () => <div data-testid="spinner" />,
   Button: ({ children, ...props }: ComponentPropsWithoutRef<"button">) => <button {...props}>{children}</button>,
   Badge: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -218,7 +220,7 @@ describe("Orders settled receipt reprint (COPY #n + URY Bill Reprint Log)", () =
     let liveLogin = "login-one";
     vi.mocked(call.get).mockImplementation(async method => method === "ury.www.pos.get_receipt_copy_session"
       ? {message: {user: mockRootState.ordersOwner, receipt_copy_session: liveLogin, csrf_token: "csrf-" + liveLogin}}
-      : {message: [bill]});
+      : settledPage([bill]));
     const boot = {receipt_copy_session: "login-one"};
     vi.stubGlobal("frappe", {boot});
     const requests: string[] = [];
@@ -305,7 +307,7 @@ describe("Orders settled receipt reprint (COPY #n + URY Bill Reprint Log)", () =
     vi.stubGlobal("frappe", {boot: {receipt_copy_session: "quota-login"}});
     vi.mocked(call.get).mockImplementation(async method => method === "ury.www.pos.get_receipt_copy_session"
       ? {message: {user: mockRootState.ordersOwner, receipt_copy_session: "quota-login", csrf_token: "new-csrf"}}
-      : {message: [bill]});
+      : settledPage([bill]));
     const setItem = Storage.prototype.setItem;
     const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
       if (this === sessionStorage) throw new DOMException("Storage full", "QuotaExceededError");
@@ -355,7 +357,7 @@ describe("Orders settled receipt reprint (COPY #n + URY Bill Reprint Log)", () =
     vi.stubGlobal("frappe", {boot: {receipt_copy_session: login}});
     vi.mocked(call.get).mockImplementation(async method => method.endsWith("get_receipt_copy_session")
       ? {message: {user: mockRootState.ordersOwner, receipt_copy_session: login, csrf_token: "csrf-" + login}}
-      : {message: [bill]});
+      : settledPage([bill]));
     const printed = vi.spyOn(window, "confirm").mockReturnValue(false);
     const open = vi.spyOn(window, "open").mockReturnValue({closed: true, location: {replace: vi.fn()}} as unknown as Window);
     const keys: string[] = [];

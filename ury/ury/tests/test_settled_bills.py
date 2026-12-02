@@ -118,3 +118,49 @@ class SettledBills(unittest.TestCase):
         self.assertIn('INV-OWN', returned_names)
         self.assertIn('INV-RET-OTHER', returned_names)
         self.assertNotIn('INV-OTHER-TILL', returned_names)
+
+    def test_business_date_includes_post_midnight_and_falls_back_on_minimal_schema(self):
+        day = '2026-12-01'
+        self.doc.update(posting_date='2026-12-02', posting_time='00:30', custom_business_date=day)
+        for has_field, key in [(True, 'custom_business_date'), (False, 'posting_date')]:
+            with self.subTest(key=key):
+                self.f.get_meta.return_value.has_field.return_value = has_field
+                target = self.doc[key]
+                result = self.endpoint('list_settled_bills')(business_date=target)
+                filters = self.f.get_list.call_args.kwargs['filters']
+                self.assertEqual(str(filters[key]), target)
+                self.assertNotIn('posting_date' if has_field else 'custom_business_date', filters)
+                self.assertEqual(result['rows'][0]['posting_date'], '2026-12-02')
+                self.assertEqual(result['summary']['total_checks'], 1)
+
+    def test_summary_and_status_pages_only_include_authorized_checks(self):
+        fixtures = {
+            'P': dict(status='Paid', payments=[dict(mode_of_payment='Room Charge', amount=30)]),
+            'C': dict(status='Consolidated', room_number='402'),
+            'U': dict(status='Consolidated', outstanding_amount=15),
+            'F': dict(status='Paid', custom_is_complimentary=1),
+            'R': dict(status='Consolidated', is_return=1, rounded_total=-30, net_total=-25,
+                      total_taxes_and_charges=-5),
+            'DENIED': dict(branch='East'),
+        }
+        docs = {}
+        for name, changes in fixtures.items():
+            doc = frappe._dict(self.doc)
+            doc.update(name=name, currency='UGX', grand_total=29, rounded_total=30, net_total=25,
+                       total_taxes_and_charges=5, outstanding_amount=0)
+            doc.update(changes)
+            docs[name] = doc
+        self.f.get_list.return_value = [frappe._dict(name=n) for n in docs]
+        self.f.get_doc.side_effect = lambda dt, name, **kw: docs[name]
+        inquire = self.endpoint('list_settled_bills')
+        for category, names in dict(all='PCUFR', paid='PC', unpaid='U', room_charge='PC',
+                                    complimentary='F', returns='R').items():
+            with self.subTest(category=category):
+                page = inquire(status_filter=category, page_length=1)
+                self.assertEqual(page['total_count'], len(names))
+                self.assertEqual([row['name'] for row in page['rows']], [names[0]])
+                expected = dict(total_checks=5, gross_sales=90, net_sales=75, total_tax=15,
+                                unpaid_count=1, unpaid_total=15, room_charge_count=2,
+                                complimentary_count=1, returns_count=1, paid_count=2)
+                self.assertEqual({k: page['summary'][k] for k in expected}, expected)
+        self.assertEqual(inquire(status_filter='paid', start=1, page_length=1)['rows'][0]['name'], 'C')
