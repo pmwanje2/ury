@@ -252,6 +252,7 @@ extend_doctype_class = {
 }
 
 override_doctype_class = {
+	"POS Closing Entry": "ury.ury.class_overrides.pos_closing_entry.CustomPOSClosingEntry",
 	"POS Invoice Merge Log": "ury.ury.class_overrides.pos_invoice_merge_log.CustomPOSInvoiceMergeLog",
 	"Network Printer Settings": "ury.ury.printing.custom_network_printer_settings.CustomNetworkPrinterSettings",
 	"POS Invoice": "ury.ury.class_overrides.pos_invoice.CustomPOSInvoice",
@@ -863,8 +864,6 @@ fixtures = [
                     "POS Profile-low_volume",
                     "POS Profile-high_food_cost",
                     "POS Profile-custom_wastage_real_time_stock",
-                    "POS Profile-custom_enable_opening_date",
-                    "POS Profile-custom_wastage_time",
                     "Cost Center-branch",
                     "Journal Entry-branch",
                     "Mode of Payment-custom_overtender_rule",
