@@ -804,3 +804,108 @@ describe("DiscountPanel (Simphony / SAP / PMS parity)", () => {
     expect(dialogContent.textContent || "").not.toContain("3.3333%");
   });
 });
+
+describe("Staff benefit at the till", () => {
+  const preview = {
+    policy: "POL-1", policy_name: "Shift meals", proposed_discount: 30,
+    per_transaction_cap: 50, remaining_cap: 60, currency: "USD", eligible: true, requires_self_pin: false,
+    lines: [
+      { row: "1", item_name: "Lunch", item_group: "Food", percentage: 30 },
+      { row: "2", item_name: "Beer", item_group: "Alcohol", excluded: true },
+      { row: "3", item_name: "Tea", item_group: "Drinks", kept_better_offer: true },
+    ],
+  };
+
+  function show(overrides = {}, existing: CheckDiscountSummary | null = null) {
+    setupMockCalls();
+    const get = vi.mocked(call.get).getMockImplementation()!;
+    vi.mocked(call.get).mockImplementation(async (method, args) => {
+      if (method.endsWith(".search_staff_beneficiaries")) return { message: [{ employee: "BEN", employee_name: "Maya" }] };
+      if (method.endsWith(".preview_staff_discount")) return { message: { ...preview, ...overrides } };
+      if (method.endsWith(".privilege_policy")) return { message: { requires_reason: true } };
+      return get(method, args);
+    });
+    const onApplied = vi.fn();
+    render(<DiscountPanel open invoice="CHK" posProfile="Main Till" items={ITEMS}
+      existingDiscounts={existing} onApplied={onApplied} onClose={vi.fn()} />);
+    return onApplied;
+  }
+
+  async function pick() {
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Maya" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Maya · BEN/ }));
+    await screen.findByText("Shift meals");
+    expect(call.get).toHaveBeenCalledWith(expect.stringMatching(/preview_staff_discount$/),
+      { invoice: "CHK", pos_profile: "Main Till", employee: "BEN" });
+  }
+
+  it("does not search on open or on a one-character query", async () => {
+    show();
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "M" } });
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(call.get).not.toHaveBeenCalledWith(expect.stringMatching(/search_staff_beneficiaries$/), expect.anything());
+  });
+
+  it("shows staff, excluded and better-offer rows and refuses a capped check", async () => {
+    show({ eligible: false, refusal_message: "Remaining allowance is 20 USD" });
+    await pick();
+    expect(screen.getByText(/Lunch · Food · −30%/)).toBeVisible();
+    expect(screen.getByText(/Beer · Alcohol · discount.staff_excluded/)).toBeVisible();
+    expect(screen.getByText(/Tea · Drinks · discount.staff_offer_kept/)).toBeVisible();
+    expect(screen.getByText(/staff_transaction · 50 USD/)).toBeVisible();
+    expect(screen.getByText(/staff_remaining · 60 USD/)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("Remaining allowance is 20 USD");
+    expect(screen.getByRole("button", { name: /Apply discount ·/ })).toBeDisabled();
+  });
+
+  it.each([true, false])("forwards the exact PIN claim, token and reason (self=%s)", async self => {
+    const saved = show({ requires_self_pin: self });
+    const post = vi.mocked(call.post).getMockImplementation()!;
+    vi.mocked(call.post).mockImplementation(async (method, args) => {
+      if (method.endsWith(".apply_staff_discount") && !args?.approval_token) {
+        throw new Error("[POS-AUTH-REQUIRED]");
+      }
+      return post(method, args);
+    });
+    await pick();
+    fireEvent.click(screen.getByRole("button", { name: /Apply discount ·/ }));
+    const manager = await screen.findByLabelText("Manager");
+    fireEvent.change(manager, { target: { value: "manager@example.com" } });
+    fireEvent.change(await screen.findByLabelText("manager_approval.reason"), { target: { value: "Late shift" } });
+    const modal = within(manager.closest('[role="dialog"]') as HTMLElement);
+    for (const digit of "4321") fireEvent.click(modal.getByRole("button", { name: digit }));
+    fireEvent.click(modal.getByRole("button", { name: "Approve" }));
+    const privilege = self ? "staff_discount_self" : "staff_discount";
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(call.post).toHaveBeenCalledWith("ury.ury_pos.override.authorise", expect.objectContaining({ privilege,
+      claim: { action: privilege, pos_profile: "Main Till", invoice: "CHK", employee: "BEN",
+        policy: "POL-1", discount_amount: 30, reason: "Late shift" } }));
+    expect(call.post).toHaveBeenCalledWith("ury.ury_pos.staff_discount.apply_staff_discount",
+      { invoice: "CHK", employee: "BEN", approval_token: "TOK-VALID-123", reason: "Late shift" });
+  });
+
+  it("reports an offline apply and leaves the check open", async () => {
+    const saved = show();
+    await pick();
+    vi.mocked(assertOfflineActionAllowed).mockRejectedValueOnce(new Error("Till offline"));
+    fireEvent.click(screen.getByRole("button", { name: /Apply discount ·/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Till offline");
+    expect(saved).not.toHaveBeenCalled();
+    expect(call.post).not.toHaveBeenCalledWith(expect.stringMatching(/apply_staff_discount$/), expect.anything());
+  });
+
+  it("shows the saved benefit and removes it through the check removal endpoint", async () => {
+    const saved = show({}, { invoice: "CHK", staff_discount_policy: "POL-1", staff_policy_name: "Shift meals",
+      staff_beneficiary_name: "Maya", staff_discount_amount: 30, discount_amount: 0,
+      additional_discount_percentage: 0, reason: "Staff", reason_description: "Staff", precision: 2,
+      currency: "USD", note: null, coupon_code: null, can_remove_discount: true, remove_claim: {},
+      line_discounts: [{ row: "1", item_code: "L", item_name: "Lunch", line_discount_total: 30,
+        discount_percentage: 30, discount_amount: 30, reason: "Staff", automatic: false }] });
+    expect(await screen.findByText(/Maya.*Shift meals.*30/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Remove discount" }));
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    expect(call.post).toHaveBeenCalledWith(expect.stringMatching(/remove_check_discount$/), { invoice: "CHK", pos_profile: "Main Till" });
+  });
+});

@@ -84,6 +84,8 @@ class TestOverrideIntegration(unittest.TestCase):
             for comp in cls.cleanup_companies:
                 frappe.db.delete("DefaultValue", {"defkey": f"pos_override_rules_seeded::{comp}"})
             frappe.db.delete("POS Privilege Rule", {"company": ["in", cls.cleanup_companies]})
+            if frappe.db.table_exists("Expense Claim Account"):
+                frappe.db.delete("Expense Claim Account", {"company": ["in", cls.cleanup_companies]})
             frappe.db.delete("Mode of Payment Account", {"company": ["in", cls.cleanup_companies]})
         for dt, name in reversed(cls.created):
             if frappe.db.exists(dt, name):
