@@ -207,6 +207,7 @@ export function scheduleItems(invoice: string, selection: HeldSelection & { dela
 }
 
 export interface SplitBillItemMove {
+  share?: string;
   name: string;
   qty: number;
 }
@@ -244,7 +245,7 @@ export async function splitBill(
 
 export async function splitCheckMulti(
   sourceInvoice: string,
-  payload: import('../components/BillSplitDialog').MultiSplitRequest,
+  payload: import('./invoice-api').MultiSplitRequest,
   auth?: OrderActionAuth,
 ): Promise<{ source_invoice: string; new_invoices: string[] }> {
   await assertOfflineActionAllowed('split');
@@ -252,6 +253,7 @@ export async function splitCheckMulti(
     source_invoice: sourceInvoice,
     mode: payload.mode,
     ...('splits' in payload ? { splits: payload.splits } : {}),
+    ...('guestLabels' in payload && payload.guestLabels?.some(label => label?.trim()) ? {guest_labels: payload.guestLabels.map(label => label?.trim() || null)} : {}),
     ...('splitCount' in payload ? { split_count: payload.splitCount } : {}),
     approval_token: auth?.approvalToken,
     reason: auth?.reason,

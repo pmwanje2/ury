@@ -24,15 +24,17 @@ export interface BillSplitItem {
   reservation_line_key?: string | null;
   custom_parent_line_key?: string | null;
   custom_is_modifier?: number;
+  custom_is_shareable?: number;
+  comment?: string | null;
   custom_seat_no?: number;
   is_disposable?: number;
   custom_modifier_prefix?: string | null;
 }
 
-export type MultiSplitRequest =
-  | { mode: 'by_seat' }
-  | { mode: 'even'; splitCount: number }
-  | { mode: 'manual'; splits: Array<Array<{ name: string; qty: number }>> };
+export type { MultiSplitRequest } from '../lib/invoice-api';
+import type { MultiSplitRequest, SplitMove } from '../lib/invoice-api';
+import { approxCheckTotals, evenPanes, manualPaneTotals, scaledUnits, seatPanes, shareAllowed, shareParts } from '../lib/split-math';
+import { getCheckSeatNames } from '../lib/seat-names';
 
 interface BillSplitDialogProps {
   open: boolean;
@@ -40,10 +42,12 @@ interface BillSplitDialogProps {
   invoiceName: string;
   items: BillSplitItem[];
   currency?: string;
+  checkTotal?: number;
+  sourceGuestLabel?: string;
   sourceCustomer?: Customer | null;
   onConfirmMulti?: (payload: MultiSplitRequest) => Promise<void>;
   onConfirm: (payload: {
-    itemsToMove: Array<{ name: string; qty: number }>;
+    itemsToMove: SplitMove[];
     customer?: string;
     /** Short name for the new check (David, Seat 2); no Customer is created. */
     guestLabel?: string;
@@ -377,237 +381,523 @@ function BillSplitDialog(props: BillSplitDialogProps) {
     : <LegacyBillSplitDialog {...props} />;
 }
 
-// BigInt division truncates towards zero. Adding half the positive denominator
-// to the magnitude makes both positive and negative ties round away from zero.
-function divideHalfUp(numerator: bigint, denominator: bigint): bigint {
-  const half = denominator / 2n;
-  return (numerator + (numerator < 0n ? -half : half)) / denominator;
-}
-
-function scaledUnits(value: number, places: number): bigint {
-  const [mantissa, exponent = '0'] = String(value).toLowerCase().split('e');
-  const [whole, fraction = ''] = mantissa.split('.');
-  const digits = BigInt(whole + fraction);
-  const shift = places + Number(exponent) - fraction.length;
-  return shift >= 0 ? digits * 10n ** BigInt(shift) : divideHalfUp(digits, 10n ** BigInt(-shift));
-}
-
-// Match the server's four-decimal split quantities, including the final share's remainder.
-function manualPaneTotals(items: BillSplitItem[], panes: Array<Record<string, number>>, currency?: string) {
-  const children = new Map<string, BillSplitItem[]>();
-  for (const item of items) {
-    const key = item.custom_parent_line_key;
-    if (!key) continue;
-    const siblings = children.get(key) ?? [];
-    siblings.push(item);
-    children.set(key, siblings);
-  }
-
-  const places = currencyFractionDigits(currency || siteCurrencyCode() || '');
-  const allocated = new Map<string, bigint>();
-  const remainingAmounts = new Map<string, bigint>();
-  return panes.map((pane) => {
-    let total = 0n;
-    const visited = new Set<string>();
-    function addLine(item: BillSplitItem, units: bigint) {
-      const available = scaledUnits(item.qty, 4);
-      if (units <= 0n || available <= 0n || visited.has(item.name)) return;
-      visited.add(item.name);
-      const previous = allocated.get(item.name) ?? 0n;
-      if (previous >= available) return;
-      const moved = previous + units;
-      allocated.set(item.name, moved);
-      // Partition the remaining line amount in currency minor units, as each check is created.
-      const amount = remainingAmounts.get(item.name) ?? scaledUnits(item.amount, places);
-      const shareAmount = divideHalfUp(amount * units, available - previous);
-      remainingAmounts.set(item.name, amount - shareAmount);
-      total += shareAmount;
-      for (const child of children.get(item.reservation_line_key || item.name) ?? []) {
-        const childUnits = scaledUnits(child.qty, 4);
-        const share = moved === available
-          ? childUnits - (allocated.get(child.name) ?? 0n)
-          : childUnits * units / available;
-        addLine(child, share);
-      }
-    }
-    for (const item of items) {
-      if (!item.custom_parent_line_key && pane[item.name] > 0) {
-        addLine(item, scaledUnits(pane[item.name], 4));
-      }
-    }
-    return Number(total) / 10 ** places;
-  });
-}
+const fractionLabel = (d: number) => ({ 2: '½', 3: '⅓', 4: '¼' })[d] || '1/' + d;
+const checkName = (n: number) => t('floor.check_number', { check: n });
+const card = 'min-w-0 space-y-3 rounded-lg border bg-background p-3';
+const control = 'min-h-11 rounded-md border px-3 text-sm';
 
 function MultiCheckDialog({
-  items, currency, onConfirmMulti, onOpenChange, ...props
+  items,
+  currency,
+  invoiceName,
+  sourceGuestLabel,
+  checkTotal,
+  onOpenChange,
+  onConfirm,
+  onConfirmMulti,
 }: BillSplitDialogProps & { onConfirmMulti: NonNullable<BillSplitDialogProps['onConfirmMulti']> }) {
   const [mode, setMode] = useState<MultiSplitRequest['mode']>('manual');
   const [count, setCount] = useState('2');
-  const [panes, setPanes] = useState<Array<Record<string, number>>>([{}]);
-  const [shareByLine, setShareByLine] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [legacy, setLegacy] = useState(false);
+  const [panes, setPanes] = useState<SplitMove[][]>([[]]);
+  const [active, setActive] = useState(0);
+  const [custom, setCustom] = useState('');
+  const [manualLabels, setManualLabels] = useState<string[]>([]);
+  const [evenLabels, setEvenLabels] = useState<string[]>([]);
+  const labels = mode === 'even' ? evenLabels : manualLabels;
+  const setLabels = mode === 'even' ? setEvenLabels : setManualLabels;
+  const [editing, setEditing] = useState(-1);
+  const [same, setSame] = useState(true);
+  const [customer, setCustomer] = useState<Customer | null>(null);
+  const [seatMode, setSeatMode] = useState<'keep' | 'share'>('keep');
+  const [names, setNames] = useState<Record<number, string>>({});
   const [error, setError] = useState('');
-  const parents = items.filter((item) => !item.custom_parent_line_key && !item.custom_is_modifier && !item.is_disposable);
-  const paneTotals = useMemo(() => manualPaneTotals(items, panes, currency), [items, panes, currency]);
-  const seats = [...new Set(parents.map((item) => item.custom_seat_no || 0))].sort((a, b) => a - b);
-  const remainder = (name: string, qty: number) => Math.round(
-    (qty - panes.reduce((sum, pane) => sum + (pane[name] || 0), 0)) * 10000,
-  ) / 10000;
-  const validCount = Number.isInteger(Number(count)) && Number(count) >= 2 && Number(count) <= 20;
-  const validManual = parents.some((item) => remainder(item.name, item.qty) > 0)
-    && parents.every((item) => remainder(item.name, item.qty) >= 0)
-    && panes.every((pane) => Object.values(pane).some((qty) => qty > 0));
-
-  if (legacy) {
-    return <LegacyBillSplitDialog {...props} items={items} currency={currency} onOpenChange={onOpenChange} />;
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (mode !== 'by_seat') return;
+    let live = true;
+    getCheckSeatNames(invoiceName)
+      .then((result) => {
+        if (live) setNames(result);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [mode, invoiceName]);
+  const parents = items.filter((i) => !i.custom_parent_line_key && !i.custom_is_modifier && !i.is_disposable);
+  const seats = [...new Set(parents.map((i) => i.custom_seat_no || 0))].sort((a, b) => a - b);
+  const occupied = seats.filter(Boolean);
+  const n = Number(count);
+  const validCount = Number.isInteger(n) && n >= 2 && n <= 20;
+  const plan =
+    mode === 'manual'
+      ? panes
+      : mode === 'even'
+        ? validCount
+          ? evenPanes(parents, n)
+          : []
+        : seatPanes(parents, seatMode);
+  const totals = manualPaneTotals(items, plan, currency, mode === 'even' ? 'even' : 'manual');
+  const places = currencyFractionDigits(currency || siteCurrencyCode() || '');
+  const money = (m: bigint) => formatCurrency(Number(m) / 10 ** places, currency);
+  const minor = [totals.check1Minor, ...totals.paneMinor];
+  const subtotal = minor.reduce((a, b) => a + b, 0n);
+  const billed = checkTotal === undefined ? subtotal : scaledUnits(checkTotal, places);
+  const approx = billed !== subtotal ? approxCheckTotals(billed, totals.paneMinor, subtotal) : null;
+  const remaining = (item: BillSplitItem) =>
+    Number(
+      plan.reduce(
+        (q, p) => q - scaledUnits(p.find((m) => m.name === item.name)?.qty || 0, 4),
+        scaledUnits(item.qty, 4),
+      ),
+    ) / 10000;
+  const reason =
+    mode === 'manual' && !parents.some((i) => remaining(i) > 0)
+      ? t('bill_split.cannot_move_all_items')
+      : mode === 'manual' && panes.some((p) => !p.length)
+        ? t('bill_split.empty_check')
+        : mode === 'manual' && panes.length === 1 && !same && !customer
+          ? t('bill_split.customer_required')
+          : '';
+  const tabs = ['manual', 'by_seat', 'even'] as const;
+  const canSubmit = !reason && (mode === 'even' ? validCount : mode === 'by_seat' ? plan.length > 0 : true);
+  function setQty(index: number, item: BillSplitItem, next: number) {
+    const current = panes[index].find((m) => m.name === item.name)?.qty || 0;
+    const available = scaledUnits(current, 4) + scaledUnits(remaining(item), 4);
+    const requested = scaledUnits(Math.max(0, next), 4);
+    const qty = Number(requested < available ? requested : available) / 10000;
+    setPanes(
+      panes.map((p, i) =>
+        i === index
+          ? [...p.filter((m) => m.name !== item.name), ...(qty ? [{ name: item.name, qty }] : [])]
+          : p,
+      ),
+    );
   }
-
-  const setQuantity = (paneIndex: number, name: string, qty: number) => {
-    setPanes((current) => current.map((pane, index) => index === paneIndex ? { ...pane, [name]: qty } : pane));
-    setError('');
-  };
-  const applyShare = (item: BillSplitItem, divisor: number) => {
-    if (!Number.isInteger(divisor) || divisor < 2 || divisor > 20) return;
-    const part = Math.floor(item.qty * 10000 / divisor) / 10000;
-    setPanes((current) => Array.from({ length: Math.max(current.length, divisor - 1) }, (_, index) => ({
-      ...current[index], [item.name]: index < divisor - 1 ? part : 0,
-    })));
-    setError('');
-  };
-  const submit = async () => {
+  function applyShare(item: BillSplitItem, d: number) {
+    if (!Number.isInteger(d) || d < 2 || d > 20 || !shareAllowed(item, d)) return;
+    setPanes(
+      Array.from({ length: Math.max(panes.length, d - 1) }, (_, i) => [
+        ...(panes[i] || []).filter((m) => m.name !== item.name),
+        ...(i < d - 1 ? [{ name: item.name, qty: shareParts(item.qty, d), share: '1/' + d }] : []),
+      ]),
+    );
+  }
+  async function submit() {
     setBusy(true);
     setError('');
+    const guestLabels = plan.map((_, i) => labels[i]?.trim() || null);
+    const named = guestLabels.some(Boolean) ? { guestLabels } : {};
     try {
-      if (mode === 'manual') {
-        await onConfirmMulti({
-          mode, splits: panes.map((pane) => Object.entries(pane).filter(([, qty]) => qty > 0)
-            .map(([name, qty]) => ({ name, qty }))),
+      if (mode === 'manual' && plan.length === 1)
+        await onConfirm({
+          itemsToMove: plan[0],
+          customer: same ? undefined : customer?.id,
+          guestLabel: guestLabels[0] || undefined,
         });
-      } else if (mode === 'even') {
-        await onConfirmMulti({ mode, splitCount: Number(count) });
-      } else {
-        await onConfirmMulti({ mode });
-      }
+      else if (mode === 'even') await onConfirmMulti({ mode, splitCount: n, ...named });
+      else if (mode === 'by_seat' && seatMode === 'keep') await onConfirmMulti({ mode });
+      else await onConfirmMulti({ mode: 'manual', splits: plan, ...(mode === 'manual' ? named : {}) });
       onOpenChange(false);
     } catch (err) {
       setError(parseFrappeError(err, t('bill_split.split_failed')));
     } finally {
       setBusy(false);
     }
-  };
-
+  }
+  function details(item: BillSplitItem, ancestors: string[] = []): React.ReactNode {
+    if (ancestors.includes(item.name)) return null;
+    return (
+      <>
+        {items
+          .filter((i) => i.custom_parent_line_key === (item.reservation_line_key || item.name))
+          .map((i) => (
+            <small className="block ms-3" key={i.name}>
+              + {i.custom_modifier_prefix} {i.item_name}
+              {details(i, [...ancestors,item.name])}
+            </small>
+          ))}
+        {item.comment && <small className="block ms-3">{item.comment}</small>}
+      </>
+    );
+  }
+  function total(i: number) {
+    return (
+      <div className="tabular-nums" aria-live={i === 0 ? 'polite' : undefined}>
+        {i === 0 && <span>{t('bill_split.remaining_total')} </span>}
+        {approx && <span>{t('bill_split.items_subtotal')} </span>}
+        <span>{money(minor[i])}</span>
+        {approx && (
+          <p>
+            {t('bill_split.approx_total')} {money(approx[i])}
+          </p>
+        )}
+      </div>
+    );
+  }
+  const wholeTotals = manualPaneTotals(
+    items,
+    [parents.map((i) => ({ name: i.name, qty: i.qty }))],
+    currency,
+  ).lineMinor.get(0)!;
   return (
-    <Dialog open onOpenChange={(open) => { if (!busy) onOpenChange(open); }}>
-      <DialogContent variant="large" size="lg" className="max-h-dialog-max-h overflow-y-auto bg-background text-foreground">
+    <Dialog
+      open
+      onOpenChange={(v) => {
+        if (!busy) onOpenChange(v);
+      }}
+    >
+      <DialogContent variant="large" size="lg" className="max-h-dialog-max-h overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t('bill_split.split_bill')}</DialogTitle>
-          <DialogDescription>{props.invoiceName}</DialogDescription>
+          <DialogDescription>{invoiceName}</DialogDescription>
         </DialogHeader>
-        <div className="space-y-4 px-4 pb-3 sm:px-6">
-          <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1" role="tablist" aria-label={t('bill_split.split_bill')}>
-            {(['by_seat', 'even', 'manual'] as const).map((tab, index, tabs) => (
-              <button key={tab} type="button" role="tab" id={`split-${tab}`} aria-controls="split-panel"
-                aria-selected={mode === tab} tabIndex={mode === tab ? 0 : -1} disabled={busy}
-                className={cn('min-h-11 rounded-md px-1 text-sm font-semibold', mode === tab && 'bg-background shadow')}
-                onKeyDown={(event) => {
-                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-                  event.preventDefault();
-                  const rtl = document.dir === 'rtl';
-                  const next = tabs[(index + ((event.key === 'ArrowRight') !== rtl ? 1 : 2)) % 3];
-                  setMode(next);
-                  document.getElementById(`split-${next}`)?.focus();
+        <fieldset disabled={busy} className="min-w-0 space-y-4 px-4">
+          <div role="tablist" className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
+            {tabs.map((tab, i) => (
+              <button
+                key={tab}
+                role="tab"
+                id={'split-' + tab}
+                aria-controls="split-panel"
+                aria-selected={mode === tab}
+                tabIndex={mode === tab ? 0 : -1}
+                className={cn('min-h-11 rounded-md font-semibold', mode === tab && 'bg-background shadow')}
+                onClick={() => setMode(tab)}
+                onKeyDown={(e) => {
+                  const dir = document.dir === 'rtl' ? -1 : 1;
+                  const j =
+                    e.key === 'Home'
+                      ? 0
+                      : e.key === 'End'
+                        ? 2
+                        : e.key === 'ArrowRight'
+                          ? (i + dir + 3) % 3
+                          : e.key === 'ArrowLeft'
+                            ? (i - dir + 3) % 3
+                            : -1;
+                  if (j < 0) return;
+                  e.preventDefault();
+                  setMode(tabs[j]);
+                  document.getElementById('split-' + tabs[j])?.focus();
                 }}
-                onClick={() => { setMode(tab); setError(''); }}>{t(`floor.split_${tab}`)}</button>
+              >
+                {t('floor.split_' + tab)}
+              </button>
             ))}
           </div>
-
-          <div role="tabpanel" id="split-panel" aria-labelledby={`split-${mode}`} className="space-y-3">
-            {mode === 'by_seat' && (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {seats.map((seat) => (
-                  <section key={seat} className="rounded-lg border p-3">
-                    <h3 className="font-semibold">{seat ? t('floor.seat_number', { seat }) : t('floor.table_shared')}</h3>
-                    <ul>{parents.filter((item) => (item.custom_seat_no || 0) === seat)
-                      .map((item) => <li key={item.name}>{item.qty} × {item.item_name}</li>)}</ul>
-                  </section>
-                ))}
-              </div>
-            )}
-            {mode === 'even' && (
-              <label className="flex items-center justify-between gap-4">
-                {t('floor.split_count')}
-                <input type="number" min={2} max={20} step={1} value={count} disabled={busy}
-                  onChange={(event) => setCount(event.target.value)}
-                  className="min-h-11 w-24 rounded border bg-background px-2" />
-              </label>
-            )}
-            {mode === 'manual' && <>
-              <div className="space-y-2 rounded-lg border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-semibold">{t('floor.check_number', { check: 1 })}</h3>
-                  <button type="button" className="min-h-11 text-sm underline" onClick={() => setLegacy(true)} disabled={busy}>
-                    {t('floor.guest_split')}
+          <div role="tabpanel" id="split-panel" aria-labelledby={'split-' + mode}>
+            {mode === 'manual' ? (
+              <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+                <section className={cn(card, 'self-start md:sticky md:top-0')}>
+                  <h3>
+                    {checkName(1)} · {t('bill_split.original_bill')}
+                  </h3>
+                  {sourceGuestLabel} {total(0)}
+                  <span id="move-hint" className="sr-only">
+                    {t('bill_split.move_one')}
+                  </span>
+                  {parents.map((item) => {
+                    const left = remaining(item);
+                    const allocated = [...totals.lineMinor.values()].reduce(
+                      (s, m) => s + (m.get(item.name) || 0n),
+                      0n,
+                    );
+                    return (
+                      <div key={item.name} className="border-t py-2">
+                        <button
+                          role="button"
+                          className="min-h-[44px] w-full text-start disabled:opacity-50"
+                          disabled={left <= 0}
+                          aria-disabled={left <= 0}
+                          aria-describedby="move-hint"
+                          onClick={() =>
+                            setQty(
+                              active,
+                              item,
+                              (panes[active].find((m) => m.name === item.name)?.qty || 0) + Math.min(1, left),
+                            )
+                          }
+                        >
+                          <span id={'line-' + item.name}>
+                            {left} × {item.item_name}
+                          </span>
+                          {details(item)} <span>{money((wholeTotals.get(item.name) || 0n) - allocated)}</span>
+                          <span aria-hidden className="ms-2 inline-block rtl:rotate-180">→</span>
+                        </button>
+                        <div className="flex flex-wrap gap-1" aria-label={t('floor.share')}>
+                          {[2, 3, 4].map((d) => (
+                            <button
+                              className={control}
+                              key={d}
+                              aria-describedby={'line-' + item.name}
+                              disabled={!shareAllowed(item, d)}
+                              title={!shareAllowed(item, d) ? t('bill_split.share_not_allowed') : undefined}
+                              onClick={() => applyShare(item, d)}
+                            >
+                              {fractionLabel(d)}
+                            </button>
+                          ))}
+                          <button
+                            className={control}
+                            aria-describedby={'line-' + item.name}
+                            onClick={() => setCustom(custom === item.name ? '' : item.name)}
+                          >
+                            {t('bill_split.other')}
+                          </button>
+                          {custom === item.name && (
+                            <input
+                              type="number"
+                              step={1}
+                              min={2}
+                              max={20}
+                              aria-label={t('bill_split.share_count')}
+                              onChange={(e) => applyShare(item, Number(e.target.value))}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </section>
+                <div className="flex snap-x gap-2 overflow-x-auto">
+                  {panes.map((pane, i) => (
+                    <section
+                      key={i}
+                      className={cn(
+                        card,
+                        'w-72 max-w-full shrink-0 snap-start',
+                        i === active && 'border-primary',
+                      )}
+                    >
+                      <div className="flex justify-between">
+                        <button
+                          className={control}
+                          aria-pressed={i === active}
+                          title={t('bill_split.active_check')}
+                          onClick={() => setActive(i)}
+                        >
+                          {checkName(i + 2)}
+                        </button>
+                        <button
+                          className={control}
+                          disabled={panes.length === 1}
+                          aria-label={t('bill_split.remove_check_n', { check: i + 2 })}
+                          onClick={() => {
+                            setPanes(panes.filter((_, j) => i !== j));
+                            setLabels(panes.map((_, j) => labels[j] || '').filter((_, j) => j !== i));
+                            setActive(Math.max(0, active - (i <= active ? 1 : 0)));
+                            setEditing(-1);
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <button className={control} onClick={() => setEditing(editing === i ? -1 : i)}>
+                        {labels[i] || t('bill_split.guest_chip_add')}
+                      </button>
+                      {editing === i && (
+                        <div>
+                          <input
+                            autoFocus
+                            aria-label={t('bill_split.guest_chip_label')}
+                            maxLength={40}
+                            value={labels[i] || ''}
+                            onChange={(e) =>
+                              setLabels(panes.map((_, j) => (i === j ? e.target.value : labels[j] || '')))
+                            }
+                          />
+                          {panes.length === 1 && (
+                            <div>
+                              {t('bill_split.customer_for_new_bill')}
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={same}
+                                  onChange={(e) => setSame(e.target.checked)}
+                                />
+                                {t('bill_split.same_as_original')}
+                              </label>
+                              {!same && <CustomerPicker value={customer} onChange={setCustomer} />}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {total(i + 1)}
+                      {!pane.length && <p>{t('bill_split.tap_items_hint')}</p>}
+                      {pane.map((move) => {
+                        const item = parents.find((p) => p.name === move.name)!;
+                        const max = Number(scaledUnits(move.qty,4) + scaledUnits(remaining(item),4)) / 10000;
+                        return (
+                          <div key={item.name}>
+                            <span>
+                              {move.qty} × {item.item_name}
+                            </span>
+                            {details(item)}
+                            {pane.length > 1 && (
+                              <span>{money(totals.lineMinor.get(i)!.get(item.name)!)}</span>
+                            )}
+                            {move.share ? (
+                              <button className={control} onClick={() => setQty(i, item, 0)}>
+                                {fractionLabel(Number(move.share.split('/')[1]))} {t('floor.share')} ✕
+                              </button>
+                            ) : (
+                              <div>
+                                <button
+                                  className={control}
+                                  aria-label={t('bill_split.return_one')}
+                                  onClick={() => setQty(i, item, move.qty - 1)}
+                                >
+                                  −
+                                </button>
+                                <input
+                                  type="number"
+                                  step={1}
+                                  inputMode="numeric"
+                                  min={0}
+                                  max={max}
+                                  value={move.qty}
+                                  className="min-h-11 w-16 text-center"
+                                  aria-label={item.item_name + ' · ' + checkName(i + 2)}
+                                  onChange={(e) => setQty(i, item, Math.trunc(Number(e.target.value)))}
+                                />
+                                <button
+                                  className={control}
+                                  disabled={move.qty >= max}
+                                  aria-label={t('bill_split.add_one')}
+                                  onClick={() => setQty(i, item, move.qty + 1)}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </section>
+                  ))}
+                  <button
+                    className={cn(control, 'shrink-0 snap-start')}
+                    disabled={panes.length >= 19}
+                    onClick={() => {
+                      setPanes([...panes, []]);
+                      setActive(panes.length);
+                    }}
+                  >
+                    + {t('floor.add_check')}
                   </button>
                 </div>
-                {parents.map((item) => (
-                  <div key={item.name} className="flex flex-wrap items-center justify-between gap-2">
-                    <span>{remainder(item.name, item.qty)} × {item.item_name}</span>
-                    <label className="flex items-center gap-2 text-sm">
-                      <span>{t('floor.share')}</span>
-                      <select className="min-h-11 rounded border bg-background px-2" disabled={busy}
-                        value={shareByLine[item.name] || ''} onChange={(event) => {
-                          const value = event.target.value;
-                          setShareByLine((previous) => ({ ...previous, [item.name]: value }));
-                          if (value !== 'custom') applyShare(item, Number(value));
-                        }}>
-                        <option value="">—</option>
-                        {[2, 3, 4].map((divisor) => <option key={divisor} value={divisor}>1/{divisor}</option>)}
-                        <option value="custom">{t('floor.custom')}</option>
-                      </select>
-                      {shareByLine[item.name] === 'custom' && <input type="number" min={2} max={20}
-                        aria-label={t('floor.split_count')} className="min-h-11 w-16 rounded border bg-background px-2"
-                        disabled={busy} onChange={(event) => applyShare(item, Number(event.target.value))} />}
-                    </label>
+              </div>
+            ) : (
+              <>
+                {mode === 'even' ? (
+                  <div className="flex items-center gap-2">
+                    <button className={control} disabled={n <= 2} onClick={() => setCount(String(n - 1))}>
+                      −
+                    </button>
+                    <input
+                      aria-label={t('floor.split_count')}
+                      type="number"
+                      min={2}
+                      max={20}
+                      step={1}
+                      value={count}
+                      onChange={(e) => setCount(e.target.value)}
+                    />
+                    <button className={control} disabled={n >= 20} onClick={() => setCount(String(n + 1))}>
+                      +
+                    </button>
                   </div>
-                ))}
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {panes.map((pane, index) => (
-                  <section key={index} className="min-w-0 rounded-lg border p-3">
-                    <h3 className="font-semibold">{t('floor.check_number', { check: index + 2 })}</h3>
-                    <p className="mb-1 text-sm tabular-nums">{formatCurrency(paneTotals[index], currency)}</p>
-                    {parents.map((item) => (
-                      <label key={item.name} className="flex items-center justify-between gap-2 text-sm">
-                        <span>{item.item_name}</span>
-                        <input aria-label={`${item.item_name} · ${t('floor.check_number', { check: index + 2 })}`}
-                          type="number" min={0} max={item.qty} step={0.0001} disabled={busy}
-                          value={pane[item.name] || ''} onChange={(event) => setQuantity(index, item.name, Number(event.target.value))}
-                          className="min-h-11 w-24 rounded border bg-background px-2" />
-                      </label>
-                    ))}
-                  </section>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" className="min-h-11" disabled={busy || panes.length >= 19}
-                  onClick={() => setPanes([...panes, {}])}>{t('floor.add_check')}</Button>
-                {panes.length > 1 && <Button type="button" variant="outline" className="min-h-11" disabled={busy}
-                  onClick={() => setPanes(panes.slice(0, -1))}>{t('floor.remove_check')}</Button>}
-              </div>
-            </>}
+                ) : (
+                  seats.includes(0) && (
+                    <div>
+                      {t('bill_split.seat_items_without_seat')}
+                      {(['keep', 'share'] as const).map((s) => (
+                        <button
+                          key={s}
+                          className={control}
+                          aria-pressed={seatMode === s}
+                          disabled={s === 'share' && occupied.length < 2}
+                          onClick={() => setSeatMode(s)}
+                        >
+                          {t(
+                            s === 'keep' ? 'bill_split.seat_keep_on_check1' : 'bill_split.seat_share_equally',
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )
+                )}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {minor.map((amount, i) => {
+                    const seat = (seatMode === 'keep' ? seats : occupied)[i];
+                    const delta = amount - totals.paneMinor.reduce((a, b) => (a < b ? a : b), amount);
+                    return (
+                      <section className={card} key={i}>
+                        <h3>
+                          {checkName(i + 1)}{' '}
+                          {mode === 'by_seat' &&
+                            (names[seat] ||
+                              (seat ? t('floor.seat_number', { seat }) : t('floor.table_shared')))}
+                        </h3>
+                        {mode === 'even' && i > 0 && (
+                          <label>
+                            {t('bill_split.guest_chip_label')}
+                            <input
+                              maxLength={40}
+                              value={labels[i - 1] || ''}
+                              onChange={(event) =>
+                                setEvenLabels(
+                                  plan.map((_, j) => (j === i - 1 ? event.target.value : labels[j] || '')),
+                                )
+                              }
+                            />
+                          </label>
+                        )}
+                        {total(i)}
+                        {mode === 'even' && i === 0 && delta > 0n && (
+                          <small>
+                            {t('bill_split.rounding_on_check1', {
+                              amount: '+' + Number(delta) / 10 ** places,
+                            })}
+                          </small>
+                        )}
+                        {parents.map((item) => {
+                          const moved = i
+                            ? plan[i - 1].find((m) => m.name === item.name)?.qty
+                            : remaining(item);
+                          return moved ? (
+                            <p key={item.name}>
+                              {mode === 'even' ? fractionLabel(n) : moved} × {item.item_name}
+                              {mode === 'by_seat' &&
+                                seatMode === 'share' &&
+                                !item.custom_seat_no &&
+                                !shareAllowed(item, occupied.length) && (
+                                  <small> {t('bill_split.seat_stays_whole')}</small>
+                                )}
+                            </p>
+                          ) : null;
+                        })}
+                      </section>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
-          {error && <p role="alert" className="text-sm font-semibold text-destructive">{error}</p>}
-        </div>
+          {reason && <p>{reason}</p>}
+          {error && <p role="alert">{error}</p>}
+        </fieldset>
         <DialogFooter>
-          <Button variant="outline" className="min-h-11" disabled={busy} onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
-          <Button className="min-h-11" disabled={busy || !(mode === 'manual' ? validManual : mode === 'even' ? validCount : seats.length > 1)}
-            onClick={() => void submit()}>{t('bill_split.confirm_split')}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
+            {t('common.cancel')}
+          </Button>
+          <Button disabled={busy || !canSubmit} onClick={() => void submit()}>
+            {t('bill_split.confirm_split')}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
-
 export default BillSplitDialog;

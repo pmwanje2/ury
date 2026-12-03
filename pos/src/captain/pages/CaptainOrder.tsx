@@ -1,3 +1,4 @@
+import { extractAuthChallenge, isReasonRequiredError } from '../../lib/privileged-actions-api';
 import ManagerApproval, { type ManagerApprovalProps, type ManagerApprovalResult } from '../../components/ManagerApproval';
 import { isAuthRequiredError, overrideActionErrorMessage } from '../../lib/override-api';
 import { coversLimit } from '@ury/core/covers';
@@ -13,6 +14,7 @@ import {
   captainTransfer,
   reprintKot,
   splitBill,
+  splitCheckMulti,
   syncOrder,
   SyncOrderRequest,
   tableTransfer,
@@ -40,7 +42,7 @@ import TableTransferDialog from '../../components/TableTransferDialog';
 import CaptainTransferDialog from '../../components/CaptainTransferDialog';
 import { CustomerSelect } from '../../components/CustomerSelect';
 import { HoldFireControls } from '../../components/HoldFireControls';
-import BillSplitDialog, { type BillSplitItem } from '../../components/BillSplitDialog';
+import BillSplitDialog, { type BillSplitItem, type MultiSplitRequest } from '../../components/BillSplitDialog';
 import BillMergeDialog from '../../components/BillMergeDialog';
 import SplitGroupPanel from '../../components/SplitGroupPanel';
 import { t } from '../../i18n';
@@ -117,6 +119,7 @@ export default function CaptainOrder() {
   const [isReprintingKot, setIsReprintingKot] = useState(false);
   const [isPrintingBill, setIsPrintingBill] = useState(false);
   const [isTransferTableOpen, setIsTransferTableOpen] = useState(false);
+  const [splitApproval,setSplitApproval] = useState<ManagerApprovalProps|null>(null);
   const [transferApproval, setTransferApproval] = useState<ManagerApprovalProps | null>(null);
   const [transferDestinations, setTransferDestinations] = useState<Table[]>([]);
   const [isTransferDestinationsLoading, setIsTransferDestinationsLoading] = useState(false);
@@ -456,13 +459,15 @@ export default function CaptainOrder() {
     () => activeOrders
       .filter((item) => Boolean(item.invoiceItemName))
       .map((item) => {
-        const rate = item.selectedVariant?.price || item.price;
+        const saved = context?.order?.items?.find(row => row.name === item.invoiceItemName);
+        const rate = saved?.rate ?? (item.selectedVariant?.price || item.price);
         return {
           name: item.invoiceItemName!,
           item_name: item.name,
           qty: item.quantity,
           rate,
-          amount: rate * item.quantity,
+          amount: saved?.amount ?? rate * item.quantity,
+          comment: item.comment ?? saved?.comment,
           reservation_line_key: item.reservationLineKey || null,
           custom_seat_no: item.seatNo,
           custom_parent_line_key: item.parentLineKey || null,
@@ -470,7 +475,7 @@ export default function CaptainOrder() {
           custom_modifier_prefix: item.modifierPrefix || null,
         };
       }),
-    [activeOrders],
+    [activeOrders, context?.order?.items],
   );
 
   const handleReprintKot = async () => {
@@ -512,6 +517,32 @@ export default function CaptainOrder() {
       setIsPrintingBill(false);
     }
   };
+
+  async function handleSplitChecks(payload: MultiSplitRequest, approval?: ManagerApprovalResult) {
+    if (!invoiceId) throw new Error(t('bill_split.split_failed'));
+    try {
+      await splitCheckMulti(invoiceId, payload, approval && {
+        approvalToken: approval.token, reason: approval.reason, reasonNote: approval.note,
+      });
+    } catch (error) {
+      const challenge = extractAuthChallenge(error);
+      if (approval || !challenge?.claim || !(isAuthRequiredError(error) || isReasonRequiredError(error))) throw error;
+      setSplitApproval({
+        open: true, privilege: 'split_check', posProfile: posProfile?.name || '',
+        title: t('privileged_actions.split_check'), summaryLines: [invoiceId],
+        reference: {doctype: 'POS Invoice', name: invoiceId}, claim: challenge.claim,
+        onCancel: () => setSplitApproval(null),
+        onApproved: result => {
+          setSplitApproval(null);
+          void handleSplitChecks(payload,result).catch(err => showToast.error(overrideActionErrorMessage(err)));
+        },
+      });
+      return;
+    }
+    await refetchContext();
+    await reloadOrder();
+    setSplitGroupRefreshKey(key => key + 1);
+  }
 
   const handleSplitBill = async (payload: {
     itemsToMove: Array<{ name: string; qty: number }>;
@@ -1159,6 +1190,7 @@ export default function CaptainOrder() {
         onConfirm={handleTableTransferConfirm}
       />
 
+      {splitApproval && <ManagerApproval {...splitApproval} />}
       {transferApproval && <ManagerApproval {...transferApproval} />}
 
       <CaptainTransferDialog
@@ -1174,6 +1206,9 @@ export default function CaptainOrder() {
         onOpenChange={setIsSplitBillOpen}
         invoiceName={invoiceId ?? ''}
         items={splitItems}
+        checkTotal={context?.order?.rounded_total || context?.order?.grand_total}
+        sourceGuestLabel={guestLabel}
+        onConfirmMulti={handleSplitChecks}
         currency={tillCurrency}
         sourceCustomer={
           context?.order?.customer
