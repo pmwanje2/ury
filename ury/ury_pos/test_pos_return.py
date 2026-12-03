@@ -682,6 +682,27 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         self.assertEqual(ret_doc.items[0].qty, -1.0)
         self.assertEqual(ret_doc.payments[0].amount, -8333.0)
 
+    def test_partial_split_return_preserves_inclusive_line_vat(self):
+        self.h.frappe.session.user = "manager2@example.test"
+        inv = self.h.add_closed_check(
+            "SPLIT-VAT", currency="UGX",
+            items=[{"name":key, "item_code":"Soup", "item_name":"Soup", "qty":1, "rate":49000}
+                   for key in ("first", "second")],
+            taxes=[{"charge_type":"On Net Total", "account_head":"VAT", "rate":18,
+                    "included_in_print_rate":1, "tax_amount":14949}],
+            payments=[{"mode_of_payment":"Cash","amount":98000}],
+        )
+        inv.custom_split_balance = json.dumps({
+            "items": {key: {"qty":1, "amount":49000} for key in ("first","second")},
+            "taxes":[{"account_head":"VAT", "charge_type":"On Net Total", "included_in_print_rate":1}],
+            "details":[{"item":key, "tax":0, "amount":amount} for key, amount in (("first",7475),("second",7474))]
+        })
+        inv.grand_total = inv.rounded_total = 98000
+        inv.net_total = 83051
+        result = self.mod.create_pos_return(inv.name, [{"item_row_name":"first","qty":1}], reason="RET-QUALITY")
+        tax, = self.h.invoices[result["return_invoice"]].taxes
+        self.assertEqual((result["refund_total"], tax.included_in_print_rate, tax.tax_amount), (49000,1,-7475))
+
     def test_split_gross_uses_allocated_line_amount(self):
         self.h.frappe.session.user = "manager2@example.test"
         for gross, rate in ((49000, 56474), (16333, 16334)):

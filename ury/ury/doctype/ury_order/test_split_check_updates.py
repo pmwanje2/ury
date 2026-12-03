@@ -115,7 +115,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
             frappe, "get_doc", get_doc
         ):
             order.sync_order(items=payload, cashier=None, owner=None, mode_of_payment="Cash",
-                             customer="Walk-in", no_of_pax=1, last_invoice=check.name,
+                             customer="Walk-in", no_of_pax=options.pop("no_of_pax", 1), last_invoice=check.name,
                              last_modified_time=check.modified, waiter="Administrator", pos_profile=check.pos_profile,
                              order_type="Dine In", invoice=options.pop("invoice", check.name), expected_total=expected, **options)
 
@@ -146,6 +146,22 @@ class TestSplitCheckUpdates(unittest.TestCase):
     def payload(self, check):
         row = check.items[0]
         return [dict(name=row.name, item=row.item_code, qty=1), dict(item="Tea", qty=1)]
+
+    def test_edit_then_merge_legacy_four_cover_pair(self):
+        from ury.ury_pos import pricing_actions
+
+        root, child = self.split()
+        for check in (root, child):
+            self.omit_snapshot_fields(check, "covers_conserved")
+            check.db_set("no_of_pax", 4)
+        self.sync(child.reload(), self.payload(child), no_of_pax=4)
+        edited = frappe.get_doc("POS Invoice", child.name)
+        with self.subTest("snapshot"):
+            self.assertNotIn("covers_conserved", json.loads(edited.custom_split_balance))
+        with patch.object(pricing_actions, "resolve_service_charge_rules", return_value=[dict(min_pax=8, order_type="*")]):
+            with self.subTest("service"):
+                self.assertIsNone(pricing_actions.match_service_charge_rule(edited, None))
+        self.assertEqual(self.fx.fx.merge(root.reload(), edited).no_of_pax, 4)
 
     def test_add_to_both_siblings_then_merge(self):
         root, child = self.split()

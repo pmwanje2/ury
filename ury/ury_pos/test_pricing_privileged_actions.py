@@ -1606,3 +1606,73 @@ class TestPricingPrivilegedActions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeSplitExemptions(unittest.TestCase):
+    """Exercise the saved snapshot and ERPNext tax controller on the bench fixture."""
+
+    def setUp(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("requires a Frappe site")
+        if not getattr(frappe.local, "site", None):
+            self.skipTest("requires a Frappe site")
+        from erpnext.controllers.taxes_and_totals import process_item_wise_tax_details
+        from ury.ury.class_overrides.pos_invoice import CustomPOSInvoice
+        from ury.ury_pos import pricing_actions as pricing
+        from ury.ury_pos.split_balances import allocate_split_balances, set_split_balance
+
+        frappe.db.savepoint("split_exemption")
+        self.addCleanup(lambda: frappe.db.rollback(save_point="split_exemption"))
+        company = "Split Exemption Co"
+        account = "Split VAT"
+        item = "Split taxable item"
+        frappe.get_doc(dict(doctype="Company", name=company, company_name=company, abbr="SE",
+                            default_currency="USD", country="Uganda")).db_insert()
+        frappe.get_doc(dict(doctype="Item", name=item, item_code=item)).db_insert()
+        frappe.get_doc(dict(doctype="Account", name=account, account_name=account, company=company)).db_insert()
+        template = frappe.get_doc(dict(doctype="Item Tax Template", name="R2 exempt", company=company))
+        template.db_insert()
+        template.append("taxes", dict(tax_type=account, tax_rate=0)).db_insert()
+        doc = CustomPOSInvoice(dict(
+            doctype="POS Invoice", name="R2 child", company=company, currency="USD", conversion_rate=1,
+            disable_rounded_total=1, ignore_pricing_rule=1, apply_discount_on="Net Total",
+            items=[dict(name="split-line", item_code=item, rate=100, price_list_rate=100, qty=1, conversion_factor=1)],
+            taxes=[dict(name="split-vat", account_head=account, charge_type="On Net Total", rate=18)],
+        ))
+        doc.set_paid_amount = doc.set_outstanding_amount = lambda: None
+        doc.calculate_taxes_and_totals()
+        process_item_wise_tax_details(doc)
+        snap, _ = allocate_split_balances(doc, {}, 2, 2)
+        set_split_balance(doc, snap, ["split-line"])
+        doc.save = doc.calculate_taxes_and_totals
+        self.doc, self.pricing = doc, pricing
+        self.at_sync = []
+
+        def observe(check, profile):
+            self.at_sync.append((dict(check.flags.ury_split_tax_scopes), dict(check.flags.ury_split_fixed_fees)))
+
+        self.enterContext(patch.multiple(
+            pricing, _load_invoice_and_profile=lambda *a, **k: (doc, frappe._dict(name="POS", taxes_and_charges="Standard")),
+            authorize_or_perform=lambda **kw: dict(approver="Manager", reason="Guest", reason_note="", via_pin=True),
+            _resolve_native_tax_rule_template=lambda *a:"Exempt",
+            _load_template_tax_rows=lambda name: [dict(account_head=account, charge_type="On Net Total",
+                                                       rate=0 if name=="Exempt" else 18)],
+            sync_service_charge=observe,
+        ))
+
+    def test_item_exempt_then_clear(self):
+        self.pricing.apply_tax_exemption(self.doc.name, scope="item", item_row_name="split-line",
+                                         item_tax_template="R2 exempt", certificate_reference="VAT123")
+        with self.subTest("exempt"):
+            self.assertEqual(self.doc.total_taxes_and_charges, 0)
+        self.pricing.clear_tax_exemption(self.doc.name)
+        self.assertEqual(self.doc.total_taxes_and_charges, 18)
+
+    def test_check_template_replacement_drops_identity_maps(self):
+        self.pricing.apply_tax_exemption(self.doc.name, scope="check", tax_category="Exempt", certificate_reference="VAT123")
+        self.assertEqual(self.doc.total_taxes_and_charges, 0)
+        self.pricing.clear_tax_exemption(self.doc.name)
+        self.assertEqual(self.doc.total_taxes_and_charges, 18)
+        self.assertEqual(self.at_sync, [({}, {}), ({}, {})])

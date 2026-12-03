@@ -96,6 +96,10 @@ class TestPosInvoiceListFields(unittest.TestCase):
 		self.api.getBranch = lambda: "Branch A"
 		self.frappe = framework
 
+	def test_split_mutations_have_one_api_entry_point(self):
+		self.assertFalse(hasattr(self.api, "split_bill"))
+		self.assertFalse(hasattr(self.api, "split_check_multi"))
+
 	def test_every_order_list_names_the_customer_and_its_covers(self):
 		for status in ("Draft", "Unbilled", "Recently Paid", "Paid", "Consolidated", "Return"):
 			with self.subTest(status=status):

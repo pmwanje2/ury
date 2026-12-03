@@ -60,6 +60,19 @@ class SplitCovers(unittest.TestCase):
             with self.subTest(covers=covers), self.assertRaisesRegex(ValueError, "SPLIT-COVERS-INVALID"):
                 self.order.split_check_multi(doc.name, mode="even", split_count=2, covers=covers)
 
+    def test_malformed_split_metadata(self):
+        for field, message in (("covers", "SPLIT-COVERS-INVALID"), ("guest_labels", "guest label")):
+            doc, _ = self.invoice(2)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
+                self.order.split_check_multi(doc.name, mode="even", split_count=2, **{field:"[invalid"})
+
+    def test_exhausted_manual_share(self):
+        doc, _ = self.invoice(1, (1, 1), (0, 0))
+        self.h.framework.db.get_value.side_effect = lambda *a: 1
+        for parts in (["1/3"]*3, ["2/3"]*2):
+            with self.subTest(parts=parts), self.assertRaisesRegex(ValueError, "SPLIT-SHARE-INVALID"):
+                self.order._plan_split_checks(doc, [[{"name":"0","share":p}] for p in parts], "manual", None)
+
     def test_guest_label(self):
         doc, child = self.invoice(2)
         self.order.split_check_multi(doc.name, mode="even", split_count=2, guest_labels=["Grace"])
@@ -90,10 +103,12 @@ class SplitCovers(unittest.TestCase):
         h.destination.no_of_pax = 3
         h.source.no_of_pax = 2
         h.source.custom_split_group = "legacy"
-        sibling = merge.Check("sibling", items=[], custom_split_group="legacy", no_of_pax=2)
+        sibling = merge.Check("sibling", items=[], custom_split_group="legacy", no_of_pax=4,
+                              custom_split_balance='{"covers_conserved":1}')
+        h.source.no_of_pax = 4
         with patch.object(h.order, "_prepare_split_consolidation", return_value=(None,None,{})):
             h.consolidate(h.source, sibling)
-        self.assertEqual(h.destination.no_of_pax, 5)
+        self.assertEqual(h.destination.no_of_pax, 7)
 
     def test_service_charge_uses_group_headcount(self):
         from ury.ury_pos import test_pricing_privileged_actions as pricing_tests
@@ -107,6 +122,18 @@ class SplitCovers(unittest.TestCase):
         rule = {"min_pax":4, "order_type":"*"}
         with patch.object(pricing, "resolve_service_charge_rules", return_value=[rule]):
             self.assertEqual(pricing.match_service_charge_rule(h.invoice, None), rule)
+
+    def test_edited_legacy_pair_keeps_one_headcount(self):
+        from ury.ury_pos import test_pricing_privileged_actions as pricing_tests
+
+        h = pricing_tests.TestPricingPrivilegedActions()
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        pricing, _ = h._import_pricing_actions()
+        h.invoice.update(no_of_pax=4, custom_split_group="group", custom_split_balance='{"covers_conserved":1}')
+        siblings = [h.invoice, pricing_tests.FakeDict(no_of_pax=4, custom_split_balance="{}")]
+        with patch.object(pricing, "resolve_service_charge_rules", return_value=[{"min_pax":8,"order_type":"*"}]), patch.object(pricing.frappe, "get_all", return_value=siblings):
+            self.assertIsNone(pricing.match_service_charge_rule(h.invoice, None))
 
     def test_zero_disposables_and_ordinary_cover_validation(self):
         from ury.ury_pos import test_pos_return as returns
@@ -123,7 +150,7 @@ class SplitCovers(unittest.TestCase):
         profile = {"table_disposables":[disposable]}
         with patch.object(h.inv_hook.frappe, "get_cached_doc", side_effect=lambda dt, name: profile if dt=="POS Profile" else item), patch.object(h.inv_hook.frappe, "get_all", return_value=[]):
             h.inv_hook.apply_disposable_items(doc)
-            self.assertEqual(sum(r.qty for r in doc.items if r.get("is_disposable")), 0)
+            self.assertFalse(any(row.get("is_disposable") for row in doc.items))
         doc.custom_split_group = None
         doc.pos_profile = None
         with self.assertRaises(h.h.frappe.ValidationError):
