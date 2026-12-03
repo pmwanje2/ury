@@ -259,6 +259,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   }, []);
   const currentMembers = liveGroup && liveGroup.name === selectedOrder?.name ? liveGroup.members : [];
   const menuPlan = recombinePlan(currentMembers);
+  const [groupRefreshVersion, setGroupRefreshVersion] = React.useState(0);
   const [refreshKey, setRefreshKey] = React.useState(0);
   const openRecombine = (plan: RecombinePlan) => {
     setMergePlan(plan);
@@ -1192,8 +1193,11 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
               });
                 if (group.length === 1) return cards[0];
                 const first = group[0];
+                const groupLabel = first.restaurant_table?.trim()
+                  ? `${t('pos_ui.table')} ${first.restaurant_table.trim()}`
+                  : orderTypeLabel(first.order_type);
                 return <section key={first.name} className="col-span-full rounded-lg border p-2">
-                  <h2 className="mb-2 font-semibold">{t('pos_ui.table')} {first.restaurant_table} · {t('bill_split.check_count', {count:group.length})} · {formatCurrency(group.reduce((sum,row) => sum + getCombinedOrderTotals(row).roundedTotal,0), first.currency || profileCurrency)}</h2>
+                  <h2 className="mb-2 font-semibold">{groupLabel} · {t('bill_split.check_count', {count:group.length})} · {formatCurrency(group.reduce((sum,row) => sum + getCombinedOrderTotals(row).roundedTotal,0), first.currency || profileCurrency)}</h2>
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-4">{cards}</div>
                 </section>;
               })}
@@ -1268,9 +1272,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                         isOpen={orderActionsMenuOpen}
                         onOpenChange={open => {
                           setOrderActionsMenuOpen(open);
-                          if (open) {
-                            setLiveGroup(null);
-                            setRefreshKey(key => key + 1);
+                          if (open && (isSplitBill(selectedOrder) || currentMembers.length > 1)) {
+                            setGroupRefreshVersion(version => version + 1);
                           }
                         }}
                         showMergeBill={canMergeBill}
@@ -1347,6 +1350,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
               </div>
               <SplitGroupPanel
                 key={`${selectedOrder.name}:${refreshKey}`}
+                refreshVersion={groupRefreshVersion}
                 onGroupChange={onGroupChange}
                 onRecombine={canMergeBill ? openRecombine : undefined}
                 invoiceName={selectedOrder.name}

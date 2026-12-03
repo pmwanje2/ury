@@ -10,6 +10,7 @@ import { Button } from '@ury/ui';
 
 interface SplitGroupPanelProps {
   invoiceName: string;
+  refreshVersion?: number;
   currency?: string;
   onOpenInvoice: (invoice: SplitGroupInvoice) => void;
   onPrintInvoice?: (invoice: SplitGroupInvoice) => void | Promise<void>;
@@ -18,38 +19,32 @@ interface SplitGroupPanelProps {
   printingInvoiceName?: string | null;
 }
 
-const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice, onRecombine, onGroupChange, printingInvoiceName }: SplitGroupPanelProps) => {
-  const [invoices, setInvoices] = useState<SplitGroupInvoice[]>([]);
-  const [loading, setLoading] = useState(true);
+const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice, onPrintInvoice, onRecombine, onGroupChange, printingInvoiceName }: SplitGroupPanelProps) => {
+  const [group, setGroup] = useState<{ name: string; invoices: SplitGroupInvoice[] } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
-    const load = async () => {
-      setLoading(true);
+    async function load() {
+      let invoices: SplitGroupInvoice[];
       try {
         const result = await getSplitGroup(invoiceName);
-        if (!cancelled) {
-          setInvoices(result.invoices);
-          onGroupChange?.(invoiceName, result.invoices);
-        }
+        invoices = result?.invoices ?? [];
       } catch {
-        if (!cancelled) {
-          setInvoices([]);
-          onGroupChange?.(invoiceName, []);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
+        invoices = [];
       }
-    };
+      if (cancelled) return;
+      setGroup({ name: invoiceName, invoices });
+      onGroupChange?.(invoiceName, invoices);
+    }
 
     load();
     return () => {
       cancelled = true;
     };
-  }, [invoiceName, onGroupChange]);
+  }, [invoiceName, refreshVersion, onGroupChange]);
 
-  if (loading) {
+  if (group?.name !== invoiceName) {
     return (
       <div className="mb-6 flex items-center gap-2 text-sm text-gray-500">
         <Spinner className="h-4 w-4" hideMessage  message={t('common.loading')} />
@@ -58,6 +53,7 @@ const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice,
     );
   }
 
+  const { invoices } = group;
   if (invoices.length < 2) {
     return null;
   }
