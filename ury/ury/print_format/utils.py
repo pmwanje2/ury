@@ -198,3 +198,44 @@ def format_receipt_item_notes(row) -> str:
 		if clean and clean.casefold() not in hidden_tokens:
 			kept.append(clean)
 	return " · ".join(kept)
+
+
+_RECEIPT_FRACTIONS = dict(zip(
+	("1/2", "1/3", "2/3", "1/4", "3/4", "1/5", "2/5", "3/5", "4/5", "1/6", "5/6", "1/8", "3/8", "5/8", "7/8"),
+	"½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞",
+))
+
+
+def format_receipt_qty(qty):
+	value = float(qty)
+	if value.is_integer():
+		return str(int(value))
+	whole = int(abs(value))
+	fraction = abs(value) - whole
+	for denominator in range(2, 21):
+		numerator = round(fraction * denominator)
+		tolerance = 2.22e-16 if round(value, 2) == value else 0.0001 * denominator
+		if 0 < numerator < denominator and abs(fraction - numerator / denominator) <= tolerance:
+			ratio = f"{numerator}/{denominator}"
+			return ("-" if value < 0 else "") + (str(whole) if whole else "") + _RECEIPT_FRACTIONS.get(ratio, ratio)
+	return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def is_shared_receipt_line(row):
+	return (not cint(row.get("custom_is_modifier")) and not float(row.get("qty") or 0).is_integer()
+		and bool(row.get("custom_origin_invoice_item") or cint(row.get("custom_is_shareable")) == 1))
+
+
+def split_check_position(doc):
+	if not (doc.get("custom_split_group") or doc.get("custom_split_from")):
+		return None
+	from ury.ury_pos.api import get_split_group
+
+	try:
+		group = get_split_group(doc.name)
+	except frappe.PermissionError:
+		return None
+	for row in group["invoices"]:
+		if row["name"] == doc.name and row["split_total"] > 1:
+			return row["split_index"], row["split_total"]
+	return None

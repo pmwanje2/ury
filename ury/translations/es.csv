@@ -46,3 +46,6 @@ Cannot represent the proportional modifier quantity.,No se puede representar la 
 A cancelled kitchen ticket cannot be recalled.,No se puede recuperar una comanda de cocina cancelada.,
 Cannot reprint a cancelled check.,No se puede reimprimir una cuenta cancelada.,
 This check has no printable kitchen tickets.,Esta cuenta no tiene comandas de cocina que se puedan imprimir.,
+Split {0} of {1},Cuenta {0} de {1},
+Shared {0},Compartido {0},
+Guest,Cliente,

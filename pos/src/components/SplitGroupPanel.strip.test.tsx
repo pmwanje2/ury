@@ -7,13 +7,6 @@ import { getSplitGroup, type SplitGroupInvoice } from "../lib/invoice-api";
 // on one walk-in customer are told apart by their guest label.
 
 vi.mock("../lib/invoice-api", () => ({ getSplitGroup: vi.fn() }));
-vi.mock("@ury/ui", () => ({
-  Button: ({ children, ...props }: any) => <button {...props}>{children}</button>,
-  Spinner: ({ message }: any) => <div>{message}</div>,
-  cn: (...args: any[]) => args.filter(Boolean).join(" "),
-}));
-vi.mock("@ury/core", () => ({ formatCurrency: (n: number) => String(n) }));
-
 const check = (name: string, label: string | null, index: number) => ({
   name, invoice_printed: 1, rounded_total: 100, grand_total: 100, customer: "Walk In",
   customer_name: "Walk In", status: "Draft", custom_split_group: "SG-1",

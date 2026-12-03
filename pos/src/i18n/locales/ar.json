@@ -826,6 +826,8 @@
     "min_notice": "يجب أن يكون الحجز قبل موعده بـ {{minutes}} دقيقة على الأقل."
   },
   "bill_split": {
+    "shared_qty": "مشترك {{qty}}",
+    "check_count": "{{count}} فواتير",
     "confirm_split": "تأكيد التقسيم",
     "split_bill": "تقسيم الفاتورة",
     "select_items": "اختر الأصناف التي سيتم نقلها من {{invoice}} إلى فاتورة جديدة",
@@ -856,6 +858,10 @@
     "guest_label_placeholder": "مثال: ديفيد"
   },
   "bill_merge": {
+    "split_checks": "الفواتير المقسمة على هذه الطاولة",
+    "other_checks": "الفواتير المفتوحة الأخرى",
+    "recombine": "إعادة الدمج",
+    "reprint_needed": "اطبع الفاتورة المحدّثة.",
     "merge_bill": "دمج الفاتورة",
     "select_secondary": "اختر فاتورة لدمجها في {{invoice}}",
     "merge_confirm": "دمج الفواتير",

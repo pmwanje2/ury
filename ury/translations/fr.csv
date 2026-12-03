@@ -50,3 +50,6 @@ Cannot represent the proportional modifier quantity.,Impossible de représenter 
 A cancelled kitchen ticket cannot be recalled.,Un bon de cuisine annulé ne peut pas être rappelé.,
 Cannot reprint a cancelled check.,Impossible de réimprimer une addition annulée.,
 This check has no printable kitchen tickets.,Cette addition ne comporte aucun bon de cuisine à imprimer.,
+Split {0} of {1},Addition {0} sur {1},
+Shared {0},Partagé {0},
+Guest,Client,

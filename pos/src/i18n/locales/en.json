@@ -819,6 +819,8 @@
     "min_notice": "A reservation needs at least {{minutes}} minutes' notice."
   },
   "bill_split": {
+    "shared_qty": "Shared {{qty}}",
+    "check_count": "{{count}} checks",
     "confirm_split": "Confirm split",
     "split_bill": "Split bill",
     "select_items": "Choose items to move to a new bill from {{invoice}}",
@@ -849,6 +851,10 @@
     "guest_label_placeholder": "e.g. David"
   },
   "bill_merge": {
+    "split_checks": "Split checks on this table",
+    "other_checks": "Other open checks",
+    "recombine": "Recombine",
+    "reprint_needed": "Print the updated check.",
     "merge_bill": "Merge bill",
     "select_secondary": "Choose a bill to merge into {{invoice}}",
     "merge_confirm": "Merge bills",

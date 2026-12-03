@@ -17,13 +17,14 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import PaymentDialog from '../components/PaymentDialog';
 import DiscountPanel from '../components/DiscountPanel';
 import BillSplitDialog, { type MultiSplitRequest } from '../components/BillSplitDialog';
+import { checkStatus, formatShareQty, groupSplitChecks, isSharedLine, recombinePlan, type RecombinePlan } from '../lib/check-display';
 import BillMergeDialog from '../components/BillMergeDialog';
 import OrderActionsMenu from '../components/OrderActionsMenu';
 import SplitGroupPanel from '../components/SplitGroupPanel';
 import MergedBillPanel from '../components/MergedBillPanel';
 import { usePendingBillCopies } from '../lib/pending-bill-copy';
 import { printBillCopy, printOrder } from '../lib/print';
-import { call, getSessionUser, isLinkDown } from '@ury/core';
+import { call, db, getSessionUser, isLinkDown } from '@ury/core';
 import { splitBill, splitCheckMulti, cancelOrder, reprintKot } from '../lib/order-api';
 import PriceOverrideDialog from '../components/PriceOverrideDialog';
 import CheckPrivilegedDialog, { type CheckPrivilegedTab } from '../components/CheckPrivilegedDialog';
@@ -31,6 +32,7 @@ import { extractAuthChallenge, isReasonRequiredError } from '../lib/privileged-a
 import { classifyInvoiceTaxes } from '../lib/service-charge';
 import {
   getOrdersTabForInvoice,
+  loadSplitSiblings,
   getOpenCheckCounts,
   getSplitGroup,
   getCombinedOrderTotals,
@@ -103,10 +105,10 @@ function coversLabel(order: Pick<POSInvoice, 'no_of_pax'>) {
   return Number.isFinite(covers) && covers > 0 ? t('order.covers', { count: covers }) : null;
 }
 
-function tableAndOrderType(order: Pick<POSInvoice, 'restaurant_table' | 'custom_merged_tables' | 'order_type' | 'no_of_pax'>) {
+function tableAndOrderType(order: Pick<POSInvoice, 'restaurant_table' | 'custom_merged_tables' | 'order_type' | 'no_of_pax' | 'custom_split_group' | 'custom_split_from' | 'split_total'>) {
   const table = getOrderTableLabel(order);
   const type = orderTypeLabel(order.order_type);
-  const covers = coversLabel(order);
+  const covers = isSplitBill(order) ? null : coversLabel(order);
   return [table ? `${t('pos_ui.table')} ${table}` : null, type, covers].filter(Boolean).join(' · ');
 }
 
@@ -250,6 +252,12 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   const [showPaymentDialog, setShowPaymentDialog] = React.useState(false);
   const [showDiscountPanel, setShowDiscountPanel] = React.useState(false);
   const [showSplitDialog, setShowSplitDialog] = React.useState(false);
+  const [mergePlan, setMergePlan] = React.useState<RecombinePlan | null>(null);
+  const [refreshKey, setRefreshKey] = React.useState(0);
+  const openRecombine = (plan: RecombinePlan) => {
+    setMergePlan(plan);
+    setShowMergeDialog(true);
+  };
   const [showMergeDialog, setShowMergeDialog] = React.useState(false);
   const [orderActionsMenuOpen, setOrderActionsMenuOpen] = React.useState(false);
   const [isPrinting, setIsPrinting] = React.useState(false);
@@ -390,9 +398,13 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     if (!Number(order.invoice_printed)) return t('order.not_printed');
     return order.custom_printing_time ? t('floor.printed', {time: clock(order.custom_printing_time)}) : t('order.printed');
   }
+  function billRequested(order: POSInvoice) {
+    return billRequests.some(request => request.invoice === order.name ||
+      (!request.invoice && request.table && request.table === order.restaurant_table));
+  }
   function cardStatus(order: POSInvoice) {
     if (!isOrderEditable(order.status)) return t('order_status_types.'+order.status.toLowerCase().replace(/ /g,'_'));
-    if (billRequests.some(request => request.invoice === order.name || (!request.invoice && request.table && request.table === order.restaurant_table))) return t('floor.bill_requested');
+    if (billRequested(order)) return t('floor.bill_requested');
     if (order.paid_amount && order.paid_amount < order.grand_total) return t('checks.part_paid');
     if (Number(order.invoice_printed)) return printStateLabel(order);
     return t('order_status_types.unbilled');
@@ -413,23 +425,6 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
 
   const handleOrderClick = (order: any) => {
     selectOrder(order);
-  };
-
-  // Helper function to get badge variant based on order status
-  const getBadgeVariant = (status: string) => {
-    switch (status) {
-      case 'Draft':
-      case 'Unbilled':
-        return 'secondary';
-      case 'Recently Paid':
-      case 'Paid':
-      case 'Consolidated':
-        return 'default';
-      case 'Return':
-        return 'destructive';
-      default:
-        return 'default';
-    }
   };
 
   // The server re-validates the reason (T2a); this only refuses early.
@@ -969,12 +964,19 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     }
   }
 
-  async function handleMergeBill() {
+  async function handleMergeBill(primary: string) {
     if (!selectedOrder) return;
     await fetchOrders();
-    const updated = useRootStore.getState().orders.find((o) => o.name === selectedOrder.name);
+    const updated = useRootStore.getState().orders.find((o) => o.name === primary);
+    setRefreshKey(key => key + 1);
     if (updated) {
       await selectOrder(updated);
+    } else {
+      // Merge can clear the split group and change the print-state queue.
+      const invoice = await db.getDoc<POSInvoice>('POS Invoice', primary);
+      const tab = getOrdersTabForInvoice(invoice);
+      if (tab !== selectedStatus) await setSelectedStatus(tab);
+      await selectOrder(invoice);
     }
   }
 
@@ -1090,7 +1092,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
             // As many columns as fit, none narrower than 13rem, so every check
             // number stays readable whatever the screen and the rails beside it.
             <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-4">
-              {orders.map((order) => {
+              {groupSplitChecks(orders).map(group => {
+                const cards = group.map((order) => {
                 const walkIn = /^\*?walk[ -]?in(?: guest)?$/i.test((order.customer_name || order.customer || '').trim());
                 const customerLine = walkIn && (order.restaurant_table || order.custom_guest_label)
                   ? order.custom_guest_label : checkName(order);
@@ -1124,7 +1127,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                       {tableAndOrderType(order)}
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <Badge variant={getBadgeVariant(order.status)} className="shrink-0">{cardStatus(order)}</Badge>
+                      <Badge variant={checkStatus(order, billRequested(order))} className="shrink-0"><span aria-hidden="true" className="me-1 h-2 w-2 rounded-full bg-current"/>{cardStatus(order)}</Badge>
                       {renderPrintWarning(order)}
                       {mergedBill && <LinkTag icon={GitMerge}>{t('bill_merge.merged_bill')}</LinkTag>}
                       {splitBill && (
@@ -1164,13 +1167,24 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                           {waiterName(order, staffNames)}
                         </p>
                       )}
-                      {order.items_preview?.length ? <p className="mt-2 text-sm text-gray-700">
-                        {order.items_preview.map(item => `${item.qty}× ${item.item_name}`).join(', ')}
-                      </p> : null}
+                      {order.items_preview?.length ? <div className="mt-2 text-sm text-gray-700">
+                        {order.items_preview.filter(item => !item.is_disposable && item.qty > 0).map((item,i) => <div key={i} className={item.custom_is_modifier ? 'ms-3 text-xs' : ''}>
+                          {item.custom_is_modifier ? '+ ' + (item.custom_modifier_prefix || '') : <bdi>{formatShareQty(item.qty)}×</bdi>} {item.item_name}
+                          {isSharedLine(item) && <small className="ms-1 rounded bg-gray-100 px-1"><bdi>{t('bill_split.shared_qty', {qty:formatShareQty(item.qty)})}</bdi></small>}
+                          {item.comment && <small className="block">{item.comment}</small>}
+                        </div>)}
+                      </div> : null}
                     </div>
                   </CardContent>
                 </Card>
                 );
+              });
+                if (group.length === 1) return cards[0];
+                const first = group[0];
+                return <section key={first.name} className="col-span-full rounded-lg border p-2">
+                  <h2 className="mb-2 font-semibold">{t('pos_ui.table')} {first.restaurant_table} · {t('bill_split.check_count', {count:group.length})} · {formatCurrency(group.reduce((sum,row) => sum + getCombinedOrderTotals(row).roundedTotal,0), first.currency || profileCurrency)}</h2>
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-4">{cards}</div>
+                </section>;
               })}
             </div>
           )}
@@ -1243,7 +1257,9 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                         isOpen={orderActionsMenuOpen}
                         onOpenChange={setOrderActionsMenuOpen}
                         showMergeBill={canMergeBill}
-                        onMergeBill={() => setShowMergeDialog(true)}
+                        showRecombine={canMergeBill && !!recombinePlan((selectedOrder as POSInvoice).split_group_meta ?? [])}
+                        onRecombine={() => { const plan = recombinePlan((selectedOrder as POSInvoice).split_group_meta ?? []); if (plan) openRecombine(plan); }}
+                        onMergeBill={() => { setMergePlan(null); setShowMergeDialog(true); }}
                         showSplitBill={canSplitBill}
                         onSplitBill={() => setShowSplitDialog(true)}
                         showComplimentary={selectedOrderItems.length > 0}
@@ -1287,7 +1303,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                       )}
                     </>
                   )}
-                  <Badge variant={getBadgeVariant(selectedOrder.status)}>
+                  <Badge variant={checkStatus(selectedOrder, billRequested(selectedOrder))}>
+                    <span aria-hidden="true" className="me-1 h-2 w-2 rounded-full bg-current"/>
                     {detailStatus}
                   </Badge>
                 </div>
@@ -1311,6 +1328,14 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                   </LinkTag>
                 ) : null}
               </div>
+              <SplitGroupPanel
+                key={refreshKey}
+                onRecombine={canMergeBill ? openRecombine : undefined}
+                invoiceName={selectedOrder.name}
+                currency={selectedOrderCurrency}
+                onOpenInvoice={openRelatedInvoice}
+              />
+
             </div>
             {/* Cancel Order Dialog */}
             <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
@@ -1369,22 +1394,10 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
             </Dialog>
             {/* Scrollable Content Area */}
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              <SplitGroupPanel
-                invoiceName={selectedOrder.name}
-                currency={selectedOrderCurrency}
-                onOpenInvoice={openRelatedInvoice}
-              />
-
-              <MergedBillPanel
-                order={selectedOrder}
-                currency={selectedOrderCurrency}
-                onOpenSecondary={openSecondaryInvoice}
-              />
-
-              <div className="mb-6">
-                <div className="grid grid-cols-2 gap-4">
+              <div data-testid="check-meta" className="mb-3">
+                <div className="grid grid-cols-2 gap-2">
                   {/* First column: check name, open time and order type */}
-                  <div className="min-w-0 space-y-3">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex min-w-0 items-center gap-3 text-sm">
                       <User className="w-4 h-4 shrink-0 text-gray-500" />
                       <span className="min-w-0 break-words text-gray-900 font-medium">{checkName(selectedOrder)}</span>
@@ -1399,7 +1412,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                     </div>
                   </div>
                   {/* Second column: waiter, table and covers */}
-                  <div className="min-w-0 space-y-3">
+                  <div className="min-w-0 space-y-1">
                     {waiterName(selectedOrder, staffNames) && (
                       <div className="flex min-w-0 items-start gap-3 text-sm">
                         <UserCheck className="mt-0.5 w-4 h-4 shrink-0 text-gray-500" />
@@ -1475,6 +1488,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                                   ? `+ ${item.custom_modifier_prefix ? `${item.custom_modifier_prefix} ` : ''}${item.item_name}`
                                   : item.item_name}
                               </p>
+                              {isSharedLine(item) && <Badge><bdi>{t('bill_split.shared_qty', {qty:formatShareQty(item.qty)})}</bdi></Badge>}
                               {item.custom_seat_no ? <Badge>{t('floor.seat_short', {seat: item.custom_seat_no})}</Badge> : null}
                               {discountPercentage !== null && (
                                 <Badge className="shrink-0 bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50 text-xs">
@@ -1482,6 +1496,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                                 </Badge>
                               )}
                             </div>
+                            {item.comment && <p className="text-xs text-gray-600">{item.comment}</p>}
                             <div className="flex items-center gap-2 mt-0.5">
                               {canReduceQty && (
                                 <>
@@ -1509,7 +1524,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                                   </button>}
                                 </>
                               )}
-                              <p className="text-xs text-gray-500">{t('orders.qty_label', { qty: item.qty })}</p>
+                              <p className="text-xs text-gray-500">{t('orders.qty_label', { qty: Number.isInteger(item.qty) ? item.qty : '\u2066' + formatShareQty(item.qty) + '\u2069' })}</p>
                             </div>
                           </div>
                           <div className="shrink-0 text-end tabular-nums">
@@ -1551,6 +1566,13 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                   })}
                 </div>
               </div>
+
+              <MergedBillPanel
+                key={refreshKey}
+                order={selectedOrder}
+                currency={selectedOrderCurrency}
+                onOpenSecondary={openSecondaryInvoice}
+              />
 
               {/* Check-level Discount Line (shown before Taxes & Charges with reason) */}
               {((selectedOrder.discount_amount ?? 0) > 0 ||
@@ -1887,8 +1909,12 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
       {selectedOrder && (
         <BillMergeDialog
           open={showMergeDialog}
+          mode={mergePlan ? 'recombine' : 'merge'}
+          loadSiblings={isSplitBill(selectedOrder) ? loadSplitSiblings : undefined}
+          table={selectedOrder.restaurant_table}
+          orderType={selectedOrder.order_type}
           onOpenChange={setShowMergeDialog}
-          invoiceName={selectedOrder.name}
+          invoiceName={mergePlan?.primary || selectedOrder.name}
           posProfile={posStore.posProfile?.name || selectedOrder.pos_profile || ''}
           currency={selectedOrderCurrency}
           onConfirm={handleMergeBill}

@@ -3138,3 +3138,6 @@ Cannot represent the proportional modifier quantity.,لا يمكن تمثيل ا
 A cancelled kitchen ticket cannot be recalled.,لا يمكن استرجاع تذكرة مطبخ ملغاة.,
 Cannot reprint a cancelled check.,لا يمكن إعادة طباعة فاتورة ملغاة.,
 This check has no printable kitchen tickets.,لا توجد تذاكر مطبخ قابلة للطباعة لهذه الفاتورة.,
+Split {0} of {1},الفاتورة {0} من {1},
+Shared {0},مشترك {0},
+Guest,الضيف,

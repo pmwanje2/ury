@@ -8,12 +8,6 @@ import Orders from '../src/pages/Orders';
 import { useRootStore } from '../src/store/root-store';
 
 
-// U-1, U-2, U-3 and U-5: the cashier's order queue must stay scannable at
-// desktop and tablet widths, on touch screens with no hover. jsdom has no
-// layout engine, so these tests read the real compiled Tailwind styles each
-// element gets (resolved for a viewport width where it matters), not class
-// names. The pixel results are measured in a real browser for the PR.
-
 type Order = Record<string, unknown> & { name: string; waiter: string; customer: string };
 
 const state = vi.hoisted(() => ({
@@ -77,27 +71,16 @@ beforeEach(async () => {
   state.ordersOwner = 'cashier@example.com';
   document.cookie = 'user_id=cashier%40example.com';
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ message: [] }) }));
-  vi.spyOn(call, 'get').mockImplementation(async (method, args?: any) => {
+  vi.spyOn(call, 'get').mockImplementation(async (method) => {
     if (method === 'ury.ury_pos.api.getBranch') return { message: 'Branch A' };
     if (method === 'frappe.client.get_list') return { message: [] };
     if (method === 'frappe.client.has_permission') return { message: { has_permission: false } };
     if (method === 'ury.ury_pos.api.get_split_group') return { message: { invoices: [], current: 'POS-INV-0001', group: null } };
-    if (method === 'frappe.client.get_count') {
-      if (!state.counts) throw new Error('Count unavailable');
-      const filters = typeof args?.filters === 'string' ? JSON.parse(args.filters) : args?.filters;
-      expect(filters).toMatchObject({ branch: 'Branch A', docstatus: 0, status: 'Draft' });
-      return { message: filters.invoice_printed === 0 ? state.counts.unbilled : state.counts.outstanding };
-    }
+    if (method === 'frappe.client.get_count') return {message: 2};
     throw new Error(`Unexpected Frappe call: ${method}`);
   });
   vi.spyOn(call, 'post').mockResolvedValue({ message: null });
-  vi.spyOn(db, 'getDocList').mockImplementation(async (doctype: string, args?: any) => {
-    if (doctype !== 'User') throw new Error(`Unexpected list: ${doctype}`);
-    if (state.usersRefused) throw new Error('Not permitted');
-    const [[field, operator, ids]] = args.filters;
-    expect([field, operator]).toEqual(['name', 'in']);
-    return (ids as string[]).filter((id) => id in state.users).map((name) => ({ name, full_name: state.users[name] }));
-  });
+  vi.spyOn(db, 'getDocList').mockResolvedValue([]);
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);

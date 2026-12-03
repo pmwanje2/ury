@@ -16,6 +16,8 @@ import { DOCTYPES } from '../data/doctypes';
 import { OrderStatusType, OrderType } from '../data/order-types';
 import type { Filter } from 'frappe-js-sdk/lib/db/types';
 
+type CheckPreviewItem = Pick<POSInvoiceItem, 'item_name' | 'qty'> & Partial<POSInvoiceItem>;
+
 export interface POSInvoice {
   branch?: string;
   ury_client_order_id?: string | null;
@@ -59,6 +61,7 @@ export interface POSInvoice {
   custom_split_from?: string | null;
   split_index?: number;
   split_total?: number;
+  split_group_meta?: SplitGroupInvoice[];
   split_siblings?: string[];
   custom_merged_pos_invoice?: string | null;
   custom_charged_tip?: number | null;
@@ -72,7 +75,7 @@ export interface POSInvoice {
   custom_offline_conflict?: number;
   age_minutes?: number;
   age_origin_ms?: number;
-  items_preview?: Array<{ item_name: string; qty: number }>;
+  items_preview?: CheckPreviewItem[];
 }
 
 export interface POSInvoicePayment {
@@ -110,6 +113,7 @@ export interface POSInvoiceItem {
   item_name: string;
   custom_course?: string;
   custom_seat_no?: number;
+  custom_origin_invoice_item?: string | null;
   custom_is_shareable?: number;
   qty: number;
   rate: number;
@@ -184,25 +188,45 @@ export async function getTillBranch() {
  */
 async function enrichOpenChecks<T extends POSInvoice>(invoices: T[]): Promise<T[]> {
   if (!invoices.length) return invoices;
-  const [items, clock] = await Promise.allSettled([
-    call.get<{ message: { parent: string; item_name: string; qty: number }[] }>('frappe.client.get_list', {
-      doctype: 'POS Invoice Item', parent: 'POS Invoice', fields: ['parent', 'item_name', 'qty'],
+  const groups = new Map<string, string>();
+  for (const row of invoices) {
+    const group = row.custom_split_group || row.custom_split_from;
+    if (group && !groups.has(group)) groups.set(group, row.name);
+  }
+  const [items, clock, metadata] = await Promise.allSettled([
+    call.get<{ message: (CheckPreviewItem & {parent: string})[] }>('frappe.client.get_list', {
+      doctype: 'POS Invoice Item', parent: 'POS Invoice', fields: ['parent', 'item_name', 'qty', 'comment', 'custom_is_modifier', 'custom_modifier_prefix', 'custom_parent_line_key', 'custom_origin_invoice_item', 'custom_seat_no', 'is_disposable'],
       filters: { parenttype: 'POS Invoice', parent: ['in', invoices.map(row => row.name)] },
       order_by: 'parent asc, idx asc', limit_page_length: 0,
     }),
     call.get<{ message: string }>('ury.ury.api.ury_server_time.get_server_time'),
+    Promise.allSettled(Array.from(groups.values(), getSplitGroup)),
   ]);
+  const members = new Map<string, Pick<POSInvoice, 'split_index' | 'split_total' | 'split_group_meta'>>();
+  if (metadata.status === 'fulfilled') {
+    for (const group of metadata.value) {
+      if (group.status !== 'fulfilled') continue;
+      for (const member of group.value.invoices) {
+        members.set(member.name, {
+          split_index: member.split_index,
+          split_total: member.split_total,
+          split_group_meta: group.value.invoices,
+        });
+      }
+    }
+  }
   // Both values are site-local wall times. Parse in the same fixed offset so
   // the till's timezone and daylight saving transitions do not change the age.
   const siteMillis = (value: string) => Date.parse(value.replace(' ', 'T') + 'Z');
   for (const inv of invoices) {
+    Object.assign(inv, members.get(inv.name));
     const age = clock.status === 'fulfilled' && typeof clock.value.message === 'string' && inv.creation
       ? siteMillis(clock.value.message) - siteMillis(inv.creation) : NaN;
     if (Number.isFinite(age)) {
       inv.age_minutes = Math.max(0, Math.floor(age / 60000));
       inv.age_origin_ms = Date.now() - age;
     }
-    if (items.status === 'fulfilled' && Array.isArray(items.value.message)) inv.items_preview = items.value.message.filter(row => row.parent === inv.name).map(({ item_name, qty }) => ({ item_name, qty }));
+    if (items.status === 'fulfilled' && Array.isArray(items.value.message)) inv.items_preview = items.value.message.filter(row => row.parent === inv.name);
   }
   return invoices;
 }
@@ -371,6 +395,10 @@ export async function getSplitGroup(invoiceId: string): Promise<SplitGroupRespon
   return response.message;
 }
 
+export async function loadSplitSiblings(name: string) {
+  return (await getSplitGroup(name)).invoices;
+}
+
 export function getOrdersTabForInvoice(
   inv: {
     invoice_printed: number;
@@ -528,6 +556,7 @@ export interface MergeBillCandidate {
 }
 
 export interface MergeBillsResponse {
+  reprint_needed?: boolean;
   status: 'success' | 'error';
   message: string;
   name?: string;
@@ -676,7 +705,7 @@ export async function getMergeBillCandidates({
 
 export async function mergeBills(
   primaryInvoice: string,
-  secondaryInvoice: string,
+  secondaryInvoice: string | string[],
   auth?: InvoicePrintAuth,
 ): Promise<MergeBillsResponse> {
   await assertOfflineActionAllowed('merge');
@@ -684,7 +713,7 @@ export async function mergeBills(
     'ury.ury_pos.api.merge_bills',
     {
       primary_invoice: primaryInvoice,
-      secondary_invoice: secondaryInvoice,
+      secondary_invoice: Array.isArray(secondaryInvoice) ? JSON.stringify(secondaryInvoice) : secondaryInvoice,
       ...(auth?.approvalToken ? { approval_token: auth.approvalToken } : {}),
       ...(auth?.reason ? { reason: auth.reason } : {}),
       ...(auth?.reasonNote ? { reason_note: auth.reasonNote } : {}),

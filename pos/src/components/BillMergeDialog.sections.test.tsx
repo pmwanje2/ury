@@ -7,34 +7,13 @@ const getMergeBillCandidatesMock = vi.fn();
 const mergeBillsMock = vi.fn();
 
 vi.mock("../lib/invoice-api", () => ({
-  getLinkedMergeSecondaries: (...args) => getLinkedMergeSecondariesMock(...args),
-  getMergeBillCandidates: (...args) => getMergeBillCandidatesMock(...args),
-  mergeBills: (...args) => mergeBillsMock(...args),
-}));
-
-vi.mock("@ury/ui", () => {
-  return {
-    Dialog: ({ open, children }) => open ? <div>{children}</div> : null,
-    DialogContent: ({ children }) => <div>{children}</div>,
-    DialogDescription: ({ children }) => <div>{children}</div>,
-    DialogFooter: ({ children }) => <div>{children}</div>,
-    DialogHeader: ({ children }) => <div>{children}</div>,
-    DialogTitle: ({ children }) => <div>{children}</div>,
-    Button: ({ children, onClick, disabled }) => (
-      <button onClick={onClick} disabled={disabled}>{children}</button>
-    ),
-    Spinner: ({ message }) => <div>{message}</div>,
-    cn: (...args) => args.filter(Boolean).join(" "),
-    showToast: { success: vi.fn(), error: vi.fn() },
-  };
-});
-
-vi.mock("@ury/core", () => ({
-  formatCurrency: (amount) => `Rs. ${amount}`,
+  getLinkedMergeSecondaries: (...args: unknown[]) => getLinkedMergeSecondariesMock(...args),
+  getMergeBillCandidates: (...args: unknown[]) => getMergeBillCandidatesMock(...args),
+  mergeBills: (...args: unknown[]) => mergeBillsMock(...args),
 }));
 
 vi.mock("../i18n", () => ({
-  t: (key) => key,
+  t: (key: string) => key,
 }));
 
 import BillMergeDialog from "./BillMergeDialog";

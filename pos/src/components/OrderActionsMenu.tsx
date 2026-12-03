@@ -16,6 +16,8 @@ interface OrderActionsMenuProps {
   onOpenChange: (open: boolean) => void;
   showSplitBill?: boolean;
   onSplitBill?: () => void;
+  showRecombine?: boolean;
+  onRecombine?: () => void;
   showMergeBill?: boolean;
   onMergeBill?: () => void;
   showComplimentary?: boolean;
@@ -33,6 +35,7 @@ const OrderActionsMenu = ({
   onOpenChange,
   showSplitBill = false,
   onSplitBill,
+  showRecombine, onRecombine,
   showMergeBill = false,
   onMergeBill,
   showComplimentary = false,
@@ -60,7 +63,7 @@ const OrderActionsMenu = ({
   }, [isOpen, onOpenChange]);
 
   const hasAnyAction =
-    showSplitBill ||
+    showRecombine || showSplitBill ||
     showMergeBill ||
     showComplimentary ||
     showTaxExempt ||
@@ -96,6 +99,7 @@ const OrderActionsMenu = ({
 
       {isOpen && (
         <div className="absolute end-0 top-full z-50 mt-1 w-56 rounded-lg border border-border bg-white py-1 shadow-lg">
+          {showRecombine && <Button variant="ghost" className="w-full justify-start" onClick={runAction(onRecombine)}>{t('bill_merge.recombine')}</Button>}
           {showMergeBill && (
             <Button
               variant="ghost"
