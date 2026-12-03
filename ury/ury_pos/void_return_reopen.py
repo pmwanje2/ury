@@ -1550,6 +1550,12 @@ def _compute_return_plan(
             )
         rate = _dec(_field(orig_row, "rate", 0))
         line_gross = req_qty * rate
+        if _field(orig, "custom_split_balance") and _field(orig_row, "amount") is not None:
+            allocated = _dec(_field(orig_row, "amount"))
+            line_gross = _q(allocated * (already + req_qty) / sold, precision) - _q(
+                allocated * already / sold, precision,
+            )
+            rate = line_gross / req_qty
         this_gross += line_gross
         selected_lines.append({
             "item_row_name": row_name,
@@ -1562,6 +1568,9 @@ def _compute_return_plan(
         })
 
     orig_gross = sum(_dec(_field(r, "qty", 0)) * _dec(_field(r, "rate", 0)) for r in orig_items)
+    if _field(orig, "custom_split_balance"):
+        orig_gross = sum(_dec(_field(r, "amount", _dec(_field(r, "qty")) * _dec(_field(r, "rate"))))
+                         for r in orig_items)
     if orig_gross <= 0:
         _refuse(CODE_RETURN_INVALID_LINE, "Original check has no returnable line total.", fr.ValidationError)
 

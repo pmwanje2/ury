@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from fractions import Fraction
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -1053,11 +1054,17 @@ def split_bill(
     guest_label = _guest_label(guest_label)
     source = _load_check_for_split(source_invoice)
 
-    move_map = {
-        row["name"]: float(row["qty"])
-        for row in items_to_move
-        if row.get("name") and float(row.get("qty", 0)) > 0
-    }
+    shares = {}
+    quantities = {row.name: Decimal(str(row.qty)) for row in source.items}
+    move_map = {}
+    for selection in items_to_move:
+        name = selection.get("name")
+        if selection.get("share") is not None:
+            qty, shares[name] = _selection_share(selection, quantities.get(name, 0))
+        else:
+            qty = float(selection.get("qty", 0))
+        if name and qty > 0:
+            move_map[name] = float(qty)
     if not move_map:
         frappe.throw(_("Select at least one item to move."))
 
@@ -1070,6 +1077,8 @@ def split_bill(
         if parent_move > 0 and flt(parent.qty) > 0:
             ratio = min(1.0, parent_move / flt(parent.qty))
             move_map[child.name] = round(flt(child.qty) * ratio, 6)
+            if parent.name in shares:
+                shares[child.name] = shares[parent.name]
             moved_children.add(child.name)
     if any(move_map.get(row.name) and cint(row.get("custom_is_modifier")) and row.name not in moved_children
            for row in source.items):
@@ -1098,7 +1107,7 @@ def split_bill(
     company = _authorize_check_split(
         source, [move_map], approval_token, reason, reason_note, action="split_bill",
     )
-    return _apply_check_split(source, move_map, company, customer, guest_label, approval, items_to_move)
+    return _apply_check_split(source, move_map, company, customer, guest_label, approval, items_to_move, shares=shares)
 
 
 def _check_split_kitchen_plan(source, move_map, company):
@@ -1119,7 +1128,7 @@ def _split_balance_precisions(check, company):
 
 def _apply_check_split(
     source, move_map, company, customer=None, guest_label=None, approval=None, items_to_move=None,
-    *, kitchen_plan=None,
+    *, kitchen_plan=None, shares=None,
 ):
     reservations_enabled, movable_kots, anchored_items = (
         kitchen_plan if kitchen_plan is not None else _check_split_kitchen_plan(source, move_map, company)
@@ -1145,7 +1154,7 @@ def _apply_check_split(
     # use native pricing when no previous calculation is available.
     balances = None
     if source.get("grand_total") is not None:
-        balances = allocate_split_balances(source, move_map, *_split_balance_precisions(source, company))
+        balances = allocate_split_balances(source, move_map, *_split_balance_precisions(source, company), shares=shares)
 
     new_invoice = frappe.new_doc("POS Invoice")
     header_fields = [
@@ -1245,7 +1254,8 @@ def _apply_check_split(
         if not cint(item.get("is_disposable")) and flt(item.get("qty")) > 0
     )
     moved_gross = sum(
-        flt(item.get("rate")) * min(flt(move_map.get(item.name, 0)), flt(item.get("qty")))
+        flt(item.get("rate")) * (flt(item.qty) * float(shares[item.name]) if shares and item.name in shares
+                                 else min(flt(move_map.get(item.name, 0)), flt(item.get("qty"))))
         for item in source.items
         if move_map.get(item.name, 0) > 0 and not cint(item.get("is_disposable"))
     )
@@ -1772,6 +1782,18 @@ def _split_decimal(value):
     frappe.throw(_("Enter a positive split quantity with up to four decimal places."))
 
 
+def _selection_share(selection, quantity):
+    raw = selection.get("share")
+    parts = raw.split("/") if isinstance(raw, str) else []
+    if len(parts) == 2 and all(part.isascii() and part.isdigit() and len(part) <= 2 for part in parts):
+        p, q = map(int, parts)
+        if 1 <= p < q <= 20:
+            qty = (quantity * p / Decimal(q)).quantize(_SHARE_UNIT, rounding=ROUND_DOWN)
+            if selection.get("qty") is None or _split_decimal(selection["qty"]) == qty:
+                return qty, Fraction(p, q)
+    frappe.throw(coded_message("SPLIT-SHARE-INVALID", _("Specify a valid share and matching quantity.")))
+
+
 def _plan_split_checks(source, splits, mode, split_count):
     rows = source.get("items") or []
     roots = [item for item in rows if not item.get("custom_parent_line_key")]
@@ -1781,6 +1803,7 @@ def _plan_split_checks(source, splits, mode, split_count):
     if len(roots) + len(edges) != len(rows):
         frappe.throw(_("A linked item has no parent on this check."))
     quantities = {item.name: Decimal(str(item.qty)) for item in roots}
+    explicit = {}
     if mode == "even":
         count = _split_decimal(split_count)
         if not 2 <= count <= _MAX_SPLIT_CHECKS or count % 1:
@@ -1790,13 +1813,13 @@ def _plan_split_checks(source, splits, mode, split_count):
             {name: (qty / count).quantize(_SHARE_UNIT, rounding=ROUND_DOWN) for name, qty in quantities.items()}
             for _index in range(int(count) - 1)
         ]
-    elif mode == "by_seat":
+    elif mode == "by_seat" and splits is None:
         seats = defaultdict(dict)
         for item in roots:
             seats[cint(item.get("custom_seat_no"))][item.name] = quantities[item.name]
         seat_numbers = sorted(seats)
         plans = [seats[seat] for seat in seat_numbers[1:]]
-    elif mode == "manual":
+    elif mode in ("manual", "by_seat"):
         if not isinstance(splits, list) or not 1 <= len(splits) < _MAX_SPLIT_CHECKS:
             frappe.throw(_("Choose between 2 and 20 checks."))
         plans = []
@@ -1810,7 +1833,10 @@ def _plan_split_checks(source, splits, mode, split_count):
                 name = selection.get("name")
                 if not isinstance(name, str) or name not in quantities or name in plan:
                     frappe.throw(_("Select each parent item only once per check."))
-                plan[name] = _split_decimal(selection.get("qty"))
+                if selection.get("share") is not None:
+                    plan[name], explicit[len(plans), name] = _selection_share(selection, quantities[name])
+                else:
+                    plan[name] = _split_decimal(selection.get("qty"))
             plans.append(plan)
     else:
         frappe.throw(_("Choose a valid split method."))
@@ -1818,10 +1844,21 @@ def _plan_split_checks(source, splits, mode, split_count):
     if not plans or len(plans) >= _MAX_SPLIT_CHECKS or any(not plan for plan in plans):
         frappe.throw(_("Select items for every new check."))
     allocated = defaultdict(Decimal)
-    for plan in plans:
+    shares = []
+    remaining_shares = dict.fromkeys(quantities, Fraction(1))
+    for index, plan in enumerate(plans):
+        local = {}
+        shares.append(local)
         for name, qty in list(plan.items()):
             if qty <= 0 or allocated[name] + qty > quantities[name]:
                 frappe.throw(_("Split quantities exceed the available quantity or precision."))
+            absolute = (Fraction(1, int(count)) if mode == "even" else
+                        explicit.get((index, name), Fraction(qty) / Fraction(quantities[name])))
+            remaining = remaining_shares[name]
+            if absolute > remaining or remaining <= 0:
+                frappe.throw(coded_message("SPLIT-SHARE-INVALID", _("Split shares exceed the available line.")))
+            local[name] = absolute / remaining
+            remaining_shares[name] -= absolute
             allocated[name] += qty
         for parent, child in edges:
             if parent.name not in plan:
@@ -1833,13 +1870,14 @@ def _plan_split_checks(source, splits, mode, split_count):
                 piece = child_qty - allocated[child.name]
             if piece <= 0:
                 frappe.throw(_("A linked item cannot be split at this quantity."))
+            local[child.name] = local[parent.name]
             plan[child.name] = piece
             allocated[child.name] += piece
     if not any(qty > allocated[name] for name, qty in quantities.items()):
         frappe.throw(_("At least one item must remain on the original bill."))
 
     _validate_split_share_quantities(rows, plans)
-    return [{name: float(qty) for name, qty in plan.items()} for plan in plans]
+    return [{name: float(qty) for name, qty in plan.items()} for plan in plans], shares
 
 
 def _validate_split_share_quantities(rows, plans):
@@ -1872,7 +1910,7 @@ def split_check_multi(source_invoice, splits=None, mode="manual", split_count=No
         source = _load_check_for_split(source_invoice)
         if isinstance(splits, str):
             splits = frappe.parse_json(splits)
-        plans = _plan_split_checks(source, splits, mode, split_count)
+        plans, shares = _plan_split_checks(source, splits, mode, split_count)
         company = _authorize_check_split(
             source, plans, approval_token, reason, reason_note, action="split_check_multi",
         )
@@ -1880,8 +1918,8 @@ def split_check_multi(source_invoice, splits=None, mode="manual", split_count=No
         # still contain a line already moved by an earlier sibling.
         kitchen_plans = [_check_split_kitchen_plan(source, plan, company) for plan in plans]
         names = []
-        for plan, kitchen_plan in zip(plans, kitchen_plans, strict=True):
-            result = _apply_check_split(source, plan, company, kitchen_plan=kitchen_plan)
+        for plan, share, kitchen_plan in zip(plans, shares, kitchen_plans, strict=True):
+            result = _apply_check_split(source, plan, company, kitchen_plan=kitchen_plan, shares=share)
             names.append(result["new_invoice"])
         return {"source_invoice": source.name, "new_invoices": names}
     except Exception:
