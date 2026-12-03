@@ -138,3 +138,14 @@ it('keeps the newer load pending and ignores it after clearing the table', async
   await second;
   expect(store()).toMatchObject({ orderLoading: false, orderId: null, loadedSeatNames: {}, dirtySeatNames: {} });
 });
+
+it.each(['custom_split_group', 'custom_split_from'])('preserves zero covers when loading and editing a %s member', async field => {
+  const order = {...orderWithItems(null).message, no_of_pax: 0, [field]: 'GROUP'};
+  getTableOrderMock.mockResolvedValue({message:order});
+  const store = usePOSStore.getState;
+  await store().loadTableOrder('T1');
+  expect(store().noOfPax).toBe(0);
+  store().resetOrderState();
+  store().setOrderForUpdate(order.name, order.customer, undefined, [], {message:order} as Parameters<ReturnType<typeof store>['setOrderForUpdate']>[4]);
+  expect(store().noOfPax).toBe(0);
+});

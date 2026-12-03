@@ -24,3 +24,16 @@ it('keeps the lowest seat including seat zero', () => {
 it('conserves a discounted total down to the last minor unit', () => {
   expect(approxCheckTotals(91n,[33n,33n],100n).reduce((a,b)=>a+b)).toBe(91n);
 });
+
+it.each(['even', 'manual'] as const)('uses the held gross for consecutive %s thirds', mode => {
+  const item = {...dish, amount: 98000};
+  const thirds = [[{name: dish.name, qty: 0.3333, share: '1/3'}], [{name: dish.name, qty: 0.3333, share: '1/3'}]];
+  const plan = mode === 'manual' ? thirds : evenPanes([item], 3);
+  const {check1Minor, paneMinor} = manualPaneTotals([item], plan, 'UGX', mode);
+  expect([check1Minor, ...paneMinor]).toEqual([32667n, 32666n, 32667n]);
+});
+
+it('truncates plain partial moves on the remaining gross', () => {
+  const {check1Minor, paneMinor} = manualPaneTotals([{...dish, qty:3, amount:101}], [[{name:dish.name, qty:1}]], 'UGX');
+  expect([check1Minor, ...paneMinor]).toEqual([68n, 33n]);
+});

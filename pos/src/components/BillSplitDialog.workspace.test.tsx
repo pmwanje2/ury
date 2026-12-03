@@ -1,3 +1,4 @@
+import * as seatsApi from "../lib/seat-names";
 import {fireEvent, render, screen} from '@testing-library/react';
 import {expect, it, vi} from 'vitest';
 import BillSplitDialog from './BillSplitDialog';
@@ -72,4 +73,84 @@ it.each([false,true])('sends trimmed guest labels for the selected checks (%s)',
   fireEvent.click(screen.getByRole('button',{name:'Confirm split'}));
   if(multiple) expect(multi).toHaveBeenCalledWith(expect.objectContaining({mode:'manual',guestLabels:['Jo',null]}));
   else expect(single).toHaveBeenCalledWith(expect.objectContaining({itemsToMove:[{name:'Chicken',qty:1}],guestLabel:'Jo'}));
+});
+
+vi.mock('./CustomerPicker', () => ({
+  CustomerPicker: ({onChange}: {onChange: (selection: {id:string}) => void}) =>
+    <button onClick={()=>onChange({id:'GUEST'})}>Select Guest</button>,
+}));
+
+it('protects the remaining third from plain taps until all shares are cleared', async () => {
+  const {multi} = await setup();
+  const tap = screen.getByRole('button',{name:/1 × Chicken/});
+  fireEvent.click(screen.getAllByRole('button',{name:'⅓'})[0]);
+  expect(tap).toBeDisabled();
+  expect(tap).toHaveTextContent('⅓ × Chicken');
+  expect(tap).toHaveAccessibleDescription(/clear.*share/i);
+  fireEvent.click(tap);
+  fireEvent.click(screen.getByText('Confirm split'));
+  const part = {name:'Chicken', qty:0.3333, share:'1/3'};
+  expect(multi).toHaveBeenCalledWith({mode:'manual',splits:[[part],[part]]});
+});
+
+it('restores a half share and explains check and customer validation', async () => {
+  const {single} = await setup();
+  const confirm = screen.getByText('Confirm split');
+  expect(confirm).toBeDisabled();
+  expect(screen.getByText('Each new check needs an item')).toBeVisible();
+  fireEvent.click(screen.getAllByRole('button',{name:'½'})[0]);
+  fireEvent.click(screen.getByRole('button',{name:/½ Share ✕/}));
+  const chicken = screen.getByRole('button',{name:/1 × Chicken/});
+  expect(chicken).toBeEnabled();
+  fireEvent.click(chicken);
+  fireEvent.click(screen.getByRole('button',{name:/Add check/i}));
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Remove Check 3'}));
+  expect(confirm).toBeEnabled();
+  fireEvent.click(screen.getByRole('button',{name:/1 × Rice/}));
+  expect(confirm).toBeDisabled();
+  expect(screen.getByText(/At least one item must remain/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button',{name:/Return one.*Rice/}));
+  fireEvent.click(screen.getByText('Add guest'));
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(confirm).toBeDisabled();
+  expect(screen.getByText('Select a customer for the new bill')).toBeVisible();
+  fireEvent.click(screen.getByText('Select Guest'));
+  fireEvent.click(confirm);
+  expect(single).toHaveBeenCalledWith(expect.objectContaining({customer:'GUEST'}));
+});
+
+it('supports custom share bounds, whole-unit steppers and approximate check totals', async () => {
+  await initI18n('en');
+  render(<BillSplitDialog open invoiceName="INV" currency="UGX" checkTotal={90} items={[
+    {name:'x',item_name:'Fish',rate:25,qty:4,amount:100},
+  ]} onOpenChange={vi.fn()} onConfirm={vi.fn()} onConfirmMulti={vi.fn()}/>);
+  fireEvent.click(screen.getByRole('button',{name:/4 × Fish/}));
+  fireEvent.click(screen.getByRole('button',{name:/Add one.*Fish/}));
+  expect(screen.getByRole('spinbutton',{name:/Fish/})).toHaveValue(2);
+  expect(screen.getAllByText(/Approx\. total/)[0]).toHaveTextContent(formatCurrency(45,'UGX'));
+  expect(screen.getAllByText(/Items subtotal/)).toHaveLength(2);
+  fireEvent.click(screen.getByText('Other…'));
+  const parts = screen.getByRole('spinbutton',{name:'Share count'});
+  expect(parts).toHaveClass('min-h-11');
+  expect(parts).toHaveAttribute('min','2');
+  expect(parts).toHaveAttribute('max','20');
+  fireEvent.change(parts,{target:{value:'5'}});
+  expect(screen.getAllByRole('button',{name:/1\/5 Share/})).toHaveLength(4);
+});
+
+it('loads seat names on demand and labels child checks by sorted seat', async () => {
+  await initI18n('en');
+  const fetchNames = vi.spyOn(seatsApi,'getCheckSeatNames').mockResolvedValue({2:'Grace',1:'Jo'});
+  const multi=vi.fn();
+  render(<BillSplitDialog open invoiceName="INV" currency="UGX" items={[2,0,1,3].map(seat=>({
+    name:String(seat),item_name:'Food',rate:10,qty:1,amount:10,custom_seat_no:seat,
+  }))} onOpenChange={vi.fn()} onConfirm={vi.fn()} onConfirmMulti={multi}/>);
+  expect(fetchNames).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('tab',{name:/seat/i}));
+  await screen.findByRole('heading',{name:/Grace/});
+  expect(fetchNames).toHaveBeenCalledWith('INV');
+  fireEvent.click(screen.getByText('Share equally'));
+  fireEvent.click(screen.getByText('Confirm split'));
+  expect(multi).toHaveBeenCalledWith(expect.objectContaining({guestLabels:['Grace',null]}));
 });

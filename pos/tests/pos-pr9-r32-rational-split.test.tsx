@@ -9,9 +9,9 @@ vi.mock('../src/components/CustomerPicker', () => ({ CustomerPicker: () => null 
 describe.each([['UGX', 1], ['USD', 100], ['KWD', 1000]] as const)(
   'manual split in %s', (currency, scale) => {
     it.each([
-      { qty: 14, move: 5, linkedQty: 7, minor: 21, share: 8 },
-      { qty: 14, move: 5, linkedQty: 7, minor: -21, share: -8 },
-      { qty: 3, move: 1, linkedQty: 3, minor: 5, share: 2 },
+      { qty: 14, move: 5, linkedQty: 7, minor: 21, share: 7 },
+      { qty: 14, move: 5, linkedQty: 7, minor: -21, share: -7 },
+      { qty: 3, move: 1, linkedQty: 3, minor: 5, share: 1 },
       { qty: 7, move: 2, linkedQty: 7, minor: 5, share: 1 },
       // The exact share is 100000000.499999995... minor units, just below half.
       { qty: 10000.0001, move: 5000, linkedQty: 10000.0001, minor: 200000003, share: 100000000 },
