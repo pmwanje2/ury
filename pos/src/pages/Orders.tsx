@@ -253,6 +253,12 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   const [showDiscountPanel, setShowDiscountPanel] = React.useState(false);
   const [showSplitDialog, setShowSplitDialog] = React.useState(false);
   const [mergePlan, setMergePlan] = React.useState<RecombinePlan | null>(null);
+  const [liveGroup, setLiveGroup] = React.useState<{ name: string; members: SplitGroupInvoice[] } | null>(null);
+  const onGroupChange = React.useCallback((name: string, members: SplitGroupInvoice[]) => {
+    setLiveGroup({ name, members });
+  }, []);
+  const currentMembers = liveGroup && liveGroup.name === selectedOrder?.name ? liveGroup.members : [];
+  const menuPlan = recombinePlan(currentMembers);
   const [refreshKey, setRefreshKey] = React.useState(0);
   const openRecombine = (plan: RecombinePlan) => {
     setMergePlan(plan);
@@ -889,6 +895,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
       }
       throw error;
     }
+    setRefreshKey(key => key + 1);
     await fetchOrders();
     showToast.success(t('bill_split.split_success', { invoice: result.new_invoices.join(', ') }));
   }
@@ -1168,11 +1175,15 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                         </p>
                       )}
                       {order.items_preview?.length ? <div className="mt-2 text-sm text-gray-700">
-                        {order.items_preview.filter(item => !item.is_disposable && item.qty > 0).map((item,i) => <div key={i} className={item.custom_is_modifier ? 'ms-3 text-xs' : ''}>
-                          {item.custom_is_modifier ? '+ ' + (item.custom_modifier_prefix || '') : <bdi>{formatShareQty(item.qty)}×</bdi>} {item.item_name}
-                          {isSharedLine(item) && <small className="ms-1 rounded bg-gray-100 px-1"><bdi>{t('bill_split.shared_qty', {qty:formatShareQty(item.qty)})}</bdi></small>}
-                          {item.comment && <small className="block">{item.comment}</small>}
-                        </div>)}
+                        {order.items_preview.filter(item => !item.is_disposable && item.qty > 0).map((item,i) => {
+                          const shared = isSharedLine(item, order);
+                          const qty = formatShareQty(item.qty, shared);
+                          return <div key={i} className={item.custom_is_modifier ? 'ms-3 text-xs' : ''}>
+                            {item.custom_is_modifier ? '+ ' + (item.custom_modifier_prefix || '') : <bdi>{qty}×</bdi>} {item.item_name}
+                            {shared && <small className="ms-1 rounded bg-gray-100 px-1"><bdi>{t('bill_split.shared_qty', {qty})}</bdi></small>}
+                            {item.comment && <small className="block">{item.comment}</small>}
+                          </div>;
+                        })}
                       </div> : null}
                     </div>
                   </CardContent>
@@ -1255,10 +1266,16 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                     <>
                       <OrderActionsMenu
                         isOpen={orderActionsMenuOpen}
-                        onOpenChange={setOrderActionsMenuOpen}
+                        onOpenChange={open => {
+                          setOrderActionsMenuOpen(open);
+                          if (open) {
+                            setLiveGroup(null);
+                            setRefreshKey(key => key + 1);
+                          }
+                        }}
                         showMergeBill={canMergeBill}
-                        showRecombine={canMergeBill && !!recombinePlan((selectedOrder as POSInvoice).split_group_meta ?? [])}
-                        onRecombine={() => { const plan = recombinePlan((selectedOrder as POSInvoice).split_group_meta ?? []); if (plan) openRecombine(plan); }}
+                        showRecombine={canMergeBill && !!menuPlan}
+                        onRecombine={() => { if (menuPlan) openRecombine(menuPlan); }}
                         onMergeBill={() => { setMergePlan(null); setShowMergeDialog(true); }}
                         showSplitBill={canSplitBill}
                         onSplitBill={() => setShowSplitDialog(true)}
@@ -1329,7 +1346,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                 ) : null}
               </div>
               <SplitGroupPanel
-                key={refreshKey}
+                key={`${selectedOrder.name}:${refreshKey}`}
+                onGroupChange={onGroupChange}
                 onRecombine={canMergeBill ? openRecombine : undefined}
                 invoiceName={selectedOrder.name}
                 currency={selectedOrderCurrency}
@@ -1452,6 +1470,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                     const discountPercentage = item.rate < item.price_list_rate
                       ? Math.round(((item.price_list_rate - item.rate) / item.price_list_rate) * 100)
                       : null;
+                    const shared = isSharedLine(item, selectedOrder);
+                    const displayQty = formatShareQty(item.qty, shared);
                     const isModifierRow = Number(item.custom_is_modifier || 0) === 1;
                     const canReduceQty =
                       !isModifierRow &&
@@ -1488,7 +1508,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                                   ? `+ ${item.custom_modifier_prefix ? `${item.custom_modifier_prefix} ` : ''}${item.item_name}`
                                   : item.item_name}
                               </p>
-                              {isSharedLine(item) && <Badge><bdi>{t('bill_split.shared_qty', {qty:formatShareQty(item.qty)})}</bdi></Badge>}
+                              {shared && <Badge><bdi>{t('bill_split.shared_qty', {qty:displayQty})}</bdi></Badge>}
                               {item.custom_seat_no ? <Badge>{t('floor.seat_short', {seat: item.custom_seat_no})}</Badge> : null}
                               {discountPercentage !== null && (
                                 <Badge className="shrink-0 bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-50 text-xs">
@@ -1524,7 +1544,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                                   </button>}
                                 </>
                               )}
-                              <p className="text-xs text-gray-500">{t('orders.qty_label', { qty: Number.isInteger(item.qty) ? item.qty : '\u2066' + formatShareQty(item.qty) + '\u2069' })}</p>
+                              <p className="text-xs text-gray-500">{t('orders.qty_label', { qty: Number.isInteger(item.qty) ? item.qty : '\u2066' + displayQty + '\u2069' })}</p>
                             </div>
                           </div>
                           <div className="shrink-0 text-end tabular-nums">
@@ -1910,7 +1930,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
         <BillMergeDialog
           open={showMergeDialog}
           mode={mergePlan ? 'recombine' : 'merge'}
-          loadSiblings={isSplitBill(selectedOrder) ? loadSplitSiblings : undefined}
+          primaryPrinted={Number(selectedOrder.invoice_printed) === 1 && (!mergePlan || mergePlan.primary === selectedOrder.name)}
+          loadSiblings={mergePlan || currentMembers.length || isSplitBill(selectedOrder) ? loadSplitSiblings : undefined}
           table={selectedOrder.restaurant_table}
           orderType={selectedOrder.order_type}
           onOpenChange={setShowMergeDialog}

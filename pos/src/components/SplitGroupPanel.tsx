@@ -13,11 +13,12 @@ interface SplitGroupPanelProps {
   currency?: string;
   onOpenInvoice: (invoice: SplitGroupInvoice) => void;
   onPrintInvoice?: (invoice: SplitGroupInvoice) => void | Promise<void>;
+  onGroupChange?: (name: string, invoices: SplitGroupInvoice[]) => void;
   onRecombine?: (plan: RecombinePlan) => void;
   printingInvoiceName?: string | null;
 }
 
-const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice, onRecombine, printingInvoiceName }: SplitGroupPanelProps) => {
+const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice, onRecombine, onGroupChange, printingInvoiceName }: SplitGroupPanelProps) => {
   const [invoices, setInvoices] = useState<SplitGroupInvoice[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -29,10 +30,14 @@ const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice,
       try {
         const result = await getSplitGroup(invoiceName);
         if (!cancelled) {
-          setInvoices(result.invoices.length >= 2 ? result.invoices : []);
+          setInvoices(result.invoices);
+          onGroupChange?.(invoiceName, result.invoices);
         }
       } catch {
-        if (!cancelled) setInvoices([]);
+        if (!cancelled) {
+          setInvoices([]);
+          onGroupChange?.(invoiceName, []);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -42,7 +47,7 @@ const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice,
     return () => {
       cancelled = true;
     };
-  }, [invoiceName]);
+  }, [invoiceName, onGroupChange]);
 
   if (loading) {
     return (

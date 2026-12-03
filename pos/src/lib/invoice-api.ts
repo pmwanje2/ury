@@ -1,3 +1,4 @@
+import { splitGroupKeys } from './check-display';
 import { assertNetworkAcknowledgement } from '@ury/core/receipt';
 import {
   call,
@@ -108,6 +109,8 @@ export interface SplitGroupResponse {
 }
 
 export interface POSInvoiceItem {
+  uom?: string;
+  stock_uom?: string;
   name: string;
   item_code?: string;
   item_name: string;
@@ -188,14 +191,15 @@ export async function getTillBranch() {
  */
 async function enrichOpenChecks<T extends POSInvoice>(invoices: T[]): Promise<T[]> {
   if (!invoices.length) return invoices;
+  const keys = splitGroupKeys(invoices);
   const groups = new Map<string, string>();
   for (const row of invoices) {
-    const group = row.custom_split_group || row.custom_split_from;
+    const group = keys.get(row.name);
     if (group && !groups.has(group)) groups.set(group, row.name);
   }
   const [items, clock, metadata] = await Promise.allSettled([
     call.get<{ message: (CheckPreviewItem & {parent: string})[] }>('frappe.client.get_list', {
-      doctype: 'POS Invoice Item', parent: 'POS Invoice', fields: ['parent', 'item_name', 'qty', 'comment', 'custom_is_modifier', 'custom_modifier_prefix', 'custom_parent_line_key', 'custom_origin_invoice_item', 'custom_seat_no', 'is_disposable'],
+      doctype: 'POS Invoice Item', parent: 'POS Invoice', fields: ['parent', 'item_name', 'qty', 'uom', 'stock_uom', 'comment', 'custom_is_modifier', 'custom_modifier_prefix', 'custom_parent_line_key', 'custom_origin_invoice_item', 'custom_seat_no', 'is_disposable'],
       filters: { parenttype: 'POS Invoice', parent: ['in', invoices.map(row => row.name)] },
       order_by: 'parent asc, idx asc', limit_page_length: 0,
     }),
@@ -343,8 +347,24 @@ export async function getPOSInvoiceItems(invoiceId: string) {
       }
     );
 
+    const items = response.message[0];
+    const missingUnits = items.filter(row => !Number.isInteger(row.qty) && !row.custom_is_modifier && !row.uom);
+    if (missingUnits.length) {
+      // Older versions of getPosInvoiceItems omit the invoice line's sales unit.
+      const units = await call.get<{message: Pick<POSInvoiceItem, 'name' | 'uom' | 'stock_uom'>[]}>(
+        'frappe.client.get_list', {
+          doctype: 'POS Invoice Item', parent: 'POS Invoice', fields: ['name', 'uom', 'stock_uom'],
+          filters: {parent: invoiceId, parenttype: 'POS Invoice', name: ['in', missingUnits.map(row => row.name)]},
+          limit_page_length: 0,
+        },
+      ).catch(() => null);
+      if (Array.isArray(units?.message)) {
+        const byName = new Map(units.message.map(unit => [unit.name, unit]));
+        for (const row of missingUnits) Object.assign(row, byName.get(row.name));
+      }
+    }
     return {
-      items: response.message[0],
+      items,
       taxes: response.message[1],
       payments: Array.isArray(response.message[2]) ? response.message[2] : undefined,
     };
@@ -556,7 +576,6 @@ export interface MergeBillCandidate {
 }
 
 export interface MergeBillsResponse {
-  reprint_needed?: boolean;
   status: 'success' | 'error';
   message: string;
   name?: string;

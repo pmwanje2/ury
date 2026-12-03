@@ -1,0 +1,20 @@
+[
+  "g", "gram", "grams", "gm", "gms", "kg", "kgs",
+  "kilogram", "kilograms", "mg", "milligram", "milligrams", "lb", "lbs",
+  "pound", "pounds", "oz", "ounce", "ounces", "t", "tonne",
+  "tonnes", "ton", "tons", "ml", "milliliter", "milliliters", "millilitre",
+  "millilitres", "cl", "centiliter", "centiliters", "dl", "l", "lt",
+  "ltr", "ltrs", "liter", "liters", "litre", "litres", "gal",
+  "gallon", "gallons", "qt", "quart", "quarts", "pint", "pints",
+  "fl-oz", "m", "meter", "meters", "metre", "metres", "mm",
+  "cm", "km", "ft", "foot", "feet", "inch", "inches",
+  "yard", "yards", "m2", "m3", "sqm", "cbm", "min",
+  "minute", "minutes", "hr", "hrs", "hour", "hours", "fluid ounce",
+  "fluid ounces", "fl oz", "fl. oz", "fl oz.", "fl. oz.", "fl oz (us)", "milligramme",
+  "gramme", "kilogramme", "milligrammes", "grammes", "kilogrammes", "millimetre", "millimetres",
+  "centimetre", "centimetres", "kilometre", "kilometres", "millimeter", "millimeters", "centimeter",
+  "centimeters", "kilometer", "kilometers", "kilolitre", "kilolitres", "decilitre", "decilitres",
+  "deciliter", "deciliters", "square foot", "square feet", "square meter", "square metre", "cubic meter",
+  "cubic metre", "kilogramos", "gramos", "litros", "كغ", "كجم", "غرام",
+  "كيلوغرام", "لتر", "مل"
+]

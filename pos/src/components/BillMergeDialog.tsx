@@ -35,6 +35,7 @@ interface BillMergeDialogProps {
   loadSiblings?: (name: string) => Promise<SplitGroupInvoice[]>;
   table?: string | null;
   orderType?: string;
+  primaryPrinted?: boolean;
   onConfirm: (primaryInvoice: string) => Promise<void>;
 }
 
@@ -46,7 +47,7 @@ const BillMergeDialog = ({
   invoiceName,
   posProfile = '',
   currency,
-  onConfirm, mode = 'merge', loadSiblings, table, orderType,
+  onConfirm, mode = 'merge', loadSiblings, table, orderType, primaryPrinted = false,
 }: BillMergeDialogProps) => {
   const [candidates, setCandidates] = useState<MergeBillCandidate[]>([]);
   const [initialLoading, setInitialLoading] = useState(false);
@@ -195,13 +196,14 @@ const BillMergeDialog = ({
     setIsSubmitting(true);
     setError(null);
     try {
+      const wasPrinted = primary ? Number(primary.invoice_printed) === 1 : primaryPrinted;
       const result = await mergeBills(
         invoiceName,
         targetSecondary.length === 1 ? targetSecondary[0] : [...targetSecondary].sort(),
         approval ? { approvalToken: approval.token, reason: approval.reason, reasonNote: approval.note } : undefined,
       );
       showToast.success(t('bill_merge.merge_success', { invoice: invoiceName }));
-      if (result?.reprint_needed) showToast.info(t('bill_merge.reprint_needed'));
+      if (wasPrinted) showToast.info(t('bill_merge.reprint_needed'));
       onOpenChange(false);
       try {
         await onConfirm(result?.name || invoiceName);
@@ -337,7 +339,7 @@ const BillMergeDialog = ({
               <Input className="h-4 w-4" type="checkbox" checked={selected.includes(row.name)} onChange={() => toggle(row.name)}
                 disabled={isSubmitting || row.docstatus !== 0 || Boolean(primaryType && primaryType !== row.order_type)}/>
               {row.name} · {row.custom_guest_label || row.customer_name || row.customer}
-              {row.docstatus === 1 && t('bill_split.paid_bill')}
+              {row.docstatus === 1 && <span> · {t('bill_split.paid_bill')}</span>}
             </label>)}
           </section>}
           <h3 className="font-semibold">{t('bill_merge.other_checks')}</h3>

@@ -827,6 +827,7 @@
   },
   "bill_split": {
     "shared_qty": "مشترك {{qty}}",
+    "check_count_two": "فاتورتان",
     "check_count": "{{count}} فواتير",
     "confirm_split": "تأكيد التقسيم",
     "split_bill": "تقسيم الفاتورة",

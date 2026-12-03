@@ -3,6 +3,9 @@
 import base64
 import json
 import os
+import sys
+from math import gcd
+from pathlib import Path
 
 import frappe
 from frappe.utils import cint
@@ -206,36 +209,60 @@ _RECEIPT_FRACTIONS = dict(zip(
 ))
 
 
-def format_receipt_qty(qty):
+def format_receipt_qty(qty, shared=False):
 	value = float(qty)
 	if value.is_integer():
 		return str(int(value))
+	if not shared:
+		return f"{value:.4f}".rstrip("0").rstrip(".")
 	whole = int(abs(value))
-	fraction = abs(value) - whole
+	exact_hundredths = round(value, 2) == value
+	fraction = (round(abs(value) * 100) % 100) / 100 if exact_hundredths else abs(value) - whole
 	for denominator in range(2, 21):
 		numerator = round(fraction * denominator)
-		tolerance = 2.22e-16 if round(value, 2) == value else 0.0001 * denominator
+		tolerance = sys.float_info.epsilon if exact_hundredths else 0.0001 * denominator
 		if 0 < numerator < denominator and abs(fraction - numerator / denominator) <= tolerance:
-			ratio = f"{numerator}/{denominator}"
-			return ("-" if value < 0 else "") + (str(whole) if whole else "") + _RECEIPT_FRACTIONS.get(ratio, ratio)
+			divisor = gcd(numerator, denominator)
+			ratio = f"{numerator // divisor}/{denominator // divisor}"
+			return ("-" if value < 0 else "") + (str(whole) if whole else "") + _RECEIPT_FRACTIONS.get(ratio, (" " if whole else "") + ratio)
 	return f"{value:.4f}".rstrip("0").rstrip(".")
 
 
-def is_shared_receipt_line(row):
-	return (not cint(row.get("custom_is_modifier")) and not float(row.get("qty") or 0).is_integer()
-		and bool(row.get("custom_origin_invoice_item") or cint(row.get("custom_is_shareable")) == 1))
+_MEASURED_UNITS = frozenset(
+	json.loads(Path(__file__).with_name("measured_units.json").read_text(encoding="utf-8"))
+)
+
+
+def is_shared_receipt_line(row, doc):
+	unit = (row.get("uom") or row.get("stock_uom") or "").strip().lower()
+	return bool(
+		(doc.get("custom_split_group") or doc.get("custom_split_from"))
+		and not cint(row.get("custom_is_modifier"))
+		and not float(row.get("qty") or 0).is_integer()
+		and unit and unit not in _MEASURED_UNITS
+	)
 
 
 def split_check_position(doc):
-	if not (doc.get("custom_split_group") or doc.get("custom_split_from")):
+	group = doc.get("custom_split_group")
+	parent = doc.get("custom_split_from")
+	if not (group or parent):
 		return None
-	from ury.ury_pos.api import get_split_group
-
 	try:
-		group = get_split_group(doc.name)
-	except frappe.PermissionError:
+		if parent and not group:
+			original = frappe.get_list("POS Invoice", filters={"name": parent},
+				fields=["custom_split_group"], limit_page_length=1)
+			group = original[0].get("custom_split_group") if original else None
+		root = parent or doc.name
+		links = [["name", "=", root], ["custom_split_from", "=", root]]
+		if group:
+			links.append(["custom_split_group", "=", group])
+		rows = frappe.get_list("POS Invoice", filters={"docstatus": ["<", 2]}, or_filters=links,
+			fields=["name", "creation"], order_by="creation asc, name asc", limit_page_length=0)
+	except (frappe.PermissionError, frappe.ValidationError):
 		return None
-	for row in group["invoices"]:
-		if row["name"] == doc.name and row["split_total"] > 1:
-			return row["split_index"], row["split_total"]
+	if len(rows) > 1:
+		for index, row in enumerate(rows, 1):
+			if row["name"] == doc.name:
+				return index, len(rows)
 	return None

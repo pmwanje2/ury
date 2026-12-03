@@ -82,7 +82,10 @@ export function getActiveLanguage(): string {
  *   t('common.greeting', { name: 'Alice' })  → "Hello, Alice"
  */
 export function t(key: string, params?: Record<string, string | number>): string {
-  let value = lookup(activeLocale, key);
+  const count = params?.count;
+  const pluralKey = activeLanguage === 'ar' && count === 2
+    ? key + '_two' : key;
+  let value = lookup(activeLocale, pluralKey) ?? lookup(activeLocale, key);
 
   if (value === undefined) {
     // Fall back to English before surfacing the raw key, so missing
