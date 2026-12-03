@@ -792,6 +792,12 @@ def reprice_split_discount(checks, *, precisions=None):
         if precisions is not None:
             for doc, prior in active:
                 snapshot, _ = allocate_split_balances(doc, {}, *precisions(doc, doc.get("company")))
+                for row in doc.items:
+                    previous_line = prior["items"].get(_billing_key(prior, row), {})
+                    if "share" in previous_line:
+                        snapshot["items"][row.name]["share"] = previous_line["share"]
+                if not prior.get("covers_conserved"):
+                    snapshot.pop("covers_conserved", None)
                 for field in ("service_share", "service_allocation", "service_ranges", "original_service_allocation"):
                     if field in prior:
                         snapshot[field] = prior[field]
