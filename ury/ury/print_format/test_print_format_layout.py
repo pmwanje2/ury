@@ -155,6 +155,7 @@ def render_format(
 	format_bill_money=None,
 	resolve_bill_logo_src=None,
 	profile_config=None,
+	receipt_helpers=None,
 ):
 	users = {
 		"samuel.otieno@grandterrace.test": "Samuel Otieno",
@@ -225,6 +226,7 @@ def render_format(
 			),
 		),
 	)
+	env.globals.update(receipt_helpers or {})
 	if profile_config is not None:
 		env.globals["resolve_thermal_print_config"] = lambda **kwargs: profile_config
 	if efris is not None:
@@ -242,6 +244,27 @@ def render_format(
 
 
 class TestGuestCheckLayoutStructure(unittest.TestCase):
+	def test_split_receipt_quantities_and_guest(self):
+		fake = types.ModuleType("frappe")
+		fake.utils = SimpleNamespace(cint=lambda v: int(v or 0))
+		with patch.dict(sys.modules, {"frappe": fake, "frappe.utils": fake.utils}):
+			utils = importlib.import_module("ury.ury.print_format.utils")
+		for qty, expected in [(1, '1'), (0.5, '½'), (1.5, '1½'), (0.3333, '⅓'), (0.3334, '⅓'), (0.6667, '⅔'), (0.6668, '⅔'), (0.25, '¼'), (0.1428, '1/7'), (0.1432, '1/7'), (0.05, '1/20'), (0.0532, '1/19'), (0.37, '0.37')]:
+			self.assertEqual(utils.format_receipt_qty(qty), expected)
+		doc = make_bill(custom_guest_label="Seat Rosa")
+		shared = doc.items[0]
+		shared.qty = 0.5
+		shared.custom_origin_invoice_item = "original"
+		weighed = doc.items[1]
+		weighed.qty = 0.37
+		helpers = dict(format_receipt_qty=utils.format_receipt_qty,
+			is_shared_receipt_line=utils.is_shared_receipt_line, split_check_position=lambda doc: (1, 2))
+		for name in (MERGED, COPY):
+			html = render_format(name, doc, receipt_helpers=helpers)
+			for value in ("Split 1 of 2", "Seat Rosa", "Shared ½", "0.37"):
+				self.assertIn(value, html)
+			self.assertNotIn("Shared 0.37", html)
+
 	def test_merged_partner_inclusive_prices(self):
 		snapshot = Doc(item_code="TEA", item_name="Partner tea", qty=2, rate=118, amount=236)
 		source = Doc(**vars(snapshot), net_rate=100, net_amount=200)
