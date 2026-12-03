@@ -743,4 +743,14 @@ export async function mergeBills(
     throw new Error(result.message || 'Failed to merge bills');
   }
   return result;
-} 
+}
+
+export interface SplitMove {
+  name: string;
+  qty: number;
+  share?: string;
+}
+export type MultiSplitRequest =
+  | { mode: 'by_seat' }
+  | { mode: 'even'; splitCount: number; guestLabels?: (string | null)[] }
+  | { mode: 'manual'; splits: SplitMove[][]; guestLabels?: (string | null)[] };

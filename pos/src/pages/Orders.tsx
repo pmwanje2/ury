@@ -1951,6 +1951,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
           onOpenChange={setShowSplitDialog}
           invoiceName={selectedOrder.name}
           items={selectedOrderItems}
+          checkTotal={selectedOrder.rounded_total || selectedOrder.grand_total}
+          sourceGuestLabel={selectedOrder.custom_guest_label || undefined}
           currency={selectedOrderCurrency}
           sourceCustomer={
             selectedOrder.customer

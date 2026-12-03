@@ -1,6 +1,7 @@
 import { useShiftState } from '../lib/shift-state';
 import { hasTillRole } from '../lib/home-route';
-import { coversLimit, normalizeCovers } from '@ury/core/covers';
+import { checkCovers } from '../lib/check-covers';
+import { coversLimit } from '@ury/core/covers';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2, Edit, FrownIcon, Plus, Loader2, MessageSquare, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
 import { usePOSStore, type OrderItem } from '../store/pos-store';
@@ -105,7 +106,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
       return !row || row.quantity !== sent.qty || row.price !== sent.rate || (row.comment || '') !== sent.comment;
     }) || !!Object.keys(dirtySeatNames).length || Boolean(loaded && (
       (guestLabel || '') !== (loaded.custom_guest_label || '') || (orderComment || '') !== (loaded.custom_comments || '') ||
-      noOfPax !== normalizeCovers(loaded.no_of_pax) || selectedOrderType !== loaded.order_type || selectedCustomer?.id !== loaded.customer));
+      noOfPax !== checkCovers(loaded) || selectedOrderType !== loaded.order_type || selectedCustomer?.id !== loaded.customer));
   function repeatSent(item: OrderItem) {
     const fresh = (row: OrderItem, quantity: number) => ({
       ...row, quantity, invoiceItemName: undefined, reservationLineKey: undefined,

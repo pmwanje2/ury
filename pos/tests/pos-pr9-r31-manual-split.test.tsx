@@ -9,6 +9,7 @@ vi.mock('../src/components/CustomerPicker', () => ({ CustomerPicker: () => null 
 function preview(currency: string, items: BillSplitItem[], qty: number) {
   render(<BillSplitDialog open invoiceName="Check 1" currency={currency} items={items}
     onOpenChange={vi.fn()} onConfirm={vi.fn()} onConfirmMulti={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: /[0-9] × Soup/ }));
   fireEvent.change(screen.getByRole('spinbutton', { name: /Soup/ }), { target: { value: String(qty) } });
 }
 

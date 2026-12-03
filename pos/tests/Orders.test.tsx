@@ -280,13 +280,10 @@ describe('Outstanding settlement working area', () => {
     vi.spyOn(call, 'post').mockResolvedValue({ message: { new_invoice: 'POS-CHILD' } });
     const row = await renderOrders();
     await act(async () => buttonIn(row, 'Split bill')!.click());
-    const multiCheck = container.querySelector('[role="dialog"]:not([hidden])')!;
-    await act(async () => buttonIn(multiCheck, 'Split to a named check')!.click());
     const dialog = container.querySelector('[role="dialog"]:not([hidden])')!;
     await act(async () => (dialog.querySelector('[role="button"]') as HTMLElement).click());
-    await act(async () => dialog.querySelector<HTMLButtonElement>('button:has(svg.lucide-minus)')!.click());
     state.fetchOrders.mockClear();
-    await act(async () => buttonIn(dialog, 'Split bill')!.click());
+    await act(async () => buttonIn(dialog, 'Confirm split')!.click());
     expect(call.post).toHaveBeenCalled();
     expect(state.setSelectedStatus).not.toHaveBeenCalled();
     expect(state.fetchOrders).toHaveBeenCalledOnce();
