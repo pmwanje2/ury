@@ -1,3 +1,4 @@
+import { checkCovers } from '../lib/check-covers';
 import { normalizeCovers } from '@ury/core/covers';
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
@@ -1279,7 +1280,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             comment: item.comment || '',
             ury_held: Number(item.ury_held || 0),
           })),
-          noOfPax: normalizeCovers(order.no_of_pax),
+          noOfPax: checkCovers(order),
           lastModifiedTime: order.modified || null,
           orderComment: order.custom_comments || '',
           seatNames: loadedSeatNames,
@@ -1309,7 +1310,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               }),
           isUpdatingOrder: false,
           orderId: order?.name || null,
-          noOfPax: normalizeCovers(order?.no_of_pax),
+          noOfPax: checkCovers(order),
           lastModifiedTime: order?.modified || null,
           orderComment: order?.custom_comments || '',
           seatNames: loadedSeatNames,
@@ -1376,7 +1377,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       orderId,
       originalSentItems: originalItems ?? [],
       tableOrder: loadedOrder ?? null,
-      ...(loadedOrder?.message && {orderComment:loadedOrder.message.custom_comments || ''}),
+      ...(loadedOrder?.message && {
+        orderComment: loadedOrder.message.custom_comments || '',
+        noOfPax: checkCovers(loadedOrder.message),
+      }),
       seatNames: {},
       loadedSeatNames: {},
       dirtySeatNames: {},

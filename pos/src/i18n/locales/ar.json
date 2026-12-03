@@ -827,6 +827,7 @@
   },
   "bill_split": {
     "share_count": "عدد الحصص",
+    "clear_shares_first": "أزل الحصص من الفواتير الجديدة قبل نقل هذا الصنف.",
     "share_not_allowed": "لا يمكن مشاركة هذه الكمية",
     "remaining_total": "المجموع المتبقي",
     "tap_items_hint": "اضغط على صنف من الفاتورة 1 لنقله هنا",

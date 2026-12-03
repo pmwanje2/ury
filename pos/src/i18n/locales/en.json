@@ -820,6 +820,7 @@
   },
   "bill_split": {
     "share_count": "Share count",
+    "clear_shares_first": "Clear the shares on the new checks before moving this item.",
     "share_not_allowed": "This item cannot be shared in this quantity",
     "remaining_total": "Remaining total",
     "tap_items_hint": "Tap an item on Check 1 to move it here",

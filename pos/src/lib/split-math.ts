@@ -78,7 +78,8 @@ export function manualPaneTotals(
     for (const move of pane) {
       const parent = byName.get(move.name);
       if (!parent) continue;
-      const ratio = move.share?.split('/').map(BigInt);
+      const fraction = move.share ?? (mode === 'even' ? '1/' + (panes.length + 1) : undefined);
+      const ratio = fraction?.split('/').map(BigInt);
       const prior = usedParts.get(move.name) || 0n;
       if (ratio) usedParts.set(move.name, prior + ratio[0]);
       const seen = new Set<string>();
@@ -87,13 +88,11 @@ export function manualPaneTotals(
         if (!available || seen.has(item.name)) return 0n;
         seen.add(item.name);
         const held = amounts.get(item.name) || 0n;
-        // Explicit manual fractions describe the original row. Equal splitting
-        // divides the gross still held on the source by the remaining checks.
+        // A share is expressed against the original check. On each new check,
+        // take that fraction of the parts still held, truncating towards zero.
         const gross = ratio
-          ? mode === 'even'
-            ? (held * ratio[0]) / (ratio[1] - prior)
-            : (scaledUnits(item.amount, places) * ratio[0]) / ratio[1]
-          : divideHalfUp(held * moved, available);
+          ? (held * ratio[0]) / (ratio[1] - prior)
+          : (held * moved) / available;
         amounts.set(item.name, held - gross);
         units.set(item.name, available - moved);
         let total = gross;

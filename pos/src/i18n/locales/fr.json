@@ -692,6 +692,7 @@
   },
   "bill_split": {
     "share_count": "Nombre de parts",
+    "clear_shares_first": "Retirez les parts sur les nouvelles notes avant de déplacer cet article.",
     "share_not_allowed": "Cette quantité ne peut pas être partagée",
     "remaining_total": "Total restant",
     "tap_items_hint": "Touchez un article de la note 1 pour le déplacer ici",

@@ -766,6 +766,7 @@
   },
   "bill_split": {
     "share_count": "Número de partes",
+    "clear_shares_first": "Quita las porciones de las cuentas nuevas antes de mover este artículo.",
     "share_not_allowed": "Esta cantidad no se puede compartir",
     "remaining_total": "Total restante",
     "tap_items_hint": "Toca un artículo de la cuenta 1 para moverlo aquí",

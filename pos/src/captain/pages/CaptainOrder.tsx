@@ -28,7 +28,7 @@ import { useOnline } from '../../offline/use-online';
 import { submitOrderOfflineAware } from '../../offline/cashier';
 import { createOfflinePeerSync } from '../../offline/peer-sync';
 import SplitInvoiceDetails from '../components/SplitInvoiceDetails';
-import { loadSplitSiblings, type SplitGroupInvoice, resolvePrintFormat } from '../../lib/invoice-api';
+import { type SplitMove, loadSplitSiblings, type SplitGroupInvoice, resolvePrintFormat } from '../../lib/invoice-api';
 import { getVacantTablesForBranch, Table } from '../../lib/table-api';
 import { DINE_IN, TAKE_AWAY, orderTypeLabel } from '../../data/order-types';
 import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../../lib/floor-session';
@@ -464,7 +464,7 @@ export default function CaptainOrder() {
         return {
           name: item.invoiceItemName!,
           item_name: item.name,
-          qty: item.quantity,
+          qty: saved?.qty ?? item.quantity,
           rate,
           amount: saved?.amount ?? rate * item.quantity,
           comment: item.comment ?? saved?.comment,
@@ -518,12 +518,14 @@ export default function CaptainOrder() {
     }
   };
 
-  async function handleSplitChecks(payload: MultiSplitRequest, approval?: ManagerApprovalResult) {
+  async function submitSplit(
+    send: (invoice: string, approval?: ManagerApprovalResult) => Promise<string>,
+    approval?: ManagerApprovalResult,
+  ) {
     if (!invoiceId) throw new Error(t('bill_split.split_failed'));
+    let created: string;
     try {
-      await splitCheckMulti(invoiceId, payload, approval && {
-        approvalToken: approval.token, reason: approval.reason, reasonNote: approval.note,
-      });
+      created = await send(invoiceId, approval);
     } catch (error) {
       const challenge = extractAuthChallenge(error);
       if (approval || !challenge?.claim || !(isAuthRequiredError(error) || isReasonRequiredError(error))) throw error;
@@ -534,30 +536,34 @@ export default function CaptainOrder() {
         onCancel: () => setSplitApproval(null),
         onApproved: result => {
           setSplitApproval(null);
-          void handleSplitChecks(payload,result).catch(err => showToast.error(overrideActionErrorMessage(err)));
+          void submitSplit(send, result).catch(err => showToast.error(overrideActionErrorMessage(err)));
         },
       });
       return;
     }
+    showToast.success(t('bill_split.split_success', { invoice: created }));
     await refetchContext();
     await reloadOrder();
     setSplitGroupRefreshKey(key => key + 1);
   }
 
-  const handleSplitBill = async (payload: {
-    itemsToMove: Array<{ name: string; qty: number }>;
-    customer?: string;
-    guestLabel?: string;
-  }) => {
-    if (!invoiceId) {
-      throw new Error('No active order to split.');
-    }
-    const result = await splitBill(invoiceId, payload.itemsToMove, payload.customer, payload.guestLabel);
-    showToast.success(t('bill_split.split_success', { invoice: result.new_invoice }));
-    await refetchContext();
-    await reloadOrder();
-    setSplitGroupRefreshKey((key) => key + 1);
-  };
+  function handleSplitChecks(payload: MultiSplitRequest) {
+    return submitSplit(async (invoice, approval) => {
+      const result = await splitCheckMulti(invoice, payload, approval && {
+        approvalToken: approval.token, reason: approval.reason, reasonNote: approval.note,
+      });
+      return result.new_invoices.join(', ');
+    });
+  }
+
+  function handleSplitBill(payload: {itemsToMove: SplitMove[]; customer?: string; guestLabel?: string}) {
+    return submitSplit(async (invoice, approval) => {
+      const result = await splitBill(invoice, payload.itemsToMove, payload.customer, payload.guestLabel, approval && {
+        approvalToken: approval.token, reason: approval.reason, reasonNote: approval.note,
+      });
+      return result.new_invoice;
+    });
+  }
 
   const handlePrintSplitInvoice = async (invoice: SplitGroupInvoice) => {
     if (!posProfile) {

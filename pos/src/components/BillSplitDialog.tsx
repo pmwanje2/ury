@@ -34,6 +34,7 @@ export interface BillSplitItem {
 export type { MultiSplitRequest } from '../lib/invoice-api';
 import type { MultiSplitRequest, SplitMove } from '../lib/invoice-api';
 import { approxCheckTotals, evenPanes, manualPaneTotals, scaledUnits, seatPanes, shareAllowed, shareParts } from '../lib/split-math';
+import { formatShareQty } from '../lib/check-display';
 import { getCheckSeatNames } from '../lib/seat-names';
 
 interface BillSplitDialogProps {
@@ -461,7 +462,11 @@ function MultiCheckDialog({
           : '';
   const tabs = ['manual', 'by_seat', 'even'] as const;
   const canSubmit = !reason && (mode === 'even' ? validCount : mode === 'by_seat' ? plan.length > 0 : true);
+  function hasShare(name: string) {
+    return panes.some(pane => pane.some(move => move.name === name && move.share));
+  }
   function setQty(index: number, item: BillSplitItem, next: number) {
+    if (next > 0 && hasShare(item.name)) return;
     const current = panes[index].find((m) => m.name === item.name)?.qty || 0;
     const available = scaledUnits(current, 4) + scaledUnits(remaining(item), 4);
     const requested = scaledUnits(Math.max(0, next), 4);
@@ -486,7 +491,10 @@ function MultiCheckDialog({
   async function submit() {
     setBusy(true);
     setError('');
-    const guestLabels = plan.map((_, i) => labels[i]?.trim() || null);
+    const guestLabels = plan.map((_, i) => {
+      const label = mode === 'by_seat' ? names[occupied[i + 1]] : labels[i];
+      return label?.trim() || null;
+    });
     const named = guestLabels.some(Boolean) ? { guestLabels } : {};
     try {
       if (mode === 'manual' && plan.length === 1)
@@ -497,7 +505,7 @@ function MultiCheckDialog({
         });
       else if (mode === 'even') await onConfirmMulti({ mode, splitCount: n, ...named });
       else if (mode === 'by_seat' && seatMode === 'keep') await onConfirmMulti({ mode });
-      else await onConfirmMulti({ mode: 'manual', splits: plan, ...(mode === 'manual' ? named : {}) });
+      else await onConfirmMulti({ mode: 'manual', splits: plan, ...named });
       onOpenChange(false);
     } catch (err) {
       setError(parseFrappeError(err, t('bill_split.split_failed')));
@@ -597,7 +605,10 @@ function MultiCheckDialog({
                   <span id="move-hint" className="sr-only">
                     {t('bill_split.move_one')}
                   </span>
+                  <span id="share-restriction" className="sr-only">{t('bill_split.share_not_allowed')}</span>
+                  <span id="clear-share-hint" className="sr-only">{t('bill_split.clear_shares_first')}</span>
                   {parents.map((item) => {
+                    const shared = hasShare(item.name);
                     const left = remaining(item);
                     const allocated = [...totals.lineMinor.values()].reduce(
                       (s, m) => s + (m.get(item.name) || 0n),
@@ -608,9 +619,9 @@ function MultiCheckDialog({
                         <button
                           role="button"
                           className="min-h-[44px] w-full text-start disabled:opacity-50"
-                          disabled={left <= 0}
-                          aria-disabled={left <= 0}
-                          aria-describedby="move-hint"
+                          disabled={left <= 0 || shared}
+                          aria-disabled={left <= 0 || shared}
+                          aria-describedby={shared ? 'clear-share-hint' : 'move-hint'}
                           onClick={() =>
                             setQty(
                               active,
@@ -620,7 +631,7 @@ function MultiCheckDialog({
                           }
                         >
                           <span id={'line-' + item.name}>
-                            {left} × {item.item_name}
+                            {formatShareQty(left, shared)} × {item.item_name}
                           </span>
                           {details(item)} <span>{money((wholeTotals.get(item.name) || 0n) - allocated)}</span>
                           <span aria-hidden className="ms-2 inline-block rtl:rotate-180">→</span>
@@ -630,7 +641,7 @@ function MultiCheckDialog({
                             <button
                               className={control}
                               key={d}
-                              aria-describedby={'line-' + item.name}
+                              aria-describedby={shareAllowed(item,d) ? 'line-' + item.name : 'line-' + item.name + ' share-restriction'}
                               disabled={!shareAllowed(item, d)}
                               title={!shareAllowed(item, d) ? t('bill_split.share_not_allowed') : undefined}
                               onClick={() => applyShare(item, d)}
@@ -651,7 +662,7 @@ function MultiCheckDialog({
                               step={1}
                               min={2}
                               max={20}
-                              aria-label={t('bill_split.share_count')}
+                              className="min-h-11" aria-label={t('bill_split.share_count')}
                               onChange={(e) => applyShare(item, Number(e.target.value))}
                             />
                           )}
@@ -700,7 +711,7 @@ function MultiCheckDialog({
                         <div>
                           <input
                             autoFocus
-                            aria-label={t('bill_split.guest_chip_label')}
+                            className="min-h-11" aria-label={t('bill_split.guest_chip_label')}
                             maxLength={40}
                             value={labels[i] || ''}
                             onChange={(e) =>
@@ -731,7 +742,7 @@ function MultiCheckDialog({
                         return (
                           <div key={item.name}>
                             <span>
-                              {move.qty} × {item.item_name}
+                              {formatShareQty(move.qty, Boolean(move.share))} × {item.item_name}
                             </span>
                             {details(item)}
                             {pane.length > 1 && (
@@ -745,7 +756,7 @@ function MultiCheckDialog({
                               <div>
                                 <button
                                   className={control}
-                                  aria-label={t('bill_split.return_one')}
+                                  aria-label={t('bill_split.return_one') + ' · ' + item.item_name}
                                   onClick={() => setQty(i, item, move.qty - 1)}
                                 >
                                   −
@@ -764,7 +775,7 @@ function MultiCheckDialog({
                                 <button
                                   className={control}
                                   disabled={move.qty >= max}
-                                  aria-label={t('bill_split.add_one')}
+                                  aria-label={t('bill_split.add_one') + ' · ' + item.item_name}
                                   onClick={() => setQty(i, item, move.qty + 1)}
                                 >
                                   +
@@ -796,7 +807,7 @@ function MultiCheckDialog({
                       −
                     </button>
                     <input
-                      aria-label={t('floor.split_count')}
+                      className="min-h-11" aria-label={t('floor.split_count')}
                       type="number"
                       min={2}
                       max={20}
@@ -844,7 +855,7 @@ function MultiCheckDialog({
                           <label>
                             {t('bill_split.guest_chip_label')}
                             <input
-                              maxLength={40}
+                              className="min-h-11" maxLength={40}
                               value={labels[i - 1] || ''}
                               onChange={(event) =>
                                 setEvenLabels(
@@ -868,7 +879,7 @@ function MultiCheckDialog({
                             : remaining(item);
                           return moved ? (
                             <p key={item.name}>
-                              {mode === 'even' ? fractionLabel(n) : moved} × {item.item_name}
+                              {mode === 'even' ? fractionLabel(n) : formatShareQty(moved, seatMode === 'share' && !item.custom_seat_no)} × {item.item_name}
                               {mode === 'by_seat' &&
                                 seatMode === 'share' &&
                                 !item.custom_seat_no &&
