@@ -108,6 +108,10 @@ def _fixed_tax_weights(item_names, source_rows, amount):
 
 
 def _native_txn_details(tax, details, conversion_rate, cp, bp):
+    def native_units(value, places):
+        return int(_decimal(flt(value, places)).scaleb(places))
+
+    conversion_rate = _decimal(conversion_rate)
     if not details or conversion_rate <= 0:
         return None
     if conversion_rate != 1 and conversion_rate * Decimal(1).scaleb(-cp) < Decimal(1).scaleb(-bp):
@@ -120,21 +124,22 @@ def _native_txn_details(tax, details, conversion_rate, cp, bp):
     for field in ("amount", "taxable_amount"):
         running = previous = 0
         for detail, result in zip(details, recovered, strict=True):
-            base = _units(detail.get(field), bp)
+            base = native_units(detail.get(field), bp)
             running += base
             if conversion_rate == 1:
-                units = _units(detail.get(field), cp)
+                units = native_units(detail.get(field), cp)
             else:
                 cumulative = flt(Decimal(running).scaleb(-bp) / conversion_rate, cp)
-                if _units(flt(_decimal(cumulative) * conversion_rate, bp), bp) != running:
+                if native_units(_decimal(cumulative) * conversion_rate, bp) != running:
                     return None
-                units = _units(cumulative, cp) - previous
+                units = native_units(cumulative, cp) - previous
             previous += units
             result[field] = _amount(units, cp)
             result["base_" + field] = _amount(base, bp)
         expected = row_total if field == "amount" else tax.get("net_amount")
-        if expected is not None and (field == "amount" or conversion_rate != 1):
-            if previous != (sign if field == "amount" else 1) * _units(expected, cp):
+        if field == "amount" or conversion_rate != 1:
+            direction = sign if field == "amount" else 1
+            if expected is None or previous != direction * native_units(expected, cp):
                 return None
     return recovered, {r["item"]: sign * _decimal(r["amount"]) for r in recovered}
 

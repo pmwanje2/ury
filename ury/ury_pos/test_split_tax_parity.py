@@ -26,7 +26,7 @@ class SplitTaxParity(unittest.TestCase):
                 for i, (a, n) in enumerate(zip(amounts, nets, strict=True))]
         total = sum(native) / rate if tax_total is None else tax_total
         tax = dict(name="VAT", charge_type="On Net Total", included_in_print_rate=int(inclusive),
-                   rate=18, tax_amount_after_discount_amount=total,
+                   rate=18, net_amount=sum(nets), tax_amount_after_discount_amount=total,
                    base_tax_amount_after_discount_amount=sum(native))
         doc = fixtures.Doc(items=rows, taxes=[tax], conversion_rate=rate,
                            net_total=sum(nets), base_net_total=sum(nets)*rate,
@@ -106,11 +106,11 @@ class SplitTaxParity(unittest.TestCase):
         self.assertEqual([(d.item.name,d.amount) for d in doc._item_wise_tax_details], [("b",29),("a",30)])
 
     def test_resplit_and_merge_preserve_original_share(self):
-        def materialize(key, qty, part):
+        def materialize(key, qty, part, item_key="0"):
             row = fixtures.Row(name=key, custom_origin_invoice_item="0", item_code="FOOD", qty=qty,
-                               conversion_factor=1, **{k:v for k,v in part["items"]["0"].items() if k!="share"})
+                               conversion_factor=1, **{k:v for k,v in part["items"][item_key].items() if k!="share"})
             doc = fixtures.Doc(name=key, flags=SimpleNamespace(), items=[row], taxes=[], **part["header"])
-            self.balance.set_split_balance(doc, part, ["0"])
+            self.balance.set_split_balance(doc, part, [item_key])
             return doc
 
         left, right = self.allocate([98000], [98000], [0], {"0":.3333}, shares={"0":Fraction(1,3)})
@@ -119,7 +119,8 @@ class SplitTaxParity(unittest.TestCase):
         parent, third = self.balance.allocate_split_balances(remaining, {"remaining":.3333}, 0, 0,
                                                              shares={"remaining":Fraction(1,2)})
         self.assertEqual(third["items"]["remaining"]["share"], "1/3")
-        checks = [remaining, materialize("right", .3333, right)]
+        checks = [materialize("source", .3334, parent, "remaining"), materialize("right", .3333, right),
+                  materialize("third", .3333, third, "remaining")]
         merged, _ = self.balance.combine_split_balances(checks, 0, 0, line_keys={c.name:"0" for c in checks})
         self.assertEqual(merged["header"]["grand_total"], 98000)
         self.assertNotIn("share", merged["items"]["0"])

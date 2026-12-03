@@ -1137,6 +1137,8 @@ def split_bill(
     _validate_split_share_quantities(
         source.items, [{key: Decimal(str(qty)) for key, qty in move_map.items()}],
     )
+    if isinstance(covers, str) and covers.isascii() and covers.isdecimal() and len(covers) <= 10:
+        covers = int(covers)
     new_covers = _split_covers(source, [move_map], [covers] if covers is not None else None, "manual")[0]
     company = _authorize_check_split(
         source, [move_map], approval_token, reason, reason_note, action="split_bill", covers=covers,
@@ -1972,6 +1974,8 @@ def split_check_multi(source_invoice, splits=None, mode="manual", split_count=No
             guest_labels = [None] * len(plans)
         if not isinstance(guest_labels, list) or len(guest_labels) != len(plans):
             frappe.throw(_("Enter one guest label per new check."))
+        if any(label is not None and not isinstance(label, str) for label in guest_labels):
+            frappe.throw(_("Guest labels must be text."))
         labels = [_guest_label(label) for label in guest_labels]
         new_covers = _split_covers(source, plans, covers, mode)
         group_covers = cint(source.get("no_of_pax"))
