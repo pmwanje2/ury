@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Link2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { recombinePlan, type RecombinePlan } from '../lib/check-display';
 import { cn } from '@ury/ui';
 import { formatCurrency } from '@ury/core';
 import { getSplitGroup, type SplitGroupInvoice } from '../lib/invoice-api';
@@ -10,57 +10,41 @@ import { Button } from '@ury/ui';
 
 interface SplitGroupPanelProps {
   invoiceName: string;
+  refreshVersion?: number;
   currency?: string;
   onOpenInvoice: (invoice: SplitGroupInvoice) => void;
   onPrintInvoice?: (invoice: SplitGroupInvoice) => void | Promise<void>;
+  onGroupChange?: (name: string, invoices: SplitGroupInvoice[]) => void;
+  onRecombine?: (plan: RecombinePlan) => void;
   printingInvoiceName?: string | null;
 }
 
-const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice, printingInvoiceName }: SplitGroupPanelProps) => {
-  const [invoices, setInvoices] = useState<SplitGroupInvoice[]>([]);
-  const [loading, setLoading] = useState(true);
+const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice, onPrintInvoice, onRecombine, onGroupChange, printingInvoiceName }: SplitGroupPanelProps) => {
+  const [group, setGroup] = useState<{ name: string; invoices: SplitGroupInvoice[] } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
-    const load = async () => {
-      setLoading(true);
+    async function load() {
+      let invoices: SplitGroupInvoice[];
       try {
         const result = await getSplitGroup(invoiceName);
-        if (!cancelled) {
-          setInvoices(result.invoices.length >= 2 ? result.invoices : []);
-        }
+        invoices = result?.invoices ?? [];
       } catch {
-        if (!cancelled) setInvoices([]);
-      } finally {
-        if (!cancelled) setLoading(false);
+        invoices = [];
       }
-    };
+      if (cancelled) return;
+      setGroup({ name: invoiceName, invoices });
+      onGroupChange?.(invoiceName, invoices);
+    }
 
     load();
     return () => {
       cancelled = true;
     };
-  }, [invoiceName]);
+  }, [invoiceName, refreshVersion, onGroupChange]);
 
-  const currentIndex = useMemo(
-    () => invoices.findIndex((inv) => inv.name === invoiceName),
-    [invoices, invoiceName]
-  );
-
-  const originalInvoice = useMemo(
-    () => invoices.find((inv) => inv.is_original),
-    [invoices]
-  );
-
-  const openSiblingAtOffset = (offset: number) => {
-    if (currentIndex < 0) return;
-    const nextIndex = currentIndex + offset;
-    if (nextIndex < 0 || nextIndex >= invoices.length) return;
-    onOpenInvoice(invoices[nextIndex]);
-  };
-
-  if (loading) {
+  if (group?.name !== invoiceName) {
     return (
       <div className="mb-6 flex items-center gap-2 text-sm text-gray-500">
         <Spinner className="h-4 w-4" hideMessage  message={t('common.loading')} />
@@ -69,132 +53,35 @@ const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice,
     );
   }
 
+  const { invoices } = group;
   if (invoices.length < 2) {
     return null;
   }
 
+  const plan = recombinePlan(invoices);
   return (
-    <div className="mb-6 rounded-lg border-2 border-primary-200 bg-primary-50/60 p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Link2 className="h-4 w-4 text-gray-500" />
-          <h3 className="text-sm font-semibold text-gray-900">{t('bill_split.related_bills')}</h3>
-        </div>
-        <div className="flex items-center gap-1">
-          {originalInvoice && originalInvoice.name !== invoiceName && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs"
-              onClick={() => onOpenInvoice(originalInvoice)}
-            >
-              {t('bill_split.open_original')}
+    <div aria-label={t('bill_split.related_bills')} className="flex h-14 min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
+        {invoices.map(invoice => {
+          const current = invoice.name === invoiceName;
+          return <div key={invoice.name} className="flex shrink-0 items-center gap-1">
+            <Button variant="outline" type="button" role="button" aria-current={current || undefined} tabIndex={current ? -1 : 0}
+              onClick={() => !current && onOpenInvoice(invoice)}
+              className={cn('h-10 whitespace-nowrap rounded border px-2 text-xs', current && 'border-primary bg-primary-50')}>
+              <bdi>{invoice.split_index}/{invoice.split_total}</bdi> · <bdi>{invoice.name}</bdi>
+              <span className="mx-1" aria-hidden="true">·</span><span>{formatGuestSubtitle(invoice.custom_guest_label, invoice.customer_name, invoice.customer)}</span>
+              <span aria-hidden="true">·</span>
+              <bdi>{formatCurrency(invoice.rounded_total, invoice.currency || currency, { fixedPrecision: true })}</bdi>
+              <span> · {t(invoice.docstatus === 1 ? 'bill_split.paid_bill' : 'bill_split.open_bill')}</span>
             </Button>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="h-7 w-7"
-            disabled={currentIndex <= 0}
-            onClick={() => openSiblingAtOffset(-1)}
-            aria-label={t('bill_split.prev_bill')}
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="h-7 w-7"
-            disabled={currentIndex < 0 || currentIndex >= invoices.length - 1}
-            onClick={() => openSiblingAtOffset(1)}
-            aria-label={t('bill_split.next_bill')}
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-        </div>
-      </div>
-      <div className="space-y-2">
-        {invoices.map((invoice) => {
-          const isCurrent = invoice.name === invoiceName;
-          const isPaid = invoice.docstatus === 1;
-          const checkName = formatGuestSubtitle(invoice.custom_guest_label, invoice.customer_name, invoice.customer);
-
-          return (
-            <div
-              key={invoice.name}
-              role="button"
-              tabIndex={isCurrent ? -1 : 0}
-              onClick={() => {
-                if (!isCurrent) onOpenInvoice(invoice);
-              }}
-              onKeyDown={(e) => {
-                if (isCurrent) return;
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onOpenInvoice(invoice);
-                }
-              }}
-              className={cn(
-                'flex items-center justify-between rounded-md border px-3 py-2 text-sm',
-                isCurrent
-                  ? 'border-primary bg-primary-50/50'
-                  : 'cursor-pointer border-border bg-white hover:border-border hover:bg-gray-50',
-                isPaid && !isCurrent && 'opacity-80'
-              )}
-            >
-              <div className="min-w-0 flex-1">
-                <span
-                  className={cn(
-                    'truncate font-medium',
-                    isCurrent ? 'text-primary' : 'text-gray-900'
-                  )}
-                >
-                  {invoice.name}
-                </span>
-                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-gray-500">
-                  {invoice.is_original && <span>{t('bill_split.original_bill')}</span>}
-                  {isCurrent && <span>{t('bill_split.current_bill')}</span>}
-                  {isPaid ? (
-                    <span>{t('bill_split.paid_bill')}</span>
-                  ) : (
-                    !isCurrent && <span>{t('bill_split.open_bill')}</span>
-                  )}
-                  <span>
-                    {t('bill_split.split_indicator', {
-                      index: invoice.split_index,
-                      total: invoice.split_total,
-                    })}
-                  </span>
-                  {checkName && <span className="truncate">{checkName}</span>}
-                </div>
-              </div>
-              <span className="ms-3 shrink-0 font-semibold text-gray-900 tabular-nums">
-                {formatCurrency(invoice.rounded_total, invoice.currency || currency, { fixedPrecision: true })}
-              </span>
-              {!isCurrent && onPrintInvoice && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="ms-3 h-8 shrink-0 text-xs"
-                  disabled={printingInvoiceName === invoice.name}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void onPrintInvoice(invoice);
-                  }}
-                >
-                  {printingInvoiceName === invoice.name ? t('common.loading') : t('order.print')}
-                </Button>
-              )}
-            </div>
-          );
+            {!current && onPrintInvoice && <Button size="sm" variant="outline" disabled={printingInvoiceName === invoice.name}
+              onClick={() => void onPrintInvoice(invoice)}>{t('order.print')}</Button>}
+          </div>;
         })}
       </div>
+      {plan && onRecombine && <Button size="sm" variant="outline" className="shrink-0"
+        onClick={() => onRecombine(plan)}>{t('bill_merge.recombine')}</Button>}
     </div>
   );
 };
-
 export default SplitGroupPanel;

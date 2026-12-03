@@ -765,6 +765,8 @@
     "min_notice": "Una reserva necesita al menos {{minutes}} minutos de antelación."
   },
   "bill_split": {
+    "shared_qty": "Compartido {{qty}}",
+    "check_count": "{{count}} cuentas",
     "confirm_split": "Confirmar división",
     "split_bill": "Dividir cuenta",
     "select_items": "Elige artículos para mover a una nueva cuenta desde {{invoice}}",
@@ -795,6 +797,10 @@
     "guest_label_placeholder": "p. ej. David"
   },
   "bill_merge": {
+    "split_checks": "Cuentas divididas de esta mesa",
+    "other_checks": "Otras cuentas abiertas",
+    "recombine": "Recombinar",
+    "reprint_needed": "Imprima la cuenta actualizada.",
     "merge_bill": "Unir cuentas",
     "select_secondary": "Elige una cuenta para unir a {{invoice}}",
     "merge_confirm": "Unir cuentas",

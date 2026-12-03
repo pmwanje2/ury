@@ -30,6 +30,8 @@ export interface ActiveTableOrder {
   invoiceName: string;
   waiter: string;
   grandTotal: number;
+  checkCount?: number;
+  checksTotal?: number;
   invoicePrinted: boolean;
 }
 
@@ -87,10 +89,15 @@ export async function getActiveTableOrders(
       invoicePrinted: row.invoice_printed === 1,
     };
 
-    for (const table of [row.restaurant_table, ...parseMergedWith(row.custom_merged_tables)]) {
+    for (const table of new Set([row.restaurant_table, ...parseMergedWith(row.custom_merged_tables)])) {
       if (!table) continue;
       const current = map.get(table);
-      if (!current || (current.invoicePrinted && !info.invoicePrinted)) map.set(table, info);
+      if (!current) map.set(table, info);
+      else map.set(table, {
+        ...(current.invoicePrinted && !info.invoicePrinted ? info : current),
+        checkCount: (current.checkCount ?? 1) + 1,
+        checksTotal: (current.checksTotal ?? current.grandTotal) + info.grandTotal,
+      });
     }
   }
 

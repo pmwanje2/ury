@@ -691,6 +691,8 @@
     "min_notice": "Une réservation doit être faite au moins {{minutes}} minutes à l'avance."
   },
   "bill_split": {
+    "shared_qty": "Partagé {{qty}}",
+    "check_count": "{{count}} additions",
     "confirm_split": "Confirmer la division",
     "split_bill": "Diviser l'addition",
     "select_items": "Choisissez les articles à déplacer vers une nouvelle addition depuis {{invoice}}",
@@ -721,6 +723,10 @@
     "guest_label_placeholder": "ex. David"
   },
   "bill_merge": {
+    "split_checks": "Additions divisées de cette table",
+    "other_checks": "Autres additions ouvertes",
+    "recombine": "Regrouper",
+    "reprint_needed": "Imprimez l’addition mise à jour.",
     "merge_bill": "Fusionner l'addition",
     "select_secondary": "Choisir une addition à fusionner dans {{invoice}}",
     "merge_confirm": "Fusionner les additions",

@@ -147,7 +147,7 @@ const CaptainTableCard = ({
           <div className="flex items-center justify-between text-xs font-medium opacity-80">
             <span>{elapsed ?? '—'}</span>
             {typeof order?.grandTotal === 'number' && (
-              <span>{formatCurrency(order.grandTotal, currency)}</span>
+              <span>{order.checkCount && <>{t('bill_split.check_count', {count:order.checkCount})} · </>}{formatCurrency(order.checksTotal ?? order.grandTotal, currency)}</span>
             )}
           </div>
         )}

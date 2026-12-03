@@ -155,6 +155,7 @@ def render_format(
 	format_bill_money=None,
 	resolve_bill_logo_src=None,
 	profile_config=None,
+	receipt_helpers=None,
 ):
 	users = {
 		"samuel.otieno@grandterrace.test": "Samuel Otieno",
@@ -225,6 +226,7 @@ def render_format(
 			),
 		),
 	)
+	env.globals.update(receipt_helpers or {})
 	if profile_config is not None:
 		env.globals["resolve_thermal_print_config"] = lambda **kwargs: profile_config
 	if efris is not None:
@@ -242,6 +244,50 @@ def render_format(
 
 
 class TestGuestCheckLayoutStructure(unittest.TestCase):
+	def receipt_utils(self):
+		fake = types.ModuleType("frappe")
+		fake.utils = SimpleNamespace(cint=lambda v: int(v or 0))
+		fake.PermissionError = PermissionError
+		fake.ValidationError = ValueError
+		fake.get_list = MagicMock(return_value=[{"name":"A","creation":"1"}, {"name":"B","creation":"2"}])
+		with patch.dict(sys.modules, {"frappe": fake, "frappe.utils": fake.utils}):
+			sys.modules.pop("ury.ury.print_format.utils", None)
+			utils = importlib.import_module("ury.ury.print_format.utils")
+		return utils, fake
+
+	def test_receipt_quantity_vectors(self):
+		utils, _ = self.receipt_utils()
+		for row in json.loads((REPO_ROOT / "pos/tests/receipt-quantities.json").read_text()):
+			with self.subTest(row=row):
+				self.assertEqual(utils.format_receipt_qty(row["qty"], row["shared"]), row["text"])
+
+	def test_split_receipt_quantities_and_guest(self):
+		utils, fake = self.receipt_utils()
+		helpers = {name: getattr(utils, name) for name in
+			("format_receipt_qty", "is_shared_receipt_line", "split_check_position")}
+		for index, name in enumerate(("A","B"), 1):
+			doc = make_bill(name=name, custom_guest_label="Seat Rosa", custom_split_group="G")
+			doc.items[0].qty = 0.5
+			doc.items[0].uom = "Glass"
+			doc.items[0].custom_origin_invoice_item = None if index == 1 else "wine"
+			doc.items[1].qty = 0.37
+			doc.items[1].uom = "Kg"
+			doc.items[1].custom_origin_invoice_item = "weighed"
+			for fmt in (MERGED, COPY):
+				html = render_format(fmt, doc, receipt_helpers=helpers)
+				for value in (f"Split {index} of 2", "Seat Rosa", "Shared ½", "0.37"):
+					self.assertIn(value, html)
+				self.assertNotIn("Shared 0.37", html)
+		fake.get_list.assert_called()
+		self.assertEqual(fake.get_list.call_args.kwargs["order_by"], "creation asc, name asc")
+
+	def test_receipt_position_refusals_do_not_interrupt_print(self):
+		utils, fake = self.receipt_utils()
+		for error in (fake.ValidationError("BRANCH-AMBIGUOUS"), fake.PermissionError("Denied")):
+			fake.get_list.side_effect = error
+			self.assertIsNone(utils.split_check_position(make_bill(custom_split_group="G")))
+			fake.get_list.assert_called()
+
 	def test_merged_partner_inclusive_prices(self):
 		snapshot = Doc(item_code="TEA", item_name="Partner tea", qty=2, rate=118, amount=236)
 		source = Doc(**vars(snapshot), net_rate=100, net_amount=200)
@@ -975,6 +1021,7 @@ class TestDefaultPrintFormatAndHardening(unittest.TestCase):
 		fake_frappe = types.ModuleType("frappe")
 		fake_frappe._ = lambda s: s
 		fake_frappe.form_dict = {}
+		fake_frappe.whitelist = lambda **kwargs: lambda fn: fn
 		fake_frappe.db = MagicMock()
 		fake_frappe.db.exists.return_value = True
 		fake_frappe.db.get_value.side_effect = lambda dt, flt, field=None, **kw: (

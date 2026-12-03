@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Input,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -19,6 +20,7 @@ import {
   getMergeBillCandidates,
   mergeBills,
   type MergeBillCandidate,
+  type SplitGroupInvoice,
 } from '../lib/invoice-api';
 import { isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
@@ -29,7 +31,12 @@ interface BillMergeDialogProps {
   invoiceName: string;
   posProfile?: string;
   currency?: string;
-  onConfirm: (secondaryInvoice: string) => Promise<void>;
+  mode?: 'merge' | 'recombine';
+  loadSiblings?: (name: string) => Promise<SplitGroupInvoice[]>;
+  table?: string | null;
+  orderType?: string;
+  primaryPrinted?: boolean;
+  onConfirm: (primaryInvoice: string) => Promise<void>;
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -40,18 +47,24 @@ const BillMergeDialog = ({
   invoiceName,
   posProfile = '',
   currency,
-  onConfirm,
+  onConfirm, mode = 'merge', loadSiblings, table, orderType, primaryPrinted = false,
 }: BillMergeDialogProps) => {
   const [candidates, setCandidates] = useState<MergeBillCandidate[]>([]);
   const [initialLoading, setInitialLoading] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [siblings, setSiblings] = useState<SplitGroupInvoice[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const primary = siblings.find(row => row.name === invoiceName);
+  const primaryType = primary?.order_type || orderType;
+  const primaryTable = primary?.restaurant_table || table;
+  const toggle = (name: string) => setSelected(names => names.includes(name)
+    ? names.filter(item => item !== name) : [...names, name]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingMergeApproval, setPendingMergeApproval] = useState<{
-    secondary: string;
+    secondary: string[];
     claim: Record<string, unknown>;
   } | null>(null);
   const [search, setSearch] = useState('');
@@ -108,7 +121,9 @@ const BillMergeDialog = ({
     setSearchLoading(false);
     setLoadingMore(false);
     setLoadError(null);
-    setSelected(null);
+    setSelected([]);
+    setSiblings([]);
+    setPendingMergeApproval(null);
     setSearch('');
     setDebouncedSearch('');
     setPage(1);
@@ -119,8 +134,15 @@ const BillMergeDialog = ({
 
     (async () => {
       try {
-        linkedSecondariesRef.current = await getLinkedMergeSecondaries();
+        const [linked, group] = await Promise.all([getLinkedMergeSecondaries(), loadSiblings?.(invoiceName) ?? []]);
         if (cancelled) return;
+        linkedSecondariesRef.current = linked;
+        setSiblings(group);
+        const source = group.find(row => row.name === invoiceName);
+        if (mode === 'recombine' && source?.docstatus === 0) {
+          setSelected(group.filter(row => row.name !== invoiceName && row.docstatus === 0 && row.order_type === source.order_type)
+            .map(row => row.name));
+        }
 
         const { data, hasMore: more } = await getMergeBillCandidates({
           primaryInvoice: invoiceName,
@@ -146,7 +168,7 @@ const BillMergeDialog = ({
     return () => {
       cancelled = true;
     };
-  }, [open, invoiceName]);
+  }, [open, invoiceName, mode, loadSiblings]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,18 +192,24 @@ const BillMergeDialog = ({
 
   const handleConfirm = async (approval?: ManagerApprovalResult) => {
     const targetSecondary = pendingMergeApproval?.secondary ?? selected;
-    if (!targetSecondary) return;
+    if (!targetSecondary.length) return;
     setIsSubmitting(true);
     setError(null);
     try {
-      await mergeBills(
+      const wasPrinted = primary ? Number(primary.invoice_printed) === 1 : primaryPrinted;
+      const result = await mergeBills(
         invoiceName,
-        targetSecondary,
+        targetSecondary.length === 1 ? targetSecondary[0] : [...targetSecondary].sort(),
         approval ? { approvalToken: approval.token, reason: approval.reason, reasonNote: approval.note } : undefined,
       );
       showToast.success(t('bill_merge.merge_success', { invoice: invoiceName }));
-      await onConfirm(targetSecondary);
+      if (wasPrinted) showToast.info(t('bill_merge.reprint_needed'));
       onOpenChange(false);
+      try {
+        await onConfirm(result?.name || invoiceName);
+      } catch {
+        showToast.error(t('orders.failed_to_load_details'));
+      }
     } catch (err) {
       if (!approval?.token && isAuthRequiredError(err)) {
         setPendingMergeApproval({
@@ -189,7 +217,7 @@ const BillMergeDialog = ({
           claim: {
             action: 'merge_bills',
             primary_invoice: invoiceName,
-            secondary_invoices: [targetSecondary],
+            secondary_invoices: [...targetSecondary].sort(),
           },
         });
         return;
@@ -210,7 +238,7 @@ const BillMergeDialog = ({
     }
 
     if (loadError) {
-      return <p className="py-4 text-sm text-red-600">{loadError}</p>;
+      return <p role="alert" className="py-4 text-sm text-red-600">{loadError}</p>;
     }
 
     if (candidates.length === 0 && !searchLoading) {
@@ -224,8 +252,9 @@ const BillMergeDialog = ({
             <Spinner hideMessage  message={t('common.loading')} />
           </div>
         )}
-        {candidates.map((row) => {
-          const isSelected = selected === row.name;
+        {candidates.filter(row => !siblings.some(member => member.name === row.name))
+          .sort((a,b) => Number(b.restaurant_table === primaryTable) - Number(a.restaurant_table === primaryTable)).map((row) => {
+          const isSelected = selected.includes(row.name);
           const tableLabel = formatMergedTableLabel(
             row.restaurant_table,
             row.custom_merged_tables
@@ -235,8 +264,9 @@ const BillMergeDialog = ({
             <button
               key={row.name}
               type="button"
-              disabled={isSubmitting}
-              onClick={() => setSelected(row.name)}
+              role="checkbox" aria-checked={isSelected}
+              disabled={isSubmitting || Boolean(primaryType && row.order_type !== primaryType)}
+              onClick={() => toggle(row.name)}
               className={cn(
                 'flex w-full items-center justify-between rounded-lg border p-3 text-start transition-colors',
                 isSelected
@@ -244,6 +274,7 @@ const BillMergeDialog = ({
                   : 'border-border hover:border-border'
               )}
             >
+              <span aria-hidden="true">{isSelected ? '☑' : '☐'}</span>
               <div className="min-w-0">
                 <p className="font-medium text-gray-900">{row.name}</p>
                 <p className="text-xs text-gray-500">
@@ -302,10 +333,20 @@ const BillMergeDialog = ({
         </div>
 
         <div className="flex-1 min-h-[320px] max-h-[50vh] overflow-y-auto px-6 py-3">
+          {siblings.length > 1 && <section>
+            <h3 className="font-semibold">{t('bill_merge.split_checks')}</h3>
+            {siblings.filter(row => row.name !== invoiceName).map(row => <label key={row.name} className="flex items-center gap-2 py-2">
+              <Input className="h-4 w-4" type="checkbox" checked={selected.includes(row.name)} onChange={() => toggle(row.name)}
+                disabled={isSubmitting || row.docstatus !== 0 || Boolean(primaryType && primaryType !== row.order_type)}/>
+              {row.name} · {row.custom_guest_label || row.customer_name || row.customer}
+              {row.docstatus === 1 && <span> · {t('bill_split.paid_bill')}</span>}
+            </label>)}
+          </section>}
+          <h3 className="font-semibold">{t('bill_merge.other_checks')}</h3>
           {renderListContent()}
         </div>
 
-        {error && <p className="shrink-0 px-6 pb-2 text-sm text-red-600">{error}</p>}
+        {error && <p role="alert" className="shrink-0 px-6 pb-2 text-sm text-red-600">{error}</p>}
 
         <DialogFooter className="shrink-0">
           <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
@@ -313,7 +354,7 @@ const BillMergeDialog = ({
           </Button>
           <Button
             onClick={() => void handleConfirm()}
-            disabled={isSubmitting || !selected || initialLoading}
+            disabled={isSubmitting || !selected.length || initialLoading || Boolean(primary && primary.docstatus !== 0)}
           >
             {isSubmitting ? t('common.loading') : t('bill_merge.merge_confirm')}
           </Button>

@@ -26,7 +26,7 @@ import { useOnline } from '../../offline/use-online';
 import { submitOrderOfflineAware } from '../../offline/cashier';
 import { createOfflinePeerSync } from '../../offline/peer-sync';
 import SplitInvoiceDetails from '../components/SplitInvoiceDetails';
-import { type SplitGroupInvoice, resolvePrintFormat } from '../../lib/invoice-api';
+import { loadSplitSiblings, type SplitGroupInvoice, resolvePrintFormat } from '../../lib/invoice-api';
 import { getVacantTablesForBranch, Table } from '../../lib/table-api';
 import { DINE_IN, TAKE_AWAY, orderTypeLabel } from '../../data/order-types';
 import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../../lib/floor-session';
@@ -41,6 +41,7 @@ import CaptainTransferDialog from '../../components/CaptainTransferDialog';
 import { CustomerSelect } from '../../components/CustomerSelect';
 import { HoldFireControls } from '../../components/HoldFireControls';
 import BillSplitDialog, { type BillSplitItem } from '../../components/BillSplitDialog';
+import BillMergeDialog from '../../components/BillMergeDialog';
 import SplitGroupPanel from '../../components/SplitGroupPanel';
 import { t } from '../../i18n';
 
@@ -123,6 +124,7 @@ export default function CaptainOrder() {
   const [isSplitBillOpen, setIsSplitBillOpen] = useState(false);
   const [viewingSibling, setViewingSibling] = useState<{ source: string; invoice: SplitGroupInvoice } | null>(null);
   const [printingSplitInvoice, setPrintingSplitInvoice] = useState<string | null>(null);
+  const [recombinePrimary, setRecombinePrimary] = useState<string | null>(null);
   const [splitGroupRefreshKey, setSplitGroupRefreshKey] = useState(0);
 
   const [reducingLineId, setReducingLineId] = useState<string | null>(null);
@@ -1024,12 +1026,17 @@ export default function CaptainOrder() {
           {viewingSibling?.source === invoiceId && (
             <SplitInvoiceDetails key={viewingSibling.invoice.name} invoice={viewingSibling.invoice} onClose={() => setViewingSibling(null)} />
           )}
+          {canSplitBill && recombinePrimary && <BillMergeDialog open mode="recombine" invoiceName={recombinePrimary}
+            loadSiblings={loadSplitSiblings} currency={tillCurrency} posProfile={posProfile?.name}
+            onOpenChange={open => { if (!open) setRecombinePrimary(null); }}
+            onConfirm={async () => { await reloadOrder(); setSplitGroupRefreshKey(key => key + 1); }}/>}
           <SplitGroupPanel
             currency={tillCurrency}
             key={`${invoiceId}-${splitGroupRefreshKey}`}
             invoiceName={invoiceId}
             onOpenInvoice={invoice => setViewingSibling({ source: invoiceId, invoice })}
             onPrintInvoice={canPrintBill ? handlePrintSplitInvoice : undefined}
+            onRecombine={canSplitBill ? plan => setRecombinePrimary(plan.primary) : undefined}
             printingInvoiceName={printingSplitInvoice}
           />
         </div>
