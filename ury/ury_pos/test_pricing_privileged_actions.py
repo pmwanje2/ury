@@ -640,6 +640,10 @@ class TestPricingPrivilegedActions(unittest.TestCase):
     def setUp(self):
         self.h = FakeFrappeHarness()
         self.override_stub = _make_override_stub(self.h)
+        # Authorization resolves this module again when a privileged action runs.
+        override_modules = patch.dict(sys.modules, {"ury.ury_pos.override": self.override_stub})
+        override_modules.start()
+        self.addCleanup(override_modules.stop)
 
         # Profile with allow_rate_change=1, service charge 10% for Dine In >= 4 pax, Tips Payable account
         self.profile = FakeDoc({
@@ -903,6 +907,38 @@ class TestPricingPrivilegedActions(unittest.TestCase):
     # ------------------------------------------------------------------
     # E1: Price Override (Matrix Row 11)
     # ------------------------------------------------------------------
+
+    def test_split_actions_capture_new_pricing(self):
+        from contextlib import contextmanager
+
+        self.h.frappe.session.user = "manager@example.com"
+        pricing, _ = self._import_pricing_actions()
+        self.invoice.custom_split_balance = "{}"
+        order = types.ModuleType("ury.ury.doctype.ury_order.ury_order")
+        old_taxes = list(self.invoice["taxes"])
+        captured = []
+
+        @contextmanager
+        def reprice(doc, partner):
+            doc.set("taxes", list(old_taxes))
+            yield
+            doc.calculate_taxes_and_totals()
+            captured.append((doc["items"][0].rate, [t.account_head for t in doc["taxes"]]))
+
+        order._split_discount_pricing = reprice
+        with patch.dict(sys.modules, {order.__name__: order}):
+            pricing.apply_tax_exemption("POS-INV-100", "Main Till", scope="check", tax_category="Tax Exempt",
+                                        certificate_reference="DIP-123", reason="DIPLOMAT-EXEMPT")
+            with self.subTest("apply"):
+                self.assertEqual([accounts for _, accounts in captured], [["VAT Exempt Output - TC"]])
+            pricing.clear_tax_exemption("POS-INV-100", "Main Till")
+            with self.subTest("clear"):
+                self.assertEqual(len(captured), 2)
+                self.assertNotIn("VAT Exempt Output - TC", captured[-1][1])
+            pricing.override_line_price("POS-INV-100", "Main Till", item_row_name="ITEM-ROW-1",
+                                        new_rate=18500, reason="PRICE-MATCH")
+            with self.subTest("override"):
+                self.assertEqual([rate for rate, _ in captured[-1:]], [18500])
 
     def test_price_override_refused_when_allow_rate_change_disabled(self):
         pricing, _ = self._import_pricing_actions()
@@ -1574,3 +1610,73 @@ class TestPricingPrivilegedActions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeSplitExemptions(unittest.TestCase):
+    """Exercise the saved snapshot and ERPNext tax controller on the bench fixture."""
+
+    def setUp(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("requires a Frappe site")
+        if not getattr(frappe.local, "site", None):
+            self.skipTest("requires a Frappe site")
+        from erpnext.controllers.taxes_and_totals import process_item_wise_tax_details
+        from ury.ury.class_overrides.pos_invoice import CustomPOSInvoice
+        from ury.ury_pos import pricing_actions as pricing
+        from ury.ury_pos.split_balances import allocate_split_balances, set_split_balance
+
+        frappe.db.savepoint("split_exemption")
+        self.addCleanup(lambda: frappe.db.rollback(save_point="split_exemption"))
+        company = "Split Exemption Co"
+        account = "Split VAT"
+        item = "Split taxable item"
+        frappe.get_doc(dict(doctype="Company", name=company, company_name=company, abbr="SE",
+                            default_currency="USD", country="Uganda")).db_insert()
+        frappe.get_doc(dict(doctype="Item", name=item, item_code=item)).db_insert()
+        frappe.get_doc(dict(doctype="Account", name=account, account_name=account, company=company)).db_insert()
+        template = frappe.get_doc(dict(doctype="Item Tax Template", name="R2 exempt", company=company))
+        template.db_insert()
+        template.append("taxes", dict(tax_type=account, tax_rate=0)).db_insert()
+        doc = CustomPOSInvoice(dict(
+            doctype="POS Invoice", name="R2 child", company=company, currency="USD", conversion_rate=1,
+            disable_rounded_total=1, ignore_pricing_rule=1, apply_discount_on="Net Total",
+            items=[dict(name="split-line", item_code=item, rate=100, price_list_rate=100, qty=1, conversion_factor=1)],
+            taxes=[dict(name="split-vat", account_head=account, charge_type="On Net Total", rate=18)],
+        ))
+        doc.set_paid_amount = doc.set_outstanding_amount = lambda: None
+        doc.calculate_taxes_and_totals()
+        process_item_wise_tax_details(doc)
+        snap, _ = allocate_split_balances(doc, {}, 2, 2)
+        set_split_balance(doc, snap, ["split-line"])
+        doc.save = doc.calculate_taxes_and_totals
+        self.doc, self.pricing = doc, pricing
+        self.at_sync = []
+
+        def observe(check, profile):
+            self.at_sync.append((dict(check.flags.ury_split_tax_scopes), dict(check.flags.ury_split_fixed_fees)))
+
+        self.enterContext(patch.multiple(
+            pricing, _load_invoice_and_profile=lambda *a, **k: (doc, frappe._dict(name="POS", taxes_and_charges="Standard")),
+            authorize_or_perform=lambda **kw: dict(approver="Manager", reason="Guest", reason_note="", via_pin=True),
+            _resolve_native_tax_rule_template=lambda *a:"Exempt",
+            _load_template_tax_rows=lambda name: [dict(account_head=account, charge_type="On Net Total",
+                                                       rate=0 if name=="Exempt" else 18)],
+            sync_service_charge=observe,
+        ))
+
+    def test_item_exempt_then_clear(self):
+        self.pricing.apply_tax_exemption(self.doc.name, scope="item", item_row_name="split-line",
+                                         item_tax_template="R2 exempt", certificate_reference="VAT123")
+        with self.subTest("exempt"):
+            self.assertEqual(self.doc.total_taxes_and_charges, 0)
+        self.pricing.clear_tax_exemption(self.doc.name)
+        self.assertEqual(self.doc.total_taxes_and_charges, 18)
+
+    def test_check_template_replacement_drops_identity_maps(self):
+        self.pricing.apply_tax_exemption(self.doc.name, scope="check", tax_category="Exempt", certificate_reference="VAT123")
+        self.assertEqual(self.doc.total_taxes_and_charges, 0)
+        self.pricing.clear_tax_exemption(self.doc.name)
+        self.assertEqual(self.doc.total_taxes_and_charges, 18)
+        self.assertEqual(self.at_sync, [({}, {}), ({}, {})])

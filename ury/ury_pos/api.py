@@ -716,6 +716,17 @@ def _enrich_split_group_meta(invoices):
     return invoices
 
 
+def _invoice_item_shares(invoice):
+    raw = invoice.get("custom_split_balance")
+    if not isinstance(raw, str) or not raw:
+        return {}
+    snapshot = json.loads(raw)
+    bindings = snapshot.get("billing_rows", {})
+    return {row.name: snapshot["items"].get(
+        bindings.get(row.name) or row.get("custom_origin_invoice_item") or row.name, {},
+    ).get("share") for row in invoice.items}
+
+
 @frappe.whitelist()
 def get_split_group(invoice):
     pos_invoice = frappe.get_doc("POS Invoice", invoice)
@@ -803,12 +814,17 @@ def get_split_group(invoice):
     for inv in invoices:
         if inv.get("branch") and user_branch and inv.get("branch") != user_branch:
             continue
+        member = pos_invoice
         if inv.name != invoice:
             try:
-                check_split_target_access(frappe.get_doc("POS Invoice", inv.name), "read")
+                member = frappe.get_doc("POS Invoice", inv.name)
+                check_split_target_access(member, "read")
             except _permission_error_types():
                 frappe.clear_last_message()
                 continue
+        shares = _invoice_item_shares(member)
+        inv["items"] = [{"name": row.name, "item_code": row.item_code, "qty": row.qty, "share": shares.get(row.name)}
+                        for row in member.get("items") or ()]
         valid_invoices.append(inv)
     visible_names = {row.name for row in valid_invoices}
     # Older groups can be named for an invoice. Only expose the group ID
@@ -1613,6 +1629,7 @@ def getPosInvoiceItems(invoice):
     from ury.ury.doctype.ury_order.ury_order import check_split_target_access
 
     check_split_target_access(orderdItems, "read")
+    shares = _invoice_item_shares(orderdItems)
     posItems = orderdItems.items
     for items in posItems:
         max_disc = 0.0
@@ -1624,6 +1641,7 @@ def getPosInvoiceItems(invoice):
         itemDetails.append(
             {
                 "name": items.name,
+                "share": shares.get(items.name),
                 "item_code": getattr(items, "item_code", None),
                 "item_name": items.item_name,
                 "qty": items.qty,

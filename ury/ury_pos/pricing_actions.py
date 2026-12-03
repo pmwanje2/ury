@@ -203,6 +203,18 @@ def _invoice_has_room_charge(doc) -> bool:
     return False
 
 
+@contextmanager
+def _edit_check_pricing(doc):
+    if doc.get("custom_split_balance"):
+        from ury.ury.doctype.ury_order.ury_order import _split_discount_pricing
+
+        with _split_discount_pricing(doc, None):
+            yield
+    else:
+        yield
+        doc.calculate_taxes_and_totals()
+
+
 def _save_verified(doc) -> None:
     doc.flags.ury_privileged_action_verified = True
     try:
@@ -360,31 +372,31 @@ def override_line_price(
     # Preserve original released list price for audit/reporting; set price_list_rate = rate
     # and clear any prior Pricing Rule / line discount so subsequent bill/line discounts
     # and native returns apply cleanly to the manager-agreed rate without double-discounting.
-    if not target_row.get("custom_original_price_list_rate"):
-        target_row.custom_original_price_list_rate = original_rate
-    target_row.rate = rate_val
-    target_row.price_list_rate = rate_val
-    target_row.base_rate = base_rate_val
-    target_row.base_price_list_rate = base_rate_val
-    target_row.discount_percentage = 0
-    target_row.discount_amount = 0
-    target_row.margin_rate_or_amount = 0
-    target_row.pricing_rules = None
-    target_row.ignore_pricing_rule = 1
-    target_row.custom_price_overridden = 1
-    if isinstance(doc.get("pricing_rules"), list) and item_row_name:
-        doc.set(
-            "pricing_rules",
-            [pr for pr in doc.get("pricing_rules") if pr.get("child_docname") != item_row_name],
-        )
-    target_row.custom_price_override_reason = (
-        f"{auth['reason']}: {auth['reason_note']}" if auth["reason_note"] else auth["reason"]
-    )
-    target_row.custom_price_override_approver = auth["approver"]
-
     with _with_currency_precision(doc, prec):
-        sync_service_charge(doc, profile)
-        doc.calculate_taxes_and_totals()
+        with _edit_check_pricing(doc):
+            if not target_row.get("custom_original_price_list_rate"):
+                target_row.custom_original_price_list_rate = original_rate
+            target_row.rate = rate_val
+            target_row.price_list_rate = rate_val
+            target_row.base_rate = base_rate_val
+            target_row.base_price_list_rate = base_rate_val
+            target_row.discount_percentage = 0
+            target_row.discount_amount = 0
+            target_row.margin_rate_or_amount = 0
+            target_row.pricing_rules = None
+            target_row.ignore_pricing_rule = 1
+            target_row.custom_price_overridden = 1
+            if isinstance(doc.get("pricing_rules"), list) and item_row_name:
+                doc.set(
+                    "pricing_rules",
+                    [pr for pr in doc.get("pricing_rules") if pr.get("child_docname") != item_row_name],
+                )
+            target_row.custom_price_override_reason = (
+                f"{auth['reason']}: {auth['reason_note']}" if auth["reason_note"] else auth["reason"]
+            )
+            target_row.custom_price_override_approver = auth["approver"]
+
+            sync_service_charge(doc, profile)
         _save_verified(doc)
 
     return {
@@ -907,6 +919,23 @@ def _resolve_efris_code(tax_category: str | None, item_tax_template: str | None,
     return "03"  # URA EFRIS "03" = Exempt ("02" = Zero-rated, "04" = Deemed)
 
 
+def _replace_exemption_taxes(doc, rows):
+    doc.set("taxes", rows)
+    if doc.get("custom_split_balance"):
+        # The saved maps belong to the old tax objects. A replacement can reuse
+        # their Python ids before the next native tax pass.
+        doc.flags.ury_split_tax_scopes = {}
+        doc.flags.ury_split_fixed_fees = {}
+
+
+def _update_exempt_item_rates(doc, item, template_rates):
+    scopes = getattr(doc.flags, "ury_split_tax_scopes", None) or {}
+    for tax in doc.get("taxes") or ():
+        rates = scopes.get(id(tax))
+        if rates is not None and item.name in rates and tax.get("charge_type") != "Actual":
+            rates[item.name] = template_rates.get(tax.get("account_head"), tax.get("rate"))
+
+
 @frappe.whitelist(methods=["POST"])
 def apply_tax_exemption(
     invoice: str,
@@ -1024,37 +1053,39 @@ def apply_tax_exemption(
     # are rebuilt cleanly by sync_service_charge() below (dropping SC Tax on exempt checks).
     tip_account = (profile.get("custom_tips_payable_account") or "").strip()
 
-    if scope == "check":
-        preserved_tips = [
-            r
-            for r in (doc.get("taxes") or [])
-            if r.get("custom_pos_charge_kind") == "Charged Tip"
-            or (tip_account and r.get("account_head") == tip_account)
-        ]
-        template_rows = _load_template_tax_rows(resolved_template)
-        doc.tax_category = resolved_category
-        doc.taxes_and_charges = resolved_template
-        doc.set("taxes", template_rows + preserved_tips)
-    else:
-        details = frappe.get_all(
-            "Item Tax Template Detail",
-            filters={"parent": resolved_item_tpl, "parenttype": "Item Tax Template"},
-            fields=["tax_type", "tax_rate"],
-        )
-        rate_map = {d.get("tax_type"): flt(d.get("tax_rate")) for d in (details or []) if d.get("tax_type")}
-        target_row.item_tax_template = resolved_item_tpl
-        target_row.item_tax_rate = json.dumps(rate_map)
-        target_row.custom_efris_tax_category = efris_code
+    with _edit_check_pricing(doc):
+        if scope == "check":
+            preserved_tips = [
+                r
+                for r in (doc.get("taxes") or [])
+                if r.get("custom_pos_charge_kind") == "Charged Tip"
+                or (tip_account and r.get("account_head") == tip_account)
+            ]
+            template_rows = _load_template_tax_rows(resolved_template)
+            doc.tax_category = resolved_category
+            doc.taxes_and_charges = resolved_template
+            _replace_exemption_taxes(doc, template_rows + preserved_tips)
+        else:
+            details = frappe.get_all(
+                "Item Tax Template Detail",
+                filters={"parent": resolved_item_tpl, "parenttype": "Item Tax Template"},
+                fields=["tax_type", "tax_rate", "not_applicable"],
+            )
+            rate_map = {d["tax_type"]: "N/A" if d.get("not_applicable") else flt(d.get("tax_rate"))
+                        for d in details or [] if d.get("tax_type")}
+            _update_exempt_item_rates(doc, target_row, rate_map)
+            target_row.item_tax_template = resolved_item_tpl
+            target_row.item_tax_rate = json.dumps(rate_map)
+            target_row.custom_efris_tax_category = efris_code
 
-    doc.custom_tax_exempt = 1
-    doc.custom_tax_exempt_reason = full_reason
-    doc.custom_tax_exempt_certificate = cert
-    doc.custom_tax_exempt_approver = auth["approver"]
-    doc.custom_tax_exempt_customer = doc.get("customer") or ""
-    doc.custom_efris_tax_category = efris_code
+        doc.custom_tax_exempt = 1
+        doc.custom_tax_exempt_reason = full_reason
+        doc.custom_tax_exempt_certificate = cert
+        doc.custom_tax_exempt_approver = auth["approver"]
+        doc.custom_tax_exempt_customer = doc.get("customer") or ""
+        doc.custom_efris_tax_category = efris_code
 
-    sync_service_charge(doc, profile)
-    doc.calculate_taxes_and_totals()
+        sync_service_charge(doc, profile)
     _save_verified(doc)
 
     return {
@@ -1096,32 +1127,36 @@ def clear_tax_exemption(
     if not default_tpl:
         default_tpl = profile.get("taxes_and_charges")
 
-    tip_account = (profile.get("custom_tips_payable_account") or "").strip()
-    preserved_tips = [
-        r
-        for r in (doc.get("taxes") or [])
-        if r.get("custom_pos_charge_kind") == "Charged Tip"
-        or (tip_account and r.get("account_head") == tip_account)
-    ]
+    with _edit_check_pricing(doc):
+        tip_account = (profile.get("custom_tips_payable_account") or "").strip()
+        preserved_tips = [
+            r
+            for r in (doc.get("taxes") or [])
+            if r.get("custom_pos_charge_kind") == "Charged Tip"
+            or (tip_account and r.get("account_head") == tip_account)
+        ]
 
-    doc.tax_category = ""
-    doc.taxes_and_charges = default_tpl or ""
-    doc.set("taxes", (_load_template_tax_rows(default_tpl) if default_tpl else []) + preserved_tips)
-    for row in doc.get("items") or []:
-        if row.get("item_tax_template"):
+        items = [row for row in doc.get("items") or [] if row.get("item_tax_template")]
+        keep_split_rows = (doc.get("custom_split_balance") and items
+                           and (not doc.get("tax_category") or doc.get("taxes_and_charges") == default_tpl))
+        if not keep_split_rows:
+            doc.taxes_and_charges = default_tpl or ""
+            _replace_exemption_taxes(doc, (_load_template_tax_rows(default_tpl) if default_tpl else []) + preserved_tips)
+        doc.tax_category = ""
+        for row in items:
             row.item_tax_template = ""
             row.item_tax_rate = "{}"
             row.custom_efris_tax_category = ""
+            _update_exempt_item_rates(doc, row, {})
 
-    doc.custom_tax_exempt = 0
-    doc.custom_tax_exempt_reason = ""
-    doc.custom_tax_exempt_certificate = ""
-    doc.custom_tax_exempt_approver = ""
-    doc.custom_tax_exempt_customer = ""
-    doc.custom_efris_tax_category = ""
+        doc.custom_tax_exempt = 0
+        doc.custom_tax_exempt_reason = ""
+        doc.custom_tax_exempt_certificate = ""
+        doc.custom_tax_exempt_approver = ""
+        doc.custom_tax_exempt_customer = ""
+        doc.custom_efris_tax_category = ""
 
-    sync_service_charge(doc, profile)
-    doc.calculate_taxes_and_totals()
+        sync_service_charge(doc, profile)
     _save_verified(doc)
 
     return {
@@ -1328,7 +1363,13 @@ def match_service_charge_rule(doc, profile) -> dict[str, Any] | None:
     if not rules:
         return None
     order_type = _clean_str(doc.get("order_type")).casefold()
-    pax = cint(doc.get("no_of_pax"))
+    pax = getattr(getattr(doc, "flags", None), "ury_group_covers", None)
+    if pax is None:
+        pax = cint(doc.get("no_of_pax"))
+        if group := doc.get("custom_split_group"):
+            from ury.ury_pos.covers import split_group_covers
+
+            pax = split_group_covers(group, [doc])
 
     exact_matches: list[dict[str, Any]] = []
     wildcard_matches: list[dict[str, Any]] = []

@@ -73,13 +73,13 @@ class SplitSeatCourseShareTest(unittest.TestCase):
 
     def test_even_thirds_linked_upcharge_and_exact_remainder(self):
         source = frappe._dict(items=[row("soup"), row("upcharge", qty=2, parent="soup")])
-        plans = order._plan_split_checks(source, None, "even", 3)
+        plans, shares = order._plan_split_checks(source, None, "even", 3)
         self.assertEqual(plans, [{"soup": 0.3333, "upcharge": 0.6666}] * 2)
         self.assertEqual(round(1 - sum(plan["soup"] for plan in plans), 4), 0.3334)
 
     def test_seat_split_moves_parent_and_all_children_to_the_same_check(self):
         source = frappe._dict(items=[row("soup", seat=1), row("bread", seat=2), row("upcharge", parent="bread")])
-        self.assertEqual(order._plan_split_checks(source, None, "by_seat", None), [{"bread": 1, "upcharge": 1}])
+        self.assertEqual(order._plan_split_checks(source, None, "by_seat", None)[0], [{"bread": 1, "upcharge": 1}])
 
     def test_whole_number_uom_refuses_fractional_split(self):
         with self.assertRaisesRegex(frappe.ValidationError, "SPLIT-WHOLE-UOM"):

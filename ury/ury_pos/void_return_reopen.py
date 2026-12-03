@@ -1471,6 +1471,46 @@ def _default_refund_payments_for_amount(
     return out
 
 
+def _allocated_split_return_vat(orig, qty_by_name, prior_qty, precision):
+    """Use cumulative per-line VAT until the final returned unit exhausts its allocation."""
+    raw = _field(orig, "custom_split_balance")
+    if not raw:
+        return {}
+    try:
+        saved = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(saved, dict) or not saved.get("details"):
+        return {}
+    bindings = saved.get("billing_rows", {})
+    lines = {bindings.get(_field(row, "name")) or _field(row, "custom_origin_invoice_item") or _field(row, "name"): row
+             for row in _field(orig, "items", [])}
+    allocations = {}
+    saved_taxes = saved.get("taxes", [])
+    for index, tax in enumerate(_field(orig, "taxes", [])):
+        if index >= len(saved_taxes) or not cint(_field(tax, "included_in_print_rate")):
+            continue
+        if saved_taxes[index].get("account_head") != _field(tax, "account_head"):
+            continue
+        details = [d for d in saved.get("details", []) if d.get("tax") == index]
+        if not details or any(d.get("item") not in lines for d in details):
+            continue
+        if sum(_dec(d.get("amount")) for d in details) != _dec(_field(tax, "tax_amount")):
+            continue
+        returned = Decimal(0)
+        for detail in details:
+            row = lines[detail["item"]]
+            name = _field(row, "name")
+            if name in qty_by_name:
+                sold = _dec(_field(row, "qty"))
+                previous = prior_qty.get(name, Decimal(0))
+                amount = _dec(detail["amount"])
+                returned += (_q(amount * (previous + qty_by_name[name]) / sold, precision)
+                             - _q(amount * previous / sold, precision))
+        allocations[id(tax)] = returned
+    return allocations
+
+
 def _compute_return_plan(
     orig,
     prior_returns: list[Any],
@@ -1550,6 +1590,12 @@ def _compute_return_plan(
             )
         rate = _dec(_field(orig_row, "rate", 0))
         line_gross = req_qty * rate
+        if _field(orig, "custom_split_balance") and _field(orig_row, "amount") is not None:
+            allocated = _dec(_field(orig_row, "amount"))
+            line_gross = _q(allocated * (already + req_qty) / sold, precision) - _q(
+                allocated * already / sold, precision,
+            )
+            rate = line_gross / req_qty
         this_gross += line_gross
         selected_lines.append({
             "item_row_name": row_name,
@@ -1562,6 +1608,9 @@ def _compute_return_plan(
         })
 
     orig_gross = sum(_dec(_field(r, "qty", 0)) * _dec(_field(r, "rate", 0)) for r in orig_items)
+    if _field(orig, "custom_split_balance"):
+        orig_gross = sum(_dec(_field(r, "amount", _dec(_field(r, "qty")) * _dec(_field(r, "rate"))))
+                         for r in orig_items)
     if orig_gross <= 0:
         _refuse(CODE_RETURN_INVALID_LINE, "Original check has no returnable line total.", fr.ValidationError)
 
@@ -1684,6 +1733,7 @@ def _compute_return_plan(
                 amt = Decimal("0")
             incl_alloc[id(t)] = amt
 
+        incl_alloc.update(_allocated_split_return_vat(orig, req_by_row, prior_qty, precision))
     tax_rows_out: list[dict[str, Any]] = []
     for t in non_tip_taxes:
         if cint(_field(t, "included_in_print_rate", 0)) == 1:

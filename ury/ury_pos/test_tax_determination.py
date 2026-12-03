@@ -975,6 +975,15 @@ class TestChangeOrderTypeTaxTransition(unittest.TestCase):
 
             yield order_mod, frappe_mock, profile, inv
 
+    def test_stored_zero_on_order_type_change(self):
+        for linkage, expected in ((None, 1), ("custom_split_group", 0), ("custom_split_from", 0)):
+            with self.subTest(linkage=linkage), self._transition_fixture() as (order, framework, profile, inv):
+                inv.no_of_pax = 0
+                if linkage:
+                    inv.set(linkage, "root")
+                order.change_order_type(inv.name, "Delivery")
+                self.assertEqual(inv.no_of_pax, expected)
+
     def test_backdated_delivery_preview_matches_checkout(self):
         with self._transition_fixture() as (order, framework, profile, inv):
             profile.update(currency="UGX", custom_order_type_price_lists='{"Delivery":"Delivery Retail"}')

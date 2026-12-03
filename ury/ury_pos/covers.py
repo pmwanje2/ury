@@ -1,5 +1,6 @@
 """Shared cover limits for order entry and profile bootstrap."""
 
+import json
 import math
 import re
 
@@ -48,3 +49,18 @@ def normalize_covers(value, order_type, profile=None, *, _frappe=frappe):
     if limit > 0 and pax > limit:
         _frappe.throw(frappe._("This order type allows up to {0} guests.").format(limit))
     return pax
+
+
+def split_group_covers(group, checks, *, merging=False):
+    """Count duplicated legacy covers once, even in a partially upgraded group."""
+    live = frappe.get_all(
+        "POS Invoice", filters={"custom_split_group": group, "docstatus": ["<", 2]},
+        fields=["name", "no_of_pax", "custom_split_balance"],
+    )
+    members = {member.get("name"): member for member in live}
+    members.update((check.get("name"), check) for check in checks)
+    counts = [parse_covers(check.get("no_of_pax")) or 0 for check in (checks if merging else members.values())]
+    if all(json.loads(member.get("custom_split_balance") or "{}").get("covers_conserved")
+           for member in members.values()):
+        return sum(counts)
+    return max(counts, default=0)

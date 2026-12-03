@@ -77,3 +77,4 @@ execute:frappe.get_attr("ury.ury.doctype.ury_production_unit.station_scope.prune
 ury.patches.v2_0.seed_staff_discount_privileges
 ury.patches.v2_0.add_pos_invoice_discount_meta
 ury.patches.v3_46.recover_unconfirmed_guest_checks
+ury.patches.v3_47.normalize_single_currency_split_balances

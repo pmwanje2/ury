@@ -107,10 +107,51 @@ def _fixed_tax_weights(item_names, source_rows, amount):
     return [Decimal(0)] * (len(nets) - 1) + [_decimal(amount)] if nets else []
 
 
+def _native_txn_details(tax, details, conversion_rate, cp, bp):
+    def native_units(value, places):
+        return int(_decimal(flt(value, places)).scaleb(places))
+
+    conversion_rate = _decimal(conversion_rate)
+    if not details or conversion_rate <= 0:
+        return None
+    if conversion_rate != 1 and conversion_rate * Decimal(1).scaleb(-cp) < Decimal(1).scaleb(-bp):
+        return None
+    sign = -1 if tax.get("add_deduct_tax") == "Deduct" else 1
+    row_total = tax.get("tax_amount_after_discount_amount")
+    if row_total is None:
+        row_total = tax.get("tax_amount")
+    recovered = [dict(item=d.get("item_row"), rate=flt(d.get("rate"))) for d in details]
+    for field in ("amount", "taxable_amount"):
+        running = previous = 0
+        for detail, result in zip(details, recovered, strict=True):
+            base = native_units(detail.get(field), bp)
+            running += base
+            if conversion_rate == 1:
+                units = native_units(detail.get(field), cp)
+            else:
+                cumulative = flt(Decimal(running).scaleb(-bp) / conversion_rate, cp)
+                if native_units(_decimal(cumulative) * conversion_rate, bp) != running:
+                    return None
+                units = native_units(cumulative, cp) - previous
+            previous += units
+            result[field] = _amount(units, cp)
+            result["base_" + field] = _amount(base, bp)
+        expected = row_total if field == "amount" else tax.get("net_amount")
+        if field == "amount" or conversion_rate != 1:
+            direction = sign if field == "amount" else 1
+            if expected is None or previous != direction * native_units(expected, cp):
+                return None
+    return recovered, {r["item"]: sign * _decimal(r["amount"]) for r in recovered}
+
+
 def _tax_detail_allocations(
     tax, details, source_rows, exchange_rate, currency_places, base_places, previous, fixed_fees=None,
 ):
     """Recover transaction detail from native company-currency detail and the tax row."""
+    if fixed_fees is None:
+        native = _native_txn_details(tax, details, exchange_rate, currency_places, base_places)
+        if native is not None:
+            return native
     sign = -1 if tax.get("add_deduct_tax") == "Deduct" else 1
     txn_tax = tax.get("tax_amount_after_discount_amount")
     if txn_tax is None:
@@ -216,7 +257,33 @@ def _saved_tax_pricing_rules(check, snapshot):
             yield {}
 
 
-def _partition_tax(tax, index, details, ratios, fallback, currency_places, base_places, source, child, rule):
+def _partition_line_share(row, rho, tax_details, parent, child, cp, bp):
+    """Split the inclusive selling price first and derive net as its residual."""
+    for prefix, places in (("", cp), ("base_", bp)):
+        amount = prefix + "amount"
+        net = prefix + "net_amount"
+        inclusive = [(detail, left, right) for detail, left, right, rule in tax_details
+                     if rule.get("included_in_print_rate")]
+        original_net = _units(row.get(net), places)
+        gross = original_net + sum(_units(detail.get(amount), places) for detail, _, _ in inclusive)
+        moved_gross = int(gross * rho)
+        moved_tax = 0
+        for detail, left, right in inclusive:
+            total = _units(detail.get(amount), places)
+            kept = _prorate_minor(total, Fraction(gross - moved_gross, gross) if gross else 1 - rho)
+            left[amount], right[amount] = _amount(kept, places), _amount(total - kept, places)
+            moved_tax += total - kept
+        for field, moved in ((net, moved_gross - moved_tax), (amount, int(_units(row.get(amount), places) * rho))):
+            if field in parent:
+                parent[field] = _amount(_units(row.get(field), places) - moved, places)
+                child[field] = _amount(moved, places)
+        if net in parent:
+            for _, left, right in inclusive:
+                left[prefix + "taxable_amount"] = parent[net]
+                right[prefix + "taxable_amount"] = child[net]
+
+
+def _partition_tax(tax, index, details, ratios, fallback, currency_places, base_places, source, child, rule, detail_parts):
     sign = -1 if tax.get("add_deduct_tax") == "Deduct" else 1
     row_ratios = dict(fallback)
     totals = {field: sum((_decimal(detail.get(field)) for detail in details), Decimal(0))
@@ -237,8 +304,7 @@ def _partition_tax(tax, index, details, ratios, fallback, currency_places, base_
     child_details = []
     for detail in details:
         key = detail["item"]
-        parent_detail, child_detail = _partition(DETAIL_AMOUNTS, detail, {"*": ratios[key]},
-                                                currency_places, base_places)
+        parent_detail, child_detail = detail_parts[id(detail)]
         if key in source["items"]:
             source["details"].append(dict(parent_detail, item=key, tax=index, rate=detail["rate"]))
         if key in child["items"]:
@@ -335,7 +401,7 @@ def is_split_fee_member(check):
     return bool(service_fee_family_members(check, {"custom_split_from": check.name}, ["name"], limit=1))
 
 
-def allocate_split_balances(check, move_map, currency_places, base_places, *, splitting=True):
+def allocate_split_balances(check, move_map, currency_places, base_places, *, splitting=True, shares=None):
     """Allocate in integer minor units and leave the exact residual on Check 1."""
     repricing = _repricing_split_discount(check)
     saved = get_saved_split_balance(check) if check.get("custom_split_balance") and not repricing else None
@@ -350,6 +416,8 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
 
     source = {"items": {}, "taxes": [], "details": [], "header": {}}
     child = {"items": {}, "taxes": [], "details": [], "header": {}}
+    if splitting or (saved and saved.get("covers_conserved")):
+        source["covers_conserved"] = child["covers_conserved"] = 1
     ratios_by_name = {}
     # Match ERPNext's stock ledger rounding on actual POS documents.
     stock_places = (frappe.get_precision("Stock Ledger Entry", "actual_qty")
@@ -360,10 +428,15 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
     for row in check.get("items") or ():
         qty = _decimal(row.get("qty"))
         move = _decimal(move_map.get(row.name))
-        ratio = ratios_by_name[row.name] = _ratio(move, qty)
+        qty_ratio = _ratio(move, qty)
+        ratio = ratios_by_name[row.name] = Fraction((shares or {}).get(row.name, qty_ratio))
         parent_values, child_values = _partition(
-            LINE_AMOUNTS, row, {"*": ratio}, currency_places, base_places, stock_places=stock_places,
+            LINE_AMOUNTS, row, {"*": ratio, "stock_qty": qty_ratio}, currency_places, base_places, stock_places=stock_places,
         )
+        held = Fraction(saved["items"].get(_billing_key(saved, row), {}).get("share", 1)) if saved else Fraction(1)
+        for values, part in ((parent_values, held * (1-ratio)), (child_values, held * ratio)):
+            if 0 < part < 1:
+                values["share"] = str(part)
         if qty > move:
             source["items"][row.name] = parent_values
         if move:
@@ -402,6 +475,9 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
     exchange_rate = _decimal(check.get("conversion_rate")) or Decimal(1)
     prior_rows = {}
     net_amounts = {name: _net(row) for name, row in rows_by_name.items()}
+    pending_taxes = []
+    line_details = {}
+    detail_parts = {}
     for index, tax in enumerate(taxes):
         prior_tax, prior_rule = {}, {}
         if tax.get("custom_pos_charge_kind") != "Charged Tip":
@@ -454,8 +530,20 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
                 name: rates[key] for name, row in rows_by_name.items()
                 if (key := _billing_key(saved, row) if saved else name) in rates
             }
+        pending_taxes.append((tax, index, details, rule))
+        for detail in details:
+            key = detail["item"]
+            left, right = _partition(DETAIL_AMOUNTS, detail, {"*": ratios_by_name[key]}, currency_places, base_places)
+            detail_parts[id(detail)] = left, right
+            line_details.setdefault(key, []).append((detail, left, right, rule))
+
+    for name, rho in ratios_by_name.items():
+        if 0 < rho < 1:
+            _partition_line_share(rows_by_name[name], rho, line_details.get(name, ()), source["items"][name],
+                                  child["items"][name], currency_places, base_places)
+    for tax, index, details, rule in pending_taxes:
         _partition_tax(tax, index, details, ratios_by_name, field_ratios, currency_places, base_places,
-                       source, child, rule)
+                       source, child, rule, detail_parts)
 
     source["header"], child["header"] = _partition(HEADER_AMOUNTS, check, field_ratios, currency_places, base_places)
     for prefix, places in (("", currency_places), ("base_", base_places)):
@@ -581,6 +669,25 @@ def set_split_balance(doc, snapshot, row_names=None):
     doc.custom_split_balance = json.dumps(snapshot, separators=(",", ":"))
 
 
+def normalize_single_currency_snapshot(snapshot):
+    changed = False
+    for row in (*snapshot["items"].values(), *snapshot["taxes"], *snapshot["details"], snapshot["header"]):
+        for key in tuple(row):
+            if key.startswith("base_") and key[5:] in row and row[key[5:]] != row[key]:
+                row[key[5:]] = row[key]
+                changed = True
+    return changed
+
+
+def single_currency_balance(doc):
+    if _decimal(doc.get("conversion_rate")) != 1 or not doc.get("currency"):
+        return False
+    company_currency = doc.get("company_currency") or frappe.get_cached_value(
+        "Company", doc.get("company"), "default_currency",
+    )
+    return doc.get("currency") == company_currency
+
+
 def get_saved_split_balance(doc):
     flags = getattr(doc, "flags", None)
     working = getattr(flags, "ury_split_balance", None)
@@ -605,6 +712,8 @@ def get_saved_split_balance(doc):
         doc.custom_split_balance = None
         return None
     snapshot = json.loads(raw)
+    if single_currency_balance(doc):
+        normalize_single_currency_snapshot(snapshot)
     if "service_share" not in snapshot and doc.get("custom_split_group"):
         from ury.ury_pos.pricing_actions import recover_legacy_service_share
 
@@ -693,7 +802,13 @@ def reprice_split_discount(checks, *, precisions=None):
         yield [doc for doc, _ in active]
         if precisions is not None:
             for doc, prior in active:
-                snapshot, _ = allocate_split_balances(doc, {}, *precisions(doc, doc.get("company")))
+                snapshot, _ = allocate_split_balances(doc, {}, *precisions(doc, doc.get("company")), splitting=False)
+                for row in doc.items:
+                    previous_line = prior["items"].get(_billing_key(prior, row), {})
+                    if "share" in previous_line:
+                        snapshot["items"][row.name]["share"] = previous_line["share"]
+                if prior.get("covers_conserved"):
+                    snapshot["covers_conserved"] = 1
                 for field in ("service_share", "service_allocation", "service_ranges", "original_service_allocation"):
                     if field in prior:
                         snapshot[field] = prior[field]
@@ -710,7 +825,7 @@ def reprice_split_discount(checks, *, precisions=None):
 
 def refresh_split_service_balance(doc, prior, allocation, places):
     """Replace the service rows while retaining historical item and tax rounding."""
-    priced, _ = allocate_split_balances(doc, {}, *places)
+    priced, _ = allocate_split_balances(doc, {}, *places, splitting=False)
     set_split_balance(doc, priced, [row.name for row in doc.items])
 
     kinds = {"Service Charge", "Service Charge Tax"}
@@ -885,7 +1000,7 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
         return None, line_keys
 
     destination = checks[0]
-    combined = {"items": {}, "taxes": [], "details": [], "header": {}}
+    combined = {"items": {}, "taxes": [], "details": [], "header": {}, "covers_conserved": 1}
     taxes_by_chain, details_by_row = {}, {}
 
     def add_amounts(merged, values, fields):
@@ -923,7 +1038,15 @@ def combine_split_balances(checks, currency_places, base_places, *, line_keys=No
         merged_keys = {}
         for key, row, values in rows:
             merged_keys[key] = line_keys[row.name]
-            add_amounts(combined["items"].setdefault(line_keys[row.name], {}), values, LINE_AMOUNTS)
+            key_out = line_keys[row.name]
+            merged = combined["items"].setdefault(key_out, {})
+            if "share" in values or "share" in merged:
+                share = Fraction(merged.get("share", 1 if merged else 0)) + Fraction(values.get("share", 1))
+                if share < 1:
+                    merged["share"] = str(share)
+                else:
+                    merged.pop("share", None)
+            add_amounts(merged, values, LINE_AMOUNTS)
         add_amounts(combined["header"], snapshot["header"], HEADER_AMOUNTS)
 
         detail_rates = _item_rates_by_tax(snapshot)
@@ -1128,7 +1251,7 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
         delta.set_qty_as_per_stock_uom()
         delta.calculate_taxes_and_totals()
         delta.flags.ury_split_discount_reprice = _DISCOUNT_REPRICE
-        increment, _ = allocate_split_balances(delta, {}, *places)
+        increment, _ = allocate_split_balances(delta, {}, *places, splitting=False)
         # A round on this check continues its original ordered tax chain.
         for index, (prior, added) in enumerate(zip(remainder["taxes"], increment["taxes"])):
             if (not _matching_tax_account(prior, added) or _tax_pricing_rule(prior) != _tax_pricing_rule(added)
@@ -1140,6 +1263,8 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
         set_split_balance(delta, increment, [row.name for row in delta.items])
         # A quantity increase has the same child name in both fragments.
         balance, _ = combine_split_balances([retained, delta], *places, line_keys={name: name for name in current})
+        if not saved.get("covers_conserved"):
+            balance.pop("covers_conserved", None)
     else:
         balance = remainder
     for row in check.items:
@@ -1228,7 +1353,9 @@ def restore_split_balance(doc, snapshot):
     live_tip = next((row for row in native_taxes if row.get("custom_pos_charge_kind") == "Charged Tip"), None)
     running = _decimal(snapshot["header"].get("net_total"))
     base_running = _decimal(snapshot["header"].get("base_net_total"))
-    for index, data in enumerate(snapshot["taxes"]):
+    rules = _saved_tax_pricing_rules(doc, snapshot)
+    invalid_rules = set()
+    for index, (data, rule) in enumerate(zip(snapshot["taxes"], rules, strict=True)):
         if data.get("custom_pos_charge_kind") == "Charged Tip":
             existing_tip += _decimal(data.get("tax_amount_after_discount_amount"))
             existing_base_tip += _decimal(data.get("base_tax_amount_after_discount_amount"))
@@ -1239,10 +1366,24 @@ def restore_split_balance(doc, snapshot):
         else:
             tax = native
         tax.update(data)
-        tax.charge_type = "Actual"
-        tax.included_in_print_rate = 0
-        tax.row_id = None
-        tax.dont_recompute_tax = 1
+        tax.idx = len(tax_rows) + 1
+        tax.update(rule)
+        valid = bool(rule) and rule.get("row_id") not in invalid_rules
+        if valid and getattr(tax, "doctype", None) == "Sales Taxes and Charges":
+            from erpnext.controllers.accounts_controller import validate_inclusive_tax, validate_taxes_and_charges
+
+            try:
+                validate_taxes_and_charges(tax)
+                validate_inclusive_tax(tax, {"taxes": tax_rows})
+            except frappe.ValidationError:
+                frappe.clear_last_message()
+                valid = False
+        if not valid:
+            invalid_rules.add(index + 1)
+            tax.charge_type = "Actual"
+            tax.included_in_print_rate = tax.included_in_paid_amount = 0
+            tax.row_id = None
+        tax.dont_recompute_tax = int(tax.charge_type == "Actual")
         sign = -1 if data.get("add_deduct_tax") == "Deduct" else 1
         running += sign * _decimal(data.get("tax_amount_after_discount_amount"))
         base_running += sign * _decimal(data.get("base_tax_amount_after_discount_amount"))
@@ -1258,6 +1399,7 @@ def restore_split_balance(doc, snapshot):
     doc.set("taxes", tax_rows)
     if doc.meta.has_field("item_wise_tax_details"):
         doc.set("item_wise_tax_details", [])
+        item_order = {key: i for i, key in enumerate(allocated_rows)}
         doc._item_wise_tax_details = [
             frappe._dict(
                 item=allocated_rows[detail["item"]],
@@ -1266,7 +1408,7 @@ def restore_split_balance(doc, snapshot):
                 amount=detail.get("base_amount", detail.get("amount")),
                 taxable_amount=detail.get("base_taxable_amount", detail.get("taxable_amount")),
             )
-            for detail in snapshot["details"]
+            for detail in sorted(snapshot["details"], key=lambda d: (d["tax"], item_order[d["item"]]))
             if detail["tax"] in tax_rows_by_index
         ]
         doc.update_item_wise_tax_details = True
