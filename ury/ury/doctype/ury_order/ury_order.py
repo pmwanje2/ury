@@ -970,7 +970,30 @@ def _load_check_for_split(source_invoice):
     return source
 
 
-def _authorize_check_split(source, plans, approval_token, reason, reason_note, *, action):
+def _split_covers(source, plans, explicit, mode):
+    total = cint(source.get("no_of_pax"))
+    if explicit is not None:
+        if (not isinstance(explicit, list) or len(explicit) != len(plans)
+                or any(type(n) is not int or n < 0 for n in explicit) or sum(explicit) > total):
+            frappe.throw(coded_message("SPLIT-COVERS-INVALID", _("Enter valid guest counts for the new checks.")))
+        return explicit
+    if mode == "even":
+        each, extra = divmod(total, len(plans) + 1)
+        return [each + int(index < extra) for index in range(1, len(plans) + 1)]
+    available = total
+    assigned = set()
+    counts = []
+    for plan in plans:
+        seats = {cint(row.get("custom_seat_no")) for row in source.items if plan.get(row.name)}
+        seats.discard(0)
+        guests = min(available, len(seats - assigned))
+        counts.append(guests)
+        available -= guests
+        assigned.update(seats)
+    return counts
+
+
+def _authorize_check_split(source, plans, approval_token, reason, reason_note, *, action, covers=None, shares=None):
     # Check Simphony Opt 102 (`custom_max_splits_before_pin`) and `split_check` privilege / PIN.
     pos_profile_name = source.get("pos_profile")
     raw_company = source.get("company")
@@ -1012,6 +1035,10 @@ def _authorize_check_split(source, plans, approval_token, reason, reason_note, *
 
     moves = [[[k, round(flt(v), 4)] for k, v in sorted(plan.items())] for plan in plans]
     claim = {"action": action, "source_invoice": source.name}
+    if covers is not None:
+        claim["covers"] = covers
+    if shares:
+        claim["shares"] = shares
     if action == "split_bill":
         claim["move_items"] = moves[0]
     else:
@@ -1047,6 +1074,7 @@ def split_bill(
     reason=None,
     reason_note=None,
     approval=None,
+    covers=None,
 ):
     """Move selected line items from a draft bill to a new sibling POS Invoice."""
     if isinstance(items_to_move, str):
@@ -1104,10 +1132,12 @@ def split_bill(
     _validate_split_share_quantities(
         source.items, [{key: Decimal(str(qty)) for key, qty in move_map.items()}],
     )
+    new_covers = _split_covers(source, [move_map], [covers] if covers is not None else None, "manual")[0]
     company = _authorize_check_split(
-        source, [move_map], approval_token, reason, reason_note, action="split_bill",
+        source, [move_map], approval_token, reason, reason_note, action="split_bill", covers=covers,
+        shares={k:str(v) for k,v in shares.items()},
     )
-    return _apply_check_split(source, move_map, company, customer, guest_label, approval, items_to_move, shares=shares)
+    return _apply_check_split(source, move_map, company, customer, guest_label, approval, items_to_move, shares=shares, covers=new_covers)
 
 
 def _check_split_kitchen_plan(source, move_map, company):
@@ -1128,7 +1158,7 @@ def _split_balance_precisions(check, company):
 
 def _apply_check_split(
     source, move_map, company, customer=None, guest_label=None, approval=None, items_to_move=None,
-    *, kitchen_plan=None, shares=None,
+    *, kitchen_plan=None, shares=None, covers=None, group_covers=None,
 ):
     reservations_enabled, movable_kots, anchored_items = (
         kitchen_plan if kitchen_plan is not None else _check_split_kitchen_plan(source, move_map, company)
@@ -1157,6 +1187,17 @@ def _apply_check_split(
         balances = allocate_split_balances(source, move_map, *_split_balance_precisions(source, company), shares=shares)
 
     new_invoice = frappe.new_doc("POS Invoice")
+    total_covers = cint(source.get("no_of_pax"))
+    if covers is None:
+        covers = _split_covers(source, [move_map], None, "manual")[0]
+    source.no_of_pax = total_covers - covers
+    new_invoice.no_of_pax = covers
+    for participant in (source, new_invoice):
+        if getattr(participant, "flags", None) is None:
+            from types import SimpleNamespace
+            participant.flags = SimpleNamespace()
+        participant.flags.ury_covers_conserved = True
+        participant.flags.ury_group_covers = total_covers if group_covers is None else group_covers
     header_fields = [
         "is_pos",
         "update_stock",
@@ -1170,7 +1211,6 @@ def _apply_check_split(
         "cashier",
         "pos_profile",
         "order_type",
-        "no_of_pax",
         "customer",
         "customer_name",
         "selling_price_list",
@@ -1700,6 +1740,7 @@ def _apply_check_split(
     return {
         "source_invoice": source.name,
         "new_invoice": new_invoice.name,
+        "covers": {"source": source.no_of_pax, "new": [covers]},
     }
 
 
@@ -1902,7 +1943,7 @@ def _validate_split_share_quantities(rows, plans):
 
 @frappe.whitelist(methods=["POST"])
 def split_check_multi(source_invoice, splits=None, mode="manual", split_count=None,
-                      approval_token=None, reason=None, reason_note=None):
+                      approval_token=None, reason=None, reason_note=None, guest_labels=None, covers=None):
     """Create all sibling checks in one transaction with one split approval."""
     savepoint = "ury_split_check_multi"
     frappe.db.savepoint(savepoint)
@@ -1911,17 +1952,32 @@ def split_check_multi(source_invoice, splits=None, mode="manual", split_count=No
         if isinstance(splits, str):
             splits = frappe.parse_json(splits)
         plans, shares = _plan_split_checks(source, splits, mode, split_count)
+        if isinstance(covers, str):
+            covers = json.loads(covers)
+        if isinstance(guest_labels, str):
+            guest_labels = json.loads(guest_labels)
+        if guest_labels is None:
+            guest_labels = [None] * len(plans)
+        if not isinstance(guest_labels, list) or len(guest_labels) != len(plans):
+            frappe.throw(_("Enter one guest label per new check."))
+        labels = [_guest_label(label) for label in guest_labels]
+        new_covers = _split_covers(source, plans, covers, mode)
+        group_covers = cint(source.get("no_of_pax"))
         company = _authorize_check_split(
-            source, plans, approval_token, reason, reason_note, action="split_check_multi",
+            source, plans, approval_token, reason, reason_note, action="split_check_multi", covers=covers,
+            shares=[{k:str(v) for k,v in part.items()} for part in shares] if splits and any(
+                isinstance(entry, dict) and entry.get("share") for group in splits for entry in group) else None,
         )
         # Resolve every ticket against the intact check. A shared ticket can
         # still contain a line already moved by an earlier sibling.
         kitchen_plans = [_check_split_kitchen_plan(source, plan, company) for plan in plans]
         names = []
-        for plan, share, kitchen_plan in zip(plans, shares, kitchen_plans, strict=True):
-            result = _apply_check_split(source, plan, company, kitchen_plan=kitchen_plan, shares=share)
+        for plan, share, kitchen_plan, label, pax in zip(plans, shares, kitchen_plans, labels, new_covers, strict=True):
+            result = _apply_check_split(source, plan, company, kitchen_plan=kitchen_plan, shares=share,
+                                        guest_label=label, covers=pax, group_covers=group_covers)
             names.append(result["new_invoice"])
-        return {"source_invoice": source.name, "new_invoices": names}
+        return {"source_invoice": source.name, "new_invoices": names,
+                "covers": {"source": source.no_of_pax, "new": new_covers}}
     except Exception:
         frappe.db.rollback(save_point=savepoint)
         raise
@@ -2440,6 +2496,18 @@ def consolidate_checks(destination, sources):
     """
     source_tenders, carried_room = _validate_and_collect_source_tenders(destination, sources)
     checks = [destination, *sources]
+    legacy_covers = {}
+    conserved_covers = 0
+    for check in checks:
+        group = check.get("custom_split_group")
+        snapshot = json.loads(check.get("custom_split_balance") or "{}")
+        pax = cint(check.get("no_of_pax"))
+        if group and not snapshot.get("covers_conserved"):
+            legacy_covers[group] = max(pax, legacy_covers.get(group, 0))
+        else:
+            conserved_covers += pax
+    destination.no_of_pax = conserved_covers + sum(legacy_covers.values())
+    destination.flags.ury_covers_conserved = True
     _validate_merge_service_terms(checks)
     if any(check.get("custom_split_group") or check.get("custom_split_balance") for check in checks):
         for check in checks:
@@ -5145,7 +5213,9 @@ def sync_order(
         from ury.ury_pos.covers import parse_covers
 
         previous_covers = parse_covers(invoice.get("no_of_pax"))
-        if (invoice.name and effective_order_type == invoice.get("order_type")
+        if invoice.get("custom_split_group") and previous_covers == 0 and no_of_pax in (None, "", 0, "0"):
+            validated_pax = 0
+        elif (invoice.name and effective_order_type == invoice.get("order_type")
                 and pos_profile == invoice.get("pos_profile")
                 and previous_covers and previous_covers > 0
                 and parse_covers(pax_value) == previous_covers):
@@ -8057,9 +8127,11 @@ def change_order_type(
                     frappe.ValidationError,
                 )
 
-    inv.no_of_pax = _validate_dine_in_pax(
-        no_of_pax if no_of_pax is not None else (inv.get("no_of_pax") or 1), order_type, pos_prof
-    )
+    pax = no_of_pax if no_of_pax is not None else inv.get("no_of_pax")
+    if inv.get("custom_split_group") and inv.get("no_of_pax") == 0 and pax in (None, "", 0, "0"):
+        inv.no_of_pax = 0
+    else:
+        inv.no_of_pax = _validate_dine_in_pax(1 if pax is None else pax, order_type, pos_prof)
     inv.order_type = order_type
     if order_type == "Dine In":
         if table:

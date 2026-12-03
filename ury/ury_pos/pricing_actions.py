@@ -1328,7 +1328,14 @@ def match_service_charge_rule(doc, profile) -> dict[str, Any] | None:
     if not rules:
         return None
     order_type = _clean_str(doc.get("order_type")).casefold()
-    pax = cint(doc.get("no_of_pax"))
+    pax = getattr(getattr(doc, "flags", None), "ury_group_covers", None)
+    if pax is None:
+        pax = cint(doc.get("no_of_pax"))
+        if doc.get("custom_split_group") and json.loads(doc.get("custom_split_balance") or "{}").get("covers_conserved"):
+            pax = sum(cint(row.no_of_pax) for row in frappe.get_all(
+                "POS Invoice", filters={"custom_split_group": doc.custom_split_group, "docstatus": ["<", 2]},
+                fields=["no_of_pax"],
+            ))
 
     exact_matches: list[dict[str, Any]] = []
     wildcard_matches: list[dict[str, Any]] = []

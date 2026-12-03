@@ -58,6 +58,12 @@ def validate_configured_covers(doc):
     from ury.ury_pos.covers import normalize_covers, parse_covers
 
     value = doc.get("no_of_pax")
+    if getattr(getattr(doc, "flags", None), "ury_covers_conserved", False) is True:
+        pax = parse_covers(value)
+        if pax is None or pax < 0:
+            frappe.throw(frappe._("Number of guests must be a non-negative whole number."))
+        doc.no_of_pax = pax
+        return
     before = doc.get_doc_before_save()
     if before and all(doc.get(key) == before.get(key) for key in ("order_type", "pos_profile")):
         if parse_covers(value) == parse_covers(before.get("no_of_pax")):
@@ -241,7 +247,7 @@ def apply_disposable_items(doc, method=None):
             )
 
     if is_dine_in:
-        n_pax = flt(doc.get("no_of_pax")) or 1
+        n_pax = flt(doc.get("no_of_pax")) if doc.get("custom_split_group") else flt(doc.get("no_of_pax")) or 1
         for table_disposable in pos_profile.get("table_disposables") or []:
             key = table_disposable.item
             qty = flt(table_disposable.qty) * n_pax

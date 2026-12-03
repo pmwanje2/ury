@@ -124,6 +124,7 @@ class SplitCovers(unittest.TestCase):
             h.inv_hook.apply_disposable_items(doc)
             self.assertEqual(sum(r.qty for r in doc.items if r.get("is_disposable")), 0)
         doc.custom_split_group = None
+        doc.pos_profile = None
         with self.assertRaises(h.h.frappe.ValidationError):
             h.inv_hook.validate_configured_covers(doc)
 
