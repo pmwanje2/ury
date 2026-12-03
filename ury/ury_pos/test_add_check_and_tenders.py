@@ -129,6 +129,43 @@ class TestAddCheck(Loaded):
         self.consolidate.assert_not_called()
 
 
+class TestDiscardFlags(unittest.TestCase):
+    def setUp(self):
+        from ury.ury.doctype.ury_order import test_split_bill_release as fixtures
+
+        harness = fixtures.TestSplitBillAndPrintRelease()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        self.order = harness.order
+
+    def check_discard(self, fail):
+        source = MagicMock(flags=SimpleNamespace())
+        destination = SimpleNamespace(name="DEST")
+        observed = []
+
+        def discard():
+            observed.append((getattr(source.flags, "ury_added_check_discard", None),
+                             getattr(source.flags, "ury_added_to_check", None)))
+            if fail:
+                raise RuntimeError("discard failed")
+
+        source.discard.side_effect = discard
+        if fail:
+            with self.assertRaisesRegex(RuntimeError, "discard failed"):
+                self.order._discard_added_check(source, destination, None, False, False)
+        else:
+            self.order._discard_added_check(source, destination, None, False, False)
+        self.assertEqual(observed, [(self.order._ADDED_CHECK_DISCARD, destination.name)])
+        for field in ("ury_added_check_discard", "ury_added_to_check"):
+            self.assertIsNone(getattr(source.flags, field, None))
+
+    def test_cross_table_discard(self):
+        self.check_discard(False)
+
+    def test_cross_table_discard_failure(self):
+        self.check_discard(True)
+
+
 class Profile(SimpleNamespace):
     def get(self, key, default=None):
         return getattr(self, key, default)

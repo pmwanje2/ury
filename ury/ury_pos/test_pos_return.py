@@ -682,6 +682,21 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         self.assertEqual(ret_doc.items[0].qty, -1.0)
         self.assertEqual(ret_doc.payments[0].amount, -8333.0)
 
+    def test_split_gross_uses_allocated_line_amount(self):
+        self.h.frappe.session.user = "manager2@example.test"
+        for gross, rate in ((49000, 56474), (16333, 16334)):
+            with self.subTest(gross=gross):
+                inv = self.h.add_closed_check(
+                    f"POS-SHARE-{gross}", currency="UGX",
+                    items=[{"name":"ROW", "item_code":"FOOD", "item_name":"Food", "qty":2, "rate":rate}],
+                    payments=[{"mode_of_payment":"Cash","amount":2*gross}],
+                )
+                inv.custom_split_balance = '{"items":{}}'
+                inv.items[0].amount = gross*2
+                inv.grand_total = inv.rounded_total = 2*gross
+                preview = self.mod.preview_pos_return(inv.name, [{"item_row_name":"ROW","qty":1}])
+                self.assertEqual(preview["refund_total"], gross)
+
     def test_proportional_exclusive_tax_return_and_preview_is_read_only(self):
         """USD check: 2 x $25 = $50, $10 discount -> $40 net + 18% VAT ($7.20) = $47.20. Returning 1 -> $23.60."""
         self.h.frappe.session.user = "manager2@example.test"

@@ -904,6 +904,38 @@ class TestPricingPrivilegedActions(unittest.TestCase):
     # E1: Price Override (Matrix Row 11)
     # ------------------------------------------------------------------
 
+    def test_split_actions_capture_new_pricing(self):
+        from contextlib import contextmanager
+
+        self.h.frappe.session.user = "manager@example.com"
+        pricing, _ = self._import_pricing_actions()
+        self.invoice.custom_split_balance = "{}"
+        order = types.ModuleType("ury.ury.doctype.ury_order.ury_order")
+        old_taxes = list(self.invoice["taxes"])
+        captured = []
+
+        @contextmanager
+        def reprice(doc, partner):
+            doc.set("taxes", list(old_taxes))
+            yield
+            doc.calculate_taxes_and_totals()
+            captured.append((doc["items"][0].rate, [t.account_head for t in doc["taxes"]]))
+
+        order._split_discount_pricing = reprice
+        with patch.dict(sys.modules, {order.__name__: order}):
+            pricing.apply_tax_exemption("POS-INV-100", "Main Till", scope="check", tax_category="Tax Exempt",
+                                        certificate_reference="DIP-123", reason="DIPLOMAT-EXEMPT")
+            with self.subTest("apply"):
+                self.assertEqual([accounts for _, accounts in captured], [["VAT Exempt Output - TC"]])
+            pricing.clear_tax_exemption("POS-INV-100", "Main Till")
+            with self.subTest("clear"):
+                self.assertEqual(len(captured), 2)
+                self.assertNotIn("VAT Exempt Output - TC", captured[-1][1])
+            pricing.override_line_price("POS-INV-100", "Main Till", item_row_name="ITEM-ROW-1",
+                                        new_rate=18500, reason="PRICE-MATCH")
+            with self.subTest("override"):
+                self.assertEqual([rate for rate, _ in captured[-1:]], [18500])
+
     def test_price_override_refused_when_allow_rate_change_disabled(self):
         pricing, _ = self._import_pricing_actions()
         self.profile["allow_rate_change"] = 0

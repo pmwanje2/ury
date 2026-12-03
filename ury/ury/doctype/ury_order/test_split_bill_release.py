@@ -289,7 +289,8 @@ class TestSplitBillAndPrintRelease(unittest.TestCase):
 
         result = self.order.split_bill(invoice.name, [{"name": "line-1", "qty": 1}])
 
-        self.assertEqual(result, {"source_invoice": "POS-INV-1", "new_invoice": "POS-INV-SPLIT"})
+        self.assertEqual(result, {"source_invoice": "POS-INV-1", "new_invoice": "POS-INV-SPLIT",
+                                  "covers": {"source": 0, "new": [0]}})
 
     def _wire_context(self, invoice, user="captain_a@example.com"):
         table = Doc(
