@@ -919,6 +919,23 @@ def _resolve_efris_code(tax_category: str | None, item_tax_template: str | None,
     return "03"  # URA EFRIS "03" = Exempt ("02" = Zero-rated, "04" = Deemed)
 
 
+def _replace_exemption_taxes(doc, rows):
+    doc.set("taxes", rows)
+    if doc.get("custom_split_balance"):
+        # The saved maps belong to the old tax objects. A replacement can reuse
+        # their Python ids before the next native tax pass.
+        doc.flags.ury_split_tax_scopes = {}
+        doc.flags.ury_split_fixed_fees = {}
+
+
+def _update_exempt_item_rates(doc, item, template_rates):
+    scopes = getattr(doc.flags, "ury_split_tax_scopes", None) or {}
+    for tax in doc.get("taxes") or ():
+        rates = scopes.get(id(tax))
+        if rates is not None and item.name in rates and tax.get("charge_type") != "Actual":
+            rates[item.name] = template_rates.get(tax.get("account_head"), tax.get("rate"))
+
+
 @frappe.whitelist(methods=["POST"])
 def apply_tax_exemption(
     invoice: str,
@@ -1047,14 +1064,16 @@ def apply_tax_exemption(
             template_rows = _load_template_tax_rows(resolved_template)
             doc.tax_category = resolved_category
             doc.taxes_and_charges = resolved_template
-            doc.set("taxes", template_rows + preserved_tips)
+            _replace_exemption_taxes(doc, template_rows + preserved_tips)
         else:
             details = frappe.get_all(
                 "Item Tax Template Detail",
                 filters={"parent": resolved_item_tpl, "parenttype": "Item Tax Template"},
-                fields=["tax_type", "tax_rate"],
+                fields=["tax_type", "tax_rate", "not_applicable"],
             )
-            rate_map = {d.get("tax_type"): flt(d.get("tax_rate")) for d in (details or []) if d.get("tax_type")}
+            rate_map = {d["tax_type"]: "N/A" if d.get("not_applicable") else flt(d.get("tax_rate"))
+                        for d in details or [] if d.get("tax_type")}
+            _update_exempt_item_rates(doc, target_row, rate_map)
             target_row.item_tax_template = resolved_item_tpl
             target_row.item_tax_rate = json.dumps(rate_map)
             target_row.custom_efris_tax_category = efris_code
@@ -1117,14 +1136,18 @@ def clear_tax_exemption(
             or (tip_account and r.get("account_head") == tip_account)
         ]
 
+        items = [row for row in doc.get("items") or [] if row.get("item_tax_template")]
+        keep_split_rows = (doc.get("custom_split_balance") and items
+                           and (not doc.get("tax_category") or doc.get("taxes_and_charges") == default_tpl))
+        if not keep_split_rows:
+            doc.taxes_and_charges = default_tpl or ""
+            _replace_exemption_taxes(doc, (_load_template_tax_rows(default_tpl) if default_tpl else []) + preserved_tips)
         doc.tax_category = ""
-        doc.taxes_and_charges = default_tpl or ""
-        doc.set("taxes", (_load_template_tax_rows(default_tpl) if default_tpl else []) + preserved_tips)
-        for row in doc.get("items") or []:
-            if row.get("item_tax_template"):
-                row.item_tax_template = ""
-                row.item_tax_rate = "{}"
-                row.custom_efris_tax_category = ""
+        for row in items:
+            row.item_tax_template = ""
+            row.item_tax_rate = "{}"
+            row.custom_efris_tax_category = ""
+            _update_exempt_item_rates(doc, row, {})
 
         doc.custom_tax_exempt = 0
         doc.custom_tax_exempt_reason = ""
@@ -1343,11 +1366,10 @@ def match_service_charge_rule(doc, profile) -> dict[str, Any] | None:
     pax = getattr(getattr(doc, "flags", None), "ury_group_covers", None)
     if pax is None:
         pax = cint(doc.get("no_of_pax"))
-        if doc.get("custom_split_group") and json.loads(doc.get("custom_split_balance") or "{}").get("covers_conserved"):
-            pax = sum(cint(row.no_of_pax) for row in frappe.get_all(
-                "POS Invoice", filters={"custom_split_group": doc.custom_split_group, "docstatus": ["<", 2]},
-                fields=["no_of_pax"],
-            ))
+        if group := doc.get("custom_split_group"):
+            from ury.ury_pos.covers import split_group_covers
+
+            pax = split_group_covers(group, [doc])
 
     exact_matches: list[dict[str, Any]] = []
     wildcard_matches: list[dict[str, Any]] = []

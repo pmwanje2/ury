@@ -248,7 +248,8 @@ def apply_disposable_items(doc, method=None):
 
     if is_dine_in:
         n_pax = flt(doc.get("no_of_pax")) if doc.get("custom_split_group") else flt(doc.get("no_of_pax")) or 1
-        for table_disposable in pos_profile.get("table_disposables") or []:
+        table_items = pos_profile.get("table_disposables") if n_pax > 0 else ()
+        for table_disposable in table_items or ():
             key = table_disposable.item
             qty = flt(table_disposable.qty) * n_pax
             if key in disposables_dict:

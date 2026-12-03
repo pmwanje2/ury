@@ -727,22 +727,6 @@ def _invoice_item_shares(invoice):
     ).get("share") for row in invoice.items}
 
 
-@frappe.whitelist(methods=["POST"])
-def split_check_multi(source_invoice, splits=None, mode="manual", split_count=None,
-                      approval_token=None, reason=None, reason_note=None, guest_labels=None, covers=None):
-    from ury.ury.doctype.ury_order.ury_order import split_check_multi as split
-
-    return split(source_invoice, splits, mode, split_count, approval_token, reason, reason_note, guest_labels, covers)
-
-
-@frappe.whitelist(methods=["POST"])
-def split_bill(source_invoice, items_to_move, customer=None, guest_label=None, approval_token=None,
-               reason=None, reason_note=None, approval=None, covers=None):
-    from ury.ury.doctype.ury_order.ury_order import split_bill as split
-
-    return split(source_invoice, items_to_move, customer, guest_label, approval_token, reason, reason_note, approval, covers)
-
-
 @frappe.whitelist()
 def get_split_group(invoice):
     pos_invoice = frappe.get_doc("POS Invoice", invoice)

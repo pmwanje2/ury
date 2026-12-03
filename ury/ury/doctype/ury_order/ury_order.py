@@ -1856,6 +1856,7 @@ def _plan_split_checks(source, splits, mode, split_count):
         frappe.throw(_("A linked item has no parent on this check."))
     quantities = {item.name: Decimal(str(item.qty)) for item in roots}
     explicit = {}
+    explicit_totals = defaultdict(Fraction)
     if mode == "even":
         count = _split_decimal(split_count)
         if not 2 <= count <= _MAX_SPLIT_CHECKS or count % 1:
@@ -1887,6 +1888,9 @@ def _plan_split_checks(source, splits, mode, split_count):
                     frappe.throw(_("Select each parent item only once per check."))
                 if selection.get("share") is not None:
                     plan[name], explicit[len(plans), name] = _selection_share(selection, quantities[name])
+                    explicit_totals[name] += explicit[len(plans), name]
+                    if explicit_totals[name] >= 1:
+                        frappe.throw(coded_message("SPLIT-SHARE-INVALID", _("Use a whole quantity to move an entire line.")))
                 else:
                     plan[name] = _split_decimal(selection.get("qty"))
             plans.append(plan)
@@ -1967,9 +1971,15 @@ def split_check_multi(source_invoice, splits=None, mode="manual", split_count=No
             splits = frappe.parse_json(splits)
         plans, shares = _plan_split_checks(source, splits, mode, split_count)
         if isinstance(covers, str):
-            covers = json.loads(covers)
+            try:
+                covers = json.loads(covers)
+            except (ValueError, TypeError):
+                frappe.throw(coded_message("SPLIT-COVERS-INVALID", _("Enter a list of guest counts.")))
         if isinstance(guest_labels, str):
-            guest_labels = json.loads(guest_labels)
+            try:
+                guest_labels = json.loads(guest_labels)
+            except (ValueError, TypeError):
+                frappe.throw(_("Enter one guest label per new check."), frappe.ValidationError)
         if guest_labels is None:
             guest_labels = [None] * len(plans)
         if not isinstance(guest_labels, list) or len(guest_labels) != len(plans):
@@ -2510,17 +2520,17 @@ def consolidate_checks(destination, sources):
     """
     source_tenders, carried_room = _validate_and_collect_source_tenders(destination, sources)
     checks = [destination, *sources]
-    legacy_covers = {}
-    conserved_covers = 0
+    from ury.ury_pos.covers import split_group_covers
+
+    groups = defaultdict(list)
+    independent = 0
     for check in checks:
-        group = check.get("custom_split_group")
-        snapshot = json.loads(check.get("custom_split_balance") or "{}")
-        pax = cint(check.get("no_of_pax"))
-        if group and not snapshot.get("covers_conserved"):
-            legacy_covers[group] = max(pax, legacy_covers.get(group, 0))
+        if group := check.get("custom_split_group"):
+            groups[group].append(check)
         else:
-            conserved_covers += pax
-    destination.no_of_pax = conserved_covers + sum(legacy_covers.values())
+            independent += cint(check.get("no_of_pax"))
+    destination.no_of_pax = independent + sum(split_group_covers(group, participants, merging=True)
+                                               for group, participants in groups.items())
     destination.flags.ury_covers_conserved = True
     _validate_merge_service_terms(checks)
     if any(check.get("custom_split_group") or check.get("custom_split_balance") for check in checks):
@@ -8142,10 +8152,10 @@ def change_order_type(
                 )
 
     pax = no_of_pax if no_of_pax is not None else inv.get("no_of_pax")
-    if inv.get("custom_split_group") and inv.get("no_of_pax") == 0 and pax in (None, "", 0, "0"):
+    if (inv.get("custom_split_group") or inv.get("custom_split_from")) and inv.get("no_of_pax") == 0 and pax in (None, "", 0, "0"):
         inv.no_of_pax = 0
     else:
-        inv.no_of_pax = _validate_dine_in_pax(1 if pax is None else pax, order_type, pos_prof)
+        inv.no_of_pax = _validate_dine_in_pax((pax or 1) if no_of_pax is None else pax, order_type, pos_prof)
     inv.order_type = order_type
     if order_type == "Dine In":
         if table:

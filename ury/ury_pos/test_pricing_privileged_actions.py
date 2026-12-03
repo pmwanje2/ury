@@ -640,6 +640,10 @@ class TestPricingPrivilegedActions(unittest.TestCase):
     def setUp(self):
         self.h = FakeFrappeHarness()
         self.override_stub = _make_override_stub(self.h)
+        # Authorization resolves this module again when a privileged action runs.
+        override_modules = patch.dict(sys.modules, {"ury.ury_pos.override": self.override_stub})
+        override_modules.start()
+        self.addCleanup(override_modules.stop)
 
         # Profile with allow_rate_change=1, service charge 10% for Dine In >= 4 pax, Tips Payable account
         self.profile = FakeDoc({

@@ -277,6 +277,10 @@ def _partition_line_share(row, rho, tax_details, parent, child, cp, bp):
             if field in parent:
                 parent[field] = _amount(_units(row.get(field), places) - moved, places)
                 child[field] = _amount(moved, places)
+        if net in parent:
+            for _, left, right in inclusive:
+                left[prefix + "taxable_amount"] = parent[net]
+                right[prefix + "taxable_amount"] = child[net]
 
 
 def _partition_tax(tax, index, details, ratios, fallback, currency_places, base_places, source, child, rule, detail_parts):
@@ -410,8 +414,10 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
             "SPLIT-ALLOCATION-LOCKED", _("The original service charge allocation cannot be determined."),
         ))
 
-    source = {"items": {}, "taxes": [], "details": [], "header": {}, "covers_conserved": 1}
-    child = {"items": {}, "taxes": [], "details": [], "header": {}, "covers_conserved": 1}
+    source = {"items": {}, "taxes": [], "details": [], "header": {}}
+    child = {"items": {}, "taxes": [], "details": [], "header": {}}
+    if splitting or (saved and saved.get("covers_conserved")):
+        source["covers_conserved"] = child["covers_conserved"] = 1
     ratios_by_name = {}
     # Match ERPNext's stock ledger rounding on actual POS documents.
     stock_places = (frappe.get_precision("Stock Ledger Entry", "actual_qty")
@@ -796,13 +802,13 @@ def reprice_split_discount(checks, *, precisions=None):
         yield [doc for doc, _ in active]
         if precisions is not None:
             for doc, prior in active:
-                snapshot, _ = allocate_split_balances(doc, {}, *precisions(doc, doc.get("company")))
+                snapshot, _ = allocate_split_balances(doc, {}, *precisions(doc, doc.get("company")), splitting=False)
                 for row in doc.items:
                     previous_line = prior["items"].get(_billing_key(prior, row), {})
                     if "share" in previous_line:
                         snapshot["items"][row.name]["share"] = previous_line["share"]
-                if not prior.get("covers_conserved"):
-                    snapshot.pop("covers_conserved", None)
+                if prior.get("covers_conserved"):
+                    snapshot["covers_conserved"] = 1
                 for field in ("service_share", "service_allocation", "service_ranges", "original_service_allocation"):
                     if field in prior:
                         snapshot[field] = prior[field]
@@ -819,7 +825,7 @@ def reprice_split_discount(checks, *, precisions=None):
 
 def refresh_split_service_balance(doc, prior, allocation, places):
     """Replace the service rows while retaining historical item and tax rounding."""
-    priced, _ = allocate_split_balances(doc, {}, *places)
+    priced, _ = allocate_split_balances(doc, {}, *places, splitting=False)
     set_split_balance(doc, priced, [row.name for row in doc.items])
 
     kinds = {"Service Charge", "Service Charge Tax"}
@@ -1245,7 +1251,7 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
         delta.set_qty_as_per_stock_uom()
         delta.calculate_taxes_and_totals()
         delta.flags.ury_split_discount_reprice = _DISCOUNT_REPRICE
-        increment, _ = allocate_split_balances(delta, {}, *places)
+        increment, _ = allocate_split_balances(delta, {}, *places, splitting=False)
         # A round on this check continues its original ordered tax chain.
         for index, (prior, added) in enumerate(zip(remainder["taxes"], increment["taxes"])):
             if (not _matching_tax_account(prior, added) or _tax_pricing_rule(prior) != _tax_pricing_rule(added)
@@ -1257,6 +1263,8 @@ def refresh_order_balance(check, previous_rows, currency_places, base_places, *,
         set_split_balance(delta, increment, [row.name for row in delta.items])
         # A quantity increase has the same child name in both fragments.
         balance, _ = combine_split_balances([retained, delta], *places, line_keys={name: name for name in current})
+        if not saved.get("covers_conserved"):
+            balance.pop("covers_conserved", None)
     else:
         balance = remainder
     for row in check.items:
@@ -1368,6 +1376,7 @@ def restore_split_balance(doc, snapshot):
                 validate_taxes_and_charges(tax)
                 validate_inclusive_tax(tax, {"taxes": tax_rows})
             except frappe.ValidationError:
+                frappe.clear_last_message()
                 valid = False
         if not valid:
             invalid_rules.add(index + 1)
