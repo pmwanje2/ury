@@ -1,9 +1,11 @@
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { call, db } from '@ury/core';
 import { initI18n } from '../src/i18n';
+import { showToast } from '@ury/ui';
+import * as invoices from '../src/lib/invoice-api';
 import { within } from '@testing-library/react';
 import Orders from '../src/pages/Orders';
 import { useRootStore } from '../src/store/root-store';
@@ -58,7 +60,13 @@ Object.assign(useRootStore, { getState: () => ({ orders: state.orders ?? [state.
 vi.mock('../src/store/pos-store', () => ({ usePOSStore: () => ({
   posProfile: state.profile, paymentModes: ['Cash'], fetchPaymentModes: vi.fn(),
 }) }));
-vi.mock('../src/components/BillMergeDialog', () => ({default: (props: unknown) => { state.merge(props); return null; }}));
+vi.mock('../src/components/BillMergeDialog', async importOriginal => {
+  const {default: Dialog} = await importOriginal<typeof import('../src/components/BillMergeDialog')>();
+  return {default: (props: ComponentProps<typeof Dialog>) => {
+    state.merge(props);
+    return props.open ? <Dialog {...props}/> : null;
+  }};
+});
 vi.mock('../src/components/BillSplitDialog', () => ({default: (props: unknown) => { state.split(props); return null; }}));
 vi.mock('../src/components/MergedBillPanel', () => ({default: () => <div data-testid="merged-panel"/>}));
 vi.mock('../src/lib/print', () => ({ printOrder: vi.fn().mockResolvedValue(undefined) }));
@@ -193,4 +201,59 @@ it('rechecks which siblings are open before showing the menu', async () => {
   const actions = within(container).getByRole('button',{name:'Order actions'});
   await act(async () => actions.click());
   expect(within(actions.parentElement!).queryByRole('button',{name:'Recombine'})).toBeNull();
+});
+
+it.each(['Take Away','Delivery'])('labels a tableless %s split group with its order type', async orderType => {
+  state.orders = ['A','B'].map((name,i) => ({...freshOrder(), name, order_type:orderType,
+    restaurant_table:null, custom_split_group:'G', split_index:i+1, split_total:2, rounded_total:49000, currency:'UGX'}));
+  await renderOrders();
+  const heading = within(container).getByRole('heading', {name:/2 checks · UGX 98,000/});
+  expect(heading).not.toHaveTextContent(/Table\s*·/);
+  expect(heading).toHaveTextContent(orderType + ' · 2 checks · UGX 98,000');
+});
+
+it('opens Actions on a non-split check without reloading either panel', async () => {
+  state.items = [{name:'row',qty:1,item_name:'Tea',amount:5,rate:5}];
+  await renderOrders();
+  const calls = () => vi.mocked(call.get).mock.calls.filter(([method]) => method.endsWith('get_split_group')).length;
+  const before = calls();
+  const mergedPanel = within(container).getByTestId('merged-panel');
+  await act(async () => within(container).getByRole('button',{name:'Order actions'}).click());
+  expect(calls()).toBe(before);
+  expect(within(container).getByTestId('merged-panel')).toBe(mergedPanel);
+});
+
+it('keeps the active strip and Recombine action visible during background refresh', async () => {
+  splitTable();
+  await renderOrders();
+  const header = container.querySelector<HTMLElement>('.order-detail-pane .sticky')!;
+  const actions = within(header).getByRole('button',{name:'Order actions'});
+  const chip = within(header).getByRole('button',{name:/2\/2.*B/});
+  let finish!: (value: {message:{invoices:Record<string,unknown>[]}}) => void;
+  vi.mocked(call.get).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => actions.click());
+  expect(header).not.toHaveTextContent(/loading/i);
+  expect(chip).toBeInTheDocument();
+  expect(within(actions.parentElement!).getByRole('button',{name:'Recombine'})).toBeEnabled();
+  await act(async () => finish({message:{invoices:state.members.map(row => ({...row,docstatus:1}))}}));
+  expect(within(actions.parentElement!).queryByRole('button',{name:'Recombine'})).toBeNull();
+});
+
+it('prompts for reprint after merging a printed non-split primary from Orders', async () => {
+  state.order.invoice_printed = 1;
+  state.items = [{name:'row',qty:1,item_name:'Tea',amount:5,rate:5}];
+  vi.spyOn(invoices,'getLinkedMergeSecondaries').mockResolvedValue([]);
+  vi.spyOn(invoices,'getMergeBillCandidates').mockResolvedValue({hasMore:false, data:[
+    {...freshOrder(),name:'SECOND'} as invoices.MergeBillCandidate,
+  ]});
+  const merge = vi.spyOn(invoices,'mergeBills').mockResolvedValue({status:'success',message:'',name:state.order.name});
+  const info = vi.spyOn(showToast,'info');
+  await renderOrders();
+  await act(async () => within(container).getByRole('button',{name:'Order actions'}).click());
+  await act(async () => within(container).getByRole('button',{name:'Merge bill'}).click());
+  const dialog = within(document.body).getByRole('dialog');
+  await act(async () => within(dialog).getByRole('checkbox',{name:/SECOND/}).click());
+  await act(async () => within(dialog).getByRole('button',{name:'Merge bills'}).click());
+  expect(merge).toHaveBeenCalledWith(state.order.name, 'SECOND', undefined);
+  expect(info).toHaveBeenCalledWith('Print the updated check.');
 });

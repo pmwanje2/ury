@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import SplitGroupPanel from "./SplitGroupPanel";
 import { getSplitGroup, type SplitGroupInvoice } from "../lib/invoice-api";
 
@@ -22,4 +22,14 @@ it('marks the active check and offers recombine', async () => {
   expect(chip).toHaveAttribute('aria-current','true');
   (await screen.findByRole('button',{name:/recombine/i})).click();
   expect(onRecombine).toHaveBeenCalledWith({primary:'A', secondaries:['B']});
+});
+
+it('isolates the full-precision chip amount from the surrounding guest text', async () => {
+  const members = [check('A','Mary',1), check('B','Jane',2)].map(row => ({
+    ...row, currency:'KWD', rounded_total:12.3,
+  }));
+  vi.mocked(getSplitGroup).mockResolvedValue({current:'A', group:'G', invoices:members});
+  render(<SplitGroupPanel invoiceName="A" onOpenInvoice={vi.fn()} />);
+  const chip = await screen.findByRole('button', {name:/Jane/});
+  expect(within(chip).getByText('KWD 12.300').tagName).toBe('BDI');
 });

@@ -58,3 +58,14 @@ it('orders other checks by table and disables incompatible order types', async (
   expect(boxes[0]).toHaveTextContent('SAME');
   expect(screen.getByRole('checkbox',{name:/TAKEAWAY/})).toBeDisabled();
 });
+
+it('separates the paid status from the guest name in the sibling section', async () => {
+  getLinkedMergeSecondariesMock.mockResolvedValue([]);
+  getMergeBillCandidatesMock.mockResolvedValue({data:[],hasMore:false});
+  const loadSiblings = vi.fn().mockResolvedValue([
+    {name:'A', docstatus:0}, {name:'B', docstatus:1, custom_guest_label:'Mary Jones'},
+  ]);
+  render(<BillMergeDialog open invoiceName="A" loadSiblings={loadSiblings} onConfirm={vi.fn()} onOpenChange={vi.fn()} />);
+  const box = await screen.findByRole('checkbox', {name:/Mary Jones/});
+  expect(box.closest('label')).toHaveTextContent('Mary Jones · bill_split.paid_bill');
+});
