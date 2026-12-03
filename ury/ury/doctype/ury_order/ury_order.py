@@ -2277,15 +2277,13 @@ def _discard_added_check(source, destination, company, split_consolidation, rese
             actor=frappe.session.user,
         )
 
-    if split_consolidation:
-        # The normal draft discard guard stays in force for all other calls.
-        source.flags.ury_added_check_discard = _ADDED_CHECK_DISCARD
-        try:
-            source.discard()
-        finally:
-            source.flags.ury_added_check_discard = None
-    else:
+    source.flags.ury_added_check_discard = _ADDED_CHECK_DISCARD
+    source.flags.ury_added_to_check = destination.name
+    try:
         source.discard()
+    finally:
+        source.flags.ury_added_check_discard = None
+        source.flags.ury_added_to_check = None
     source.db_set("cancel_reason", _("Added to check {0}").format(destination.name))
 
 
