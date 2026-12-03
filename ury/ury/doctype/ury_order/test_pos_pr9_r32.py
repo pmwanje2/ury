@@ -71,7 +71,7 @@ class TestRationalAllocation(unittest.TestCase):
             unit = Decimal(1).scaleb(-places)
             # (parent quantity, moved, linked quantity, modifier minor units, expected modifier share)
             for qty, moved, linked_qty, minor, share in (
-                (14, 5, 7, 21, 8), (14, 5, 7, -21, -8), (3, 1, 3, 5, 2), (7, 2, 7, 5, 1),
+                (14, 5, 7, 21, 7), (14, 5, 7, -21, -7), (3, 1, 3, 5, 1), (7, 2, 7, 5, 1),
                 (Decimal("10000.0001"), 5000, Decimal("10000.0001"), 200000003, 100000000),
             ):
                 with self.subTest(currency=currency, qty=qty, minor=minor):
@@ -90,8 +90,8 @@ class TestRationalAllocation(unittest.TestCase):
                     # Shareable fractional UOM for the large near-half control.
                     if qty != int(qty) and not frappe.db.exists("Item", "dish"):
                         frappe.get_doc(dict(doctype="Item", name="dish", item_code="dish", custom_is_shareable=1)).db_insert()
-                    plan, = ury_order._plan_split_checks(doc, [[dict(name=dish.name, qty=moved)]], "manual", None)
-                    rest, child = allocate_split_balances(doc, plan, places, places)
+                    (plan,), (shares,) = ury_order._plan_split_checks(doc, [[dict(name=dish.name, qty=moved)]], "manual", None)
+                    rest, child = allocate_split_balances(doc, plan, places, places, shares=shares)
                     expected = moved * rate + share * unit
                     self.assertEqual(Decimal(str(child["items"][side.name]["amount"])), share * unit)
                     self.assertEqual(Decimal(str(child["header"]["grand_total"])), expected)

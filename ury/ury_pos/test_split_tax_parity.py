@@ -1,7 +1,6 @@
 """Accounting regressions using the same persisted fields as POS Invoice."""
 import json
 import unittest
-from decimal import Decimal
 from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,6 +11,7 @@ from ury.ury.doctype.ury_order import test_split_bill_release as fixtures
 class SplitTaxParity(unittest.TestCase):
     def setUp(self):
         harness = fixtures.TestSplitBillAndPrintRelease()
+        harness.load_print_api = False
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         from ury.ury_pos import split_balances
@@ -47,7 +47,7 @@ class SplitTaxParity(unittest.TestCase):
         self.assertEqual([p["details"][0]["amount"] for p in parts], [29, 30])
 
     def test_invertible_company_currency(self):
-        parts = self.allocate([11, 11], [11, 11], [7400, 7363], {"1": 1}, rate=3700, cp=2)
+        parts = self.allocate([11, 11], [11, 11], [7363, 7400], {"0": 1}, rate=3700, cp=2)
         self.assertEqual(parts[0]["header"]["grand_total"], 13)
         self.assertEqual(parts[0]["header"]["base_grand_total"], 48100)
 

@@ -134,6 +134,7 @@ class TestDiscardFlags(unittest.TestCase):
         from ury.ury.doctype.ury_order import test_split_bill_release as fixtures
 
         harness = fixtures.TestSplitBillAndPrintRelease()
+        harness.load_print_api = False
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         self.order = harness.order

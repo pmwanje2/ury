@@ -1104,9 +1104,14 @@ def split_bill(
         parent_move = move_map.get(parent.name, 0)
         if parent_move > 0 and flt(parent.qty) > 0:
             ratio = min(1.0, parent_move / flt(parent.qty))
-            move_map[child.name] = round(flt(child.qty) * ratio, 6)
             if parent.name in shares:
-                shares[child.name] = shares[parent.name]
+                rho = shares[child.name] = shares[parent.name]
+                piece = Decimal(str(child.qty)) * rho.numerator / rho.denominator
+                move_map[child.name] = float(piece.quantize(_SHARE_UNIT, rounding=ROUND_DOWN))
+                if not move_map[child.name]:
+                    frappe.throw(coded_message("SPLIT-SHARE-INVALID", _("The modifier share is too small.")))
+            else:
+                move_map[child.name] = round(flt(child.qty) * ratio, 6)
             moved_children.add(child.name)
     if any(move_map.get(row.name) and cint(row.get("custom_is_modifier")) and row.name not in moved_children
            for row in source.items):
@@ -1830,7 +1835,11 @@ def _selection_share(selection, quantity):
         p, q = map(int, parts)
         if 1 <= p < q <= 20:
             qty = (quantity * p / Decimal(q)).quantize(_SHARE_UNIT, rounding=ROUND_DOWN)
-            if selection.get("qty") is None or _split_decimal(selection["qty"]) == qty:
+            try:
+                matches = selection.get("qty") is None or Decimal(str(selection["qty"])) == qty
+            except InvalidOperation:
+                matches = False
+            if qty > 0 and matches:
                 return qty, Fraction(p, q)
     frappe.throw(coded_message("SPLIT-SHARE-INVALID", _("Specify a valid share and matching quantity.")))
 
@@ -1893,9 +1902,12 @@ def _plan_split_checks(source, splits, mode, split_count):
         for name, qty in list(plan.items()):
             if qty <= 0 or allocated[name] + qty > quantities[name]:
                 frappe.throw(_("Split quantities exceed the available quantity or precision."))
-            absolute = (Fraction(1, int(count)) if mode == "even" else
-                        explicit.get((index, name), Fraction(qty) / Fraction(quantities[name])))
             remaining = remaining_shares[name]
+            if mode == "even":
+                absolute = Fraction(1, int(count))
+            else:
+                qty_ratio = Fraction(qty) / Fraction(quantities[name] - allocated[name])
+                absolute = explicit.get((index, name), remaining * qty_ratio)
             if absolute > remaining or remaining <= 0:
                 frappe.throw(coded_message("SPLIT-SHARE-INVALID", _("Split shares exceed the available line.")))
             local[name] = absolute / remaining

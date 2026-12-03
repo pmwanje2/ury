@@ -61,7 +61,7 @@ class TestKitchenAudit(unittest.TestCase):
             with self.subTest(currency=currency):
                 doc, _ = self.nested_dishes(currency, places)
                 selection = [[dict(name=doc.items[1].name, qty=1)]]
-                plan, = order._plan_split_checks(doc, selection, "manual", None)
+                (plan,), _ = order._plan_split_checks(doc, selection, "manual", None)
                 child = self.kitchen.split(doc, [row for row in doc.items if row.name in plan])
                 self.assertCountEqual([row.item_code for row in child.items], ["Salad", "Dressing", "Salt", "Oil"])
                 self.assertEqual((doc.grand_total, child.grand_total), (100, 106))

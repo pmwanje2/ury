@@ -9,6 +9,7 @@ from ury.ury.doctype.ury_order import test_split_bill_release as fixtures
 class SplitCovers(unittest.TestCase):
     def setUp(self):
         harness = fixtures.TestSplitBillAndPrintRelease()
+        harness.load_print_api = False
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         self.h = harness

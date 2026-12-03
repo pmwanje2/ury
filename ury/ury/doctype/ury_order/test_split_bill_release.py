@@ -65,6 +65,8 @@ class FakePdfWriter:
 
 
 class TestSplitBillAndPrintRelease(unittest.TestCase):
+    load_print_api = True
+
     def setUp(self):
         self.framework = MagicMock()
         self.framework.PermissionError = PermissionError
@@ -145,10 +147,11 @@ class TestSplitBillAndPrintRelease(unittest.TestCase):
             "ury.ury.doctype.ury_order.ury_order",
             root / "doctype/ury_order/ury_order.py",
         )
-        self.print_api = self._load(
-            "ury.ury.api.ury_print",
-            root / "api/ury_print.py",
-        )
+        if self.load_print_api:
+            self.print_api = self._load(
+                "ury.ury.api.ury_print",
+                root / "api/ury_print.py",
+            )
 
     def enterContext(self, context):
         context.__enter__()

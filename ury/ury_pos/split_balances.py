@@ -422,7 +422,7 @@ def allocate_split_balances(check, move_map, currency_places, base_places, *, sp
         parent_values, child_values = _partition(
             LINE_AMOUNTS, row, {"*": ratio, "stock_qty": qty_ratio}, currency_places, base_places, stock_places=stock_places,
         )
-        held = Fraction(saved["items"][_billing_key(saved, row)].get("share", 1)) if saved else Fraction(1)
+        held = Fraction(saved["items"].get(_billing_key(saved, row), {}).get("share", 1)) if saved else Fraction(1)
         for values, part in ((parent_values, held * (1-ratio)), (child_values, held * ratio)):
             if 0 < part < 1:
                 values["share"] = str(part)
