@@ -16,6 +16,7 @@ vi.mock("../i18n", () => ({
   t: (key: string) => key,
 }));
 
+import { showToast } from '@ury/ui';
 import BillMergeDialog from "./BillMergeDialog";
 
 it('preselects open siblings and excludes paid siblings from recombine', async () => {
@@ -29,4 +30,31 @@ it('preselects open siblings and excludes paid siblings from recombine', async (
   expect(screen.getByRole('checkbox',{name:/D/})).toBeDisabled();
   await userEvent.click(screen.getByRole('button',{name:'bill_merge.merge_confirm'}));
   expect(mergeBillsMock).toHaveBeenCalledWith('A',['B','C'],undefined);
+});
+
+it('reminds the cashier to reprint a previously printed primary', async () => {
+  const info = vi.spyOn(showToast, 'info');
+  getLinkedMergeSecondariesMock.mockResolvedValue([]);
+  getMergeBillCandidatesMock.mockResolvedValue({data:[],hasMore:false});
+  mergeBillsMock.mockResolvedValue({name:'A'});
+  const loadSiblings = vi.fn().mockResolvedValue(['A','B'].map(name => ({
+    name, invoice_printed:name === 'A' ? 1 : 0, docstatus:0, order_type:'Dine In',
+  })));
+  render(<BillMergeDialog open mode="recombine" invoiceName="A" loadSiblings={loadSiblings} onConfirm={vi.fn()} onOpenChange={vi.fn()}/>);
+  await screen.findByRole('checkbox',{name:/B/});
+  await userEvent.click(screen.getByRole('button',{name:'bill_merge.merge_confirm'}));
+  expect(info).toHaveBeenCalledWith('bill_merge.reprint_needed');
+});
+
+it('orders other checks by table and disables incompatible order types', async () => {
+  getLinkedMergeSecondariesMock.mockResolvedValue([]);
+  getMergeBillCandidatesMock.mockResolvedValue({data:[
+    {name:'OTHER', restaurant_table:'T-02', order_type:'Dine In'},
+    {name:'SAME', restaurant_table:'T-01', order_type:'Dine In'},
+    {name:'TAKEAWAY', order_type:'Take Away'},
+  ],hasMore:false});
+  render(<BillMergeDialog open invoiceName="A" table="T-01" orderType="Dine In" onConfirm={vi.fn()} onOpenChange={vi.fn()}/>);
+  const boxes = await screen.findAllByRole('checkbox');
+  expect(boxes[0]).toHaveTextContent('SAME');
+  expect(screen.getByRole('checkbox',{name:/TAKEAWAY/})).toBeDisabled();
 });

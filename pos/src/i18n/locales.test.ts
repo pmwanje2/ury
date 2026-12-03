@@ -91,3 +91,11 @@ it.each([['en', en], ['fr', fr], ['es', es], ['ar', ar]] as const)(
     }
   },
 );
+
+import { initI18n, t } from './index';
+it('uses the Arabic dual for exactly two checks', async () => {
+  await initI18n('ar');
+  expect(t('bill_split.check_count', {count:2})).toContain('فاتورتان');
+  expect(t('bill_split.check_count', {count:3})).toContain('فواتير');
+  await initI18n('en');
+});

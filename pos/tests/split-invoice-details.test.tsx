@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { initI18n } from '../src/i18n';
 import SplitInvoiceDetails from '../src/captain/components/SplitInvoiceDetails';
 
 vi.mock('../src/lib/invoice-api', () => ({ getPOSInvoiceItems: vi.fn() }));
@@ -36,4 +37,16 @@ describe('SplitInvoiceDetails guest subtitle', () => {
     expect(screen.getByText('Dr. Elena Rostova')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('CUST-0001 ·');
   });
+});
+
+it('labels remaining discrete portions and preserves weighed decimals', async () => {
+  await initI18n('en');
+  const lines = [
+    {...items[0], qty:0.5, uom:'Glass', item_name:'Wine'},
+    {...items[0], name:'ROW-2', qty:0.6, uom:'kg', item_name:'Fruit', custom_origin_invoice_item:'original'},
+  ];
+  render(<SplitInvoiceDetails invoice={{name:'A',custom_split_group:'G'}} loadedItems={lines} onClose={vi.fn()}/>);
+  expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('Shared ½');
+  expect(screen.getAllByRole('listitem')[1]).toHaveTextContent('0.6 × Fruit');
+  expect(screen.getAllByRole('listitem')[1]).not.toHaveTextContent('Shared');
 });

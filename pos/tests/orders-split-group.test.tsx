@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { call, db } from '@ury/core';
 import { initI18n } from '../src/i18n';
+import { within } from '@testing-library/react';
 import Orders from '../src/pages/Orders';
 import { useRootStore } from '../src/store/root-store';
 
@@ -12,6 +13,10 @@ type Order = Record<string, unknown> & { name: string; waiter: string; customer:
 
 const state = vi.hoisted(() => ({
   order: {} as Order,
+  select: vi.fn(),
+  members: [] as Record<string, unknown>[],
+  items: [] as Record<string, unknown>[],
+  split: vi.fn(), merge: vi.fn(),
   orders: null as Order[] | null,
   profile: { name: 'POS-1', print_format: 'Bill', view_all_status: 1, paid_limit: 10 },
   selectedStatus: 'Outstanding',
@@ -39,12 +44,12 @@ function freshOrder(): Order {
 vi.mock('../src/store/root-store', () => ({
   useRootStore: () => ({
     ordersOwner: state.ordersOwner, ordersBranch: 'Branch A',
-    orders: state.orders ?? [state.order], selectedOrder: state.order, selectedOrderItems: [],
+    orders: state.orders ?? [state.order], selectedOrder: state.order, selectedOrderItems: state.items,
     user: { name: 'cashier@example.com', roles: ['URY Cashier'] },
     selectedOrderTaxes: [], selectedStatus: state.selectedStatus,
     orderLoading: false, selectedOrderLoading: false, error: null, selectedOrderError: null,
     pagination: { currentPage: 1, hasNextPage: false, hasPreviousPage: false },
-    fetchOrders: vi.fn(), selectOrder: vi.fn().mockResolvedValue(true),
+    fetchOrders: vi.fn(), selectOrder: state.select,
     setSelectedStatus: vi.fn(), goToNextPage: vi.fn(),
     goToPreviousPage: vi.fn(), clearSelectedOrder: vi.fn(), orderSearchQuery: '',
   }),
@@ -53,6 +58,9 @@ Object.assign(useRootStore, { getState: () => ({ orders: state.orders ?? [state.
 vi.mock('../src/store/pos-store', () => ({ usePOSStore: () => ({
   posProfile: state.profile, paymentModes: ['Cash'], fetchPaymentModes: vi.fn(),
 }) }));
+vi.mock('../src/components/BillMergeDialog', () => ({default: (props: unknown) => { state.merge(props); return null; }}));
+vi.mock('../src/components/BillSplitDialog', () => ({default: (props: unknown) => { state.split(props); return null; }}));
+vi.mock('../src/components/MergedBillPanel', () => ({default: () => <div data-testid="merged-panel"/>}));
 vi.mock('../src/lib/print', () => ({ printOrder: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../src/lib/realtime', () => ({ getRealtimeSocket: async () => { throw new Error('Offline'); } }));
 
@@ -63,6 +71,11 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   await initI18n('en');
   state.order = freshOrder();
+  state.select.mockReset().mockResolvedValue(true);
+  state.members = [];
+  state.items = [];
+  state.split.mockClear();
+  state.merge.mockClear();
   state.orders = null;
   state.selectedStatus = 'Outstanding';
   state.users = {};
@@ -75,7 +88,7 @@ beforeEach(async () => {
     if (method === 'ury.ury_pos.api.getBranch') return { message: 'Branch A' };
     if (method === 'frappe.client.get_list') return { message: [] };
     if (method === 'frappe.client.has_permission') return { message: { has_permission: false } };
-    if (method === 'ury.ury_pos.api.get_split_group') return { message: { invoices: [], current: 'POS-INV-0001', group: null } };
+    if (method === 'ury.ury_pos.api.get_split_group') return { message: { invoices: state.members, current: 'POS-INV-0001', group: null } };
     if (method === 'frappe.client.get_count') return {message: 2};
     throw new Error(`Unexpected Frappe call: ${method}`);
   });
@@ -108,4 +121,76 @@ it('groups split cards with the total and preserves both split positions', async
   expect(section?.textContent).toContain('98,000');
   expect(section?.textContent).toContain('Split 1 of 2');
   expect(section?.textContent).toContain('Split 2 of 2');
+});
+
+function splitTable() {
+  const members = ['A','B'].map((name,i) => ({...freshOrder(), name, no_of_pax:4, custom_split_group:'G',
+    split_total:2, split_index:i+1, docstatus:0, is_original:i===0}));
+  state.members = members;
+  state.orders = members;
+  state.order = members[1];
+  state.items = [{name:'wine', item_name:'Wine', qty:0.5, uom:'Glass', rate:10, price_list_rate:10, amount:5},
+    {name:'fruit', item_name:'Fruit', qty:0.6, uom:'kg', custom_origin_invoice_item:'fruit-src', rate:10, price_list_rate:10, amount:6}];
+  state.order.items_preview = state.items;
+}
+
+it('uses the live strip members for the menu action, including a primary opened from another queue', async () => {
+  splitTable();
+  await renderOrders();
+  const header = container.querySelector('.order-detail-pane .sticky')!;
+  const actions = within(header as HTMLElement).getByRole('button',{name:'Order actions'});
+  await act(async () => actions.click());
+  const menu = actions.parentElement!;
+  const recombine = within(menu).getByRole('button',{name:'Recombine'});
+  await act(async () => recombine.click());
+  expect(state.merge.mock.lastCall?.[0]).toMatchObject({open:true,mode:'recombine',invoiceName:'A'});
+});
+
+it.each([true,false])('selects the merged primary (listed=%s)', async listed => {
+  splitTable();
+  const primary = state.orders![0];
+  const getDoc = vi.spyOn(db,'getDoc').mockResolvedValue(primary);
+  if (!listed) state.orders = [state.order];
+  await renderOrders();
+  await act(async () => state.merge.mock.lastCall?.[0].onConfirm('A'));
+  expect(state.select).toHaveBeenLastCalledWith(primary);
+  if (!listed) expect(getDoc).toHaveBeenCalledWith('POS Invoice','A');
+});
+
+it('reloads the strip after splitting while the source stays selected', async () => {
+  splitTable();
+  await renderOrders();
+  const fresh = {...state.members[1], name:'C', split_index:3, split_total:3};
+  state.members = [...state.members, fresh];
+  vi.mocked(call.post).mockResolvedValue({message:{new_invoices:['C']}});
+  await act(async () => state.split.mock.lastCall?.[0].onConfirmMulti({mode:'even',splitCount:3}));
+  const header = container.querySelector('.order-detail-pane .sticky')!;
+  expect(within(header as HTMLElement).getByRole('button',{name:/3\/3.*C/})).toBeInTheDocument();
+});
+
+it('keeps copied covers off split cards and displays the same shared portions in the queue and detail', async () => {
+  splitTable();
+  await renderOrders();
+  const section = Array.from(container.querySelectorAll('section')).find(el => el.textContent?.includes('2 checks'))!;
+  expect(section).not.toHaveTextContent('Covers: 4');
+  const detail = container.querySelector('.order-detail-pane')!;
+  for (const surface of [section,detail]) {
+    expect(surface).toHaveTextContent('Shared ½');
+    expect(surface).not.toHaveTextContent('Shared ⅗');
+    expect(surface).toHaveTextContent('0.6');
+  }
+  const header = detail.querySelector('.sticky')!;
+  expect(within(header as HTMLElement).getByRole('button',{name:/1\/2.*A/})).toBeInTheDocument();
+  const items = within(detail as HTMLElement).getByText('Order Items');
+  expect(items.compareDocumentPosition(within(detail as HTMLElement).getByTestId('merged-panel')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('rechecks which siblings are open before showing the menu', async () => {
+  splitTable();
+  state.order.split_group_meta = state.members;
+  await renderOrders();
+  state.members = state.members.map(row => row.name === 'A' ? {...row,docstatus:1} : row);
+  const actions = within(container).getByRole('button',{name:'Order actions'});
+  await act(async () => actions.click());
+  expect(within(actions.parentElement!).queryByRole('button',{name:'Recombine'})).toBeNull();
 });
