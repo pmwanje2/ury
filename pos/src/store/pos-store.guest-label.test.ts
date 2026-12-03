@@ -149,3 +149,10 @@ it.each(['custom_split_group', 'custom_split_from'])('preserves zero covers when
   store().setOrderForUpdate(order.name, order.customer, undefined, [], {message:order} as Parameters<ReturnType<typeof store>['setOrderForUpdate']>[4]);
   expect(store().noOfPax).toBe(0);
 });
+
+it('keeps zero covers on a saved split check with an empty item list', async () => {
+  const order = { ...orderWithItems(null).message, custom_split_group: 'GROUP', no_of_pax: 0, items: [] };
+  getTableOrderMock.mockResolvedValue({ message: order });
+  await usePOSStore.getState().loadTableOrder('T1');
+  expect(usePOSStore.getState()).toMatchObject({ orderId: 'INV-1', activeOrders: [], noOfPax: 0 });
+});

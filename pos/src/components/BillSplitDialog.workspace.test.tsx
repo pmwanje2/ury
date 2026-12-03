@@ -154,3 +154,11 @@ it('loads seat names on demand and labels child checks by sorted seat', async ()
   fireEvent.click(screen.getByText('Confirm split'));
   expect(multi).toHaveBeenCalledWith(expect.objectContaining({guestLabels:['Grace',null]}));
 });
+
+it('describes the share restriction on a disabled pill', async () => {
+  await setup();
+  const riceHalf = screen.getAllByRole('button', { name: '½' })[1];
+  expect(riceHalf).toBeDisabled();
+  expect(riceHalf.getAttribute('aria-describedby')?.split(/\s+/)).toContain('share-restriction');
+  expect(riceHalf).toHaveAccessibleDescription(/This item cannot be shared in this quantity/);
+});

@@ -195,6 +195,33 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     } finally { delete posState.posProfile.business_date_state; }
   });
 
+  it('keeps a saved zero-cover split check clean until the cover count changes', () => {
+    const saved = { ...posState.activeOrders[0], invoiceItemName: 'ROW' };
+    posState.activeOrders = [saved];
+    posState.originalSentItems = [{ invoice_item_name: 'ROW', qty: saved.quantity, rate: saved.price, comment: '' }];
+    posState.orderId = 'CHECK';
+    posState.noOfPax = 0;
+    Object.assign(posState, { tableOrder: { message: {
+      name: 'CHECK', custom_split_group: 'GROUP', no_of_pax: 0,
+      order_type: posState.selectedOrderType, customer: posState.selectedCustomer.id,
+    } } });
+    try {
+      const action = vi.fn();
+      const { rerender } = render(<OrderPanel onCheckAction={action} />);
+      const send = screen.getByRole('button', { name: 'Send' });
+      const split = screen.getByRole('button', { name: 'Split' });
+      expect(send).toBeDisabled();
+      expect(split).toBeEnabled();
+      posState.noOfPax = 1;
+      rerender(<OrderPanel onCheckAction={action} />);
+      expect(send).toBeEnabled();
+      expect(split).toBeDisabled();
+    } finally {
+      posState.tableOrder = null;
+      posState.originalSentItems = [];
+    }
+  });
+
   it('enables clean-check actions and gates them behind Send after a new line', () => {
     const saved = {...posState.activeOrders[0], invoiceItemName:'ROW'};
     const fresh = {...saved, invoiceItemName:undefined, uniqueId:'NEW'};
