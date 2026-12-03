@@ -279,7 +279,7 @@ describe('captain split bill actions', () => {
       .find((candidate) => candidate.textContent?.includes('Soup'));
     expect(item).toBeDefined();
     await act(async () => item!.click());
-    await act(async () => button('Split bill')!.click());
+    await act(async () => button('Confirm split')!.click());
 
     expect(call.post).toHaveBeenCalledWith('ury.ury.doctype.ury_order.ury_order.split_bill', {
       source_invoice: 'POS-INV-1',
@@ -305,7 +305,7 @@ describe('captain split bill actions', () => {
     const item = Array.from(container.querySelectorAll<HTMLElement>('[role="button"]'))
       .find((candidate) => candidate.textContent?.includes('Soup'));
     await act(async () => item!.click());
-    await act(async () => button('Split bill')!.click());
+    await act(async () => button('Confirm split')!.click());
 
     await vi.waitFor(() => expect(boundary.getSplitGroup).toHaveBeenCalledTimes(2));
   });

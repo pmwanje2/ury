@@ -23,6 +23,7 @@ describe.each([['UGX', 1], ['USD', 100], ['KWD', 1000]] as const)(
           { name: 'side', item_name: 'Side', qty: linkedQty, rate: minor / scale / linkedQty,
             amount: minor / scale, custom_parent_line_key: 'dish', custom_is_modifier: 1 },
         ]} />);
+      fireEvent.click(screen.getByRole('button', { name: /[0-9] × Dish/ }));
       fireEvent.change(screen.getByRole('spinbutton', { name: /Dish/ }), { target: { value: String(move) } });
       expect(screen.getByText(formatCurrency(move * rate + share / scale, currency))).toBeVisible();
     });

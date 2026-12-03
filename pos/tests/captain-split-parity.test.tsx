@@ -17,11 +17,12 @@ it('shows the count and combined total on a table with two active checks', async
   expect(screen.getByRole('button')).toHaveTextContent(/2 checks.*98,000/);
 });
 
-const floor = vi.hoisted(() => ({ split: false }));
+const floor = vi.hoisted(() => ({ split: false, refresh: vi.fn(), reload: vi.fn() }));
 vi.mock('../src/captain/hooks/useTableOrderContext', () => ({
   useTableOrderContext: () => ({
     context: { table: {name:'T-04'}, order: {name:'B',custom_split_group:'G'} },
     permissions: { view:true, modify:false, split_bill:floor.split, print_bill:true },
+    refetchContext:floor.refresh, reloadOrder:floor.reload,
     isOrderReady:true, alreadyOrderedLines:[], newOrChangedLines:[], reductionPendingLines:[],
   }),
 }));
@@ -46,4 +47,37 @@ it.each([false,true])('shows the captain strip and gates recombine on split perm
     fireEvent.click(recombine!);
     expect(await screen.findByRole('dialog')).toHaveTextContent('A');
   } else expect(recombine).toBeNull();
+});
+
+it('opens the three workspace modes from the captain actions menu', async () => {
+  await initI18n('en');
+  floor.split = true;
+  render(<MemoryRouter><CaptainOrder/></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button',{name:'More actions'}));
+  fireEvent.click(screen.getByText('Split bill'));
+  expect(screen.getAllByRole('tab').map(tab => tab.id)).toEqual(['split-manual','split-by_seat','split-even']);
+});
+
+vi.mock('../src/components/ManagerApproval', () => ({
+  default: ({onApproved}: {onApproved: (result:{token:string})=>void}) =>
+    <button onClick={()=>onApproved({token:'approved'})}>Approve split</button>,
+}));
+
+it('retries the captain multi-split with approval and refreshes the check', async () => {
+  await initI18n('en');
+  floor.split = true;
+  const post=vi.spyOn(call,'post').mockRejectedValueOnce(Object.assign(new Error('POS-AUTH-REQUIRED'), {
+    pos_auth_challenge:{claim:{action:'split_check_multi',invoice:'B'}},
+  })).mockResolvedValue({message:{new_invoices:['C']}});
+  render(<MemoryRouter><CaptainOrder/></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button',{name:'More actions'}));
+  fireEvent.click(screen.getByText('Split bill'));
+  fireEvent.click(screen.getByRole('tab',{name:/Equal split/}));
+  fireEvent.click(screen.getByRole('button',{name:'Confirm split'}));
+  fireEvent.click(await screen.findByText('Approve split'));
+  await vi.waitFor(()=>expect(floor.reload).toHaveBeenCalledOnce());
+  expect(floor.refresh).toHaveBeenCalledOnce();
+  const endpoint='ury.ury.doctype.ury_order.ury_order.split_check_multi';
+  expect(post).toHaveBeenCalledWith(endpoint,expect.objectContaining({source_invoice:'B',mode:'even',split_count:2}));
+  expect(post).toHaveBeenCalledWith(endpoint,expect.objectContaining({source_invoice:'B',mode:'even',split_count:2,approval_token:'approved'}));
 });
