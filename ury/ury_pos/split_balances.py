@@ -107,10 +107,46 @@ def _fixed_tax_weights(item_names, source_rows, amount):
     return [Decimal(0)] * (len(nets) - 1) + [_decimal(amount)] if nets else []
 
 
+def _native_txn_details(tax, details, conversion_rate, cp, bp):
+    if not details or conversion_rate <= 0:
+        return None
+    if conversion_rate != 1 and conversion_rate * Decimal(1).scaleb(-cp) < Decimal(1).scaleb(-bp):
+        return None
+    sign = -1 if tax.get("add_deduct_tax") == "Deduct" else 1
+    row_total = tax.get("tax_amount_after_discount_amount")
+    if row_total is None:
+        row_total = tax.get("tax_amount")
+    recovered = [dict(item=d.get("item_row"), rate=flt(d.get("rate"))) for d in details]
+    for field in ("amount", "taxable_amount"):
+        running = previous = 0
+        for detail, result in zip(details, recovered, strict=True):
+            base = _units(detail.get(field), bp)
+            running += base
+            if conversion_rate == 1:
+                units = _units(detail.get(field), cp)
+            else:
+                cumulative = flt(Decimal(running).scaleb(-bp) / conversion_rate, cp)
+                if _units(flt(_decimal(cumulative) * conversion_rate, bp), bp) != running:
+                    return None
+                units = _units(cumulative, cp) - previous
+            previous += units
+            result[field] = _amount(units, cp)
+            result["base_" + field] = _amount(base, bp)
+        expected = row_total if field == "amount" else tax.get("net_amount")
+        if expected is not None and (field == "amount" or conversion_rate != 1):
+            if previous != (sign if field == "amount" else 1) * _units(expected, cp):
+                return None
+    return recovered, {r["item"]: sign * _decimal(r["amount"]) for r in recovered}
+
+
 def _tax_detail_allocations(
     tax, details, source_rows, exchange_rate, currency_places, base_places, previous, fixed_fees=None,
 ):
     """Recover transaction detail from native company-currency detail and the tax row."""
+    if fixed_fees is None:
+        native = _native_txn_details(tax, details, exchange_rate, currency_places, base_places)
+        if native is not None:
+            return native
     sign = -1 if tax.get("add_deduct_tax") == "Deduct" else 1
     txn_tax = tax.get("tax_amount_after_discount_amount")
     if txn_tax is None:
@@ -581,6 +617,25 @@ def set_split_balance(doc, snapshot, row_names=None):
     doc.custom_split_balance = json.dumps(snapshot, separators=(",", ":"))
 
 
+def normalize_single_currency_snapshot(snapshot):
+    changed = False
+    for row in (*snapshot["items"].values(), *snapshot["taxes"], *snapshot["details"], snapshot["header"]):
+        for key in tuple(row):
+            if key.startswith("base_") and key[5:] in row and row[key[5:]] != row[key]:
+                row[key[5:]] = row[key]
+                changed = True
+    return changed
+
+
+def single_currency_balance(doc):
+    if _decimal(doc.get("conversion_rate")) != 1 or not doc.get("currency"):
+        return False
+    company_currency = doc.get("company_currency") or frappe.get_cached_value(
+        "Company", doc.get("company"), "default_currency",
+    )
+    return doc.get("currency") == company_currency
+
+
 def get_saved_split_balance(doc):
     flags = getattr(doc, "flags", None)
     working = getattr(flags, "ury_split_balance", None)
@@ -605,6 +660,8 @@ def get_saved_split_balance(doc):
         doc.custom_split_balance = None
         return None
     snapshot = json.loads(raw)
+    if single_currency_balance(doc):
+        normalize_single_currency_snapshot(snapshot)
     if "service_share" not in snapshot and doc.get("custom_split_group"):
         from ury.ury_pos.pricing_actions import recover_legacy_service_share
 
@@ -1228,7 +1285,9 @@ def restore_split_balance(doc, snapshot):
     live_tip = next((row for row in native_taxes if row.get("custom_pos_charge_kind") == "Charged Tip"), None)
     running = _decimal(snapshot["header"].get("net_total"))
     base_running = _decimal(snapshot["header"].get("base_net_total"))
-    for index, data in enumerate(snapshot["taxes"]):
+    rules = _saved_tax_pricing_rules(doc, snapshot)
+    invalid_rules = set()
+    for index, (data, rule) in enumerate(zip(snapshot["taxes"], rules, strict=True)):
         if data.get("custom_pos_charge_kind") == "Charged Tip":
             existing_tip += _decimal(data.get("tax_amount_after_discount_amount"))
             existing_base_tip += _decimal(data.get("base_tax_amount_after_discount_amount"))
@@ -1239,10 +1298,23 @@ def restore_split_balance(doc, snapshot):
         else:
             tax = native
         tax.update(data)
-        tax.charge_type = "Actual"
-        tax.included_in_print_rate = 0
-        tax.row_id = None
-        tax.dont_recompute_tax = 1
+        tax.idx = len(tax_rows) + 1
+        tax.update(rule)
+        valid = bool(rule) and rule.get("row_id") not in invalid_rules
+        if valid and getattr(tax, "doctype", None) == "Sales Taxes and Charges":
+            from erpnext.controllers.accounts_controller import validate_inclusive_tax, validate_taxes_and_charges
+
+            try:
+                validate_taxes_and_charges(tax)
+                validate_inclusive_tax(tax, {"taxes": tax_rows})
+            except frappe.ValidationError:
+                valid = False
+        if not valid:
+            invalid_rules.add(index + 1)
+            tax.charge_type = "Actual"
+            tax.included_in_print_rate = tax.included_in_paid_amount = 0
+            tax.row_id = None
+        tax.dont_recompute_tax = int(tax.charge_type == "Actual")
         sign = -1 if data.get("add_deduct_tax") == "Deduct" else 1
         running += sign * _decimal(data.get("tax_amount_after_discount_amount"))
         base_running += sign * _decimal(data.get("base_tax_amount_after_discount_amount"))
@@ -1258,6 +1330,7 @@ def restore_split_balance(doc, snapshot):
     doc.set("taxes", tax_rows)
     if doc.meta.has_field("item_wise_tax_details"):
         doc.set("item_wise_tax_details", [])
+        item_order = {key: i for i, key in enumerate(allocated_rows)}
         doc._item_wise_tax_details = [
             frappe._dict(
                 item=allocated_rows[detail["item"]],
@@ -1266,7 +1339,7 @@ def restore_split_balance(doc, snapshot):
                 amount=detail.get("base_amount", detail.get("amount")),
                 taxable_amount=detail.get("base_taxable_amount", detail.get("taxable_amount")),
             )
-            for detail in snapshot["details"]
+            for detail in sorted(snapshot["details"], key=lambda d: (d["tax"], item_order[d["item"]]))
             if detail["tax"] in tax_rows_by_index
         ]
         doc.update_item_wise_tax_details = True
