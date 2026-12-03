@@ -74,7 +74,8 @@ const SplitGroupPanel = ({ invoiceName, currency, onOpenInvoice, onPrintInvoice,
               className={cn('h-10 whitespace-nowrap rounded border px-2 text-xs', current && 'border-primary bg-primary-50')}>
               <bdi>{invoice.split_index}/{invoice.split_total}</bdi> · <bdi>{invoice.name}</bdi>
               <span className="mx-1" aria-hidden="true">·</span><span>{formatGuestSubtitle(invoice.custom_guest_label, invoice.customer_name, invoice.customer)}</span>
-              <span> · {formatCurrency(invoice.rounded_total, invoice.currency || currency)}</span>
+              <span aria-hidden="true">·</span>
+              <bdi>{formatCurrency(invoice.rounded_total, invoice.currency || currency, { fixedPrecision: true })}</bdi>
               <span> · {t(invoice.docstatus === 1 ? 'bill_split.paid_bill' : 'bill_split.open_bill')}</span>
             </Button>
             {!current && onPrintInvoice && <Button size="sm" variant="outline" disabled={printingInvoiceName === invoice.name}
