@@ -1072,7 +1072,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         );
       } else {
         setCloseOtherToken(null);
-        setCloseOtherReason(null);
+        if (!soloCloseOther) setCloseOtherReason(null);
         setSubmitError(rawMsg);
       }
     } finally {
@@ -1939,7 +1939,7 @@ function TargetClosingDialog(props: POSClosingDialogProps) {
   }, [props.requiredOpeningId]);
   if (context) return <POSClosingDialog {...props} targetContext={context} />;
   return <div className="p-6" role="status">{error || t('pos_closing.loading')}
-    <Button className="mx-3" onClick={() => props.onOpenChange(false)}>{t('common.close')}</Button>
+    <Button className="mx-3" onClick={() => props.onOpenChange(false)}>{t('common.dismiss')}</Button>
   </div>;
 }
 

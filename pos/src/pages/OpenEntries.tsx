@@ -63,7 +63,7 @@ export default function OpenEntries() {
               </div>
             ) : loading ? (
               <div className="flex items-center justify-center py-8">
-                <Spinner />
+                <Spinner size="lg" />
               </div>
             ) : entries.length === 0 ? (
               <div className="text-center py-8">

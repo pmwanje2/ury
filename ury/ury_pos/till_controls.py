@@ -1253,7 +1253,7 @@ def validate_closing_controls(doc, method=None) -> None:
 				coded_message("AUTH-REQUIRED", _("Manager PIN approval is required to close another person's till.")),
 				frappe.PermissionError,
 			)
-		elif not doc.get("custom_close_approver"):
+		else:
 			doc.custom_close_approver = session_user
 
 	# Gate: Over/Short variance above till tolerance
@@ -1566,7 +1566,9 @@ def list_closed_tills(pos_profile: str, limit: int = 20) -> list[dict[str, Any]]
 @frappe.whitelist(methods=["GET"])
 def get_target_close_context(pos_opening_entry: str):
 	"""Resolve a readable open shift without changing the operator's active outlet."""
-	if not frappe.has_permission("POS Opening Entry", "read", doc=pos_opening_entry):
+	if not frappe.db.exists("POS Opening Entry", pos_opening_entry) or not frappe.has_permission(
+		"POS Opening Entry", "read", doc=pos_opening_entry
+	):
 		frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
 	opening = frappe.get_doc("POS Opening Entry", pos_opening_entry)
 	profile = frappe.get_doc("POS Profile", opening.pos_profile)
@@ -1779,20 +1781,16 @@ def close_till_with_controls(
 	is_other_till = (opening.user or "").casefold() != (frappe.session.user or "").casefold()
 	solo_close_other = is_other_till and not close_other_approval_token
 	clean_other_reason = (close_other_reason or "").strip()
-	if solo_close_other:
-		if not _may_perform_till_privilege(
-			frappe.session.user,
-			profile,
-			"close_other_till",
-			allow_cashier_default=False,
-		):
-			frappe.throw(
-				coded_message("AUTH-REQUIRED", _("A manager must approve this action with their PIN.")),
-				frappe.PermissionError,
-			)
-
-		if not clean_other_reason:
-			frappe.throw(coded_message("CLOSE-OTHER-REASON", _("Enter a reason for closing this shift.")))
+	override_mod = _load_override_module() if solo_close_other else None
+	if solo_close_other and (
+		override_mod is None or not _may_perform_till_privilege(frappe.session.user, profile, "close_other_till")
+	):
+		frappe.throw(
+			coded_message("AUTH-REQUIRED", _("A manager must approve this action with their PIN.")),
+			frappe.PermissionError,
+		)
+	if is_other_till and not clean_other_reason:
+		frappe.throw(coded_message("CLOSE-OTHER-REASON", _("Enter a reason for closing this shift.")))
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
 	checks = _open_checks(profile)
@@ -1866,9 +1864,8 @@ def close_till_with_controls(
 			"pos_profile": profile.name,
 			"pos_opening_entry": opening.name,
 			"opening_user": opening.user,
+			"reason": clean_other_reason,
 		}
-		if clean_other_reason:
-			other_claim["reason"] = clean_other_reason
 		close_other_approval = _require_till_privilege(
 			profile,
 			"close_other_till",
@@ -1894,11 +1891,15 @@ def close_till_with_controls(
 
 	if solo_close_other:
 		closing.custom_close_approver = frappe.session.user
-		_load_override_module()._write_log(
+		override_mod._write_log(
 			requester=frappe.session.user, approver=frappe.session.user,
 			privilege="close_other_till", outcome="Approved", pos_profile=profile.name,
 			company=profile.company, reference_doctype="POS Opening Entry", reference_name=opening.name,
-			reason=clean_other_reason, claim_json="{}", isolated=False,
+			reason=clean_other_reason, isolated=False,
+			claim_json=override_mod._canonical_claim_json({
+				"opening_entry": opening.name, "pos_profile": profile.name,
+				"shift_holder": opening.user, "reason": clean_other_reason, "mode": "solo",
+			}),
 		)
 	if clean_os_reason:
 		closing.custom_over_short_reason = clean_os_reason

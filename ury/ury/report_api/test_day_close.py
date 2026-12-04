@@ -57,12 +57,14 @@ class TestDayCloseFulfilmentBlocker(unittest.TestCase):
 			if doctype == "POS Profile":
 				self.assertEqual(kwargs["filters"], {"branch": "BR-1"})
 				return ["Till"]
-			if doctype == "POS Opening Entry":
-				self.assertEqual(kwargs["filters"], {"pos_profile": ["in", ["Till"]], "docstatus": 1, "status": "Open"})
-				return [entry]
+			self.assertNotEqual(doctype, "POS Opening Entry")
 			return []
 		get_all.side_effect = rows
-		result = get_close_day_checklist("BR-1", "2026-09-04")
+		with patch("ury.ury.report_api.day_close.frappe.get_list", return_value=[entry]) as openings:
+			result = get_close_day_checklist("BR-1", "2026-09-04")
+		self.assertEqual(openings.call_args.args, ("POS Opening Entry",))
+		self.assertEqual(openings.call_args.kwargs["filters"], {"pos_profile": ["in", ["Till"]], "docstatus": 1, "status": "Open"})
+		self.assertEqual(openings.call_args.kwargs["limit_page_length"], 0)
 		self.assertEqual(result["open_tills"], [dict(entry, user_full_name="Jane", open_checks_count=2,
 			close_url="/pos?close_opening=OPEN-1")])
 

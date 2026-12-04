@@ -285,7 +285,11 @@ export const DayClosePage: React.FC = () => {
               <li key={till.name} className="flex flex-wrap items-center gap-3 py-2 text-sm">
                 <strong>{till.pos_profile}</strong>
                 <span>{till.user_full_name || till.user}</span>
-                <time>{till.period_start_date}</time>
+                <time dateTime={till.period_start_date.replace(' ', 'T')}>
+                  {new Date(till.period_start_date.replace(' ', 'T')).toLocaleString(undefined, {
+                    dateStyle: 'medium', timeStyle: 'short',
+                  })}
+                </time>
                 <span>{__('Open checks')}: {till.open_checks_count}</span>
                 <a className="underline" href={till.close_url}>{__('Close shift')}</a>
               </li>
