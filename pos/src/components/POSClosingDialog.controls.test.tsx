@@ -240,10 +240,10 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
     );
   });
 
-  it('requires a handover reason for a solo close and submits without PIN', async () => {
+  it.each([true, false])('requires a handover reason and submits without PIN (resolveTarget=%s)', async (resolveTarget) => {
     const {postSpy} = setupClosingMocks({solo: true, openEntries: [{name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till'}]});
-    usePOSStore.setState({posProfile: null, paymentModes: []});
-    render(<POSClosingDialog open resolveTarget onOpenChange={vi.fn()} requiredOpeningId="OTHER" />);
+    if (resolveTarget) usePOSStore.setState({posProfile: null, paymentModes: []});
+    render(<POSClosingDialog open {...(resolveTarget ? {resolveTarget} : {})} onOpenChange={vi.fn()} requiredOpeningId="OTHER" />);
     fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
     const close = screen.getByRole('button', {name: /^Close POS$/i});
     expect(close).toBeDisabled();
@@ -253,6 +253,29 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
     expect(screen.queryByText(/Manager authorisation required/i)).toBeNull();
     await waitFor(() => expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.till_controls.close_till_with_controls',
       expect.objectContaining({pos_opening_entry: 'OTHER', close_other_reason: 'Handover'})));
+  });
+
+  it('dismisses the targeted dialog error in French', async () => {
+    await initI18n('fr');
+    vi.spyOn(call, 'get').mockRejectedValue(new Error('Unavailable'));
+    const onOpenChange = vi.fn();
+    render(<POSClosingDialog open resolveTarget requiredOpeningId="OTHER" onOpenChange={onOpenChange} />);
+    await screen.findByText(/Unavailable/);
+    fireEvent.click(screen.getByRole('button', {name: 'Fermer'}));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('retains the solo handover reason after a failed submit', async () => {
+    const {postSpy} = setupClosingMocks({solo: true, openEntries: [{name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till'}]});
+    render(<POSClosingDialog open requiredOpeningId="OTHER" onOpenChange={vi.fn()} />);
+    fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+    const reason = screen.getByLabelText('Reason for closing this shift');
+    fireEvent.change(reason, {target: {value: 'Manager handover'}});
+    postSpy.mockRejectedValueOnce(new Error('Retry later'));
+    fireEvent.click(screen.getByRole('button', {name: /^Close POS$/i}));
+    fireEvent.click(await screen.findByRole('button', {name: /Yes, Close POS/i}));
+    await screen.findByText(/Retry later/i);
+    expect(reason).toHaveValue('Manager handover');
   });
 
   it('supports closing another person\'s till with ManagerApproval PIN and active POS Reason', async () => {

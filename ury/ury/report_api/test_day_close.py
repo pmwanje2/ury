@@ -19,6 +19,29 @@ def _get_all_by_doctype(fulfilment_rows):
 
 
 class TestDayCloseFulfilmentBlocker(unittest.TestCase):
+	def setUp(self):
+		self.permission = self.enterContext(patch("ury.ury.report_api.day_close.frappe.has_permission", return_value=True))
+
+	@patch("ury.ury.report_api.day_close.require_manager")
+	@patch("ury.ury.report_api.day_close.frappe.db.get_value", return_value="Company B")
+	@patch("ury.ury.report_api.day_close.frappe.db.count", return_value=0)
+	@patch("ury.ury.report_api.day_close.frappe.get_all", return_value=[])
+	def test_restricted_manager_cannot_enumerate_other_shifts(self, rows, count, value, manager):
+		for denied in ("Branch", "Company"):
+			with self.subTest(denied=denied):
+				self.permission.side_effect = lambda doctype, ptype, doc: doc != {"Branch": "Branch B", "Company": "Company B"}[denied]
+				with self.assertRaises(frappe.PermissionError):
+					get_close_day_checklist("Branch B", "2026-09-04")
+				rows.assert_not_called()
+				count.assert_not_called()
+
+	@patch("ury.ury.report_api.day_close.require_manager")
+	@patch("ury.ury.report_api.day_close.frappe.get_all")
+	def test_omitted_branch_cannot_enumerate_shifts(self, rows, manager):
+		with self.assertRaisesRegex(frappe.ValidationError, "branch is required"):
+			get_close_day_checklist(service_date="2026-09-04")
+		rows.assert_not_called()
+
 	@patch("ury.ury.report_api.day_close.require_manager", side_effect=PermissionError)
 	def test_manager_required(self, manager):
 		with self.assertRaises(PermissionError):

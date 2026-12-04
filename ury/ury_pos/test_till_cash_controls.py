@@ -621,6 +621,7 @@ def _build_env():
     api_stub.getBranch = lambda: store.user_branches.get(store.current_user)
 
     override_stub = ModuleType("ury.ury_pos.override")
+    override_stub._canonical_claim_json = override._canonical
     override_stub.PRIVILEGES = override.PRIVILEGES
     override_stub.is_policy_active = override.is_policy_active
     override_stub.may_perform = override.may_perform

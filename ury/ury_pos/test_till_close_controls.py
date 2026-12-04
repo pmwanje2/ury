@@ -381,12 +381,54 @@ class TestManagerClose(LoadedSlice2):
             preview = self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")
             self.assertEqual(preview["close_other"], dict(is_other=is_other, solo=solo, reason_required=is_other))
 
+    def test_desk_solo_stamps_session_user(self):
+        doc = self.frappe.new_doc("POS Closing Entry")
+        doc.pos_profile = "Main Till"
+        doc.pos_opening_entry = "OPEN-MAIN-1"
+        doc.custom_close_approver = "manager2@example.com"
+        self.tc.validate_closing_controls(doc)
+        self.assertEqual(doc.custom_close_approver, self.store.current_user)
+
+    def test_pin_cannot_close_without_handover_reason(self):
+        self.store.current_user = "cashier2@example.com"
+        claim = dict(action="close_other_till", pos_profile="Main Till", pos_opening_entry="OPEN-MAIN-1",
+                     opening_user="cashier@example.com")
+        self.override.mint("handover-pin", requester=self.store.current_user, approver="manager@example.com",
+                           privilege="close_other_till", pos_profile="Main Till", reference_name="OPEN-MAIN-1",
+                           claim=claim)
+        with self.assertRaisesRegex(Refused, "CLOSE-OTHER-REASON"):
+            self.tc.close_till_with_controls("Main Till", "OPEN-MAIN-1", self.counts,
+                                             close_other_approval_token="handover-pin", close_other_reason="  ")
+        self.assertNotIn("handover-pin", self.override.consumed)
+
+    def test_missing_audit_service_refuses_solo_close(self):
+        with patch.object(self.tc, "_load_override_module", return_value=None):
+            with self.assertRaisesRegex(PermissionDenied, "AUTH-REQUIRED"):
+                self.close("Handover")
+
+    def assert_tolerance_boundary(self, sign):
+        self.store.openings["OPEN-MAIN-1"].user = self.store.current_user
+        self.store.profiles["Main Till"]["custom_over_short_tolerance"] = 5000
+        self.counts[0]["closing_amount"] = 150000 + sign * 5001
+        with self.assertRaisesRegex(PermissionDenied, "VARIANCE-APPROVAL"):
+            self.close("")
+        self.counts[0]["closing_amount"] = 150000 + sign * 5000
+        self.assertEqual(self.close("")["docstatus"], 1)
+
+    def test_exact_short_tolerance(self):
+        self.assert_tolerance_boundary(-1)
+
+    def test_exact_over_tolerance(self):
+        self.assert_tolerance_boundary(1)
+
     def test_solo_close_records_actor_and_reason(self):
         with patch.object(self.tc._load_override_module(), "_write_log", create=True) as log:
             result = self.close("  Handover  ")
         self.assertEqual(self.cs.closings[result["name"]].custom_close_approver, self.store.current_user)
         self.assertEqual(log.call_count, 1)
         fields = log.call_args.kwargs
+        self.assertEqual(json.loads(fields['claim_json']), dict(opening_entry='OPEN-MAIN-1', pos_profile='Main Till',
+                         shift_holder='cashier@example.com', reason='Handover', mode='solo'))
         for key, value in dict(requester=self.store.current_user, approver=self.store.current_user,
                                privilege="close_other_till", outcome="Approved", reason="Handover",
                                reference_doctype="POS Opening Entry", reference_name="OPEN-MAIN-1").items():
@@ -435,6 +477,51 @@ class TestManagerClose(LoadedSlice2):
                            privilege="over_short_close", pos_profile="Main Till", reference_name="OPEN-MAIN-1", claim=claim)
         result = self.tc.close_till_with_controls("Main Till", "OPEN-MAIN-1", self.counts, "Short", "pin")
         self.assertEqual(self.cs.closings[result["name"]].custom_over_short_approver, "manager2@example.com")
+
+
+class TestTargetCloseContext(LoadedSlice2):
+    def setUp(self):
+        super().setUp()
+        self.permission = self.enterContext(patch.object(self.frappe, "has_permission", return_value=True, create=True))
+        self.modes = [{"mode_of_payment": "Cash", "type": "Cash", "default_account": "Cash - HC"}]
+        self.mode_lookup = self.enterContext(patch.object(sys.modules["ury.ury_pos.api"], "_profile_payment_modes",
+                                                         return_value=self.modes, create=True))
+
+    def test_cashier_and_manager_blind_settings(self):
+        profile = self.store.profiles["Main Till"]
+        profile["role_masked_for_amounts"] = [Row(role="URY Cashier")]
+        for flag, actor, expected in ((0, "cashier", 1), (0, "manager", 0), (1, "manager", 1)):
+            with self.subTest(flag=flag, actor=actor):
+                profile["custom_blind_cash_count"] = flag
+                self.store.current_user = actor + "@example.com"
+                result = self.tc.get_target_close_context("OPEN-MAIN-1")
+                self.assertEqual(result["profile"]["name"], "Main Till")
+                self.assertEqual(result["profile"]["custom_blind_cash_count"], expected)
+                self.assertEqual(result["modes"], self.modes)
+
+    def test_read_permission_required(self):
+        self.permission.return_value = False
+        with self.assertRaises(PermissionDenied):
+            self.tc.get_target_close_context("OPEN-MAIN-1")
+        self.permission.assert_called_with("POS Opening Entry", "read", doc="OPEN-MAIN-1")
+        self.mode_lookup.assert_not_called()
+
+    def test_cross_branch_refused(self):
+        self.store.user_branches[self.store.current_user] = "Other Branch"
+        with self.assertRaises(PermissionDenied):
+            self.tc.get_target_close_context("OPEN-MAIN-1")
+        self.mode_lookup.assert_not_called()
+
+    def test_closed_shift_refused(self):
+        self.store.openings["OPEN-MAIN-1"].status = "Closed"
+        with self.assertRaisesRegex(Refused, "CLOSE-ALREADY-CLOSED"):
+            self.tc.get_target_close_context("OPEN-MAIN-1")
+        self.mode_lookup.assert_not_called()
+
+    def test_nonexistent_shift_refused(self):
+        with self.assertRaises(PermissionDenied):
+            self.tc.get_target_close_context("NO-SUCH-SHIFT")
+        self.mode_lookup.assert_not_called()
 
 
 class TestExactOpenTill(LoadedSlice2):
@@ -761,6 +848,7 @@ class TestCloseOtherReopenForceAndConcurrency(LoadedSlice2):
             "pos_profile": "Main Till",
             "pos_opening_entry": "OPEN-MAIN-1",
             "opening_user": "cashier@example.com",
+            "reason": "Handover",
         }
         self.override.mint(
             "tok-other-1",
@@ -776,6 +864,7 @@ class TestCloseOtherReopenForceAndConcurrency(LoadedSlice2):
             pos_opening_entry="OPEN-MAIN-1",
             counted_payments=[{"mode_of_payment": "Cash", "closing_amount": 150000}],
             close_other_approval_token="tok-other-1",
+            close_other_reason="Handover",
         )
         closing = self.cs.closings[res["name"]]
         self.assertEqual(closing.docstatus, 1)
