@@ -185,7 +185,7 @@ class TestVoidEvents(unittest.TestCase):
         event = fixture.Doc(void_type="Item Void",voided_amount=10,reason_code="SPILL",
                             requested_by=shift.user,approved_by="manager",approval_mode="Manager PIN")
         def read_events(dt, **kw):
-            return [] if kw.get("pluck") else [event]
+            return [] if kw.get("pluck") or dt != "POS Void Event" else [event]
         with patch.object(self.h.frappe.db,"get_value",return_value=shift), patch.object(
             self.h.frappe,"get_all",side_effect=read_events), patch.object(
             self.h.frappe,"get_list",create=True,return_value=[]), patch(
@@ -270,3 +270,51 @@ class TestVoidEvents(unittest.TestCase):
                          (original.name, 2, 1, "Reduce Sent Qty"))
         self.assertEqual((event.approval_mode, event.approved_by, event.channel),
                          ("Own Privilege", self.h.frappe.session.user, "Desk / REST"))
+
+    def discard_hook(self):
+        from importlib import import_module
+        from ury.hooks import doc_events
+        path = doc_events["POS Invoice"]["before_discard"]
+        module, name = path.rsplit(".", 1)
+        return getattr(import_module(module), name)
+
+    def test_native_discard_requires_the_server_cancellation_path(self):
+        invoice = self.h.add_invoice(invoice_printed=1)
+        guard = self.discard_hook()
+        for user in ["cashier@example.test", "waiter1@example.test", "Administrator"]:
+            self.h.frappe.session.user = user
+            with self.subTest(user=user), self.assertRaises(self.h.frappe.PermissionError):
+                guard(invoice, "before_discard")
+
+    def test_cancel_and_merge_authorize_only_their_own_discard(self):
+        self.h.frappe.session.user = "manager@example.test"
+        guard = self.discard_hook()
+        for action in ["cancel", "merge"]:
+            invoice = self.h.add_invoice("SRC-" + action)
+            discard = invoice.discard.side_effect
+
+            def checked_discard():
+                guard(invoice, "before_discard")
+                discard()
+
+            invoice.discard.side_effect = checked_discard
+            if action == "cancel":
+                self.order_mod.cancel_order(invoice.name, "VOID-GUEST")
+            else:
+                self.order_mod._discard_added_check(invoice, fixture.Doc(name="DEST"), invoice.company, False, False)
+            invoice.discard.assert_called_once()
+            with self.subTest(action=action), self.assertRaises(self.h.frappe.PermissionError):
+                guard(invoice, "before_discard")
+
+    def test_free_text_void_reason_reserves_the_merge_marker(self):
+        from ury.ury_pos import void_return_reopen as ops
+        invoice = self.h.add_invoice()
+        reason = "  aDdEd To ChEcK T5  "
+        with patch.object(ops, "_active_pos_reasons", return_value=[]), patch.object(
+            self.order_mod, "_configured_void_reasons", return_value=[]
+        ):
+            with self.subTest(path="cancel"), self.assertRaises(self.h.frappe.ValidationError):
+                self.order_mod._validated_void_reason(invoice, reason)
+            for privilege in ["cancel_check", "void_sent_item", "reduce_sent_qty"]:
+                with self.subTest(privilege=privilege), self.assertRaises(self.h.frappe.ValidationError):
+                    ops.resolve_pos_reason(privilege, invoice.pos_profile, reason)

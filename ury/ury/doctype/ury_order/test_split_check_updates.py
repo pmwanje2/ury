@@ -451,7 +451,8 @@ class TestSplitCheckUpdates(unittest.TestCase):
 
     def keep_line(self, check, index, expected=None):
         row = check.items[index]
-        with patch.object(order._void_ops, "resolve_pos_reason", return_value=dict(code="Guest", note="", is_waste=0)), patch.object(
+        # Mock the ledger alongside approval for these synthetic item codes.
+        with patch("ury.ury_pos.void_events.record_void_events"), patch.object(order._void_ops, "resolve_pos_reason", return_value=dict(code="Guest", note="", is_waste=0)), patch.object(
             order._void_ops, "require_pos_override", return_value="Administrator"
         ):
             self.sync(check, [dict(name=row.name, item=row.item_code, qty=row.qty)], expected=expected,
@@ -961,7 +962,8 @@ class TestSplitCheckUpdates(unittest.TestCase):
     def test_legacy_discarded_sibling(self):
         root, child = self.split(service_mode="Percentage", service_rate=5, minimum=20)
         self.legacy_round(child, 10)
-        root.discard()
+        # Model a sibling already discarded on a legacy site.
+        root.db_set('docstatus', 2)
         self.keep_line(child, 0, 129.80)
         self.assert_native_service(child, 10, 1.80)
         self.assertEqual(json.loads(child.custom_split_balance)["service_share"], 0.5)

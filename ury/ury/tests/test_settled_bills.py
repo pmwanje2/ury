@@ -268,9 +268,9 @@ class VoidRevision(unittest.TestCase):
         for name, created, reason, total in [
             ("OLD-MERGE", "2026-11-30", "Added to check INV-1", 80),
             ("NEW-MERGE", "2026-12-02", "Added to check INV-1", 70),
-            ("UNRECORDED", "2026-12-02", "Other discard", 60),
+            ("UNRECORDED", "2026-12-02", "", 60),
             ("LEGACY", "2026-11-30", "Guest left", 20),
-            ("RECORDED", "2026-12-02", "Guest left", 30),
+            ("RECORDED", "2026-12-02", "Added to check T5", 30),
         ]:
             doc = frappe._dict(self.doc)
             doc.update(name=name, creation=created, cancel_reason=reason, grand_total=total,
@@ -279,14 +279,14 @@ class VoidRevision(unittest.TestCase):
         self.f.get_doc.side_effect = lambda dt, name, **kw: next(r for r in rows if r.name == name)
         return rows
 
-    def test_cancelled_inquiry_excludes_merges_and_unrecorded_post_cutover_discards(self):
+    def test_cancelled_inquiry_includes_unrecorded_discards_and_recorded_prefix_collisions(self):
         rows = self.cancellation_cases()
         self.f.get_list.return_value = rows
         self.f.db.sql.return_value = [frappe._dict(invoice="RECORDED", cancelled_check=1)]
         page = api.list_settled_bills(business_date="2026-12-02", status_filter="cancelled")
-        self.assertEqual([r["name"] for r in page["rows"]], ["LEGACY", "RECORDED"])
-        self.assertEqual(page["summary"]["cancelled_count"], 2)
-        self.assertEqual(page["summary"]["void_summary"]["by_currency"]["UGX"]["cancelled_check_value"], 50)
+        self.assertEqual([r["name"] for r in page["rows"]], ["UNRECORDED", "LEGACY", "RECORDED"])
+        self.assertEqual(page["summary"]["cancelled_count"], 3)
+        self.assertEqual(page["summary"]["void_summary"]["by_currency"]["UGX"]["cancelled_check_value"], 110)
 
     def reports(self):
         from ury.ury_pos import void_events
@@ -304,22 +304,46 @@ class VoidRevision(unittest.TestCase):
             [rows[-1]] if "name" in filters else [*rows, sale])
         events = [frappe._dict(void_type="Item Void", voided_amount=20),
                   frappe._dict(invoice="RECORDED", void_type="Cancelled Check", voided_amount=30)]
-        self.f.get_all.side_effect = lambda dt, **kw: ["RECORDED"] if kw.get("pluck") else events
+        self.f.get_all.side_effect = lambda dt, **kw: (
+            self.f.get_list.side_effect(dt, **kw) if dt == "POS Invoice"
+            else ["RECORDED"] if kw.get("pluck") else events)
         return void_events
 
-    def test_shift_excludes_merge_and_post_cutover_header_only_discard(self):
+    def test_shift_counts_unrecorded_discards_and_excludes_merges(self):
         service = self.reports()
         self.assertEqual(service.shift_void_summary("SHIFT", "Bar")["cancelled_checks"],
-                         {"count": 2, "value": 50})
+                         {"count": 3, "value": 110})
 
     def test_shift_percent_of_gross_includes_settled_sales(self):
         self.assertEqual(self.reports().shift_void_summary("SHIFT", "Bar")["percent_of_gross"], 10)
 
-    def test_day_summary_excludes_merge_and_post_cutover_header_only_discard(self):
+    def test_shared_till_percentage_includes_joiners_sales_in_the_opening_window(self):
+        service = self.reports()
+        sales = [
+            frappe._dict(docstatus=1, is_return=0, grand_total=amount, pos_profile=till,
+                         cashier=user, posting_date="2026-12-02", posting_time=time)
+            for amount, till, user, time in [(200, "Bar", "manager", "12:01:00"),
+                (800, "Bar", "joiner", "13:45:00"), (900, "Other", "manager", "12:30:00"),
+                (400, "Bar", "joiner", "14:30:00")]
+        ]
+        def read(dt, filters, **kw):
+            if filters.get("docstatus") != 1:
+                return []
+            return [r for r in sales if r.pos_profile == filters.get("pos_profile")
+                    and (not filters.get("cashier") or r.cashier == filters["cashier"])]
+        self.f.get_list.side_effect = read
+        self.f.get_all.side_effect = lambda dt, **kw: (
+            read(dt, **kw) if dt == "POS Invoice" else
+            [] if kw.get("pluck") else [frappe._dict(void_type="Item Void", voided_amount=100)])
+        result = service.shift_void_summary("SHIFT", "Bar")
+        self.assertEqual(result["item_voids"]["value"], 100)
+        self.assertEqual(result["percent_of_gross"], 10)
+
+    def test_day_counts_unrecorded_discards_and_excludes_merges(self):
         service = self.reports()
         with patch("ury.ury.report_api.utils.require_manager"):
             result = service.business_date_void_summary("West", "2026-12-02")
-        self.assertEqual(result["cancelled_checks"], {"count": 2, "value": 50})
+        self.assertEqual(result["cancelled_checks"], {"count": 3, "value": 110})
 
     def test_page_batches_ledger_rows_and_only_reconstructs_historical_misses(self):
         docs = [frappe._dict(self.doc, name=n, creation=when) for n, when in
