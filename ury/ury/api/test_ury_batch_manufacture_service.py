@@ -116,6 +116,7 @@ class TestAuthorization(FrappeTestCase):
 
 class TestLoadAndValidateConfig(FrappeTestCase):
 	def setUp(self):
+		patch.object(frappe, "session", frappe._dict(user="chef@example.com")).start()
 		patch(f"{MODULE}.frappe.get_roles", return_value=["Chef"]).start()
 		patch(f"{MODULE}.frappe.has_permission", return_value=True).start()
 		self.addCleanup(patch.stopall)
@@ -215,6 +216,8 @@ class TestStartBatch(FrappeTestCase):
 		captured = {}
 
 		def get_value(doctype, *args, **kwargs):
+			if doctype == "User" and args == ({"name": "chef@example.com", "enabled": 1}, "name"):
+				return "chef@example.com"
 			if doctype == "Branch":
 				return "Company A"
 			if doctype == "URY Production Unit":
@@ -293,6 +296,8 @@ class TestStartBatch(FrappeTestCase):
 		row = _config_row()
 
 		def get_value(doctype, *args, **kwargs):
+			if doctype == "User" and args == ({"name": "chef@example.com", "enabled": 1}, "name"):
+				return "chef@example.com"
 			if doctype == "Branch":
 				return "Company A"
 			if doctype == "URY Production Unit":
@@ -322,7 +327,9 @@ class TestStartBatch(FrappeTestCase):
 
 	def test_start_batch_rejects_external_receipt_configuration(self):
 		row = _config_row(sourcing_mode="EXTERNAL_RECEIPT")
-		with patch(f"{MODULE}.frappe.db.sql", side_effect=_sql_lock(row)):
+		with patch(f"{MODULE}.frappe.db.sql", side_effect=_sql_lock(row)), patch.object(
+			frappe, "session", frappe._dict(user="chef@example.com")
+		):
 			with self.assertRaises(BatchManufactureError) as ctx:
 				start_batch("UIPC-1", 1, actor="chef@example.com")
 		self.assertEqual(ctx.exception.reason_code, "SOURCING_MODE_MISMATCH")
@@ -336,7 +343,9 @@ class TestReceiveBatch(FrappeTestCase):
 
 	def test_rejects_in_house_configuration(self):
 		row = _config_row(sourcing_mode="IN_HOUSE")
-		with patch(f"{MODULE}.frappe.db.sql", side_effect=_sql_lock(row)):
+		with patch(f"{MODULE}.frappe.db.sql", side_effect=_sql_lock(row)), patch.object(
+			frappe, "session", frappe._dict(user="chef@example.com")
+		):
 			with self.assertRaises(BatchManufactureError) as ctx:
 				receive_batch("UIPC-1", 1, actor="chef@example.com")
 		self.assertEqual(ctx.exception.reason_code, "SOURCING_MODE_MISMATCH")
