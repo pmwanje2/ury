@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import DayClosePage from './DayClosePage';
+import { uryDashboardService } from '../../services/dashboard';
 
 vi.mock('../../context/BranchContext', () => ({
   useBranchContext: () => ({
@@ -94,4 +95,18 @@ it('links both advisory items with outstanding counts', async () => {
     expect(await screen.findByRole('link', {name: key})).toHaveAttribute('href', '/' + key);
     expect(screen.getByTestId('close-day-checklist-item-' + key)).toHaveTextContent('1 to review');
   }
+});
+
+it('shows Unavailable for a failed void review without displaying a zero total', async () => {
+  cleanup();
+  vi.mocked(uryDashboardService.getCloseDayChecklist).mockResolvedValueOnce({
+    branch: 'Kozhikode', service_date: '2026-12-04', has_pos_profile: true,
+    unposted_production_is_company_wide: false,
+    items: [{key: 'void_review', label: 'Void review', count: 0, blocking: false, unavailable: true,
+      total_void_value: 0, manager_pin_count: 0}],
+  });
+  render(<DayClosePage />);
+  const review = await screen.findByTestId('close-day-checklist-item-void_review');
+  expect(review).toHaveTextContent('Unavailable');
+  expect(review).not.toHaveTextContent(/Clear|manager PIN approvals/);
 });

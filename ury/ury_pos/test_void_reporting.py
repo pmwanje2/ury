@@ -231,3 +231,14 @@ class TestVoidReportingReview(unittest.TestCase):
         summary = self.service.summarize(rows,100)
         self.assertEqual(summary["void_pct_gross"],pos["percent_of_gross"])
         self.assertEqual(summary["by_employee"],[dict(name="C",count=2,value=30)])
+
+    def test_shift_breakdowns_skip_error_corrects_and_label_missing_names(self):
+        self.all.side_effect = None
+        self.all.return_value = [
+            fixture.Doc(void_type="Item Void", voided_amount=10, approval_mode=None, reason_code="", requested_by=None, approved_by=""),
+            fixture.Doc(void_type="Error Correct", voided_amount=50, reason_code="Typo", requested_by="C", approved_by="M"),
+        ]
+        result = self.service.void_events._aggregate({}, [], audit=True)
+        for group in ("top_reasons", "by_employee", "by_approver"):
+            with self.subTest(group=group):
+                self.assertEqual(result[group], [dict(name="Unspecified", count=1, value=10)])

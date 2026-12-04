@@ -127,3 +127,15 @@ it('renders void lineage, quantities and approval evidence and debounces search'
   expect(mockCall).not.toHaveBeenCalled();
   await waitFor(()=>expect(mockCall).toHaveBeenCalledTimes(1));
 });
+
+it('shows the Own privilege approval pill on a voided item', async () => {
+  cleanup();
+  history.replaceState(null, '', '?tab=voided_items');
+  mockCall.mockResolvedValue({message: {
+    rows: [{invoice: 'A', void_type: 'Item Void', approval_mode: 'Own Privilege'}],
+    summary: {}, pagination: {total_pages: 1},
+  }});
+  render(<CancelledInvoices />);
+  expect(await screen.findByText('Own privilege')).toBeVisible();
+  expect(screen.queryByText('PIN')).toBeNull();
+});
