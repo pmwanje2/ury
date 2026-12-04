@@ -140,7 +140,7 @@ def reject_wastage(wastage, actor=None):
 
 
 def _resolve_wastage(wastage, actor, approve):
-    if actor is not None and actor != frappe.session.user:
+    if actor not in (None, "", frappe.session.user):
         frappe.throw(_("Wastage approval runs as the signed-in user."), frappe.PermissionError)
     actor = frappe.session.user
     _require_role(actor, APPROVE_ROLES, "approve/reject wastage")

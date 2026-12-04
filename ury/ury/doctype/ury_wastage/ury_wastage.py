@@ -60,7 +60,7 @@ class URYWastage(Document):
 
 	def before_submit(self):
 		if not getattr(self.flags, "wastage_approval", False):
-			frappe.throw(frappe._("Approve this wastage before submitting it."), frappe.PermissionError)
+			frappe.throw(frappe._("Approve this record on the Wastage page."), frappe.PermissionError)
 		require_distinct_wastage_checker(self)
 		self.validate_item_stock()
 
