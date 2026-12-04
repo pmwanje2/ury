@@ -503,6 +503,8 @@ def _build_env():
     frappe_mod.get_roles = lambda user=None: list(store.user_roles.get(user or store.current_user, []))
 
     def _table_docs(doctype):
+        if doctype == "POS Privilege Rule":
+            return [dict(row, company=company) for company, rules in store.privilege_rules.items() for row in rules]
         if doctype == "POS Profile":
             return list(store.profiles.values())
         if doctype == "POS Opening Entry":
@@ -619,6 +621,7 @@ def _build_env():
     api_stub.getBranch = lambda: store.user_branches.get(store.current_user)
 
     override_stub = ModuleType("ury.ury_pos.override")
+    override_stub._canonical_claim_json = override._canonical
     override_stub.PRIVILEGES = override.PRIVILEGES
     override_stub.is_policy_active = override.is_policy_active
     override_stub.may_perform = override.may_perform

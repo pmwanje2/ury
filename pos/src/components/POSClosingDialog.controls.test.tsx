@@ -30,6 +30,8 @@ afterEach(() => {
 });
 
 function setupClosingMocks(opts?: {
+  solo?: boolean;
+  policyRequiresReason?: boolean;
   carryApproval?: boolean;
   blind?: boolean;
   tolerance?: number | null;
@@ -101,12 +103,19 @@ function setupClosingMocks(opts?: {
     if (method === 'ury.ury_pos.cash_movements.get_shift_cash_movement_totals') {
       return Promise.resolve({ message: { by_mode: {}, pending_count: 0 } });
     }
+    if (method === 'ury.ury_pos.till_controls.get_target_close_context') {
+      return Promise.resolve({ message: {
+        profile: {name: 'Main Till', company: 'Hotel Co', currency: 'UGX', multiple_cashier: 0},
+        modes: [{mode_of_payment: 'Cash', type: 'Cash', default_account: 'Cash - HC'}],
+      } });
+    }
     if (method === 'ury.ury_pos.till_controls.get_till_close_preview') {
       return Promise.resolve({
         message: {
           pos_profile: 'Main Till',
           pos_opening_entry: entries[0].name,
           opening_user: entries[0].user,
+          close_other: { is_other: !entries[0].is_own, solo: !!opts?.solo, reason_required: !entries[0].is_own },
           blind_close: blind,
           over_short_tolerance: tolerance,
           no_sale_count: 2,
@@ -128,7 +137,7 @@ function setupClosingMocks(opts?: {
       return Promise.resolve({ message: [{ user: 'manager@example.com', full_name: 'Alex Manager' }] });
     }
     if (method === 'ury.ury_pos.override.privilege_policy') {
-      return Promise.resolve({ message: { may_perform: false, requires_reason: true } });
+      return Promise.resolve({ message: { may_perform: false, requires_reason: opts?.policyRequiresReason ?? true } });
     }
     if (method === 'ury.ury_pos.override.list_reasons') {
       return Promise.resolve({ message: opts?.reasons ?? [] });
@@ -230,6 +239,72 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
         }),
       ),
     );
+  });
+
+  it.each([true, false])('requires a handover reason and submits without PIN (resolveTarget=%s)', async (resolveTarget) => {
+    const {postSpy} = setupClosingMocks({solo: true, openEntries: [{name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till'}]});
+    if (resolveTarget) usePOSStore.setState({posProfile: null, paymentModes: []});
+    render(<POSClosingDialog open {...(resolveTarget ? {resolveTarget} : {})} onOpenChange={vi.fn()} requiredOpeningId="OTHER" />);
+    fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+    const close = screen.getByRole('button', {name: /^Close POS$/i});
+    expect(close).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Reason for closing this shift'), {target: {value: 'Handover'}});
+    fireEvent.click(close);
+    fireEvent.click(await screen.findByRole('button', {name: /Yes, Close POS/i}));
+    expect(screen.queryByText(/Manager authorisation required/i)).toBeNull();
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.till_controls.close_till_with_controls',
+      expect.objectContaining({pos_opening_entry: 'OTHER', close_other_reason: 'Handover'})));
+  });
+
+  it('dismisses the targeted dialog error in French', async () => {
+    await initI18n('fr');
+    vi.spyOn(call, 'get').mockRejectedValue(new Error('Unavailable'));
+    const onOpenChange = vi.fn();
+    render(<POSClosingDialog open resolveTarget requiredOpeningId="OTHER" onOpenChange={onOpenChange} />);
+    await screen.findByText(/Unavailable/);
+    fireEvent.click(screen.getByRole('button', {name: 'Fermer'}));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('retains the solo handover reason after a failed submit', async () => {
+    const {postSpy} = setupClosingMocks({solo: true, openEntries: [{name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till'}]});
+    render(<POSClosingDialog open requiredOpeningId="OTHER" onOpenChange={vi.fn()} />);
+    fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+    const reason = screen.getByLabelText('Reason for closing this shift');
+    fireEvent.change(reason, {target: {value: 'Manager handover'}});
+    postSpy.mockRejectedValueOnce(new Error('Retry later'));
+    fireEvent.click(screen.getByRole('button', {name: /^Close POS$/i}));
+    fireEvent.click(await screen.findByRole('button', {name: /Yes, Close POS/i}));
+    await screen.findByText(/Retry later/i);
+    expect(reason).toHaveValue('Manager handover');
+  });
+
+  it('binds the required handover reason to the PIN even when the privilege policy makes it optional', async () => {
+    const { postSpy } = setupClosingMocks({
+      policyRequiresReason: false,
+      openEntries: [{ name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till', is_own: false }],
+    });
+    const onClosingSubmitted = vi.fn();
+    render(<POSClosingDialog open requiredOpeningId="OTHER" onOpenChange={vi.fn()} onClosingSubmitted={onClosingSubmitted} />);
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '150000' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Close POS$/i }));
+    const reasonInput = await screen.findByRole('textbox', { name: /Reason/i });
+    for (const digit of ['2', '4', '6', '8']) {
+      fireEvent.click(await screen.findByRole('button', { name: digit }));
+    }
+    const approve = screen.getByRole('button', { name: /^Approve$/i });
+    expect(approve).toBeDisabled();
+    const reason = 'Cashier handed over the drawer';
+    fireEvent.change(reasonInput, { target: { value: reason } });
+    fireEvent.click(approve);
+    await waitFor(() => expect(onClosingSubmitted).toHaveBeenCalledOnce());
+    expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.override.authorise', expect.objectContaining({
+      privilege: 'close_other_till', reference_name: 'OTHER',
+      claim: { action: 'close_other_till', pos_profile: 'Main Till', pos_opening_entry: 'OTHER', opening_user: 'other', reason },
+    }));
+    expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.till_controls.close_till_with_controls', expect.objectContaining({
+      pos_opening_entry: 'OTHER', close_other_approval_token: 'close-pin-tok-1', close_other_reason: reason,
+    }));
   });
 
   it('supports closing another person\'s till with ManagerApproval PIN and active POS Reason', async () => {

@@ -107,6 +107,9 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   } = usePOSStore();
   const { user } = useRootStore();
   const location = useLocation();
+  const [pickedOpening, setPickedOpening] = useState<string>();
+  const linkedOpening = new URLSearchParams(location.search).get('close_opening');
+  const targetOpening = pickedOpening || linkedOpening;
   const settled = isSettledRoute(location.pathname);
   const isGated = isOpeningGatedRoute(location.pathname);
 
@@ -528,6 +531,16 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     };
   }, [checkPOSStatus, userName, posProfile?.name, posProfile?.company, posProfile?.custom_daily_pos_close, captureEnabled, settled]);
 
+  if (targetOpening && userName) {
+    const dismiss = () => {
+      if (linkedOpening) window.location.assign('/pos');
+      else setPickedOpening(undefined);
+    };
+    return <POSClosingDialog key={targetOpening} open resolveTarget requiredOpeningId={targetOpening}
+      onOpenChange={open => { if (!open) dismiss(); }}
+      onClosingSubmitted={() => { dismiss(); handleClosingSuccess(); }} />;
+  }
+
   if (settled) return <>{children}</>;
 
   if (requiresOutletSelection && !posProfile) {
@@ -629,6 +642,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
   if (!existingEntry && !showVoluntaryClosing) {
     return (
       <POSOpeningScreen
+        onCloseShift={setPickedOpening}
         closeSequence={closeSequence}
         activeProfile={posProfile?.name}
         onSelectOverdueProfile={(profile) => {

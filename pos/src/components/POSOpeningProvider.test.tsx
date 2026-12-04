@@ -3,13 +3,14 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import POSOpeningProvider from "./POSOpeningProvider";
 
+let mockSearch = "";
 let mockPathname = "/register";
 
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual("react-router-dom");
   return {
     ...actual,
-    useLocation: () => ({ pathname: mockPathname }),
+    useLocation: () => ({ pathname: mockPathname, search: mockSearch }),
   };
 });
 
@@ -67,7 +68,7 @@ vi.mock("./ChecklistGateDialog", () => ({
 }));
 
 vi.mock("./POSClosingDialog", () => ({
-  default: () => <div data-testid="closing-dialog">Closing</div>,
+  default: ({requiredOpeningId}: {requiredOpeningId?: string}) => <div data-testid="closing-dialog">{requiredOpeningId || 'Closing'}</div>,
 }));
 
 vi.mock("../store/pos-store", () => ({
@@ -95,8 +96,16 @@ describe("POSOpeningProvider", () => {
     vi.clearAllMocks();
     mockCheckPOSOpening.mockReset();
     mockValidatePOSClose.mockReset();
+    mockSearch = "";
     mockPathname = "/register";
     mockGetChecklist.mockResolvedValue({ logStatus: "Complete" });
+  });
+
+  it("opens the exact shift from a Close Day deep link", async () => {
+    mockPathname = "/";
+    mockSearch = "?close_opening=OPEN%201";
+    render(<POSOpeningProvider><div>Workspace</div></POSOpeningProvider>);
+    expect(await screen.findByTestId("closing-dialog")).toHaveTextContent("OPEN 1");
   });
 
   it("renders loading state initially", () => {

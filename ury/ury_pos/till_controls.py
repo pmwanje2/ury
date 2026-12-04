@@ -1046,8 +1046,7 @@ def _can_perform_over_short_solo(user: str, profile, opening_user: str | None, m
 	  for ``over_short_close`` covering ``max_abs_diff`` (so ``may_perform=1`` roles may act alone
 	  within their ``max_amount`` cap, while ``may_perform=0`` roles such as ``URY Cashier`` and
 	  over-cap variances strictly require a second-person PIN).
-	- When no POS Privilege Rule rows exist (unconfigured site): keeps legacy manager roles usable
-	  while ALWAYS requiring a manager PIN for non-managers (e.g. URY Cashier).
+	- Without an over_short_close rule, every operator needs an independent manager PIN.
 	"""
 	if not user or user == "Guest":
 		return False
@@ -1055,14 +1054,15 @@ def _can_perform_over_short_solo(user: str, profile, opening_user: str | None, m
 	is_non_interactive = getattr(override_mod, "_is_non_interactive_or_agent_session", None) if override_mod else None
 	if callable(is_non_interactive) and is_non_interactive(user):
 		return False
+	if not frappe.db.exists("POS Privilege Rule", {"company": profile.company, "privilege": "over_short_close"}):
+		return False
 	if user == "Administrator":
 		return True
-	if override_mod and _has_configured_rules(profile.company, "over_short_close"):
+	if override_mod:
 		code = _resolve_privilege_code(override_mod, "over_short_close")
 		return bool(override_mod.may_perform(user, profile.name, code, amount=_company_till_amount(profile, max_abs_diff)))
 
-	roles = set(frappe.get_roles(user))
-	return bool(LEGACY_MANAGER_ROLES & roles)
+	return False
 
 
 def _refuse_if_pending_movements(opening_name: str) -> None:
@@ -1246,13 +1246,15 @@ def validate_closing_controls(doc, method=None) -> None:
 	holder = opening.user or doc.get("user")
 	if holder and session_user and holder.casefold() != session_user.casefold():
 		close_other_approval = getattr(flags, "close_other_approval", None)
-		if isinstance(close_other_approval, dict) and close_other_approval.get("approver"):
+		if isinstance(close_other_approval, dict) and close_other_approval.get("token_consumed") and close_other_approval.get("approver"):
 			doc.custom_close_approver = close_other_approval["approver"]
 		elif not _may_perform_till_privilege(session_user, profile, "close_other_till"):
 			frappe.throw(
 				coded_message("AUTH-REQUIRED", _("Manager PIN approval is required to close another person's till.")),
 				frappe.PermissionError,
 			)
+		else:
+			doc.custom_close_approver = session_user
 
 	# Gate: Over/Short variance above till tolerance
 	exceeding, tolerance, _precision = _cash_variances_above_tolerance(doc, profile)
@@ -1562,6 +1564,39 @@ def list_closed_tills(pos_profile: str, limit: int = 20) -> list[dict[str, Any]]
 
 
 @frappe.whitelist(methods=["GET"])
+def get_target_close_context(pos_opening_entry: str):
+	"""Resolve a readable open shift without changing the operator's active outlet."""
+	if not frappe.db.exists("POS Opening Entry", pos_opening_entry) or not frappe.has_permission(
+		"POS Opening Entry", "read", doc=pos_opening_entry
+	):
+		frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
+	opening = frappe.get_doc("POS Opening Entry", pos_opening_entry)
+	profile = frappe.get_doc("POS Profile", opening.pos_profile)
+	_check_profile_access(profile)
+	if opening.docstatus != 1 or opening.status != "Open":
+		frappe.throw(coded_message("CLOSE-ALREADY-CLOSED", _("This shift is closed.")))
+	from ury.ury_pos.api import _profile_payment_modes
+
+	modes = _profile_payment_modes(profile)
+	return {
+		"profile": {
+			"name": profile.name, "company": profile.company,
+			"owner": next((row.user for row in profile.get("applicable_for_users") or [] if row.get("custom_main_cashier")), None),
+			"currency": _till_currency(profile, profile.company),
+			"multiple_cashier": cint(profile.get("custom_enable_multiple_cashier")),
+			"custom_blind_cash_count": cint(_is_blind_masked_for_user(profile)),
+			"require_tip_declaration": cint(profile.get("custom_require_tip_declaration")),
+			"require_over_short_reason": cint(profile.get("custom_require_over_short_reason")),
+			"over_short_reason_tolerance": flt(profile.get("custom_over_short_reason_tolerance")),
+			"payment_mode_accounts": {m["mode_of_payment"]: m["default_account"] for m in modes},
+			"payment_mode_meta": {m["mode_of_payment"]: {"type": m["type"], "overtender_rule": frappe.get_cached_value(
+				"Mode of Payment", m["mode_of_payment"], "custom_overtender_rule") or "Refuse"} for m in modes},
+		},
+		"modes": modes,
+	}
+
+
+@frappe.whitelist(methods=["GET"])
 def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = None) -> dict[str, Any]:
 	"""Return shift close metadata & rows; strictly strips expected cash & sales totals in blind mode."""
 	profile = frappe.get_doc("POS Profile", pos_profile)
@@ -1621,6 +1656,11 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		"opening_user": opening.user,
 		"opening_user_name": _user_full_name(opening.user),
 		"is_other_till": is_other,
+		"close_other": {
+			"is_other": is_other,
+			"solo": bool(is_other and _may_perform_till_privilege(frappe.session.user, profile, "close_other_till")),
+			"reason_required": is_other,
+		},
 		"business_date_state": state,
 		"needs_carry_approval": bool(open_checks) and (is_other or state not in {"closed", "expired"}),
 		"open_checks_amount": _carry_amount(open_checks),
@@ -1739,17 +1779,18 @@ def close_till_with_controls(
 	# but DEFER override.consume(close_other_approval_token) until after variance checks
 	# succeed so blind-close variance refusals never prematurely burn close_other_approval_token.
 	is_other_till = (opening.user or "").casefold() != (frappe.session.user or "").casefold()
-	if is_other_till and not close_other_approval_token:
-		if not _may_perform_till_privilege(
-			frappe.session.user,
-			profile,
-			"close_other_till",
-			allow_cashier_default=False,
-		):
-			frappe.throw(
-				coded_message("AUTH-REQUIRED", _("A manager must approve this action with their PIN.")),
-				frappe.PermissionError,
-			)
+	solo_close_other = is_other_till and not close_other_approval_token
+	clean_other_reason = (close_other_reason or "").strip()
+	override_mod = _load_override_module() if solo_close_other else None
+	if solo_close_other and (
+		override_mod is None or not _may_perform_till_privilege(frappe.session.user, profile, "close_other_till")
+	):
+		frappe.throw(
+			coded_message("AUTH-REQUIRED", _("A manager must approve this action with their PIN.")),
+			frappe.PermissionError,
+		)
+	if is_other_till and not clean_other_reason:
+		frappe.throw(coded_message("CLOSE-OTHER-REASON", _("Enter a reason for closing this shift.")))
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
 	checks = _open_checks(profile)
@@ -1823,10 +1864,8 @@ def close_till_with_controls(
 			"pos_profile": profile.name,
 			"pos_opening_entry": opening.name,
 			"opening_user": opening.user,
+			"reason": clean_other_reason,
 		}
-		clean_other_reason = (close_other_reason or "").strip()
-		if clean_other_reason:
-			other_claim["reason"] = clean_other_reason
 		close_other_approval = _require_till_privilege(
 			profile,
 			"close_other_till",
@@ -1850,6 +1889,18 @@ def close_till_with_controls(
 			excluded_approvers={opening.user})
 		closing.flags.pos_carry_open_checks = True
 
+	if solo_close_other:
+		closing.custom_close_approver = frappe.session.user
+		override_mod._write_log(
+			requester=frappe.session.user, approver=frappe.session.user,
+			privilege="close_other_till", outcome="Approved", pos_profile=profile.name,
+			company=profile.company, reference_doctype="POS Opening Entry", reference_name=opening.name,
+			reason=clean_other_reason, isolated=False,
+			claim_json=override_mod._canonical_claim_json({
+				"opening_entry": opening.name, "pos_profile": profile.name,
+				"shift_holder": opening.user, "reason": clean_other_reason, "mode": "solo",
+			}),
+		)
 	if clean_os_reason:
 		closing.custom_over_short_reason = clean_os_reason
 	if over_short_approval:

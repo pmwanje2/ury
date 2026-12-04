@@ -168,6 +168,7 @@
     "failed": "Impossible de modifier l’heure d’envoi. Rechargez la commande et réessayez."
   },
   "common": {
+    "close": "Clôturer",
     "loading": "Chargement...",
     "cancel": "Annuler",
     "save": "Enregistrer",
@@ -833,6 +834,7 @@
     "back_to_dashboard": "Retour au tableau de bord"
   },
   "pos_opening": {
+    "close_shift": "Clôturer cette session",
     "title": "Ouvrir la session PDV",
     "subtitle": "Démarrez une nouvelle session PDV pour commencer à prendre des commandes",
     "session_details": "Détails de la session",
@@ -857,7 +859,7 @@
     "main_cashier_not_open": "Le caissier principal n'a pas encore ouvert la caisse. Veuillez patienter ou contacter votre caissier principal.",
     "main_cashier_not_configured": "Aucun caissier principal n'est configuré pour ce terminal. Contactez votre responsable.",
     "session_already_open": "Une session est déjà ouverte pour ce terminal.",
-    "occupied_till": "{{profile}} est ouvert par {{holder}} depuis {{since}} ; {{holder}} doit clôturer la session, ou un responsable la clôture dans le back-office.",
+    "occupied_till": "{{profile}} est ouvert par {{holder}} depuis {{since}} ; {{holder}} doit clôturer la session, ou un responsable peut la clôturer ici.",
     "occupied_title": "Caisse déjà ouverte",
     "joinable_till": "Caisse ouverte par {{holder}} depuis {{since}}",
     "continue": "Continuer",
@@ -875,6 +877,7 @@
     "session_opened_success": "Session PDV ouverte"
   },
   "pos_closing": {
+    "close_other_reason": "Motif de clôture de cette session",
     "job_summary": "Temps de travail et pourboires encaissés par code de poste",
     "labor_minutes": "Minutes travaillées",
     "job_code_unassigned": "Non attribué",

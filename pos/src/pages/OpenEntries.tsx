@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Card, CardContent, Spinner } from '@ury/ui';
+import { Button, Card, CardContent, Spinner } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
 import { getOpenPosOpeningEntries, type OpenPosOpeningEntry } from '../lib/pos-closing-api';
+import POSClosingDialog from '../components/POSClosingDialog';
 import { t } from '../i18n';
 
 export default function OpenEntries() {
   const { posProfile } = usePOSStore();
   const [entries, setEntries] = useState<OpenPosOpeningEntry[]>([]);
+  const [selected, setSelected] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,6 +77,7 @@ export default function OpenEntries() {
                       <th className="text-start px-4 py-3 font-semibold text-gray-700 text-sm">{t('open_entries.col_user')}</th>
                       <th className="text-start px-4 py-3 font-semibold text-gray-700 text-sm">{t('open_entries.col_period_start')}</th>
                       <th className="text-start px-4 py-3 font-semibold text-gray-700 text-sm">{t('open_entries.col_pos_profile')}</th>
+                      <th aria-label={t('common.close')} />
                     </tr>
                   </thead>
                   <tbody>
@@ -83,6 +86,7 @@ export default function OpenEntries() {
                         <td className="px-4 py-3 text-gray-900 text-sm">{entry.user}</td>
                         <td className="px-4 py-3 text-gray-700 text-sm">{formatDate(entry.period_start_date)}</td>
                         <td className="px-4 py-3 text-gray-700 text-sm">{entry.pos_profile}</td>
+                        <td><Button variant="chrome" onClick={() => setSelected(entry.name)}>{t('common.close')}</Button></td>
                       </tr>
                     ))}
                   </tbody>
@@ -91,6 +95,8 @@ export default function OpenEntries() {
             )}
           </CardContent>
         </Card>
+        {selected && <POSClosingDialog open requiredOpeningId={selected} onOpenChange={open => { if (!open) setSelected(undefined); }}
+          onClosingSubmitted={() => { setEntries(rows => rows.filter(row => row.name !== selected)); setSelected(undefined); }} />}
       </div>
     </div>
   );

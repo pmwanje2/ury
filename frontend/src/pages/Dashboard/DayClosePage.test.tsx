@@ -14,7 +14,7 @@ vi.mock('@ury/core', async (importOriginal) => {
   const actual = await importOriginal<any>();
   return {
     ...actual,
-    call: vi.fn().mockImplementation(async (method: string, params: any) => {
+    call: vi.fn().mockImplementation(async (method: string) => {
       if (method === 'frappe.client.get_value') {
         return { message: { company: 'TestCompany' }, company: 'TestCompany' };
       }
@@ -45,7 +45,10 @@ vi.mock('../../services/dashboard', async (importOriginal) => {
     uryDashboardService: {
       getDailyPnlSummary: vi.fn().mockResolvedValue(null),
       getPlanStatus: vi.fn().mockResolvedValue(null),
-      getCloseDayChecklist: vi.fn().mockResolvedValue(null),
+      getCloseDayChecklist: vi.fn().mockResolvedValue({ items: [], open_tills: [{
+        name: 'OPEN-1', pos_profile: 'Till', user: 'jane', user_full_name: 'Jane', period_start_date: '2026-09-03 15:07:00',
+        open_checks_count: 2, close_url: '/pos?close_opening=OPEN-1',
+      }] }),
     },
   };
 });
@@ -72,8 +75,10 @@ describe('DayClosePage', () => {
     }, { timeout: 5000 });
   });
 
-  it('renders main content area', async () => {
+  it('links to the exact open shift', async () => {
     render(<DayClosePage />);
+    await screen.findByText(new Date(2026, 8, 3, 15, 7).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}));
+    expect(await screen.findByRole('link', {name: 'Close shift'})).toHaveAttribute('href', '/pos?close_opening=OPEN-1');
     await waitFor(() => {
       expect(screen.getByTestId('day-close-page')).toBeInTheDocument();
     }, { timeout: 5000 });

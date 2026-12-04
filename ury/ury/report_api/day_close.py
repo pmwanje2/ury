@@ -1,3 +1,5 @@
+from urllib.parse import urlencode
+
 import frappe
 from frappe.utils import add_days, getdate
 
@@ -5,7 +7,7 @@ from ury.ury.report_api.utils import require_manager
 
 
 @frappe.whitelist(methods=["GET"])
-def get_close_day_checklist(branch, service_date):
+def get_close_day_checklist(branch=None, service_date=None):
 	"""Close-day blocker checklist for a single branch/service date.
 
 	Assembles four independently-sourced signals that already exist
@@ -41,6 +43,11 @@ def get_close_day_checklist(branch, service_date):
 	if not service_date:
 		frappe.throw("service_date is required")
 
+	if not frappe.has_permission("Branch", "read", doc=branch):
+		frappe.throw(frappe._("Not permitted to view this branch."), frappe.PermissionError)
+	company = frappe.db.get_value("Branch", branch, "company")
+	if company and not frappe.has_permission("Company", "read", doc=company):
+		frappe.throw(frappe._("Not permitted to view this company."), frappe.PermissionError)
 	service_date = getdate(service_date)
 
 	open_tables = frappe.db.count("URY Table", {"branch": branch, "occupied": 1})
@@ -54,6 +61,21 @@ def get_close_day_checklist(branch, service_date):
 	)
 
 	pos_profiles = frappe.get_all("POS Profile", filters={"branch": branch}, pluck="name")
+	open_tills = []
+	if pos_profiles:
+		openings = frappe.get_list(
+			"POS Opening Entry",
+			filters={"pos_profile": ["in", pos_profiles], "docstatus": 1, "status": "Open"},
+			fields=["name", "pos_profile", "user", "period_start_date"],
+			order_by="period_start_date",
+			limit_page_length=0,
+		)
+		for row in openings:
+			open_tills.append({
+				**row, "user_full_name": frappe.db.get_value("User", row["user"], "full_name"),
+				"open_checks_count": frappe.db.count("POS Invoice", {"pos_profile": row["pos_profile"], "docstatus": 0}),
+				"close_url": "/pos?" + urlencode({"close_opening": row["name"]}),
+			})
 	closing_counts_done = False
 	if pos_profiles:
 		closing_counts_done = bool(
@@ -76,7 +98,7 @@ def get_close_day_checklist(branch, service_date):
 		"URY Fulfilment Record",
 		filters={
 			"branch": branch,
-			"company": frappe.db.get_value("Branch", branch, "company"),
+			"company": company,
 			"fulfilled_at": ["between", [service_date, add_days(service_date, 1)]],
 		},
 		fields=["name", "posted_to_erpnext", "posting_reference"],
@@ -87,7 +109,7 @@ def get_close_day_checklist(branch, service_date):
 		"URY Fulfilment Posting Intent",
 		filters={
 			"branch": branch,
-			"company": frappe.db.get_value("Branch", branch, "company"),
+			"company": company,
 			"ready_at": ["between", [service_date, add_days(service_date, 1)]],
 			"status": ["in", ["PENDING", "POSTING", "FAILED"]],
 		},
@@ -97,7 +119,7 @@ def get_close_day_checklist(branch, service_date):
 		"URY Stock Reservation",
 		filters={
 			"branch": branch,
-			"company": frappe.db.get_value("Branch", branch, "company"),
+			"company": company,
 			"creation": ["<", add_days(service_date, 1)],
 			"status": "Reserved",
 		},
@@ -150,6 +172,7 @@ def get_close_day_checklist(branch, service_date):
 		"branch": branch,
 		"service_date": str(service_date),
 		"items": items,
+		"open_tills": open_tills,
 		"has_pos_profile": bool(pos_profiles),
 		"unposted_production_is_company_wide": True,
 	}
