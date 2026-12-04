@@ -76,10 +76,36 @@ def ticket_owner_query(frappe, query, filters=None, *, invoices=None):
     return query.replace("{ticket_owners}", relation), params
 
 
+# KOT timestamps are local to the branch. A ticket at the next cutoff belongs
+# to the following service day, including on branches that close after midnight.
+CANCELLATION_WINDOW = """
+    b.branch = %(branch)s AND b.docstatus = 1
+    AND b.type IN ('Cancelled', 'Partially cancelled')
+    AND TIMESTAMP(b.date, b.time) >= TIMESTAMP(%(start_date)s) + INTERVAL COALESCE(rs.hours, 0) HOUR
+    AND TIMESTAMP(b.date, b.time) < TIMESTAMP(%(end_date)s) + INTERVAL 1 DAY + INTERVAL COALESCE(rs.hours, 0) HOUR
+"""
+
+
+def pending_cancellation_items(frappe, branch, date):
+    return frappe.db.sql(f"""
+        SELECT COUNT(*)
+        FROM `tabURY KOT` b
+        JOIN `tabURY KOT Items` i ON i.parent=b.name AND i.parenttype='URY KOT'
+        LEFT JOIN `tabURY Report Settings` rs ON rs.branch=b.branch
+        WHERE {CANCELLATION_WINDOW} AND i.disposition='Pending'
+    """, {"branch": branch, "start_date": date, "end_date": date})[0][0]
+
+
 def run_ticket_report(name, filters):
     """Run a standard report with its native column, filter and read-only SQL handling."""
     import frappe
 
+    if name == "Cancelled KOT's":
+        branch = (filters or {}).get("branch")
+        company = frappe.db.get_value("Branch", branch, "company") if isinstance(branch, str) else None
+        if not (company and frappe.has_permission("Branch", "read", doc=branch)
+                and frappe.has_permission("Company", "read", doc=company)):
+            frappe.throw("Branch access required", frappe.PermissionError)
     report = frappe.get_doc("Report", name)
     report.query, params = ticket_owner_query(frappe, report.query, filters)
     return report.execute_query_report(params)

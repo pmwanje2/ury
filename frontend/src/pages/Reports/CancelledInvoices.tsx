@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { call, formatCurrency } from '@ury/core';
 import { KpiStrip, type KpiItemProps, DataTable, type DataTableColumn, Button, PageHeader } from '@ury/ui';
 import { ChevronLeft, ChevronRight, AlertTriangle } from 'lucide-react';
@@ -6,14 +6,18 @@ import { useBranchContext } from '../../context/BranchContext';
 import { DateRangeFilter, type DateRangeValue } from '../../components/reports/DateRangeFilter';
 import { DeskLink } from '../../components/DeskLink';
 import { toApiDate } from '../../lib/reportDate';
-import { startOfMonth, endOfDay } from 'date-fns';
+import { startOfMonth, endOfDay, parseISO, isValid } from 'date-fns';
 import { __ } from '../../i18n';
+
+import { VoidedItems } from "./VoidedItems";
 
 interface CancelledInvoiceRow {
   date: string;
   time: string;
   invoice: string;
   amount: number;
+  item_count: number;
+  cancelled_value: number;
   cancelled_by: string;
   cancellation_reason: string | null;
 }
@@ -30,43 +34,79 @@ const PAGE_SIZE = 50;
 const HIGH_VALUE_MULTIPLIER = 2;
 
 export function CancelledInvoices() {
-  const { activeBranchId } = useBranchContext();
-  const [range, setRange] = useState<DateRangeValue>(() => ({
-    from: startOfMonth(new Date()),
-    to: endOfDay(new Date()),
-  }));
+  const { activeBranchId, branches, setActiveBranchId } = useBranchContext();
+  const linkedBranch = useRef(new URLSearchParams(location.search).get('branch'));
+  useEffect(() => {
+    if (linkedBranch.current && branches?.some(branch => branch.id === linkedBranch.current)) {
+      setActiveBranchId(linkedBranch.current);
+      linkedBranch.current = null;
+    }
+  }, [branches, setActiveBranchId]);
+  const query = new URLSearchParams(location.search);
+  const readTab = () => new URLSearchParams(location.search).get('tab') === 'cancelled_checks' ? 'cancelled_checks' : 'voided_items';
+  const [tab, setTab] = useState(readTab);
+  const [range, setRange] = useState<DateRangeValue>(() => {
+    const from = parseISO(query.get('start_date') || '');
+    const to = parseISO(query.get('end_date') || '');
+    return {from: isValid(from) ? from : startOfMonth(new Date()), to: isValid(to) ? to : endOfDay(new Date())};
+  });
+  const branch = activeBranchId === 'all' ? undefined : activeBranchId;
+  useEffect(() => {
+    const update = () => setTab(readTab());
+    window.addEventListener('popstate', update);
+    return () => window.removeEventListener('popstate', update);
+  }, []);
+  return <div className="space-y-6">
+    <PageHeader title={__('Voids & Cancellations')} actions={<DateRangeFilter value={range} onChange={setRange} />} />
+    <div role="tablist" className="flex gap-4 border-b">
+      {(['voided_items', 'cancelled_checks'] as const).map(key => <button key={key} role="tab" aria-selected={key === tab}
+        className={tab === key ? 'border-b-2 font-semibold' : ''} onClick={() => {
+          query.set('tab', key);
+          history.pushState(null, '', '?' + query);
+          setTab(key);
+        }}>{key === 'voided_items' ? __('Voided items') : __('Cancelled checks')}</button>)}
+    </div>
+    {tab === 'voided_items' ? <VoidedItems branch={branch} range={range} /> : <CancelledChecks branch={branch} range={range} />}
+  </div>;
+}
+
+function CancelledChecks({branch, range}: {branch?: string; range: DateRangeValue}) {
   const [page, setPage] = useState(1);
   const [data, setData] = useState<CancelledInvoicesData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      setError(null);
-      const branch = activeBranchId === 'all' ? undefined : activeBranchId;
-      const res = await call<{ message: CancelledInvoicesData }>('ury.ury.report_api.sales.get_cancelled_invoices', {
-        branch,
-        start_date: toApiDate(range.from),
-        end_date: toApiDate(range.to),
-        page,
-        page_size: PAGE_SIZE,
-      });
-      setData(res.message ?? (res as unknown as CancelledInvoicesData));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : __('Failed to load report data.'));
-    } finally {
-      setIsLoading(false);
+  useEffect(() => {
+    let current = true;
+    async function fetchData() {
+      setData(null);
+      setIsLoading(true);
+      try {
+        setError(null);
+
+        const res = await call<{ message: CancelledInvoicesData }>('ury.ury.report_api.sales.get_cancelled_invoices', {
+          tab: 'cancelled_checks', branch,
+          start_date: toApiDate(range.from),
+          end_date: toApiDate(range.to),
+          page,
+          page_size: PAGE_SIZE,
+        });
+        if (current) setData(res.message ?? (res as unknown as CancelledInvoicesData));
+      } catch (err) {
+        if (current) setError(err instanceof Error ? err.message : __('Failed to load report data.'));
+      } finally {
+        if (current) setIsLoading(false);
+      }
     }
-  }, [activeBranchId, range, page]);
+    void fetchData();
+    return () => { current = false; };
+  }, [branch, range, page]);
 
   useEffect(() => {
     setPage(1);
-  }, [activeBranchId, range]);
+  }, [branch, range]);
 
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+
 
   const threshold = data ? data.summary.avg_amount * HIGH_VALUE_MULTIPLIER : Infinity;
 
@@ -78,7 +118,7 @@ export function CancelledInvoices() {
       header: __('Invoice'),
       render: (r) => (
         <span className="inline-flex items-center gap-1.5">
-          {r.invoice}
+          <a href={'/pos?status=cancelled&check=' + encodeURIComponent(r.invoice)}>{r.invoice}</a>
           {/* Link to editable desk document; this report is read-only */}
           <DeskLink doctype="POS Invoice" name={r.invoice} iconOnly />
         </span>
@@ -95,7 +135,9 @@ export function CancelledInvoices() {
         </span>
       ),
     },
-    { key: 'cancelled_by', header: __('Cancelled By') },
+    { key: 'item_count', header: __('Cancelled quantity') },
+    { key: 'cancelled_value', header: __('Cancelled value'), render: r => formatCurrency(r.cancelled_value) },
+    { key: 'cancelled_by', header: __('Approved by') },
     { key: 'cancellation_reason', header: __('Reason'), render: (r) => r.cancellation_reason || '—' },
   ];
 
@@ -103,12 +145,6 @@ export function CancelledInvoices() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={__('Cancelled Invoices')}
-        description={__('Cancellation audit {0}', [activeBranchId === 'all' ? '· All Branches' : ''])}
-        actions={<DateRangeFilter value={range} onChange={setRange} />}
-      />
-
       {error && (
         <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}

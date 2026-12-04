@@ -9,16 +9,16 @@ vi.mock("../../context/BranchContext", () => ({
 
 const mockCall = vi.fn();
 vi.mock("@ury/core", async (importOriginal) => {
-  const actual = await importOriginal();
+  const actual = await importOriginal<typeof import('@ury/core')>();
   return {
     ...actual,
-    call: (...args) => mockCall(...args),
-    formatCurrency: (amount) => "Rs. " + amount,
+    call: (...args: unknown[]) => mockCall(...args),
+    formatCurrency: (amount: number) => "Rs. " + amount,
   };
 });
 
 vi.mock("../../components/DeskLink", () => ({
-  DeskLink: ({ name }) => <span>{name}-link</span>,
+  DeskLink: ({ name }: { name: string }) => <span>{name}-link</span>,
 }));
 
 describe("CancelledInvoices", () => {

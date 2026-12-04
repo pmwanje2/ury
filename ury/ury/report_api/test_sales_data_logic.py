@@ -97,76 +97,32 @@ class TestGetCancelledInvoicesPagination(FrappeTestCase):
 	def setUp(self):
 		frappe.set_user("Administrator")
 
-	def test_page_and_page_size_are_clamped(self):
-		count_row = [{"total": 0}]
-		summary_row = [{
-			"total_count": 0, "total_amount": None,
-			"unique_cancellers": 0, "avg_amount": None,
-		}]
-		with patch(
-			f"{MODULE}.frappe.db.sql",
-			side_effect=[count_row, summary_row, []],
-		):
-			result = sales.get_cancelled_invoices(
-				"2026-01-01", "2026-01-31", page=0, page_size=9999
-			)
+	def run_report(self, checks=(), **params):
+		with patch("ury.ury.report_api.void_reporting._read", return_value=([], checks, 0)):
+			return sales.get_cancelled_invoices("2026-01-01", "2026-01-31", **params)
 
-		# page clamped to >=1, page_size clamped to <=200
+	def test_page_and_page_size_are_clamped(self):
+		result = self.run_report(page=0, page_size=9999)
 		self.assertEqual(result["pagination"]["page"], 1)
 		self.assertEqual(result["pagination"]["page_size"], 200)
 
 	def test_summary_nulls_normalized_to_zero(self):
-		count_row = [{"total": 0}]
-		summary_row = [{
-			"total_count": 0, "total_amount": None,
-			"unique_cancellers": 0, "avg_amount": None,
-		}]
-		with patch(
-			f"{MODULE}.frappe.db.sql",
-			side_effect=[count_row, summary_row, []],
-		):
-			result = sales.get_cancelled_invoices("2026-01-01", "2026-01-31")
-
+		result = self.run_report()
 		self.assertEqual(result["summary"]["total_amount"], 0)
 		self.assertEqual(result["summary"]["avg_amount"], 0)
 		self.assertEqual(result["pagination"]["total_pages"], 0)
 
 	def test_total_pages_computed_via_ceiling_division(self):
-		count_row = [{"total": 101}]
-		summary_row = [{
-			"total_count": 101, "total_amount": 5000.0,
-			"unique_cancellers": 5, "avg_amount": 49.5,
-		}]
-		with patch(
-			f"{MODULE}.frappe.db.sql",
-			side_effect=[count_row, summary_row, []],
-		):
-			result = sales.get_cancelled_invoices(
-				"2026-01-01", "2026-01-31", page=1, page_size=50
-			)
-
-		# 101 rows / 50 per page -> 3 pages
+		checks = [dict(invoice=str(i), date="2026-01-10", time="", amount=50, cancelled_by=None)
+		          for i in range(101)]
+		result = self.run_report(checks, page=1, page_size=50)
 		self.assertEqual(result["pagination"]["total_pages"], 3)
+		self.assertEqual(len(result["invoices"]), 50)
 
 	def test_row_amount_null_is_normalized_to_zero(self):
-		count_row = [{"total": 1}]
-		summary_row = [{
-			"total_count": 1, "total_amount": 0,
-			"unique_cancellers": 1, "avg_amount": 0,
-		}]
-		invoice_rows = [{
-			"date": frappe.utils.getdate("2026-01-10"),
-			"time": "10:00 AM",
-			"invoice": "INV-0001",
-			"amount": None,
-			"cancelled_by": "user@test.com",
-			"cancellation_reason": "Customer changed mind",
-		}]
-		with patch(
-			f"{MODULE}.frappe.db.sql",
-			side_effect=[count_row, summary_row, invoice_rows],
-		):
-			result = sales.get_cancelled_invoices("2026-01-01", "2026-01-31")
+		from ury.ury.report_api.void_reporting import check_row
 
-		self.assertEqual(result["invoices"][0]["amount"], 0)
-		self.assertEqual(result["invoices"][0]["date"], "2026-01-10")
+		row = check_row(dict(name="INV-0001", posting_date=frappe.utils.getdate("2026-01-10"),
+		                     grand_total=None), [])
+		self.assertEqual(row["amount"], 0)
+		self.assertEqual(row["date"], "2026-01-10")

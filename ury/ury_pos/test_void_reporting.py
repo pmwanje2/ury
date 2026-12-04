@@ -1,3 +1,4 @@
+import importlib
 import json
 from pathlib import Path
 import unittest
@@ -52,3 +53,56 @@ class TestVoidReporting(unittest.TestCase):
         row = check_row(doc, lines)
         self.assertEqual((row["date"], row["cancelled_by"], row["item_count"], row["cancelled_value"]),
                          ("2026-01-01", "manager", 2, 40))
+
+    def test_scoped_report_filters_before_pagination(self):
+        from ury.ury.report_api import sales, void_reporting
+        events = [dict(invoice="A", requested_by=user, approved_by="M", reason_code="R",
+                       void_type="Item Void", voided_amount=value, item_name="Soup", qty_before=2, qty_after=1)
+                  for user, value in [("Alice", 5), ("Bob", 10), ("Alice", 20)]]
+        with patch.object(void_reporting.void_events, "audit_access", return_value=True), \
+             patch.object(void_reporting, "validate_date_range"), \
+             patch.object(void_reporting, "_read", return_value=(events, [], 500)) as read:
+            result = sales.get_cancelled_invoices("2026-01-01", "2026-01-02", "West", page_size=1,
+                        tab="voided_items", pos_profile="Bar", reason="R", requester="Alice", search="sOuP")
+        read.assert_called_once_with("2026-01-01", "2026-01-02", "West", "Bar")
+        self.assertEqual(len(result["rows"]), 1)
+        self.assertEqual(result["pagination"]["total_pages"], 2)
+        self.assertEqual(result["summary"]["total_void_value"], 25)
+        self.assertFalse(result["rows"][0]["reconstructed"])
+
+    def test_close_checklist_includes_nonblocking_reviews_with_no_events(self):
+        from ury.ury.report_api import day_close, void_reporting
+        void_events = importlib.import_module("ury.ury_pos.void_events")
+        with patch.object(day_close, "require_manager"), \
+             patch.object(void_events, "audit_access", return_value=True), \
+             patch.object(self.h.frappe, "has_permission", return_value=True), \
+             patch.object(self.h.frappe, "get_all", return_value=[]), \
+             patch.object(self.h.frappe.db, "get_value", return_value="URY"), \
+             patch.object(self.h.frappe.db, "count", create=True, return_value=0), \
+             patch.object(self.h.frappe.db, "sql", return_value=[[2]]), \
+             patch.object(void_reporting, "_read", return_value=([], [], 0)):
+            result = day_close.get_close_day_checklist("West", "2026-01-01")
+        items = {i["key"]: i for i in result["items"]}
+        self.assertEqual(items["void_dispositions"]["count"], 2)
+        self.assertEqual(items["void_review"]["count"], 0)
+        self.assertFalse(items["void_review"]["blocking"] or items["void_dispositions"]["blocking"])
+
+    def test_dashboard_shared_sales_cache_never_shares_audit_metrics(self):
+        from datetime import datetime
+        utils = importlib.import_module("frappe.utils")
+        api = importlib.import_module("ury.ury_pos.api")
+        for mod, key in [(utils, "datetime"), (utils, "today"), (api, "getBranch")]:
+            self.enterContext(patch.object(mod, key, create=True))
+        dashboard = importlib.import_module("ury.ury.api.ury_dashboard")
+        events = importlib.import_module("ury.ury_pos.void_events")
+        report = importlib.import_module("ury.ury.report_api.void_reporting")
+        cached = {"sales": 500}
+        with patch.object(dashboard, "_shift_metrics", return_value=cached), \
+             patch.object(dashboard, "_business_day_bounds", return_value=(datetime(2026,1,1), None)), \
+             patch.object(dashboard.frappe, "has_permission", return_value=True), \
+             patch.object(events, "audit_access", side_effect=[True, False]), \
+             patch.object(report, "_read", return_value=([dict(invoice="A", void_type="Item Void", voided_amount=10)], [], 500)):
+            manager = dashboard.get_shift_metrics("West")
+            cashier = dashboard.get_shift_metrics("West")
+        self.assertEqual(manager["voids_today"]["void_pct_gross"], 2)
+        self.assertEqual(cashier, {"sales": 500})

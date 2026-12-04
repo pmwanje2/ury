@@ -377,6 +377,14 @@ export const ServicePage: React.FC = () => {
 
   return (
     <Page data-testid="service-page">
+      {shiftMetrics?.voids_today && (
+        <a className={`block rounded-lg border p-4 ${shiftMetrics.voids_today.void_pct_gross >= 2 ? 'border-amber-500 bg-amber-50' : ''}`}
+          href={'/ury/reports/cancelled-invoices?' + new URLSearchParams({tab: 'voided_items', branch: activeBranchId || '',
+            start_date: shiftMetrics.voids_today.business_date, end_date: shiftMetrics.voids_today.business_date})}>
+          <strong>{__('Voids today')}</strong>
+          <div>{shiftMetrics.voids_today.count} · {formatCurrency(shiftMetrics.voids_today.total_void_value)} · {shiftMetrics.voids_today.void_pct_gross.toFixed(2)}% {__('of gross')}</div>
+        </a>
+      )}
       {kpiItems.length > 0 && (
         <Section>
           <KpiStrip items={kpiItems} />

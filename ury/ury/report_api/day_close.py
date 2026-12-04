@@ -168,6 +168,15 @@ def get_close_day_checklist(branch=None, service_date=None):
 		},
 	]
 
+	from ury.ury_pos.void_events import audit_access
+	from ury.ury.report_api.void_reporting import day_summary, review_items
+
+	if audit_access():
+		from ury.ury.api.kitchen_ticket_history import pending_cancellation_items
+
+		pending = pending_cancellation_items(frappe, branch, service_date)
+		items.extend(review_items(day_summary(branch, service_date), pending, branch, service_date))
+
 	return {
 		"branch": branch,
 		"service_date": str(service_date),

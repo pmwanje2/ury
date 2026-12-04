@@ -5,9 +5,10 @@ import { __ } from '../i18n';
 
 interface RoleGuardProps {
   children: React.ReactNode;
+  voidAudit?: boolean;
 }
 
-export const RoleGuard: React.FC<RoleGuardProps> = ({ children }) => {
+export const RoleGuard: React.FC<RoleGuardProps> = ({ children, voidAudit = false }) => {
   const [hasRole, setHasRole] = useState<boolean | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -18,8 +19,11 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({ children }) => {
         if (userId) {
           const roles = await getUserRoles(userId);
           const userRoles = roles.roles || [];
+          const allowed = voidAudit
+            ? ['System Manager', 'URY Admin', 'URY Manager', 'Accounts Manager', 'Auditor', 'Accounts User']
+            : ['URY Manager'];
           const hasURYManagerRole = userRoles.some(
-            (role: any) => role === 'URY Manager' || role.name === 'URY Manager'
+            (role: any) => allowed.includes(typeof role === 'string' ? role : role.name)
           );
           setHasRole(hasURYManagerRole);
         } else {
@@ -34,7 +38,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({ children }) => {
     };
 
     checkUserRole();
-  }, []);
+  }, [voidAudit]);
 
   if (isLoading) {
     return (
