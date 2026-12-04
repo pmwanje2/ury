@@ -160,9 +160,10 @@ def test_delegation_target(services, enabled_name):
     s.f.db.get_value.assert_called_once_with("User", {"name": "checker", "enabled": 1}, "name")
 
 
-def disposition(services, monkeypatch, choice):
+def disposition(services, monkeypatch, choice, kot=None):
     services.f.session.user = "manager"
-    kot = Doc(add_comment=Mock(), save=Mock())
+    if kot is None:
+        kot = Doc(add_comment=Mock(), save=Mock())
     monkeypatch.setattr(services.kot, "_require_kot", Mock())
     monkeypatch.setattr(services.kot, "_resolve_kot_item_row", Mock(return_value=(kot, Doc(quantity=1))))
     monkeypatch.setattr(services.kot, "_kot_scope", Mock(return_value=("B", "C", None)))
@@ -203,3 +204,19 @@ def test_regression_disposition_comment(services, monkeypatch):
     comment = kot.add_comment.call_args.args[1]
     assert "row&lt;1" in comment
     assert "row<1" not in comment
+
+@pytest.mark.parametrize(("doctype", "permission"), [("URY KOT", "write"), ("URY Wastage", "create")])
+def test_delegated_disposition_permission(services, monkeypatch, doctype, permission):
+    kot = Doc(add_comment=Mock(), save=Mock())
+    wastage = services.f.get_doc.return_value
+    target = kot if doctype == "URY KOT" else wastage
+
+    def permitted(dt, action, *, doc, user):
+        return (dt, action, user) != (doctype, permission, "checker") or doc is not target
+
+    services.f.has_permission.side_effect = permitted
+    with pytest.raises(PermissionError):
+        disposition(services, monkeypatch, "waste", kot)
+    services.f.has_permission.assert_any_call(doctype, permission, doc=target, user="checker")
+    kot.save.assert_not_called()
+    wastage.insert.assert_not_called()
