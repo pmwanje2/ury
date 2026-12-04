@@ -238,11 +238,12 @@ class TestApproveWastage(FrappeTestCase):
                 "department": "DEPT-1",
                 "component_item": "COMP-1",
                 "status": "Draft",
-                "wasted_qty": 3,
+                "items": [frappe._dict(item_code="COMP-1", qty=3, rate=0)],
                 "audit_log": None,
             }
         )
         doc.update(values)
+        doc.submit = MagicMock()
         doc.save = MagicMock()
         return doc
 
@@ -260,10 +261,11 @@ class TestApproveWastage(FrappeTestCase):
         self.assertEqual(called_filters.get("status"), "Authorized")
 
     def test_approval_requires_correct_permission(self):
-        draft = self._draft_doc()
-        with patch(f"{MODULE}.frappe.get_roles", return_value=["Production Manager"]):
+        with patch.object(frappe, "session", frappe._dict(user="line-cook@example.com")), patch(
+            f"{MODULE}.frappe.get_roles", return_value=["Production Manager"]
+        ):
             with self.assertRaises(frappe.PermissionError):
-                approve_wastage("W-1", actor="line-cook@example.com")
+                approve_wastage("W-1")
 
     def test_approval_succeeds_with_authorized_role_and_flips_status(self):
         draft = self._draft_doc()
@@ -283,18 +285,19 @@ class TestApproveWastage(FrappeTestCase):
         ), patch(
             f"{MODULE}.frappe.db.exists", return_value=False
         ):
-            result = approve_wastage("W-1", actor="stock-mgr@example.com")
+            result = approve_wastage("W-1")
 
         self.assertEqual(result.status, "Authorized")
-        self.assertEqual(result.valuation_amount, 0)
-        result.save.assert_called_once()
+        self.assertEqual(result["items"][0].amount, 0)
+        result.submit.assert_called_once()
+        self.assertTrue(result.flags.wastage_approval)
 
     def test_reject_wastage_leaves_status_rejected(self):
         draft = self._draft_doc()
         with patch(f"{MODULE}.frappe.get_roles", return_value=["Stock Manager"]), patch(
             f"{MODULE}.frappe.has_permission", return_value=True
         ), patch(f"{MODULE}.frappe.get_doc", return_value=draft):
-            result = reject_wastage("W-1", actor="stock-mgr@example.com")
+            result = reject_wastage("W-1")
 
         self.assertEqual(result.status, "Rejected")
 

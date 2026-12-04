@@ -205,7 +205,9 @@ class TestMosaicFlow(unittest.TestCase):
 		def _get_doc(*args, **kwargs):
 			arg = args[0] if args else {}
 			if isinstance(arg, dict):
-				d = frappe._dict(dict(arg))
+				d = frappe._dict(arg)
+				if "items" in d:
+					d["items"] = [frappe._dict(row) for row in d["items"]]
 				d.insert = MagicMock()
 				d.save = MagicMock()
 				if d.get("doctype") == "URY Wastage":
@@ -318,12 +320,13 @@ class TestMosaicFlow(unittest.TestCase):
 		draft.submit = MagicMock(side_effect=lambda: setattr(draft, "docstatus", 1) or draft)
 
 		with (
+			patch.object(frappe, "session", frappe._dict(user="mgr@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Stock Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=draft),
 			patch(f"{API_MODULE}.frappe.utils.now", return_value="2026-10-23 10:00:00"),
 		):
-			result = approve_wastage("WSTG-M1", actor="mgr@example.com")
+			result = approve_wastage("WSTG-M1")
 
 		self.assertEqual(result.status, "Authorized")
 		draft.submit.assert_called_once()
@@ -354,12 +357,13 @@ class TestMosaicFlow(unittest.TestCase):
 		draft.submit = MagicMock(side_effect=lambda: setattr(draft, "docstatus", 1) or draft)
 
 		with (
+			patch.object(frappe, "session", frappe._dict(user="mgr@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Stock Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=draft),
 			patch(f"{API_MODULE}.frappe.utils.now", return_value="2026-10-23 10:00:00"),
 		):
-			result = approve_wastage("WSTG-M2", actor="mgr@example.com")
+			result = approve_wastage("WSTG-M2")
 
 		self.assertEqual(result.items[0].amount, 60.0, "valuation must be qty(3) * rate(20) = 60")
 
@@ -388,12 +392,13 @@ class TestMosaicFlow(unittest.TestCase):
 		draft.submit = MagicMock(side_effect=lambda: setattr(draft, "docstatus", 1) or draft)
 
 		with (
+			patch.object(frappe, "session", frappe._dict(user="mgr@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Stock Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=draft),
 			patch(f"{API_MODULE}.frappe.utils.now", return_value="2026-10-23 10:00:00"),
 		):
-			result = reject_wastage("WSTG-M3", actor="mgr@example.com")
+			result = reject_wastage("WSTG-M3")
 
 		self.assertEqual(result.status, "Rejected")
 		draft.save.assert_called_once()
@@ -414,19 +419,23 @@ class TestMosaicFlow(unittest.TestCase):
 		doc.get = lambda k, d=None: dict(doc).get(k, d)
 
 		with (
+			patch.object(frappe, "session", frappe._dict(user="mgr@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Stock Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=doc),
 		):
 			with self.assertRaises(frappe.ValidationError):
-				approve_wastage("WSTG-M4", actor="mgr@example.com")
+				approve_wastage("WSTG-M4")
 
 	def test_production_manager_cannot_approve(self):
 		from ury.ury.api.ury_wastage import approve_wastage
 
-		with patch(f"{API_MODULE}.frappe.get_roles", return_value=["Production Manager"]):
+		with (
+			patch.object(frappe, "session", frappe._dict(user="prod-mgr@example.com")),
+			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Production Manager"]),
+		):
 			with self.assertRaises(frappe.PermissionError):
-				approve_wastage("WSTG-M1", actor="prod-mgr@example.com")
+				approve_wastage("WSTG-M1")
 
 
 # ---------------------------------------------------------------------------
@@ -487,6 +496,7 @@ class TestEndOfDayFlow(unittest.TestCase):
 			patch(f"{CONTROLLER_MODULE}.frappe.db.get_value", return_value="23:00:00"),
 			patch.object(URYWastage, "validate_item_stock") as validate_stock,
 		):
+			doc.flags.wastage_approval = True
 			doc.before_submit()
 		validate_stock.assert_called_once()
 		self.assertEqual(
@@ -714,12 +724,13 @@ class TestEndOfDayFlow(unittest.TestCase):
 		draft.submit = MagicMock(side_effect=lambda: setattr(draft, "docstatus", 1) or draft)
 
 		with (
+			patch.object(frappe, "session", frappe._dict(user="mgr@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Stock Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=draft),
 			patch(f"{API_MODULE}.frappe.utils.now", return_value="2026-10-23 10:00:00"),
 		):
-			result = approve_wastage("WSTG-E1", actor="mgr@example.com")
+			result = approve_wastage("WSTG-E1")
 
 		self.assertEqual(result.status, "Authorized")
 
@@ -762,27 +773,34 @@ class TestWastageRoleGuards(unittest.TestCase):
 	def test_production_manager_cannot_approve(self):
 		from ury.ury.api.ury_wastage import approve_wastage
 
-		with patch(f"{API_MODULE}.frappe.get_roles", return_value=["Production Manager"]):
+		with (
+			patch.object(frappe, "session", frappe._dict(user="prod-mgr@example.com")),
+			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Production Manager"]),
+		):
 			with self.assertRaises(frappe.PermissionError):
-				approve_wastage("WSTG-G1", actor="prod-mgr@example.com")
+				approve_wastage("WSTG-G1")
 
 	def test_production_manager_cannot_reject(self):
 		from ury.ury.api.ury_wastage import reject_wastage
 
-		with patch(f"{API_MODULE}.frappe.get_roles", return_value=["Production Manager"]):
+		with (
+			patch.object(frappe, "session", frappe._dict(user="prod-mgr@example.com")),
+			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Production Manager"]),
+		):
 			with self.assertRaises(frappe.PermissionError):
-				reject_wastage("WSTG-G1", actor="prod-mgr@example.com")
+				reject_wastage("WSTG-G1")
 
 	def test_stock_manager_can_approve_mosaic(self):
 		from ury.ury.api.ury_wastage import approve_wastage
 
 		draft = self._draft_no_auth("KOT Cancellation")
 		with (
+			patch.object(frappe, "session", frappe._dict(user="mgr@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Stock Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=draft),
 		):
-			result = approve_wastage("WSTG-G1", actor="mgr@example.com")
+			result = approve_wastage("WSTG-G1")
 		self.assertEqual(result.status, "Authorized")
 
 	def test_system_manager_can_approve(self):
@@ -790,11 +808,12 @@ class TestWastageRoleGuards(unittest.TestCase):
 
 		draft = self._draft_no_auth("Physical Audit")
 		with (
+			patch.object(frappe, "session", frappe._dict(user="sysadmin@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["System Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=draft),
 		):
-			result = approve_wastage("WSTG-G1", actor="sysadmin@example.com")
+			result = approve_wastage("WSTG-G1")
 		self.assertEqual(result.status, "Authorized")
 
 	def test_rejected_doc_cannot_be_approved(self):
@@ -804,12 +823,13 @@ class TestWastageRoleGuards(unittest.TestCase):
 		doc["status"] = "Rejected"
 		doc.get = lambda k, d=None: dict(doc).get(k, d)
 		with (
+			patch.object(frappe, "session", frappe._dict(user="mgr@example.com")),
 			patch(f"{API_MODULE}.frappe.get_roles", return_value=["Stock Manager"]),
 			patch(f"{API_MODULE}.frappe.has_permission", return_value=True),
 			patch(f"{API_MODULE}.frappe.get_doc", return_value=doc),
 		):
 			with self.assertRaises(frappe.ValidationError):
-				approve_wastage("WSTG-G1", actor="mgr@example.com")
+				approve_wastage("WSTG-G1")
 
 
 # ---------------------------------------------------------------------------
@@ -856,6 +876,7 @@ class TestWastageDatetimeAndPostingRules(unittest.TestCase):
 		from ury.ury.doctype.ury_wastage.ury_wastage import URYWastage
 
 		with patch.object(URYWastage, "validate_item_stock"):
+			doc.flags.wastage_approval = True
 			doc.before_submit()
 
 	def test_draft_save_without_manual_edit_sets_save_time(self):

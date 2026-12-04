@@ -46,6 +46,8 @@ jobs:
       - name: Run site-less Python tests
         run: |
           PYTHONPATH=.. python3 -m unittest ury.tests.unit.test_offline_capture_fixture
+          PYTHONPATH=.. python3 -m unittest ury.tests.unit.test_action_session_actor
+          PYTHONPATH=.. python3 -m unittest ury.tests.unit.test_wastage_session_actor
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_ury_kot_notes
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_ury_hold_fire
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_ury_table_bookings

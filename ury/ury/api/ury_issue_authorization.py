@@ -25,6 +25,8 @@ import json
 import frappe
 from frappe import _
 
+from ury.ury.api.session_actor import delegation_audit, resolve_actor
+
 from ury.ury.report_api.utils import user_has_branch_access
 
 
@@ -51,8 +53,8 @@ def create_issue_authorization(
     request that would push authorized+returned-wasted above the component's
     frozen required_qty (exact-demand enforcement).
     """
-    actor = actor or frappe.session.user
-    if not frappe.has_permission(ISSUE_AUTH_DOCTYPE, "create"):
+    actor = resolve_actor(actor)
+    if not frappe.has_permission(ISSUE_AUTH_DOCTYPE, "create", user=actor):
         frappe.throw(_("Not permitted to create Issue Authorization"), frappe.PermissionError)
 
     if requested_qty is None or requested_qty <= 0:
@@ -62,7 +64,7 @@ def create_issue_authorization(
     _validate_plan_approved(plan_doc)
     resolved_branch = branch or plan_doc.get("branch")
     resolved_company = company or plan_doc.get("company")
-    _validate_scope(plan_doc, resolved_branch, resolved_company, department)
+    _validate_scope(plan_doc, resolved_branch, resolved_company, department, actor)
 
     demand = frozen_component_demand(plan_doc, department, production_unit, component_item)
     prior = prior_quantities(plan, department, resolved_branch, resolved_company, component_item)
@@ -120,7 +122,7 @@ def _validate_plan_approved(plan_doc):
         frappe.throw(_("Sales Plan has no frozen approval snapshot"), frappe.ValidationError)
 
 
-def _validate_scope(plan_doc, branch, company, department):
+def _validate_scope(plan_doc, branch, company, department, actor):
     plan_branch = plan_doc.get("branch")
     plan_company = plan_doc.get("company")
     if not plan_branch or not plan_company:
@@ -134,7 +136,7 @@ def _validate_scope(plan_doc, branch, company, department):
         frappe.throw(_("Sales Plan branch and company do not match"), frappe.ValidationError)
     if not department:
         frappe.throw(_("Department is required"), frappe.ValidationError)
-    if not user_has_branch_access(frappe.session.user, branch):
+    if not user_has_branch_access(actor, branch):
         frappe.throw(
             _("You are not assigned to branch {0}").format(branch),
             frappe.PermissionError,
@@ -222,6 +224,7 @@ def append_audit(doc, actor, requested_qty, remaining_before, remaining_after):
     entries.append(
         {
             "actor": actor,
+            **delegation_audit(actor),
             "timestamp": frappe.utils.now(),
             "plan": doc.get("plan"),
             "branch": doc.get("branch"),

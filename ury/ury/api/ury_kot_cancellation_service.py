@@ -96,6 +96,10 @@ a reservation status transition, not a stock mutation.
 
 import frappe
 from frappe import _
+from frappe.utils import escape_html
+
+from ury.ury.api.session_actor import delegation_audit, resolve_actor
+from ury.ury.api.ury_wastage import append_audit as append_wastage_audit
 
 from ury.ury.api.ury_kot_execution_service import (
 	CANCELLED_AFTER_READY,
@@ -248,7 +252,7 @@ def _write_cancellation(kot, locked, target_state, actor, event, reason, branch,
 		)
 
 	doc.state = target_state
-	append_audit(doc, actor, event=event, reason=reason)
+	append_audit(doc, actor, event=event, reason=reason, **delegation_audit(actor))
 
 	if locked:
 		doc.save(ignore_permissions=False)
@@ -279,7 +283,7 @@ def cancel_before_start(kot, actor=None, reason=None, reservation_name=None):
 	"""
 	_require_execution_doctype()
 	_require_kot(kot)
-	actor = actor or frappe.session.user
+	actor = resolve_actor(actor)
 
 	branch, company, production_unit = _kot_scope(kot)
 
@@ -331,7 +335,7 @@ def cancel_after_start(kot, actor=None, reason=None, manager_confirmed_by=None):
 	"""
 	_require_execution_doctype()
 	_require_kot(kot)
-	actor = actor or frappe.session.user
+	actor = resolve_actor(actor)
 
 	confirmed_by = _verify_manager_confirmation(manager_confirmed_by)
 
@@ -405,7 +409,7 @@ def cancel_after_ready(kot, actor=None, reason=None, manager_confirmed_by=None):
 	"""
 	_require_execution_doctype()
 	_require_kot(kot)
-	actor = actor or frappe.session.user
+	actor = resolve_actor(actor)
 
 	confirmed_by = _verify_manager_confirmation(manager_confirmed_by)
 
@@ -573,7 +577,7 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 	double-processing (e.g. double-counting a wastage qty).
 	"""
 	_require_kot(kot)
-	actor = actor or frappe.session.user
+	actor = resolve_actor(actor)
 
 	if disposition not in (_RETURN_TO_STOCK, _WASTE):
 		raise CancellationError(
@@ -591,6 +595,10 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 		raise CancellationError(INVALID_QTY, _("qty must be greater than zero, got {0}").format(qty))
 
 	kot_doc, row = _resolve_kot_item_row(kot, item_row_name)
+
+	delegated = actor != frappe.session.user
+	if delegated and not frappe.has_permission("URY KOT", "write", doc=kot_doc, user=actor):
+		frappe.throw(_("Not permitted to update this KOT"), frappe.PermissionError)
 
 	current_disposition = row.get("disposition") or DISPOSITION_PENDING
 	if current_disposition != DISPOSITION_PENDING:
@@ -669,6 +677,9 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 		# issue_authorization/plan/stock_uom are mandatory on this doctype for
 		# its OWN capture_wastage() flow (ury_wastage.py) but have no
 		# equivalent here -- see docstring above.
+		if delegated and not frappe.has_permission("URY Wastage", "create", doc=wastage_doc, user=actor):
+			frappe.throw(_("Not permitted to create Issue Wastage"), frappe.PermissionError)
+		append_wastage_audit(wastage_doc, "captured", actor, {"kot": kot, "wasted_qty": qty})
 		wastage_doc.insert(ignore_permissions=False, ignore_mandatory=True)
 
 		row.disposition = DISPOSITION_WASTED
@@ -683,4 +694,11 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 			"Draft-vs-Authorized semantics)."
 		).format(wastage_doc.name)
 
+	if delegated:
+		kot_doc.add_comment(
+			"Info",
+			_("Row {0}: {1} recorded {2} on behalf of {3}.").format(
+				escape_html(item_row_name), escape_html(frappe.session.user), escape_html(disposition), escape_html(actor)
+			),
+		)
 	return result

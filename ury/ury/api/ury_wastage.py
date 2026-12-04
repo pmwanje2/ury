@@ -33,6 +33,8 @@ import json
 import frappe
 from frappe import _
 
+from ury.ury.api.session_actor import delegation_audit, require_distinct_wastage_checker, resolve_actor
+
 from ury.ury.api.ury_issue_authorization import ISSUE_AUTH_DOCTYPE
 
 
@@ -69,7 +71,7 @@ def capture_wastage(
     quantity that would exceed the authorization's currently-held amount
     (authorized_qty - already-approved-wasted - already-approved-returned).
     """
-    actor = actor or frappe.session.user
+    actor = resolve_actor(actor)
     _require_role(actor, CAPTURE_ROLES, "capture wastage")
     if not frappe.has_permission(WASTAGE_DOCTYPE, "create", user=actor):
         frappe.throw(_("Not permitted to create Issue Wastage"), frappe.PermissionError)
@@ -138,7 +140,9 @@ def reject_wastage(wastage, actor=None):
 
 
 def _resolve_wastage(wastage, actor, approve):
-    actor = actor or frappe.session.user
+    if actor not in (None, "", frappe.session.user):
+        frappe.throw(_("Wastage approval runs as the signed-in user."), frappe.PermissionError)
+    actor = frappe.session.user
     _require_role(actor, APPROVE_ROLES, "approve/reject wastage")
     if not frappe.has_permission(WASTAGE_DOCTYPE, "write", user=actor):
         frappe.throw(_("Not permitted to approve/reject Issue Wastage"), frappe.PermissionError)
@@ -150,6 +154,7 @@ def _resolve_wastage(wastage, actor, approve):
     doc_items = doc.get("items")
     qty = doc_items[0].qty if doc_items else 0
 
+    require_distinct_wastage_checker(doc)
     if approve:
         if doc.get("issue_authorization"):
             auth_doc = frappe.get_doc(ISSUE_AUTH_DOCTYPE, doc.get("issue_authorization"))
@@ -180,6 +185,7 @@ def _resolve_wastage(wastage, actor, approve):
     if approve:
         if getattr(doc, "flags", None) is None:
             doc.flags = frappe._dict()
+        doc.flags.wastage_approval = True
         doc.flags.ignore_permissions = True
         doc.submit()
     else:
@@ -338,6 +344,7 @@ def append_audit(doc, event, actor, details):
         "department": doc.get("department"),
         "component_item": doc.get("items")[0].item_code if doc.get("items") else "",
     }
+    entry.update(delegation_audit(actor))
     entry.update(details or {})
     entries.append(entry)
     doc.audit_log = json.dumps(entries, sort_keys=True, default=str)
