@@ -328,6 +328,8 @@ class TestVoidEvents(unittest.TestCase):
         from ury.ury_pos.void_events import replay_legacy_lines
 
         item = QueryRow(name="ROW", item_code="Soup", qty=2, rate=5)
+        self.assertTrue(hasattr(item, "as_dict"))
+        self.assertIsNone(item.as_dict)
         invoice = QueryRow(name="CHECK", docstatus=docstatus, items=[item])
         return replay_legacy_lines(invoice, versions, [], tickets, ticket_rows or {})
 

@@ -410,7 +410,7 @@ def legacy_lines(doc):
 def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows):
 	from frappe.utils import get_datetime
 
-	state = {r.get("name"): dict(r.as_dict() if hasattr(r, "as_dict") else r) for r in doc.get("items") or []}
+	state = {r.get("name"): dict(r.as_dict() if callable(getattr(r, "as_dict", None)) else r) for r in doc.get("items") or []}
 	result = []
 	for version in versions:
 		data = _decoded(version.get("data"))
