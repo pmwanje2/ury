@@ -125,7 +125,8 @@ class TestAvailabilityOperations(unittest.TestCase):
         self.frappe.get_doc.return_value = self.row
         self.row.save = Mock()
         self.api._branch_menu_items = Mock(return_value=[{"item": "Fish", "name": "Fish"}])
-        for role in ("URY Cashier", "URY Waiter", "URY Captain", "Kitchen User", "Kitchen Cook"):
+        for role in ("URY Cashier", "URY Waiter", "URY Captain", "Kitchen User", "Kitchen Cook",
+                     "Restaurant Kitchen", "Chef"):
             with self.subTest(role=role):
                 self.frappe.get_roles.return_value = [role]
                 for args in ({"status": "Available"}, {"count": 2}, {"reset_policy": "Never"}):
