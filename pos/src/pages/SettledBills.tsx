@@ -196,6 +196,28 @@ export default function SettledBills() {
     return preset === 'Business Date' ? activeDate || localDate() : draft[key] || '';
   }
 
+  async function printAuditCopy() {
+    if (!bill || busy) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const { message } = await call.post<{ message: { html: string } }>(
+        method + 'get_void_audit_copy', { invoice: bill.name },
+      );
+      const slip = window.open('', '_blank');
+      if (!slip) throw new Error(label('Allow audit print window'));
+      slip.opener = null;
+      slip.document.open();
+      slip.document.write(message.html);
+      slip.document.close();
+      slip.print();
+    } catch (error) {
+      setMessage(parseFrappeError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function print(approval?: ManagerApprovalResult, overrideKey?: string) {
     const targetBill = pendingCopyApproval?.bill ?? bill;
     if (!targetBill || targetBill.docstatus === 2 || busy) return;
@@ -402,21 +424,9 @@ export default function SettledBills() {
                 <div data-audit-content><Receipt bill={bill} /></div>
                 <div className="flex flex-wrap items-center gap-2 pt-2">
                   {bill.can_print_audit_copy && bill.detail_loaded !== false && (bill.docstatus===2 || !!bill.voided_items?.length) &&
-                    <Button variant="outline" onClick={()=>{
-                      const slip=window.open('','_blank');
-                      if (!slip) return;
-                      slip.opener=null;
-                      const watermark=slip.document.createElement('h1');
-                      watermark.textContent=label('Audit watermark');
-                      slip.document.title=watermark.textContent;
-                      slip.document.body.append(watermark);
-                      receipt.current?.querySelectorAll('[data-audit-content]')?.forEach(part=>{
-                        const copy=part.cloneNode(true) as HTMLElement;
-                        copy.querySelectorAll('details').forEach(section=>section.open=true);
-                        slip.document.body.append(copy);
-                      });
-                      slip.print();
-                    }}>{label('Print Audit Copy')}</Button>}
+                    <Button variant="outline" disabled={busy} onClick={() => void printAuditCopy()}>
+                      {label('Print Audit Copy (Not a Receipt)')}
+                    </Button>}
                   <Button disabled={busy || bill.docstatus===2} className="min-h-11" onClick={() => void print()}>
                     {t(
                       !displayedRetry

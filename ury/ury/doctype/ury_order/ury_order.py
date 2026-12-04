@@ -2310,7 +2310,9 @@ def _discard_added_check(source, destination, company, split_consolidation, rese
     finally:
         source.flags.ury_added_check_discard = None
         source.flags.ury_added_to_check = None
-    source.db_set("cancel_reason", _("Added to check {0}").format(destination.name))
+    # This stored marker identifies merge discards across sessions and locales.
+    from ury.ury_pos.void_events import MERGE_DISCARD_PREFIX
+    source.db_set("cancel_reason", MERGE_DISCARD_PREFIX + destination.name)
 
 
 def _ambiguous_issued_lines():

@@ -11,6 +11,7 @@
   "action",
   "privilege",
   "source",
+  "channel",
   "in_sales_ledger",
   "event_group",
   "event_time",
@@ -89,6 +90,15 @@
    "read_only": 1,
    "set_only_once": 1,
    "default": "Server"
+  },
+  {
+   "fieldname": "channel",
+   "label": "Channel",
+   "fieldtype": "Select",
+   "options": "POS\nDesk / REST",
+   "default": "POS",
+   "read_only": 1,
+   "set_only_once": 1
   },
   {
    "fieldname": "in_sales_ledger",
@@ -382,7 +392,7 @@
   {
    "fieldname": "reason_text",
    "label": "Reason Text",
-   "fieldtype": "Data",
+   "fieldtype": "Small Text",
    "read_only": 1,
    "set_only_once": 1
   },

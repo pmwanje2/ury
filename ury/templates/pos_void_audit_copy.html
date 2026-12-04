@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AUDIT COPY — NOT A RECEIPT</title>
+<style>
+  body { margin: 2rem auto; max-width: 62rem; color: #17212b; font: 14px/1.45 system-ui, sans-serif }
+  h1 { padding: .5rem; border: 2px solid; text-align: center; font-size: 1.4rem }
+  table { width: 100%; margin-bottom: 1rem; border-collapse: collapse }
+  th, td { padding: .35rem; border-bottom: 1px solid #bbb; text-align: start; overflow-wrap: anywhere }
+  thead { display: table-header-group }
+  @media print { @page { margin: 12mm } body { margin: 0; font-size: 10pt } tr { break-inside: avoid } }
+</style>
+</head>
+<body>
+<h1>AUDIT COPY — NOT A RECEIPT</h1>
+<h2>{{ check.name }}</h2>
+<p>{{ check.branch or '—' }} · {{ check.pos_profile or '—' }} · {{ check.posting_date or '—' }} · {{ check.currency or '—' }}</p>
+<p>{{ _('Status') }}: {{ check.status or '—' }} · {{ _('Table') }}: {{ check.restaurant_table or '—' }} · {{ _('Cashier') }}: {{ check.cashier or '—' }}</p>
+<p>{{ _('Issued by') }} {{ actor }} · {{ issued }}</p>
+{% if check.cancel_reason %}<p>{{ _('Reason') }}: {{ check.cancel_reason }}</p>{% endif %}
+<h3>{{ _('Active items') }}</h3>
+<table><thead><tr>{% for label in ['Item', 'Qty', 'Amount'] %}<th>{{ _(label) }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in check['items'] %}<tr><td>{{ row.item_name or row.item_code }}</td><td>{{ row.qty }}</td><td>{{ row.amount }}</td></tr>{% endfor %}</tbody></table>
+<p>{{ _('Check total') }}: {{ check.grand_total if check.grand_total is not none else '—' }} {{ check.currency or '' }}</p>
+<h3>{{ _('Voided items') }}</h3>
+<table><thead><tr>{% for label in ['Item', 'Qty', 'Amount', 'Reason', 'Requested by', 'Approved by', 'Time', 'KOT', 'Auth Log', 'Waste SE'] %}<th>{{ _(label) }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in check.voided_items %}<tr>
+<td>{{ row.item_name or row.item_code or '—' }}<br>{{ _(row.void_type) }}</td><td>{{ row.qty_before | default('—', true) }} → {{ row.qty_after if row.qty_after is defined and row.qty_after is not none else '—' }} (−{{ row.qty_voided | default('—', true) }})</td><td>{{ row.voided_amount if row.voided_amount is defined and row.voided_amount is not none else '—' }}</td>
+<td>{{ row.reason_text or row.reason_code or '—' }} {{ row.reason_note or '' }}</td>
+{% for field in ['requested_by', 'approved_by', 'event_time', 'kot', 'authorisation_log', 'waste_stock_entry'] %}<td>{{ row[field] or '—' }}</td>{% endfor %}
+</tr>{% endfor %}</tbody></table>
+</body></html>

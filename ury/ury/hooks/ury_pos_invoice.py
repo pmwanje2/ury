@@ -634,9 +634,35 @@ def _line_identity(item):
     return item.get("reservation_line_key") or item.name
 
 
+_DIRECT_VOID = object()
+
+
+def _prepare_direct_void(doc, before, privilege, approver):
+    from collections import defaultdict
+    from frappe.utils import cint
+    from ury.ury_pos.void_events import line_snapshot, snapshot_disposition
+
+    remaining = defaultdict(float)
+    for row in doc.get("items") or []:
+        if not cint(row.get("ury_held")) and not cint(row.get("is_disposable")):
+            remaining[_line_identity(row), row.item_code] += max(0, flt(row.qty))
+    changes = []
+    for row in before.get("items") or []:
+        if cint(row.get("ury_held")) or cint(row.get("is_disposable")) or flt(row.qty) <= 0:
+            continue
+        key = (_line_identity(row), row.item_code)
+        after = min(remaining[key], flt(row.qty))
+        remaining[key] -= after
+        if flt(row.qty) - after > 1e-9:
+            changes.append(line_snapshot(row, flt(row.qty), after))
+    if changes:
+        snapshot_disposition(before, changes)
+        doc._ury_direct_void = (_DIRECT_VOID, before, changes, privilege, approver)
+
+
 def validate_invoice(doc, method):
     from ury.ury_pos.transfer_context import is_outlet_transfer
-
+    doc._ury_direct_void = None
     if doc.waiter == None or doc.waiter == "":
         doc.waiter = doc.modified_by
     if getattr(frappe.flags, "ury_bill_split", False):
@@ -774,27 +800,24 @@ def validate_invoice(doc, method):
                 if sent_reduced:
                     approval_amount = company_approval_amount(before_doc, voided_amount, frappe)
                     has_verified_fn = getattr(override, "has_verified_approval", None)
-                    has_verified = bool(
-                        callable(has_verified_fn)
-                        and (
-                            has_verified_fn(doc, "void_sent_item")
-                            or (not has_full_void and has_verified_fn(doc, "reduce_sent_qty"))
-                        )
-                    )
-                    may_act = override.may_perform(
-                        frappe.session.user, orig_pos_profile, "void_sent_item", amount=approval_amount
-                    ) or (
-                        not has_full_void
-                        and override.may_perform(
-                            frappe.session.user, orig_pos_profile, "reduce_sent_qty", amount=approval_amount
-                        )
-                    )
-                    if not has_verified and not may_act:
+                    privileges = ("void_sent_item",) if has_full_void else ("void_sent_item", "reduce_sent_qty")
+                    verified = next((p for p in privileges if callable(has_verified_fn) and has_verified_fn(doc, p)), None)
+                    own = next((p for p in privileges if override.may_perform(
+                        frappe.session.user, orig_pos_profile, p, amount=approval_amount
+                    )), None)
+                    if not verified and not own:
                         frappe.throw(
                             frappe._("Removing or reducing a sent item requires manager approval.")
                             + " [POS-AUTH-REQUIRED]",
                             frappe.PermissionError,
                         )
+
+                    if not (getattr(frappe.flags, "ury_qty_reduction", False)
+                            or getattr(frappe.flags, "ury_authorized_void", False)
+                            or getattr(frappe.flags, "in_bill_merge_sync", False)):
+                        proof = doc.flags.get(f"pos_override_verified_{verified}") if verified else None
+                        approver = getattr(proof, "approver", None) or frappe.session.user
+                        _prepare_direct_void(doc, before_doc, verified or own, approver)
 
     if getattr(frappe.flags, "ury_qty_reduction", False) or getattr(frappe.flags, "ury_authorized_void", False):
         return
@@ -2207,6 +2230,13 @@ def sync_merged_invoice(doc):
 
 
 def on_update(doc, method):
+    pending = getattr(doc, "_ury_direct_void", None)
+    if isinstance(pending, tuple) and pending[0] is _DIRECT_VOID:
+        from ury.ury_pos.void_events import record_void_events
+
+        _, before, changes, privilege, approver = pending
+        record_void_events(before, changes, privilege=privilege, approver=approver, channel="Desk / REST")
+        doc._ury_direct_void = None
     sync_merged_invoice(doc)
 
 

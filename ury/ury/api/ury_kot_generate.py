@@ -794,7 +794,8 @@ def create_cancel_kot_doc(
             "type": kot_type,
             "invoice": invoice_id,
             "pos_profile": pos_profile_id,
-            "comments": comments,
+            # KOT comments are a Data field. The audit event retains the full reason.
+            "comments": comments[:140] if comments else comments,
             "production": production,
             "is_aggregator":is_aggregator,
             "order_no":order_number
@@ -803,7 +804,7 @@ def create_cancel_kot_doc(
     if void_reason_code:
         try:
             if frappe.get_meta("URY KOT").has_field("custom_void_reason_code"):
-                kot_cancel_doc.custom_void_reason_code = void_reason_code
+                kot_cancel_doc.custom_void_reason_code = void_reason_code[:140]
         except Exception:
             pass
 
