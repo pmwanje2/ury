@@ -61,6 +61,13 @@ describe('RoleGuard', () => {
     await waitFor(() => expect(screen.getByText('Protected')).toBeInTheDocument());
   });
 
+  it('admits a legacy Manager to the void audit report', async () => {
+    getLoggedUserMock.mockResolvedValueOnce('manager@example.com');
+    getUserRolesMock.mockResolvedValueOnce({ roles: ['Manager'] });
+    render(<RoleGuard voidAudit>Void audit</RoleGuard>);
+    expect(await screen.findByText('Void audit')).toBeVisible();
+  });
+
   it('grants access when a role entry is an object with name "URY Manager"', async () => {
     getLoggedUserMock.mockResolvedValueOnce('manager@example.com');
     getUserRolesMock.mockResolvedValueOnce({ roles: [{ name: 'URY Manager' }] });

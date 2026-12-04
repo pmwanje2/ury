@@ -555,6 +555,16 @@ MAX_TICKET_SECONDS = 6 * 60 * 60
 
 @frappe.whitelist(methods=["GET"])
 def get_shift_metrics(branch=None):
+	from ury.ury_pos.void_events import audit_access
+	from ury.ury.report_api.void_reporting import advisory_summary
+
+	result = _shift_metrics(branch)
+	if branch and audit_access():
+		return {**result, "voids_today": advisory_summary(branch, result.get("business_date"))}
+	return result
+
+
+def _shift_metrics(branch):
 	cache_key = f"ury_dashboard_shift_metrics:{branch}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
@@ -616,6 +626,7 @@ def get_shift_metrics(branch=None):
 	)[0]
 
 	result = {
+		"business_date": str(start.date()),
 		"sales": sales,
 		"covers": covers,
 		"avg_per_cover": avg_per_cover,

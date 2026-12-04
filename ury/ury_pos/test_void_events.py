@@ -6,6 +6,11 @@ from unittest.mock import patch
 from ury.ury_pos import test_void_sent_and_cancel as fixture
 
 
+class QueryRow(dict):
+    # Frappe get_all rows return None for missing attributes, including as_dict.
+    __getattr__ = dict.get
+
+
 class TestVoidEvents(unittest.TestCase):
     setUp = fixture.TestSentItemVoidAndCancelOrder.setUp
 
@@ -318,3 +323,31 @@ class TestVoidEvents(unittest.TestCase):
             for privilege in ["cancel_check", "void_sent_item", "reduce_sent_qty"]:
                 with self.subTest(privilege=privilege), self.assertRaises(self.h.frappe.ValidationError):
                     ops.resolve_pos_reason(privilege, invoice.pos_profile, reason)
+
+    def replay_query_rows(self, docstatus=0, versions=(), tickets=(), ticket_rows=None):
+        from ury.ury_pos.void_events import replay_legacy_lines
+
+        item = QueryRow(name="ROW", item_code="Soup", qty=2, rate=5)
+        self.assertTrue(hasattr(item, "as_dict"))
+        self.assertIsNone(item.as_dict)
+        invoice = QueryRow(name="CHECK", docstatus=docstatus, items=[item])
+        return replay_legacy_lines(invoice, versions, [], tickets, ticket_rows or {})
+
+    def test_replay_cancelled_check_with_query_rows(self):
+        line, = self.replay_query_rows(docstatus=2)
+        self.assertEqual((line["void_type"], line["item_code"], line["voided_amount"]),
+                         ("Cancelled Check", "Soup", 10))
+
+    def test_replay_version_removal_with_query_rows(self):
+        removed = {"name": "OLD", "item_code": "Tea", "qty": 1, "rate": 3}
+        version = QueryRow(data={"removed": [["items", removed]]}, owner="cashier")
+        line, = self.replay_query_rows(versions=[version])
+        self.assertEqual((line["void_type"], line["item_code"], line["voided_amount"]),
+                         ("Item Void", "Tea", 3))
+
+    def test_replay_partial_kot_with_query_rows(self):
+        kot = QueryRow(name="KOT-1", type="Partially cancelled", creation="2025-01-01 09:00:00")
+        items = [QueryRow(item="Soup", cancelled_qty=1)]
+        line, = self.replay_query_rows(tickets=[kot], ticket_rows={kot.name: items})
+        self.assertEqual((line["void_type"], line["kot"], line["qty_voided"]),
+                         ("Item Void", kot.name, 1))

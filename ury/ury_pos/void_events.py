@@ -2,7 +2,7 @@
 
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from uuid import uuid4
 
 import frappe
@@ -375,15 +375,42 @@ def cancelled_check(doc, recorded, cutoff=None):
 
 
 def legacy_lines(doc):
-	from frappe.utils import get_datetime
-
 	versions = frappe.get_all(
 		"Version",
 		filters={"ref_doctype": "POS Invoice", "docname": doc.name},
 		fields=["data", "creation", "owner"],
 		order_by="creation desc",
 	)
-	state = {r.get("name"): dict(r.as_dict() if hasattr(r, "as_dict") else r) for r in doc.get("items") or []}
+	logs = frappe.get_all(
+		"POS Authorisation Log",
+		filters={
+			"reference_name": doc.name,
+			"reference_doctype": "POS Invoice",
+			"outcome": "Consumed",
+			"privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]],
+		},
+		fields=["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
+	)
+	tickets = frappe.get_all(
+		"URY KOT",
+		filters={"invoice": doc.name, "type": ["in", ["Cancelled", "Partially cancelled"]]},
+		fields=[
+			"name",
+			"creation",
+			"type",
+			"comments",
+			"custom_void_reason_code",
+			"custom_waste_stock_entry",
+		],
+	)
+	ticket_rows = {k.name: frappe.get_doc("URY KOT", k.name).get("kot_items") or [] for k in tickets}
+	return replay_legacy_lines(doc, versions, logs, tickets, ticket_rows)
+
+
+def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows):
+	from frappe.utils import get_datetime
+
+	state = {r.get("name"): dict(r.as_dict() if callable(getattr(r, "as_dict", None)) else r) for r in doc.get("items") or []}
 	result = []
 	for version in versions:
 		data = _decoded(version.get("data"))
@@ -459,29 +486,6 @@ def legacy_lines(doc):
 						approved_by=doc.get("custom_return_approver"),
 					)
 				)
-	logs = frappe.get_all(
-		"POS Authorisation Log",
-		filters={
-			"reference_name": doc.name,
-			"reference_doctype": "POS Invoice",
-			"outcome": "Consumed",
-			"privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]],
-		},
-		fields=["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
-	)
-	tickets = frappe.get_all(
-		"URY KOT",
-		filters={"invoice": doc.name, "type": ["in", ["Cancelled", "Partially cancelled"]]},
-		fields=[
-			"name",
-			"creation",
-			"type",
-			"comments",
-			"custom_void_reason_code",
-			"custom_waste_stock_entry",
-		],
-	)
-	ticket_rows = {k.name: frappe.get_doc("URY KOT", k.name).get("kot_items") or [] for k in tickets}
 	ticket_items = {name: {r.get("item") for r in rows} for name, rows in ticket_rows.items()}
 	for kot in tickets:
 		if kot.type != "Partially cancelled":
@@ -598,14 +602,46 @@ def get_check_void_lines(invoice):
 	return rows if audit_access() else [r for r in rows if r.get("void_type") != "Error Correct"]
 
 
+def summarize_lines(rows, gross=0):
+	"""Item-void percentage of booked gross, plus loss counts and values by actor and reason."""
+	counts = Counter()
+	checks, approvals = set(), set()
+	groups = {key: defaultdict(lambda: {"count": 0, "value": 0}) for key in ("reason_code", "requested_by", "approved_by")}
+	total = item_value = 0
+	for i, row in enumerate(rows):
+		kind = row["void_type"]
+		counts[kind] += 1
+		if kind == "Cancelled Check":
+			checks.add(row["invoice"])
+		loss = kind in ("Item Void", "Cancelled Check") and not row.get("in_sales_ledger")
+		if not loss:
+			continue
+		amount = flt(row.get("voided_amount"))
+		if kind == "Item Void":
+			item_value += amount
+		total += amount
+		if row.get("approval_mode") == "Manager PIN":
+			approvals.add(row.get("authorisation_log") or row.get("event_group") or i)
+		for field, breakdown in groups.items():
+			bucket = breakdown[row.get(field) or "Unspecified"]
+			bucket["count"] += 1
+			bucket["value"] += amount
+	result = dict(count=counts["Item Void"] + len(checks), total_void_value=total,
+				item_void_count=counts["Item Void"], cancelled_check_count=len(checks),
+				error_correct_count=counts["Error Correct"], post_close_reversal_count=counts["Post-Close Reversal"],
+				manager_pin_count=len(approvals), void_pct_gross=100 * item_value / flt(gross) if gross else 0,
+				total_count=sum(counts.values()))
+	for key, field in (("by_reason", "reason_code"), ("by_employee", "requested_by"), ("by_approver", "approved_by")):
+		result[key] = [dict(name=name, **data) for name, data in
+					sorted(groups[field].items(), key=lambda pair: (-pair[1]["value"], pair[0]))]
+	return result
+
+
 def _aggregate(event_filters, headers, audit):
 	summary = {
 		k: dict(count=0, value=0) for k in ("error_corrects", "item_voids", "cancelled_checks", "returns")
 	}
 	summary["item_voids"]["manager_pin_count"] = 0
-	groups = {
-		k: defaultdict(lambda: dict(count=0, value=0)) for k in ("reason_code", "requested_by", "approved_by")
-	}
 	events = frappe.get_all(
 		"POS Void Event",
 		filters=dict(event_filters, in_sales_ledger=0),
@@ -626,11 +662,6 @@ def _aggregate(event_filters, headers, audit):
 			summary[key]["value"] += flt(event.voided_amount)
 			if key == "item_voids" and event.approval_mode == "Manager PIN":
 				summary[key]["manager_pin_count"] += 1
-		for field, groups_by_name in groups.items():
-			name = event.get(field)
-			if name:
-				groups_by_name[name]["count"] += 1
-				groups_by_name[name]["value"] += flt(event.voided_amount)
 	cancelled = {e.get("invoice") for e in events if e.void_type == "Cancelled Check"}
 	gross = 0
 	for doc in headers:
@@ -645,19 +676,12 @@ def _aggregate(event_filters, headers, audit):
 			continue
 		summary[key]["count"] += 1
 		summary[key]["value"] += abs(flt(doc.grand_total))
-	for field, key in [
-		("reason_code", "top_reasons"),
-		("requested_by", "by_employee"),
-		("approved_by", "by_approver"),
-	]:
-		if audit or field == "reason_code":
-			summary[key] = [
-				dict(name=name, **values)
-				for name, values in sorted(
-					groups[field].items(), key=lambda pair: (-pair[1]["value"], pair[0])
-				)
-			]
-	summary["percent_of_gross"] = 100 * summary["item_voids"]["value"] / gross if gross else 0
+	lines = summarize_lines(events, gross)
+	summary["top_reasons"] = lines["by_reason"]
+	if audit:
+		summary["by_employee"] = lines["by_employee"]
+		summary["by_approver"] = lines["by_approver"]
+	summary["percent_of_gross"] = lines["void_pct_gross"]
 	return summary
 
 

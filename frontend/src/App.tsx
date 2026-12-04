@@ -218,6 +218,11 @@ function AppRoutes() {
   return (
     <Routes>
       <Route element={<SetupGuard />}>
+        <Route element={<RoleGuard key="void-audit" voidAudit><DashboardLayout /></RoleGuard>}>
+          <Route path="reports/cancelled-invoices" element={<ReportsLayout />}>
+            <Route index element={<CancelledInvoices />} />
+          </Route>
+        </Route>
         <Route path="setup-wizard/0" element={<SetupPage />} />
         <Route path="setup-wizard/1" element={<ConfigurePage />} />
 
@@ -302,7 +307,6 @@ function AppRoutes() {
             <Route path="month-wise-sales" element={<MonthWiseSales />} />
             <Route path="time-wise-sales" element={<TimeWiseSales />} />
             <Route path="service-wise-sales" element={<ServiceWiseSales />} />
-            <Route path="cancelled-invoices" element={<CancelledInvoices />} />
             <Route path="average-bill-value" element={<AverageBillValue />} />
             <Route path="item-wise-sales" element={<ItemWiseSales />} />
             <Route

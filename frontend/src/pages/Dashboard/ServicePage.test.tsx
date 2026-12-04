@@ -22,6 +22,7 @@ vi.mock('../../services/dashboard', () => ({
   uryDashboardService: {
     getShiftMetrics: vi.fn().mockResolvedValue({
       sales: 5000,
+      voids_today: { count: 2, total_void_value: 100, void_pct_gross: 2 },
       covers: 10,
       avg_per_cover: 500,
       avg_ticket_minutes: 15,
@@ -152,4 +153,12 @@ describe('ServicePage', () => {
       });
     });
   });
+});
+
+it('flags a two percent void ratio on the report link', async () => {
+  cleanup();
+  render(<ServicePage />);
+  const tile = await screen.findByRole('link', {name: /Voids today/});
+  expect(tile.closest('.border-hair')).toHaveTextContent('Net Sales');
+  expect(tile.querySelector('.text-warning-600')).toBeInTheDocument();
 });

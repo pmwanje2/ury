@@ -36,7 +36,7 @@ export const reportsRegistry: ReportEntry[] = [
   { id: 'month-wise-sales', label: __('Month Wise Sales'), group: 'Sales Summary', path: 'month-wise-sales', icon: BarChart3 },
   { id: 'time-wise-sales', label: __('Time Wise Sales'), group: 'Sales Summary', path: 'time-wise-sales', icon: Clock },
   { id: 'service-wise-sales', label: __('Service Wise Sales'), group: 'Sales Summary', path: 'service-wise-sales', icon: PieChart },
-  { id: 'cancelled-invoices', label: __('Cancelled Invoices'), group: 'Sales Summary', path: 'cancelled-invoices', icon: Ban },
+  { id: 'cancelled-invoices', label: __('Voids & Cancellations'), group: 'Sales Summary', path: 'cancelled-invoices', icon: Ban },
   { id: 'average-bill-value', label: __('Average Bill Value'), group: 'Sales Summary', path: 'average-bill-value', icon: Gauge },
 
   { id: 'item-wise-sales', label: __('Item Wise Sales'), group: 'Customers & Items', path: 'item-wise-sales', icon: Package },

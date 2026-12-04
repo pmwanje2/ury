@@ -76,11 +76,52 @@ def ticket_owner_query(frappe, query, filters=None, *, invoices=None):
     return query.replace("{ticket_owners}", relation), params
 
 
+# KOT timestamps are local to the branch. A ticket at the next cutoff belongs
+# to the following service day, including on branches that close after midnight.
+CANCELLATION_WINDOW = """
+    b.branch = %(branch)s AND b.docstatus = 1
+    AND b.type IN ('Cancelled', 'Partially cancelled')
+    AND TIMESTAMP(b.date, b.time) >= TIMESTAMP(%(start_date)s) + INTERVAL COALESCE(rs.hours, 0) HOUR
+    AND TIMESTAMP(b.date, b.time) < TIMESTAMP(%(end_date)s) + INTERVAL 1 DAY + INTERVAL COALESCE(rs.hours, 0) HOUR
+"""
+
+
+def _cancellation_scope(branch, params):
+    from ury.ury.report_api.void_scope import report_scope
+
+    if not isinstance(branch, str) or not branch:
+        import frappe
+        frappe.throw("Branch required")
+    scope = report_scope(branch)
+    if "pos_profile" in scope:
+        params["allowed_profiles"] = tuple(scope["pos_profile"][1])
+        return "b.pos_profile IN %(allowed_profiles)s" if params["allowed_profiles"] else "1=0"
+    return "1=1"
+
+
+def pending_cancellation_items(frappe, branch, date):
+    params = {"branch": branch, "start_date": date, "end_date": date}
+    profile_filter = _cancellation_scope(branch, params)
+    return frappe.db.sql(f"""
+        SELECT COUNT(*)
+        FROM `tabURY KOT` b
+        JOIN `tabURY KOT Items` i ON i.parent=b.name AND i.parenttype='URY KOT'
+        LEFT JOIN `tabURY Report Settings` rs ON rs.branch=b.branch
+        WHERE {CANCELLATION_WINDOW} AND {profile_filter} AND i.disposition='Pending'
+    """, params)[0][0]
+
+
 def run_ticket_report(name, filters):
     """Run a standard report with its native column, filter and read-only SQL handling."""
     import frappe
 
     report = frappe.get_doc("Report", name)
+    filters = dict(filters or {})
+    if name == "Cancelled KOT's":
+        condition = _cancellation_scope(filters.get("branch"), filters)
+        if "{cancellation_scope}" not in report.query:
+            frappe.throw("Migrate the Cancelled KOT report to apply the current outlet filters.")
+        report.query = report.query.replace("{cancellation_scope}", condition)
     report.query, params = ticket_owner_query(frappe, report.query, filters)
     return report.execute_query_report(params)
 
