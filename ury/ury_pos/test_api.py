@@ -623,7 +623,7 @@ class TestGetPOSOpeningScreenData(unittest.TestCase):
                 return mock_pos_doc
             return MagicMock()
 
-        with patch(
+        with patch("ury.ury_pos.api._profile_business_date_meta", return_value={}), patch(
             "ury.ury_pos.api._get_main_cashier_status"
         ) as mock_multi_cashier, patch(
             "ury.ury_pos.api.frappe.get_doc", side_effect=get_doc_side_effect
@@ -765,6 +765,17 @@ class TestPOSOpeningOccupancy(unittest.TestCase):
         from ury.ury_pos.api import get_pos_opening_screen_data
 
         self.assertIsNone(get_pos_opening_screen_data()["occupied_entry"])
+
+    def test_manager_can_target_unassigned_occupied_shift_without_opening_it(self):
+        from ury.ury_pos.api import get_pos_opening_screen_data
+
+        self.entry.pos_profile = "POS-1"
+        self.allowed.return_value = []
+        with patch("ury.ury_pos.till_controls._may_perform_till_privilege", return_value=True):
+            result = get_pos_opening_screen_data("POS-1")
+        self.assertEqual(result["occupied_entry"]["name"], self.entry.name)
+        self.assertFalse(result["permissions"]["create"])
+        self.assertFalse(result["permissions"]["submit"])
 
     def test_default_profile_reports_its_other_holder(self):
         from ury.ury_pos.api import get_pos_opening_screen_data

@@ -76,7 +76,19 @@ export function roundToCurrencyPrecision(amount: number, code?: string | null): 
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
+type ClosingProfile = Pick<NonNullable<ReturnType<typeof usePOSStore.getState>['posProfile']>,
+  'name' | 'company' | 'owner' | 'currency' | 'multiple_cashier' | 'custom_blind_cash_count' |
+  'require_tip_declaration' | 'require_over_short_reason' | 'over_short_reason_tolerance' |
+  'payment_mode_accounts' | 'payment_mode_meta' | 'over_short_tolerance'>;
+
+interface TargetContext {
+  profile: ClosingProfile;
+  modes: import('../lib/payment-api').PaymentModeConfig[];
+}
+
 interface POSClosingDialogProps {
+  resolveTarget?: boolean;
+  targetContext?: TargetContext;
   mandatory?: boolean;
   requiredOpeningId?: string;
   onRequiredOpeningMissing?: () => void;
@@ -426,13 +438,21 @@ interface CloseTokens {
     carryReasonOverride?: string;
 }
 
-const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
-  const { posProfile, currency, paymentModes = NO_PAYMENT_MODES, paymentModeDetails = {} } = usePOSStore();
+const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitted, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
+  const store = usePOSStore();
+  const posProfile = targetContext?.profile ?? store.posProfile;
+  const currency = store.currency;
+  const paymentModes = useMemo(() => targetContext?.modes.map(m => m.mode_of_payment) ?? store.paymentModes ?? NO_PAYMENT_MODES, [targetContext, store.paymentModes]);
+  const paymentModeDetails = useMemo(() => targetContext
+    ? Object.fromEntries(targetContext.modes.map(m => [m.mode_of_payment, m]))
+    : store.paymentModeDetails, [targetContext, store.paymentModeDetails]);
   const tillCurrency = posProfile?.currency || currency;
   const { user } = useRootStore();
-  const blindCashCount = isBlindCashCount(posProfile);
+  const profileBlind = isBlindCashCount(posProfile);
+  const [countWithoutInvoices, setCountWithoutInvoices] = useState(false);
+  const blindCashCount = profileBlind || countWithoutInvoices;
   // Roles configured on the POS Profile do not see totals/expected amounts (display only).
-  const maskAmounts = shouldMaskAmounts(user, posProfile);
+  const maskAmounts = targetContext ? blindCashCount : shouldMaskAmounts(user, store.posProfile);
 
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -507,8 +527,8 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       setDiscardPendingOnForce(false);
 
       const closingOther = selectedEntry.user !== user.name;
-      let subCashier = false;
-      if (!closingOther && posProfile.multiple_cashier === 1) {
+      let subCashier = !!targetContext && !closingOther && posProfile.multiple_cashier === 1 && posProfile.owner !== user.name;
+      if (!closingOther && posProfile.multiple_cashier === 1 && !targetContext) {
         try {
           const profileStatus = await call.get<{
             message: { owner: string; multiple_cashier: number };
@@ -527,10 +547,17 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       setPeriodEndDate(now);
       const end = formatDateTime(now);
 
+      let physicalCountOnly = profileBlind;
       const [invoiceResult, openingDoc, cashMovements, preview, tipDeclarationData] = await Promise.all([
         subCashier
           ? getSubCashierPosInvoices(selectedEntry.period_start_date, end, posProfile.name, selectedEntry.user)
-          : getMainCashierPosInvoices(selectedEntry.period_start_date, end, posProfile.name, selectedEntry.user),
+          : getMainCashierPosInvoices(selectedEntry.period_start_date, end, posProfile.name, selectedEntry.user)
+              .catch(error => {
+                // A cashier may request a PIN to close a readable shift without reading its invoices.
+                if (!closingOther || !extractServerErrorMessage(error, '').includes('TILL-NOT-HOLDER')) throw error;
+                physicalCountOnly = true;
+                return [];
+              }),
         db.getDoc<OpeningEntryDoc>('POS Opening Entry', selectedEntry.name),
         subCashier
           ? Promise.resolve({ by_mode: {}, pending_count: 0 })
@@ -543,6 +570,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
           : getShiftTipDeclarationRows(selectedEntry.name).catch(() => null),
       ]);
 
+      setCountWithoutInvoices(physicalCountOnly);
       setClosePreview(preview);
       const invoices = Array.isArray(invoiceResult) ? invoiceResult : (invoiceResult?.invoices || []);
       const payments = Array.isArray(invoiceResult) ? undefined : invoiceResult?.payments;
@@ -594,7 +622,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       const { visible, hidden } = buildRows(
         openingDoc?.balance_details ?? [],
         expectedByMode,
-        blindCashCount,
+        physicalCountOnly,
         paymentModes,
         expectedForeignByMode,
         fxCurrencyByMode,
@@ -607,7 +635,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
       setCloseOtherToken(null);
       setCloseOtherReason(null);
     },
-    [posProfile, user, blindCashCount, paymentModes],
+    [posProfile, user, profileBlind, paymentModes, paymentModeDetails, tillCurrency, targetContext],
   );
 
   const loadClosingDetails = useCallback(async () => {
@@ -760,9 +788,11 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
     onOpenChange(next);
   };
 
-  const isClosingOther = Boolean(
+  const isClosingOther = closePreview?.close_other?.is_other ?? Boolean(
     openingEntry && user && openingEntry.user !== user.name,
   );
+
+  const soloCloseOther = isClosingOther && closePreview?.close_other?.solo === true;
 
   const effectiveTolerance: number | null = useMemo(() => {
     if (typeof closePreview?.over_short_tolerance === 'number') {
@@ -919,7 +949,8 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
   const handleRequestSubmit = () => {
     if (!validation.isValid) return;
     setSubmitError(null);
-    if (isClosingOther && !closeOtherToken) {
+    if (soloCloseOther && !closeOtherReason?.trim()) return;
+    if (isClosingOther && !soloCloseOther && !closeOtherToken) {
       void openCloseApproval('close_other_till');
       return;
     }
@@ -1441,6 +1472,13 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
             <p className="py-8 text-center text-sm text-red-600">{loadError}</p>
           ) : (
             <>
+              {soloCloseOther && (
+                <label className="block text-sm">
+                  {t('pos_closing.close_other_reason')}
+                  <Input required className="block w-full rounded border p-2" value={closeOtherReason ?? ''}
+                    onChange={event => setCloseOtherReason(event.target.value)} />
+                </label>
+              )}
               {(availableOpenTills.length > 1 || isClosingOther) && openingEntry && (
                 <div className="mb-4 rounded-lg border border-border bg-gray-50 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1469,7 +1507,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
                       ))}
                     </Select>
                   )}
-                  {isClosingOther && (
+                  {isClosingOther && !soloCloseOther && (
                     <p className="text-xs font-medium text-amber-800">
                       {t('pos_closing.other_till_notice', {
                         cashier: openingEntry.user_name || openingEntry.user,
@@ -1840,7 +1878,7 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
           </Button>
           <Button
             onClick={handleRequestSubmit}
-            disabled={isSubmitting || isLoading || !!loadError || !openingEntry || !hasRows || !validation.isValid}
+            disabled={isSubmitting || isLoading || !!loadError || !openingEntry || !hasRows || !validation.isValid || (soloCloseOther && !closeOtherReason?.trim())}
           >
             {isSubmitting ? t('pos_closing.submitting') : t(carrying ? 'floor.close_carry' : 'pos_closing.submit')}
           </Button>
@@ -1888,4 +1926,25 @@ const POSClosingDialog = ({ open, onOpenChange, onClosingSubmitted, mandatory, r
   );
 };
 
-export default POSClosingDialog;
+function TargetClosingDialog(props: POSClosingDialogProps) {
+  const [context, setContext] = useState<TargetContext>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    call.get<{message: TargetContext}>('ury.ury_pos.till_controls.get_target_close_context', {
+      pos_opening_entry: props.requiredOpeningId,
+    }).then(response => { if (active) setContext(response.message); })
+      .catch(cause => { if (active) setError(extractServerErrorMessage(cause, t('pos_closing.load_failed'))); });
+    return () => { active = false; };
+  }, [props.requiredOpeningId]);
+  if (context) return <POSClosingDialog {...props} targetContext={context} />;
+  return <div className="p-6" role="status">{error || t('pos_closing.loading')}
+    <Button className="mx-3" onClick={() => props.onOpenChange(false)}>{t('common.close')}</Button>
+  </div>;
+}
+
+export default function ClosingDialog(props: POSClosingDialogProps) {
+  return props.resolveTarget && props.requiredOpeningId
+    ? <TargetClosingDialog key={props.requiredOpeningId} {...props} />
+    : <POSClosingDialog {...props} />;
+}

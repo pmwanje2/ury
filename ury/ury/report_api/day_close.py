@@ -1,3 +1,5 @@
+from urllib.parse import urlencode
+
 import frappe
 from frappe.utils import add_days, getdate
 
@@ -54,6 +56,17 @@ def get_close_day_checklist(branch, service_date):
 	)
 
 	pos_profiles = frappe.get_all("POS Profile", filters={"branch": branch}, pluck="name")
+	open_tills = []
+	if pos_profiles:
+		openings = frappe.get_all("POS Opening Entry",
+			filters={"pos_profile": ["in", pos_profiles], "docstatus": 1, "status": "Open"},
+			fields=["name", "pos_profile", "user", "period_start_date"], order_by="period_start_date")
+		for row in openings:
+			open_tills.append({
+				**row, "user_full_name": frappe.db.get_value("User", row["user"], "full_name"),
+				"open_checks_count": frappe.db.count("POS Invoice", {"pos_profile": row["pos_profile"], "docstatus": 0}),
+				"close_url": "/pos?" + urlencode({"close_opening": row["name"]}),
+			})
 	closing_counts_done = False
 	if pos_profiles:
 		closing_counts_done = bool(
@@ -150,6 +163,7 @@ def get_close_day_checklist(branch, service_date):
 		"branch": branch,
 		"service_date": str(service_date),
 		"items": items,
+		"open_tills": open_tills,
 		"has_pos_profile": bool(pos_profiles),
 		"unposted_production_is_company_wide": True,
 	}

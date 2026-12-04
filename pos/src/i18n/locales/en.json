@@ -164,6 +164,7 @@
     "failed": "Could not update kitchen timing. Reload the order and try again."
   },
   "common": {
+    "close": "Close",
     "loading": "Loading...",
     "cancel": "Cancel",
     "save": "Save",
@@ -457,6 +458,7 @@
     "failed_to_load": "Failed to load POS"
   },
   "pos_closing": {
+    "close_other_reason": "Reason for closing this shift",
     "on_account": "On account",
     "title": "Close POS",
     "description": "Review sales for your session and enter the actual closing amounts.",
@@ -961,6 +963,7 @@
     "back_to_dashboard": "Back to Dashboard"
   },
   "pos_opening": {
+    "close_shift": "Close this shift",
     "title": "Open POS Session",
     "subtitle": "Start a new POS session to begin taking orders",
     "session_details": "Session Details",
@@ -985,7 +988,7 @@
     "main_cashier_not_open": "The main cashier hasn't opened the register yet. Please wait or contact your main cashier.",
     "main_cashier_not_configured": "No main cashier is set up for this terminal. Contact your manager.",
     "session_already_open": "A session is already open for this terminal.",
-    "occupied_till": "{{profile}} is open under {{holder}} since {{since}}; {{holder}} must close the shift, or a manager closes it in Back Office.",
+    "occupied_till": "{{profile}} is open under {{holder}} since {{since}}; {{holder}} must close the shift, or a manager can close it here.",
     "occupied_title": "Till already open",
     "joinable_till": "Till opened by {{holder}} since {{since}}",
     "continue": "Continue",

@@ -168,6 +168,7 @@
     "failed": "No se pudo actualizar el envío a cocina. Vuelve a cargar el pedido e inténtalo de nuevo."
   },
   "common": {
+    "close": "Cerrar",
     "loading": "Cargando...",
     "cancel": "Cancelar",
     "save": "Guardar",
@@ -420,6 +421,7 @@
     }
   },
   "pos_closing": {
+    "close_other_reason": "Motivo del cierre de este turno",
     "job_summary": "Tiempo trabajado y propinas cobradas por código de puesto",
     "labor_minutes": "Minutos trabajados",
     "job_code_unassigned": "Sin asignar",
@@ -906,7 +908,8 @@
     "back_to_dashboard": "Volver al panel"
   },
   "pos_opening": {
-    "occupied_till": "{{profile}} está abierto a nombre de {{holder}} desde {{since}}. {{holder}} debe cerrar el turno, o un gerente puede cerrarlo desde el área administrativa.",
+    "close_shift": "Cerrar este turno",
+    "occupied_till": "{{profile}} está abierto a nombre de {{holder}} desde {{since}}. {{holder}} debe cerrar el turno, o un gerente puede cerrarlo aquí.",
     "title": "Abrir sesión de POS",
     "subtitle": "Inicia una nueva sesión de POS para comenzar a tomar pedidos",
     "session_details": "Detalle de la sesión",

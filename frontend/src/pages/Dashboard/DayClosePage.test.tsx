@@ -14,7 +14,7 @@ vi.mock('@ury/core', async (importOriginal) => {
   const actual = await importOriginal<any>();
   return {
     ...actual,
-    call: vi.fn().mockImplementation(async (method: string, params: any) => {
+    call: vi.fn().mockImplementation(async (method: string) => {
       if (method === 'frappe.client.get_value') {
         return { message: { company: 'TestCompany' }, company: 'TestCompany' };
       }

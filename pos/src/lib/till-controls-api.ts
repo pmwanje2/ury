@@ -107,6 +107,7 @@ export interface ClosedTillRow {
 }
 
 export interface TillClosePreview {
+  close_other?: { is_other: boolean; solo: boolean; reason_required: boolean };
   open_checks_amount?: number;
   needs_carry_approval?: boolean;
   carry_privilege?: string;

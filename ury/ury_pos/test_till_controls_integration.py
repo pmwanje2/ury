@@ -553,6 +553,25 @@ class TestTillControlsIntegration(unittest.TestCase):
             self.assertEqual(flt(os_jes[0]["total_debit"]), 20000.0)
             self.assertEqual(flt(os_jes[0]["total_credit"]), 20000.0)
 
+    def test_live_manager_handover_records_authorisation(self):
+        from ury.ury_pos import till_controls
+
+        opening = self._open_shift(self.cashier, opening_cash=100000)
+        frappe.set_user(self.manager)
+        context = till_controls.get_target_close_context(opening)
+        self.assertEqual(context["profile"]["name"], self.profile_name)
+        preview = till_controls.get_till_close_preview(self.profile_name, opening)
+        self.assertEqual(preview["close_other"], {"is_other": True, "solo": True, "reason_required": True})
+        result = till_controls.close_till_with_controls(
+            self.profile_name, opening, [{"mode_of_payment": self.cash_mop, "closing_amount": 100000}],
+            close_other_reason="End of shift handover",
+        )
+        self.assertEqual(frappe.db.get_value("POS Closing Entry", result["name"], "custom_close_approver"), self.manager)
+        self.assertEqual(frappe.db.count("POS Authorisation Log", {
+            "privilege": "close_other_till", "reference_doctype": "POS Opening Entry", "reference_name": opening,
+            "requester": self.manager, "approver": self.manager, "reason": "End of shift handover", "outcome": "Approved",
+        }), 1)
+
     def test_live_close_other_till_reopen_till_and_till_cash_pin_controls(self):
         """Live proof: close_other_till PIN, reopen_till PIN, paid_out/cash_loan/no_sale PIN
         all run end-to-end on real #147 R2 __Auth + MariaDB 11.8."""

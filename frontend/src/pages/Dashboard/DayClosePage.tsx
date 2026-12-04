@@ -277,6 +277,23 @@ export const DayClosePage: React.FC = () => {
         <KpiStrip items={kpiItems} data-testid="close-day-kpi-strip" />
       </Section>
 
+      {!!checklist?.open_tills?.length && (
+        <Section><Panel pad>
+          <h3 className="text-sm font-semibold">{__('Open shifts')}</h3>
+          <ul className="divide-y">
+            {checklist.open_tills.map(till => (
+              <li key={till.name} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                <strong>{till.pos_profile}</strong>
+                <span>{till.user_full_name || till.user}</span>
+                <time>{till.period_start_date}</time>
+                <span>{__('Open checks')}: {till.open_checks_count}</span>
+                <a className="underline" href={till.close_url}>{__('Close shift')}</a>
+              </li>
+            ))}
+          </ul>
+        </Panel></Section>
+      )}
+
       {state === 'empty' && (
         <Section>
           <Panel pad data-testid="close-day-empty">

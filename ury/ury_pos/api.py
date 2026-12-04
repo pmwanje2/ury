@@ -542,17 +542,19 @@ def getModeOfPayment():
         or not posDetails.get("pos_profile")
     ):
         return []
+    return _profile_payment_modes(frappe.get_doc("POS Profile", posDetails["pos_profile"]), posDetails.get("room_charge_modes"))
+
+
+def _profile_payment_modes(posProfiles, room_charge_modes=None):
     from ury.ury_pos.fx import currency_precision, get_mode_payment_config, resolve_pos_exchange_rate
     from ury.ury_pos.offline_tenders import profile_offline_payment_modes
-    posProfile = posDetails["pos_profile"]
-    posProfiles = frappe.get_doc("POS Profile", posProfile)
     company = posProfiles.company
     home_currency = (posProfiles.currency or "").strip().upper()
     mode_of_payments = posProfiles.payments
     offline_by_mode = {
         row["mode_of_payment"]: row
         for row in profile_offline_payment_modes(
-            posProfiles, posDetails.get("room_charge_modes"), _frappe=frappe
+            posProfiles, room_charge_modes, _frappe=frappe
         )
     }
     modeOfPayments = []
@@ -2431,8 +2433,14 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
     # back to the first allowed profile if the helper cannot resolve one.
     pos_profile_data = None
     pos_profile_name = None
+    selected = branch_profile_data.get("pos_profile") if isinstance(branch_profile_data, dict) else None
+    manager_close_profile = None
+    if selected and selected not in {profile["name"] for profile in allowed_profiles} and (not pos_profile or pos_profile == selected):
+        from ury.ury_pos.till_controls import _may_perform_till_privilege
+        if _may_perform_till_privilege(user, frappe.get_doc("POS Profile", selected), "close_other_till"):
+            manager_close_profile = selected
     if pos_profile:
-        if pos_profile not in {profile["name"] for profile in allowed_profiles}:
+        if pos_profile != manager_close_profile and pos_profile not in {profile["name"] for profile in allowed_profiles}:
             frappe.throw(
                 coded_message("OPENING-PROFILE-NOT-ALLOWED", _("Not permitted to use this POS Profile.")),
                 frappe.PermissionError,
@@ -2508,8 +2516,8 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
     multi_cashier = _get_main_cashier_status(pos_profile_name)
 
     # DocType permission flags for POS Opening Entry.
-    can_create = bool(frappe.has_permission("POS Opening Entry", "create"))
-    can_submit = bool(frappe.has_permission("POS Opening Entry", "submit"))
+    can_create = manager_close_profile is None and bool(frappe.has_permission("POS Opening Entry", "create"))
+    can_submit = manager_close_profile is None and bool(frappe.has_permission("POS Opening Entry", "submit"))
 
     # Existing open entries for the current user (user-wide check).
     open_entries = frappe.get_all(
@@ -2530,7 +2538,8 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         order_by="period_start_date desc",
     )
 
-    occupied_entry = _occupied_entry(pos_profile_name, allowed_profiles, multi_cashier, user)
+    occupancy_profiles = [{"name": manager_close_profile}] if manager_close_profile else allowed_profiles
+    occupied_entry = _occupied_entry(pos_profile_name, occupancy_profiles, multi_cashier, user)
 
     # Currency information for display: prefer the selected POS Profile's own
     # currency, falling back to the resolved Company's default currency.

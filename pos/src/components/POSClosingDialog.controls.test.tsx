@@ -102,6 +102,12 @@ function setupClosingMocks(opts?: {
     if (method === 'ury.ury_pos.cash_movements.get_shift_cash_movement_totals') {
       return Promise.resolve({ message: { by_mode: {}, pending_count: 0 } });
     }
+    if (method === 'ury.ury_pos.till_controls.get_target_close_context') {
+      return Promise.resolve({ message: {
+        profile: {name: 'Main Till', company: 'Hotel Co', currency: 'UGX', multiple_cashier: 0},
+        modes: [{mode_of_payment: 'Cash', type: 'Cash', default_account: 'Cash - HC'}],
+      } });
+    }
     if (method === 'ury.ury_pos.till_controls.get_till_close_preview') {
       return Promise.resolve({
         message: {
@@ -236,12 +242,14 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
 
   it('requires a handover reason for a solo close and submits without PIN', async () => {
     const {postSpy} = setupClosingMocks({solo: true, openEntries: [{name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till'}]});
-    render(<POSClosingDialog open onOpenChange={vi.fn()} requiredOpeningId="OTHER" />);
+    usePOSStore.setState({posProfile: null, paymentModes: []});
+    render(<POSClosingDialog open resolveTarget onOpenChange={vi.fn()} requiredOpeningId="OTHER" />);
     fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
     const close = screen.getByRole('button', {name: /^Close POS$/i});
     expect(close).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Reason for closing this shift'), {target: {value: 'Handover'}});
     fireEvent.click(close);
+    fireEvent.click(await screen.findByRole('button', {name: /Yes, Close POS/i}));
     expect(screen.queryByText(/Manager authorisation required/i)).toBeNull();
     await waitFor(() => expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.till_controls.close_till_with_controls',
       expect.objectContaining({pos_opening_entry: 'OTHER', close_other_reason: 'Handover'})));

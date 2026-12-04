@@ -238,6 +238,10 @@ export interface CloseDayChecklistItem {
 }
 
 export interface CloseDayChecklist {
+  open_tills?: Array<{
+    name: string; pos_profile: string; user: string; user_full_name: string | null;
+    period_start_date: string; open_checks_count: number; close_url: string;
+  }>;
   branch: string;
   service_date: string;
   items: CloseDayChecklistItem[];

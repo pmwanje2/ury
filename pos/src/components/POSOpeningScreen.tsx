@@ -26,6 +26,7 @@ type OpeningBlockingState =
   | 'genericError';
 
 interface POSOpeningScreenProps {
+  onCloseShift?: (opening: string) => void;
   activeProfile?: string;
   closeSequence?: React.RefObject<number>;
   onSelectOverdueProfile?: (profile: string) => void;
@@ -52,7 +53,7 @@ function formatOpeningTime(value: string): string {
   return new Date(value.replace(' ', 'T')).toLocaleString(getActiveLanguage());
 }
 
-const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile, onSuccess, onError, onContinue }: POSOpeningScreenProps) => {
+const POSOpeningScreen = ({ onCloseShift, activeProfile, closeSequence, onSelectOverdueProfile, onSuccess, onError, onContinue }: POSOpeningScreenProps) => {
   const { user } = useRootStore();
 
   const [context, setContext] = useState<POSOpeningContext | null>(null);
@@ -465,6 +466,9 @@ const POSOpeningScreen = ({ activeProfile, closeSequence, onSelectOverdueProfile
         {/* Actions */}
         <div className="px-8 py-6 border-t border-gray-100 bg-gray-50 rounded-b-xl">
           <div className="flex flex-col sm:flex-row gap-3">
+            {blockingError === 'occupied_till' && occupied?.name && onCloseShift && (
+              <Button onClick={() => onCloseShift(occupied.name!)}>{t('pos_opening.close_shift')}</Button>
+            )}
             {blockingError === 'daily_close_pending' && context?.selected_profile && onSelectOverdueProfile ? (
               <Button onClick={() => onSelectOverdueProfile(context.selected_profile!)}>
                 {t('pos.opening.close_now')}

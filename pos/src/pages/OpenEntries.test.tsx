@@ -1,6 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import OpenEntries from "./OpenEntries";
+
+vi.mock("../components/POSClosingDialog", () => ({
+  default: ({requiredOpeningId}: {requiredOpeningId: string}) => <div role="dialog">{requiredOpeningId}</div>,
+}));
 
 // Mock the API
 const getOpenPosOpeningEntriesMock = vi.fn();
@@ -23,6 +27,7 @@ vi.mock("../i18n", () => ({
 
 // Mock UI components
 vi.mock("@ury/ui", () => ({
+  Button: ({ children, onClick }: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button onClick={onClick}>{children}</button>,
   Card: ({ children }: any) => <div data-testid="card">{children}</div>,
   CardContent: ({ children }: any) => <div data-testid="card-content">{children}</div>,
   Spinner: ({ size }: any) => <div data-testid="spinner">{size}</div>,
@@ -102,6 +107,8 @@ describe("OpenEntries", () => {
       expect(screen.getByText("POS-001")).toBeInTheDocument();
       expect(screen.getByText("POS-002")).toBeInTheDocument();
     });
+    fireEvent.click(screen.getAllByRole("button", {name: "common.close"})[1]);
+    expect(screen.getByRole("dialog")).toHaveTextContent("entry-2");
   });
 
   it("formats dates correctly in the table", async () => {

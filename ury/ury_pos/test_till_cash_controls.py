@@ -503,6 +503,8 @@ def _build_env():
     frappe_mod.get_roles = lambda user=None: list(store.user_roles.get(user or store.current_user, []))
 
     def _table_docs(doctype):
+        if doctype == "POS Privilege Rule":
+            return [dict(row, company=company) for company, rules in store.privilege_rules.items() for row in rules]
         if doctype == "POS Profile":
             return list(store.profiles.values())
         if doctype == "POS Opening Entry":

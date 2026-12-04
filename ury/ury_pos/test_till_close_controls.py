@@ -374,6 +374,13 @@ class TestManagerClose(LoadedSlice2):
     def close(self, reason):
         return self.tc.close_till_with_controls("Main Till", "OPEN-MAIN-1", self.counts, close_other_reason=reason)
 
+    def test_preview_identifies_actor_privilege(self):
+        for user, is_other, solo in (("manager@example.com", True, True), ("cashier2@example.com", True, False),
+                                     ("cashier@example.com", False, False)):
+            self.store.current_user = user
+            preview = self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")
+            self.assertEqual(preview["close_other"], dict(is_other=is_other, solo=solo, reason_required=is_other))
+
     def test_solo_close_records_actor_and_reason(self):
         with patch.object(self.tc._load_override_module(), "_write_log", create=True) as log:
             result = self.close("  Handover  ")
@@ -393,6 +400,14 @@ class TestManagerClose(LoadedSlice2):
         self.counts[0]["closing_amount"] = 130000
         with self.assertRaisesRegex(PermissionDenied, "VARIANCE-APPROVAL"):
             self.tc.force_close_till("Main Till", "OPEN-MAIN-1", self.counts, "Handover")
+
+        self.override.mint("variance", requester=self.store.current_user, approver="manager2@example.com",
+                           privilege="over_short_close", pos_profile="Main Till", reference_name="OPEN-MAIN-1",
+                           claim=dict(action="over_short_close", pos_profile="Main Till", pos_opening_entry="OPEN-MAIN-1",
+                                      counted_payments=self.counts, reason="Handover"))
+        result = self.tc.force_close_till("Main Till", "OPEN-MAIN-1", self.counts, "Handover",
+                                          over_short_approval_token="variance")
+        self.assertEqual(self.cs.closings[result["name"]].custom_over_short_approver, "manager2@example.com")
 
     def test_agent_refused(self):
         self.store.user_roles[self.store.current_user] = ["System Manager"]
