@@ -3597,7 +3597,7 @@ def _closed_invoice(name, branch, *, for_update=False, allow_cancelled=False, co
         if confirmed_cancel:
             return doc
         recorded = frappe.db.exists("POS Void Event", {"invoice": name, "void_type": "Cancelled Check"})
-        if cancelled_check(doc, recorded, frappe.db.get_default("ury_void_events_since")):
+        if cancelled_check(doc, recorded):
             return doc
     if doc.docstatus != 1 or doc.status not in _CLOSED_STATUSES:
         frappe.throw('Only submitted closed checks can be viewed here.')
@@ -3864,8 +3864,7 @@ def list_settled_bills(branch: str | None = None, pos_profile: str | None = None
     candidates = [r for r in visible if r.docstatus == 1 and r.status in _CLOSED_STATUSES]
     from ury.ury_pos.void_events import cancelled_check
     counts = _void_counts([r.name for r in visible])
-    cutoff = frappe.db.get_default("ury_void_events_since")
-    cancelled = [r for r in visible if cancelled_check(r, counts.get(r.name, {}).get("cancelled_check"), cutoff)]
+    cancelled = [r for r in visible if cancelled_check(r, counts.get(r.name, {}).get("cancelled_check"))]
     charged_parents = _room_charge_parents(candidates, meta)
     classified = [(row, _closed_check_categories(row, charged_parents)) for row in candidates]
     matches = [row for row, categories in classified

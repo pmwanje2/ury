@@ -1753,6 +1753,7 @@ def _apply_check_split(
 
 
 _ADDED_CHECK_DISCARD = object()
+_CANCEL_ORDER_DISCARD = object()
 
 
 def _shared_kitchen_dependants(check_names):
@@ -1782,6 +1783,17 @@ def assert_no_shared_kitchen_void(invoice, method=None):
             "SPLIT-KITCHEN-SHARED",
             _("Shared kitchen items must be consolidated before the check can be voided."),
         ))
+
+
+def before_discard(invoice, method=None):
+    """Only the POS cancellation and consolidation transactions may discard a check."""
+    assert_no_shared_kitchen_void(invoice, "before_discard")
+    flags = getattr(invoice, "flags", None)
+    if getattr(flags, "ury_added_check_discard", None) is _ADDED_CHECK_DISCARD:
+        return
+    if getattr(flags, "ury_cancel_order_discard", None) is _CANCEL_ORDER_DISCARD:
+        return
+    frappe.throw(_("Use Cancel Order in the POS to discard this check."), frappe.PermissionError)
 
 
 def _assert_shared_kitchen_lines_unchanged(previous, accepted):
@@ -2311,8 +2323,7 @@ def _discard_added_check(source, destination, company, split_consolidation, rese
         source.flags.ury_added_check_discard = None
         source.flags.ury_added_to_check = None
     # This stored marker identifies merge discards across sessions and locales.
-    from ury.ury_pos.void_events import MERGE_DISCARD_PREFIX
-    source.db_set("cancel_reason", MERGE_DISCARD_PREFIX + destination.name)
+    source.db_set("cancel_reason", _void_ops.MERGE_DISCARD_PREFIX + destination.name)
 
 
 def _ambiguous_issued_lines():
@@ -6361,6 +6372,7 @@ def _cancel_reason_limit():
 
 def _validated_void_reason(pos_invoice, reason):
     """The trimmed reason to store, or a ValidationError before any side effect."""
+    _void_ops.validate_void_reason_prefix(reason)
     reasons = _configured_void_reasons(getattr(pos_invoice, "pos_profile", None))
     if reasons:
         candidate = reason.strip() if isinstance(reason, str) else None
@@ -6606,9 +6618,16 @@ def cancel_order(invoice_id, reason, note=None, is_waste=0, approval_token=None)
             message=f"Failed to send fraud alert for invoice {invoice_id}: {str(e)}"
         )
 
-    if approval_token and getattr(pos_invoice, "flags", None) is not None:
-        pos_invoice.flags.ignore_permissions = True
-    pos_invoice.discard()
+    previous_ignore = getattr(pos_invoice.flags, "ignore_permissions", False)
+    pos_invoice.flags.ury_cancel_order_discard = _CANCEL_ORDER_DISCARD
+    try:
+        if approval_token:
+            pos_invoice.flags.ignore_permissions = True
+        pos_invoice.discard()
+    finally:
+        pos_invoice.flags.ury_cancel_order_discard = None
+        if approval_token:
+            pos_invoice.flags.ignore_permissions = previous_ignore
     record_void_events(pos_invoice, audit_rows, privilege="cancel_check", approver=approver, reason=reason_info,
                        kots=cancel_kot_names, waste=waste_stock_entry, approval_token=approval_token)
     pos_invoice.db_set("cancel_reason", stored_reason)

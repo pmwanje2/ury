@@ -8,11 +8,12 @@ from uuid import uuid4
 import frappe
 from frappe.utils import cint, flt, now_datetime
 
+from ury.ury_pos.void_return_reopen import MERGE_DISCARD_PREFIX
+
 AUDIT_ROLES = {"URY Manager", "URY Admin", "Accounts Manager", "Accounts User", "Auditor", "System Manager"}
 
 
 AUDIT_COPY_ROLES = {"System Manager", "URY Admin", "URY Manager", "Accounts Manager", "Auditor"}
-MERGE_DISCARD_PREFIX = "Added to check "
 
 
 def audit_access():
@@ -364,14 +365,13 @@ def before_cutover(doc, cutoff):
 	)
 
 
-def cancelled_check(doc, recorded, cutoff):
-	# A consolidation discards its source and bills its surviving lines on the destination.
-	reason = doc.get("cancel_reason") or ""
-	return (
-		cint(doc.get("docstatus")) == 2
-		and not reason.startswith(MERGE_DISCARD_PREFIX)
-		and (bool(recorded) or before_cutover(doc, cutoff))
-	)
+def cancelled_check(doc, recorded, cutoff=None):
+	"""Count every discarded check except an unrecorded merge source, regardless of cutover."""
+	if cint(doc.get("docstatus")) != 2:
+		return False
+	if recorded:
+		return True
+	return not (doc.get("cancel_reason") or "").startswith(MERGE_DISCARD_PREFIX)
 
 
 def legacy_lines(doc):
@@ -446,9 +446,7 @@ def legacy_lines(doc):
 					)
 		for row in additions:
 			state.pop(row.get("name"), None)
-	if cint(doc.get("docstatus")) == 2 and cancelled_check(
-		doc, False, frappe.db.get_default("ury_void_events_since")
-	):
+	if cancelled_check(doc, False):
 		for row in doc.get("items") or []:
 			if flt(row.get("qty")) > 0:
 				event = _legacy_row(
@@ -634,11 +632,10 @@ def _aggregate(event_filters, headers, audit):
 				groups_by_name[name]["count"] += 1
 				groups_by_name[name]["value"] += flt(event.voided_amount)
 	cancelled = {e.get("invoice") for e in events if e.void_type == "Cancelled Check"}
-	cutoff = frappe.db.get_default("ury_void_events_since")
 	gross = 0
 	for doc in headers:
 		if doc.docstatus == 2:
-			if not cancelled_check(doc, doc.name in cancelled, cutoff):
+			if not cancelled_check(doc, doc.name in cancelled):
 				continue
 			key = "cancelled_checks"
 		elif doc.is_return:
@@ -733,18 +730,18 @@ def shift_void_summary(pos_opening_entry=None, pos_profile=None):
 	header_fields = ["name", "docstatus", "is_return", "grand_total", "creation", "cancel_reason"]
 	scope = dict(company=opening.company, pos_profile=profile.name, docstatus=["in", [1, 2]])
 	headers = (
-		frappe.get_list(
+		frappe.get_all(
 			"POS Invoice", filters=dict(scope, name=["in", events]), fields=header_fields, limit_page_length=0
 		)
 		if events
 		else []
 	)
-	# Historical invoices lack an event-opening link. Use their time and till
-	# holder, then exclude any invoice recorded against another opening.
+	# Unlinked discards can belong to any operator on the shared till. Exclude
+	# headers with an authoritative event on a different opening.
 	start, end = opening.period_start_date, opening.get("period_end_date") or now_datetime()
-	legacy = frappe.get_list(
+	legacy = frappe.get_all(
 		"POS Invoice",
-		filters=dict(scope, cashier=opening.user, modified=["between", [start, end]]),
+		filters=dict(scope, modified=["between", [start, end]]),
 		or_filters={"docstatus": 2, "is_return": 1},
 		fields=header_fields,
 		limit_page_length=0,
@@ -769,13 +766,12 @@ def shift_void_summary(pos_opening_entry=None, pos_profile=None):
 	from frappe.utils import get_datetime
 
 	start, end = get_datetime(start), get_datetime(end)
-	sales = frappe.get_list(
+	sales = frappe.get_all(
 		"POS Invoice",
 		filters=dict(
 			scope,
 			docstatus=1,
 			is_return=0,
-			cashier=opening.user,
 			posting_date=["between", [start.date(), end.date()]],
 		),
 		fields=header_fields + ["posting_date", "posting_time"],

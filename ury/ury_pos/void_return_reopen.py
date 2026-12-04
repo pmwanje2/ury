@@ -342,6 +342,14 @@ def _active_pos_reasons(privilege: str) -> list[dict[str, Any]]:
     return out
 
 
+MERGE_DISCARD_PREFIX = "Added to check "
+
+
+def validate_void_reason_prefix(reason):
+    if isinstance(reason, str) and reason.strip().casefold().startswith(MERGE_DISCARD_PREFIX.casefold()):
+        _refuse(CODE_REASON_INVALID, "This reason is reserved for merging checks. Choose another void reason.")
+
+
 def resolve_pos_reason(
     privilege: str,
     pos_profile: str | None,
@@ -355,6 +363,8 @@ def resolve_pos_reason(
 ) -> dict[str, Any]:
     """Validate and normalise a POS Reason (with graceful legacy fallback when no POS Reason rows exist)."""
     fr = _f()
+    if privilege in {"cancel_check", "void_sent_item", "reduce_sent_qty"}:
+        validate_void_reason_prefix(reason)
     reasons = _active_pos_reasons(privilege)
     if not reasons and fallback_privileges:
         for alt_priv in fallback_privileges:
