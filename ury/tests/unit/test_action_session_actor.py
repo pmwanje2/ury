@@ -175,3 +175,31 @@ def test_kot_wastage_capture_audit(services, monkeypatch):
     doc = services.f.get_doc.return_value
     entry, = json.loads(doc.get("audit_log") or "[]")
     assert (entry["event"], entry["actor"], entry["session_user"]) == ("captured", "checker", "manager")
+
+
+@pytest.mark.parametrize(("service", "endpoint", "args"), [
+    ("waste", "capture_wastage", ("auth", 1, "Other")),
+    ("issue", "create_issue_authorization", ("plan", "dept", "item", 1)),
+    ("stock", "transfer_to_department", ("auth", 1)),
+])
+def test_regression_creation_identity(services, service, endpoint, args):
+    with pytest.raises(PermissionError, match="signed-in user"):
+        getattr(getattr(services, service), endpoint)(*args, actor="manager")
+    services.f.get_doc.assert_not_called()
+
+
+def test_regression_recorded_capturer(services):
+    s = services
+    s.f.session.user = "manager"
+    doc = s.f.get_doc.return_value
+    doc.status, doc.captured_by, doc.owner = "Draft", "checker", "other"
+    with pytest.raises(PermissionError):
+        s.waste.approve_wastage("doc", actor="checker")
+    doc.submit.assert_not_called()
+
+
+def test_regression_disposition_comment(services, monkeypatch):
+    kot = disposition(services, monkeypatch, "return_to_stock")
+    comment = kot.add_comment.call_args.args[1]
+    assert "row&lt;1" in comment
+    assert "row<1" not in comment
