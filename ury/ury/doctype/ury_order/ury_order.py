@@ -1753,6 +1753,7 @@ def _apply_check_split(
 
 
 _ADDED_CHECK_DISCARD = object()
+_CANCEL_ORDER_DISCARD = object()
 
 
 def _shared_kitchen_dependants(check_names):
@@ -1782,6 +1783,17 @@ def assert_no_shared_kitchen_void(invoice, method=None):
             "SPLIT-KITCHEN-SHARED",
             _("Shared kitchen items must be consolidated before the check can be voided."),
         ))
+
+
+def before_discard(invoice, method=None):
+    """Only the POS cancellation and consolidation transactions may discard a check."""
+    assert_no_shared_kitchen_void(invoice, "before_discard")
+    flags = getattr(invoice, "flags", None)
+    if getattr(flags, "ury_added_check_discard", None) is _ADDED_CHECK_DISCARD:
+        return
+    if getattr(flags, "ury_cancel_order_discard", None) is _CANCEL_ORDER_DISCARD:
+        return
+    frappe.throw(_("Use Cancel Order in the POS to discard this check."), frappe.PermissionError)
 
 
 def _assert_shared_kitchen_lines_unchanged(previous, accepted):
@@ -2310,7 +2322,8 @@ def _discard_added_check(source, destination, company, split_consolidation, rese
     finally:
         source.flags.ury_added_check_discard = None
         source.flags.ury_added_to_check = None
-    source.db_set("cancel_reason", _("Added to check {0}").format(destination.name))
+    # This stored marker identifies merge discards across sessions and locales.
+    source.db_set("cancel_reason", _void_ops.MERGE_DISCARD_PREFIX + destination.name)
 
 
 def _ambiguous_issued_lines():
@@ -4680,6 +4693,7 @@ def sync_order(
     privilege_reason=None,
     privilege_reason_note=None,
     seat_names=None,
+    error_corrects=None,
 ):
     # None keeps the order's label; any string, blank included, replaces it
     clear_guest_label = guest_label is not None and not str(guest_label).strip()
@@ -5047,10 +5061,22 @@ def sync_order(
     # reduction. Sent-item reductions ALWAYS require authorization (privilege
     # or manager PIN) AND a mandatory reason (never bypassed by remove_items
     # or offline replay).
+    from ury.ury_pos.void_events import line_snapshot, client_corrections, record_void_events, snapshot_disposition
+
+    audit_rows = client_corrections(error_corrects)
+    privilege = None
     sent_void_reason_info = None
     sent_void_approver = None
     sent_waste_items = []
     if not append and past_item:
+        requested = {row.get("name"): flt(row.get("qty")) for row in items if row.get("name")}
+        by_key = {row.get("reservation_line_key"): flt(row.get("qty")) for row in items if row.get("reservation_line_key")}
+        for prior in invoice.items:
+            if cint(prior.get("ury_held")):
+                after = requested.get(prior.name, by_key.get(prior.get("reservation_line_key"), 0))
+                if after < flt(prior.qty):
+                    audit_rows.append(line_snapshot(prior, flt(prior.qty), after))
+
         def sent_quantities(rows):
             totals = defaultdict(float)
             for row in _kitchen_snapshot(rows):
@@ -5098,6 +5124,17 @@ def sync_order(
                 })
         voided_amount = round(voided_amount, 4)
 
+        # Allocate the authorized dish/note delta across its original invoice rows.
+        remaining = {key: max(0, qty - sent_after.get(key, 0)) for key, qty in sent_before.items()}
+        for prior in invoice.items:
+            for part in _kitchen_snapshot([prior]):
+                key = (part["item_code"], part["comments"], part.get("reservation_line_key") or "")
+                cut = min(flt(prior.qty), remaining.get(key, 0))
+                if cut > 0:
+                    audit_rows.append(line_snapshot(prior, flt(prior.qty), flt(prior.qty) - cut))
+                    remaining[key] -= cut
+
+        snapshot_disposition(invoice, audit_rows)
         if sent_reductions:
             if captured_at is not None or cint(offline_printed) == 1:
                 frappe.throw(
@@ -5807,8 +5844,9 @@ def sync_order(
             frappe.log_error(error_msg, "KOT Error")
             frappe.throw(_("Failed to create kitchen order ticket(s) for this order: {0}").format(str(e)))
 
+    waste_entry = None
     if sent_void_reason_info and sent_void_reason_info["is_waste"] and sent_waste_items:
-        _void_ops.post_waste_stock_entry(
+        waste_entry = _void_ops.post_waste_stock_entry(
             invoice,
             posprofile,
             sent_waste_items,
@@ -5816,6 +5854,9 @@ def sync_order(
             cancel_kot_names=cancel_kot_names,
             approver=sent_void_approver,
         )
+
+    record_void_events(invoice, audit_rows, privilege=privilege, reason=sent_void_reason_info,
+                       approver=sent_void_approver, kots=cancel_kot_names, waste=waste_entry, approval_token=approval_token)
 
     # table status
     if invoice.restaurant_table and invoice.invoice_printed == 0:
@@ -6331,6 +6372,7 @@ def _cancel_reason_limit():
 
 def _validated_void_reason(pos_invoice, reason):
     """The trimmed reason to store, or a ValidationError before any side effect."""
+    _void_ops.validate_void_reason_prefix(reason)
     reasons = _configured_void_reasons(getattr(pos_invoice, "pos_profile", None))
     if reasons:
         candidate = reason.strip() if isinstance(reason, str) else None
@@ -6494,6 +6536,12 @@ def cancel_order(invoice_id, reason, note=None, is_waste=0, approval_token=None)
         if not holds_until_settlement(pos_invoice.get("branch")) and not cint(policy.get("custom_enable_bussing_state")):
             release_merge_cluster_tables(pos_invoice.restaurant_table, commit=False)
 
+    from ury.ury_pos.void_events import line_snapshot, record_void_events, snapshot_disposition
+
+    audit_rows = [line_snapshot(row, flt(row.get("qty")), 0, "Cancelled Check")
+                  for row in pos_invoice.get("items") or [] if flt(row.get("qty")) > 0]
+    snapshot_disposition(pos_invoice, audit_rows)
+
     # KOT cancellation is part of the order-cancellation transaction. Skip only
     # when the check was genuinely unsent (all items held, no sent KOTs).
     cancel_kot_names = []
@@ -6570,9 +6618,18 @@ def cancel_order(invoice_id, reason, note=None, is_waste=0, approval_token=None)
             message=f"Failed to send fraud alert for invoice {invoice_id}: {str(e)}"
         )
 
-    if approval_token and getattr(pos_invoice, "flags", None) is not None:
-        pos_invoice.flags.ignore_permissions = True
-    pos_invoice.discard()
+    previous_ignore = getattr(pos_invoice.flags, "ignore_permissions", False)
+    pos_invoice.flags.ury_cancel_order_discard = _CANCEL_ORDER_DISCARD
+    try:
+        if approval_token:
+            pos_invoice.flags.ignore_permissions = True
+        pos_invoice.discard()
+    finally:
+        pos_invoice.flags.ury_cancel_order_discard = None
+        if approval_token:
+            pos_invoice.flags.ignore_permissions = previous_ignore
+    record_void_events(pos_invoice, audit_rows, privilege="cancel_check", approver=approver, reason=reason_info,
+                       kots=cancel_kot_names, waste=waste_stock_entry, approval_token=approval_token)
     pos_invoice.db_set("cancel_reason", stored_reason)
     if approver:
         try:

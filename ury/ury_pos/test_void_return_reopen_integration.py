@@ -334,6 +334,24 @@ class TestVoidReturnReopenIntegration(unittest.TestCase):
         frappe.db.commit()
         return doc
 
+    def test_recorder_failure_rolls_back_saved_invoice(self):
+        from ury.ury.api.ury_pos_invoice_qty_reduction import reduce_order_item_qty
+
+        inv = self._make_pos_invoice(items=[
+            {"item_code": self.stock_item, "qty": 2, "rate": 10000},
+            {"item_code": self.service_item, "qty": 1, "rate": 35000},
+        ])
+        frappe.set_user(self.manager1)
+        frappe.db.savepoint("before_void")
+        with patch("ury.ury.api.ury_pos_invoice_qty_reduction.process_items_for_cancel_kot", return_value=[]), patch(
+            "ury.ury_pos.void_events.record_void_events", side_effect=RuntimeError("recorder offline"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "recorder offline"):
+                reduce_order_item_qty(inv.name, inv.items[0].name, 1, reason="WASTE-SPOILED")
+        frappe.db.rollback(save_point="before_void")
+        self.assertEqual(frappe.db.get_value("POS Invoice Item", inv.items[0].name, "qty"), 2)
+        self.assertFalse(frappe.db.get_value("POS Invoice", inv.name, "custom_waste_stock_entry"))
+
     def test_waste_sent_item_posts_real_material_issue_stock_entry(self):
         from ury.ury.api.ury_pos_invoice_qty_reduction import reduce_order_item_qty
 
@@ -383,6 +401,10 @@ class TestVoidReturnReopenIntegration(unittest.TestCase):
                 self.assertEqual(ret_doc.docstatus, 1)
                 self.assertEqual(ret_doc.is_return, 1)
                 self.assertEqual(ret_doc.return_against, inv.name)
+                audit = frappe.get_all("POS Void Event", filters={"invoice":ret_doc.name},
+                                       fields=["qty_voided","in_sales_ledger","against_invoice"])
+                self.assertEqual([(r.qty_voided,r.in_sales_ledger,r.against_invoice) for r in audit],
+                                 [(1,1,inv.name)])
                 self.assertIsNone(ret_doc.restaurant_table)
                 self.assertEqual(ret_doc.invoice_printed, 0)
 
@@ -448,6 +470,13 @@ class TestVoidReturnReopenIntegration(unittest.TestCase):
                 [{"mode_of_payment": self.mop_cash, "amount": 10000.0}],
                 reason="RET-QUALITY", approval_token=issued["token"],
             )
+            event = frappe.db.get_value("POS Void Event", {"invoice":unref["return_invoice"]},
+                                        ["approval_mode","authorisation_log"],as_dict=True)
+            self.assertEqual(event.approval_mode, "Manager PIN")
+            # The consumption log is committed on a separate connection.
+            outcomes = override._with_isolated_db(lambda db: db.sql(
+                "SELECT outcome FROM `tabPOS Authorisation Log` WHERE name=%s", (event.authorisation_log,)))
+            self.assertEqual([row[0] for row in outcomes],["Consumed"])
             self.assertTrue(unref["unreferenced"])
             self.assertEqual(unref["approver"], self.gm)
             frappe.db.set_value("POS Profile", self.profile, "custom_unreferenced_return_roles", "")
@@ -648,12 +677,31 @@ class TestVoidReturnReopenIntegration(unittest.TestCase):
         # Finding 2 + 3: Governed partial return with RET-OVERCHARGE (103:...) preserves inclusive VAT!
         frappe.set_user(self.manager2)
         with patch("ury.ury_pos.api.getBranch", return_value=self.branch):
+            def fiscal_snapshot(name):
+                doc = frappe.get_doc("POS Invoice", name)
+                header = {field:doc.get(field) for field in ("currency","conversion_rate","net_total",
+                    "grand_total","total_taxes_and_charges","discount_amount","is_return","return_against")}
+                header.update({field.fieldname:doc.get(field.fieldname) for field in doc.meta.fields
+                               if field.fieldname.startswith("efris_")})
+                lines = [(r.item_code,r.qty,r.rate,r.amount,r.net_amount,r.item_tax_template) for r in doc.items]
+                tax = [(r.account_head,r.rate,r.tax_amount,r.tax_amount_after_discount_amount) for r in doc.taxes]
+                gl = frappe.get_all("GL Entry", filters={"voucher_no":name,"voucher_type":"POS Invoice"},
+                    fields=["account","debit","credit","account_currency"],order_by="account,debit,credit")
+                return header, lines, tax, gl
+
+            frappe.db.savepoint("without_void_audit")
+            with patch("ury.ury_pos.void_events.record_void_events"):
+                control = create_pos_return(vat_inv.name, [{"item_row_name":vat_inv.items[0].name,"qty":1}],
+                                            reason="RET-OVERCHARGE")
+                expected = fiscal_snapshot(control["return_invoice"])
+            frappe.db.rollback(save_point="without_void_audit")
             ret_res = create_pos_return(
                 vat_inv.name,
                 [{"item_row_name": vat_inv.items[0].name, "qty": 1}],
                 reason="RET-OVERCHARGE",
             )
             ret_doc = frappe.get_doc("POS Invoice", ret_res["return_invoice"])
+            self.assertEqual(fiscal_snapshot(ret_doc.name), expected)
             self.assertEqual(ret_doc.docstatus, 1)
             self.assertLess(flt(ret_doc.total_taxes_and_charges), 0.0, "Tax-inclusive VAT must be negative on credit note")
             self.assertLess(flt(ret_doc.net_total), 0.0)

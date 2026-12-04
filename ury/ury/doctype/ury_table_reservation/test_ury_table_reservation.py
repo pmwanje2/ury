@@ -780,7 +780,10 @@ class TestSeatedReservationCheckIntegration(FrappeTestCase):
         from frappe.utils import nowdate
 
         TestURYTableReservation.setUp(self)
-        self.company = frappe.db.get_value("Company", {}, "name")
+        self.company = frappe.db.get_value("Branch", self.branch, "company")
+        if not self.company:
+            self.company = frappe.db.get_value("Company", {}, "name")
+            frappe.db.set_value("Branch", self.branch, "company", self.company)
         self.currency = frappe.db.get_value("Company", self.company, "default_currency") or "INR"
         year = nowdate()[:4]
         if not frappe.db.exists("Fiscal Year", year):
@@ -1041,11 +1044,15 @@ class TestSeatedReservationCheckIntegration(FrappeTestCase):
         self.assertEqual(frappe.db.get_value("URY Table Reservation", res_id, "status"), "Completed")
 
     def test_discarded_check_releases_binding_for_replacement_check(self):
+        from ury.ury.doctype.ury_order.ury_order import cancel_order
+
         res_id = self.seat_party("_Test Reservation Table 1")
-        inv1 = self.open_check("_Test Reservation Table 1")
+        inv1 = self.open_check("_Test Reservation Table 1", extra={
+            "items": [{"item_code": "_Test Res Dish", "qty": 1, "rate": 20, "ury_held": 1}]
+        })
         self.assertEqual(frappe.db.get_value("URY Table Reservation", res_id, "pos_invoice"), inv1.name)
 
-        inv1.discard()
+        cancel_order(inv1.name, "VOID-GUEST")
         frappe.db.set_value("URY Table", "_Test Reservation Table 1", "occupied", 0)
         frappe.db.commit()
         self.assertIsNone(frappe.db.get_value("URY Table Reservation", res_id, "pos_invoice"))

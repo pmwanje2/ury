@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { call, parseFrappeError } from '@ury/core';
 import { Button, Input } from '@ury/ui';
 import { t, tData } from '../i18n';
@@ -49,6 +49,12 @@ function businessScope(params: Record<string, string>, activeDate: string) {
 }
 
 export default function SettledBills() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const query = new URLSearchParams(location.search);
+  const setQuery = (next:URLSearchParams) => navigate({pathname:location.pathname,search:next.toString()});
+  const linkedCheck = query.get('check');
+  const status = quickFilters.find(([key])=>key===query.get('status'))?.[0] || 'all';
   const [page, setPage] = useState<CheckPage | null>(null);
   const rows = page?.rows;
   const [bill, select] = useState<Bill | null>(null);
@@ -58,7 +64,7 @@ export default function SettledBills() {
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [preset, setPreset] = useState('Business Date');
   const followsBusinessDate = useRef(true);
-  const applied = useRef<Record<string, string>>({ status_filter: 'all' });
+  const applied = useRef<Record<string, string>>({ status_filter: status });
   const [request] = useState(() => ({ id: 0 }));
   const receipt = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -124,9 +130,21 @@ export default function SettledBills() {
   useEffect(() => {
     const sameOutlet = previousOutlet.current === outlet;
     previousOutlet.current = outlet;
+    if (applied.current.status_filter !== status) {
+      void search({...applied.current,status_filter:status},0);
+      return;
+    }
     if (!followsBusinessDate.current) return;
     void search(businessScope(applied.current, activeDate), 0, sameOutlet);
-  }, [activeDate, outlet, search]);
+  }, [activeDate, outlet, search, status]);
+  useEffect(()=>{
+    if (!linkedCheck) { select(null); return; }
+    let active = true;
+    call.get<{message:Bill}>(method+'get_closed_check',{invoice:linkedCheck})
+      .then(reply=>{if(active && reply.message?.name===linkedCheck) select(reply.message);})
+      .catch(error=>{if(active) setMessage(parseFrappeError(error));});
+    return ()=>{active=false;};
+  },[linkedCheck]);
 
   function applyDraft(
     next: Record<string, string>,
@@ -153,6 +171,10 @@ export default function SettledBills() {
         }
       }
     }
+    const nextQuery = new URLSearchParams(query);
+    nextQuery.delete('check');
+    nextQuery.set('status', status);
+    setQuery(nextQuery);
     void search({ ...scope, status_filter: status }, 0);
   }
 
@@ -174,9 +196,31 @@ export default function SettledBills() {
     return preset === 'Business Date' ? activeDate || localDate() : draft[key] || '';
   }
 
+  async function printAuditCopy() {
+    if (!bill || busy) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const { message } = await call.post<{ message: { html: string } }>(
+        method + 'get_void_audit_copy', { invoice: bill.name },
+      );
+      const slip = window.open('', '_blank');
+      if (!slip) throw new Error(label('Allow audit print window'));
+      slip.opener = null;
+      slip.document.open();
+      slip.document.write(message.html);
+      slip.document.close();
+      slip.print();
+    } catch (error) {
+      setMessage(parseFrappeError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function print(approval?: ManagerApprovalResult, overrideKey?: string) {
     const targetBill = pendingCopyApproval?.bill ?? bill;
-    if (!targetBill || busy) return;
+    if (!targetBill || targetBill.docstatus === 2 || busy) return;
     let key: string | undefined;
     setBusy(true);
     setMessage('');
@@ -223,7 +267,7 @@ export default function SettledBills() {
   }
 
   const canModifyClosed = Boolean(
-    bill &&
+    bill && bill.docstatus !== 2 &&
       !bill.consolidated_invoice &&
       bill.status !== 'Consolidated' &&
       Number(bill.is_return || 0) !== 1,
@@ -322,7 +366,13 @@ export default function SettledBills() {
                 variant={code === filtersUsed.status_filter ? 'default' : 'outline'}
                 disabled={busy}
                 aria-pressed={code === filtersUsed.status_filter}
-                onClick={() => void search({ ...filtersUsed, status_filter: code }, 0)}
+                onClick={() => {
+                  const next = new URLSearchParams(query);
+                  next.set('status',code);
+                  next.delete('check');
+                  setQuery(next);
+                  if (code===status) void search({...filtersUsed,status_filter:code},0);
+                }}
               >
                 {label(title)} <span className="tabular-nums">{page.summary[count]}</span>
               </Button>
@@ -336,6 +386,9 @@ export default function SettledBills() {
                 busy={busy}
                 pick={(row) => {
                   select(row);
+                  const next = new URLSearchParams(query);
+                  next.set('check',row.name);
+                  setQuery(next);
                   setMessage('');
                   setOutcome(copies.pending(row.name) ? 'SUBMITTED' : '');
                 }}
@@ -368,9 +421,13 @@ export default function SettledBills() {
                 ref={receipt}
                 className="min-w-0 space-y-3 rounded-lg border bg-white p-3 lg:max-h-[80vh] lg:overflow-auto"
               >
-                <Receipt bill={bill} />
+                <div data-audit-content><Receipt bill={bill} /></div>
                 <div className="flex flex-wrap items-center gap-2 pt-2">
-                  <Button disabled={busy} className="min-h-11" onClick={() => void print()}>
+                  {bill.can_print_audit_copy && bill.detail_loaded !== false && (bill.docstatus===2 || !!bill.voided_items?.length) &&
+                    <Button variant="outline" disabled={busy} onClick={() => void printAuditCopy()}>
+                      {label('Print Audit Copy (Not a Receipt)')}
+                    </Button>}
+                  <Button disabled={busy || bill.docstatus===2} className="min-h-11" onClick={() => void print()}>
                     {t(
                       !displayedRetry
                         ? 'order.print_receipt'
@@ -409,7 +466,7 @@ export default function SettledBills() {
                 </div>
                 {!canModifyClosed && (
                   <p className="text-xs text-gray-600">
-                    {bill.is_return ? label('Return locked') : t('void_return.consolidated_locked_hint')}
+                    {bill.docstatus===2 ? label('Cancelled checks have no guest receipt') : bill.is_return ? label('Return locked') : t('void_return.consolidated_locked_hint')}
                   </p>
                 )}
               </article>

@@ -247,6 +247,8 @@ class HoldFireTests(OrderingCases, TestCase):
         self.sync([self.request("held-1", qty=1)])
         self.assertEqual([(row.name, row.qty, row.ury_held) for row in self.invoice.items], [("held-1", 1, 1)])
         self.assertEqual(self.tickets, [])
+        self.assertEqual([(event.void_type, event.pos_opening_entry) for event in self.void_events],
+                         [("Error Correct", self.opening.name)])
 
     def test_repartitioning_same_sent_note_does_not_emit_a_kitchen_cancellation(self):
         self.pos_profile.remove_items = 0

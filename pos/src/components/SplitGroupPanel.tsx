@@ -1,3 +1,4 @@
+import {OpenVoidLines} from './VoidLines';
 import { useEffect, useState } from 'react';
 import { recombinePlan, type RecombinePlan } from '../lib/check-display';
 import { cn } from '@ury/ui';
@@ -60,7 +61,7 @@ const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice,
 
   const plan = recombinePlan(invoices);
   return (
-    <div aria-label={t('bill_split.related_bills')} className="flex h-14 min-w-0 items-center gap-2">
+    <><div aria-label={t('bill_split.related_bills')} className="flex h-14 min-w-0 items-center gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
         {invoices.map(invoice => {
           const current = invoice.name === invoiceName;
@@ -74,6 +75,7 @@ const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice,
               <bdi>{formatCurrency(invoice.rounded_total, invoice.currency || currency, { fixedPrecision: true })}</bdi>
               <span> · {t(invoice.docstatus === 1 ? 'bill_split.paid_bill' : 'bill_split.open_bill')}</span>
             </Button>
+
             {!current && onPrintInvoice && <Button size="sm" variant="outline" disabled={printingInvoiceName === invoice.name}
               onClick={() => void onPrintInvoice(invoice)}>{t('order.print')}</Button>}
           </div>;
@@ -82,6 +84,8 @@ const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice,
       {plan && onRecombine && <Button size="sm" variant="outline" className="shrink-0"
         onClick={() => onRecombine(plan)}>{t('bill_merge.recombine')}</Button>}
     </div>
+    {invoices.map(invoice => <OpenVoidLines key={invoice.name} invoice={invoice.name} showInvoice
+      revision={group} currency={invoice.currency || currency} />)}</>
   );
 };
 export default SplitGroupPanel;

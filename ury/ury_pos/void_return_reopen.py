@@ -342,6 +342,14 @@ def _active_pos_reasons(privilege: str) -> list[dict[str, Any]]:
     return out
 
 
+MERGE_DISCARD_PREFIX = "Added to check "
+
+
+def validate_void_reason_prefix(reason):
+    if isinstance(reason, str) and reason.strip().casefold().startswith(MERGE_DISCARD_PREFIX.casefold()):
+        _refuse(CODE_REASON_INVALID, "This reason is reserved for merging checks. Choose another void reason.")
+
+
 def resolve_pos_reason(
     privilege: str,
     pos_profile: str | None,
@@ -355,6 +363,8 @@ def resolve_pos_reason(
 ) -> dict[str, Any]:
     """Validate and normalise a POS Reason (with graceful legacy fallback when no POS Reason rows exist)."""
     fr = _f()
+    if privilege in {"cancel_check", "void_sent_item", "reduce_sent_qty"}:
+        validate_void_reason_prefix(reason)
     reasons = _active_pos_reasons(privilege)
     if not reasons and fallback_privileges:
         for alt_priv in fallback_privileges:
@@ -1069,6 +1079,8 @@ def post_waste_stock_entry(
                 kot_doc.custom_waste_stock_entry = se.name
             except Exception:
                 pass
+            fr.db.set_value("URY KOT Items", {"parent": kot_name, "cancelled_qty": [">", 0]},
+                            "disposition", "Wasted", update_modified=False)
             fr.db.set_value("URY KOT", kot_name, "custom_waste_stock_entry", se.name, update_modified=False)
 
     inv_name = _field(pos_invoice, "name")
@@ -2177,6 +2189,15 @@ def create_pos_return(
     mark_verified_pos_approval(ret, "return")
     ret.insert(ignore_permissions=True)
     ret.submit()
+    from ury.ury_pos.void_events import record_reversal
+    already = _prior_returned_qty_by_line(orig, prior_returns)
+    remaining = {row.name: flt(row.qty) - flt(already.get(row.name)) for row in orig.items}
+    full_check = not prior_returns and all(
+        any(line["item_row_name"] == name and line["qty"] == qty for line in plan["items"])
+        for name, qty in remaining.items() if qty > 0
+    )
+    record_reversal(ret, "Void Closed Check" if full_check else "Return", reason_info, approver,
+                    remaining=remaining, approval_token=approval_token)
 
     return {
         "return_invoice": ret.name,
@@ -2360,6 +2381,8 @@ def create_unreferenced_return(
     mark_verified_pos_approval(ret, "return")
     ret.insert(ignore_permissions=True)
     ret.submit()
+    from ury.ury_pos.void_events import record_reversal
+    record_reversal(ret, "Return", reason_info, approver, approval_token=approval_token)
 
     return {
         "return_invoice": ret.name,
@@ -2684,7 +2707,7 @@ def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool
     return is_fiscal
 
 
-def _build_full_reversal_return(orig, reason_info: dict[str, Any], approver: str, is_fiscal: bool, *, pos_profile_doc=None):
+def _build_full_reversal_return(orig, reason_info: dict[str, Any], approver: str, is_fiscal: bool, *, pos_profile_doc=None, privilege="reopen_check", approval_token=None):
     """Create and submit a full reversal POS Return against `orig` (preserving inclusive VAT & reversing charged tips)."""
     fr = _f()
     currency = _field(orig, "currency") or "UGX"
@@ -2789,6 +2812,8 @@ def _build_full_reversal_return(orig, reason_info: dict[str, Any], approver: str
     mark_verified_pos_approval(rev, "return")
     rev.insert(ignore_permissions=True)
     rev.submit()
+    from ury.ury_pos.void_events import record_reversal
+    record_reversal(rev, "Reopen Adjust", reason_info, approver, privilege, approval_token=approval_token)
     return rev
 
 
@@ -3004,7 +3029,7 @@ def adjust_closed_check(
         "status": _field(orig, "status"),
     }
 
-    rev = _build_full_reversal_return(orig, reason_info, approver, is_fiscal, pos_profile_doc=profile_doc)
+    rev = _build_full_reversal_return(orig, reason_info, approver, is_fiscal, pos_profile_doc=profile_doc, privilege="adjust_closed_check", approval_token=approval_token)
 
     session_user = getattr(getattr(fr, "session", None), "user", None) or ""
     rep = fr.new_doc("POS Invoice")
@@ -3150,7 +3175,7 @@ def reopen_closed_check(
         "status": _field(orig, "status"),
     }
 
-    rev = _build_full_reversal_return(orig, reason_info, approver, is_fiscal, pos_profile_doc=profile_doc)
+    rev = _build_full_reversal_return(orig, reason_info, approver, is_fiscal, pos_profile_doc=profile_doc, approval_token=approval_token)
 
     # Restore original table ONLY if it exists and is currently free; never collide with another guest!
     orig_table = _field(orig, "restaurant_table")

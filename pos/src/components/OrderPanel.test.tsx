@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import OrderPanel from "./OrderPanel";
 
+const currentCheck = vi.hoisted(() => ({ id: null as string | null }));
 vi.mock("../store/pos-store", () => ({
   usePOSStore: () => ({
     activeOrders: [],
@@ -20,7 +21,7 @@ vi.mock("../store/pos-store", () => ({
     selectedAggregator: null,
     resetOrderState: vi.fn(),
     paymentModes: ["Cash"],
-    orderId: null,
+    orderId: currentCheck.id,
     orderComment: "",
     setOrderComment: vi.fn(),
     noOfPax: 2,
@@ -47,6 +48,7 @@ vi.mock("@ury/ui", () => ({
 
 vi.mock("@ury/core", () => ({
   formatCurrency: () => "amount",
+  call: {get: vi.fn(async () => ({message:[{invoice:"INV-1",item_name:"Removed tea",void_type:"Item Void",qty_voided:1}]}))},
 }));
 
 vi.mock("./CustomerSelect", () => ({
@@ -93,4 +95,14 @@ describe("OrderPanel", () => {
     fireEvent.click(screen.getByTestId("order-details-toggle"));
     expect(screen.getByText("cart.pax")).toBeInTheDocument();
   });
+});
+
+it("keeps the saved check's voided items collapsed initially", async () => {
+  currentCheck.id = "INV-1";
+  try {
+    const {container} = render(<OrderPanel />);
+    const line = await screen.findByText("Removed tea");
+    expect(container.contains(line)).toBe(true);
+    expect(line.closest("details")).not.toHaveAttribute("open");
+  } finally {currentCheck.id = null;}
 });

@@ -90,6 +90,7 @@ def _site_less_frappe():
 
 _framework, _modules = _site_less_frappe()
 with patch.dict(sys.modules, _modules):
+    from ury.ury_pos import void_events
     from ury.ury.api import table_lifecycle
     from ury.ury.doctype.ury_order import ury_order
 
@@ -120,6 +121,7 @@ class TestCancelOrderReason(unittest.TestCase):
         availability.apply_count_delta = self.count_delta
         self.enterContext(patch.dict(sys.modules, {
             availability.__name__: availability, table_lifecycle.__name__: table_lifecycle,
+            void_events.__name__: void_events,
         }))
         self.enterContext(patch.object(ury_order._void_ops, "has_sent_kot_for_invoice", return_value=False))
         self.enterContext(patch.object(ury_order._void_ops, "_active_pos_reasons", return_value=[]))

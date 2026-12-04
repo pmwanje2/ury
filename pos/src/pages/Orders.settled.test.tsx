@@ -1,6 +1,6 @@
 import { settledPage } from '../test/settled-page';
 import { usePOSStore } from '../store/pos-store';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { call } from '@ury/core';
@@ -165,4 +165,31 @@ it.each([
   fireEvent.click(screen.getByRole('button',{name:'Search'}));
   expect(await screen.findByRole('alert')).toHaveTextContent(reason);
   expect(get.mock.calls.length).toBe(calls);
+});
+
+it('opens a deep-linked cancelled check with only the manager audit print action available', async () => {
+  const cancelled = {...bill, name:'C-42', docstatus:2, status:'Cancelled',
+    can_print_audit_copy:true, cancel_reason:'Kitchen closed'};
+  const get = vi.spyOn(call,'get').mockImplementation(async method =>
+    method === inquiry ? settledPage([cancelled]) : {message:cancelled});
+  render(<MemoryRouter initialEntries={['/orders/settled?status=cancelled&check=C-42']}><Orders /></MemoryRouter>);
+  expect(await screen.findByRole('button',{name:'Print Audit Copy (Not a Receipt)'})).toBeEnabled();
+  expect(within(screen.getByRole('article')).getByText('C-42')).toBeVisible();
+  expect(screen.getByRole('button',{name:/print copy|print receipt/i})).toBeDisabled();
+  const html = '<html><body>AUDIT COPY — NOT A RECEIPT C-42 server-line</body></html>';
+  const post = vi.spyOn(call,'post').mockResolvedValue({message:{html}});
+  const slip = document.implementation.createHTMLDocument();
+  const print = vi.fn();
+  const popup = vi.spyOn(window,'open').mockReturnValue({document:slip,print} as unknown as Window);
+  try {
+    fireEvent.click(screen.getByRole('button',{name:'Print Audit Copy (Not a Receipt)'}));
+    await waitFor(() => expect(print).toHaveBeenCalledOnce());
+    expect(post).toHaveBeenCalledWith('ury.ury_pos.api.get_void_audit_copy',{invoice:'C-42'});
+    expect(post.mock.invocationCallOrder[0]).toBeLessThan(popup.mock.invocationCallOrder[0]);
+    expect(slip.body.textContent).toContain('AUDIT COPY — NOT A RECEIPT');
+    expect(slip.body.textContent).toContain('server-line');
+    expect(slip.body.textContent).toContain('C-42');
+    expect(print).toHaveBeenCalledOnce();
+  } finally { popup.mockRestore(); }
+  expect(get).toHaveBeenCalledWith(inquiry,expect.objectContaining({status_filter:'cancelled'}));
 });

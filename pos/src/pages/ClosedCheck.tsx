@@ -1,3 +1,4 @@
+import {VoidLines} from '../components/VoidLines';
 import { Button } from '@ury/ui';
 import { label, type Bill, type InquirySummary } from './closed-check-data';
 import { formatMoneyAmount } from '../lib/void-return-api';
@@ -9,6 +10,7 @@ const paid = (b: Bill) => Number(b.paid_amount ?? tenders(b).reduce((sum, p) => 
 const consolidated = (b: Bill) => Boolean(b.consolidated_invoice || b.status === 'Consolidated');
 
 function status(b: Bill) {
+  if (b.docstatus === 2) return 'Cancelled';
   if (returned(b)) return 'Return';
   if (comp(b)) return 'Complimentary';
   if (b.outstanding_amount > 0) return 'On Account / Unpaid';
@@ -16,6 +18,7 @@ function status(b: Bill) {
   return b.status || 'Paid';
 }
 const colors: Record<string, string> = {
+  Cancelled: 'bg-red-100 text-red-900 ring-1 ring-red-300',
   Paid: 'bg-emerald-100 text-emerald-900',
   Consolidated: 'bg-indigo-100 text-indigo-900',
   'On Account / Unpaid': 'bg-amber-100 text-amber-900',
@@ -55,27 +58,30 @@ export function Summary({ summary }: { summary: InquirySummary }) {
       .map(([currency, amounts]) => formatMoneyAmount(amounts[field], currency))
       .join(' / ') || '0';
   const returns = summary.returns_count;
+  const voids = Object.entries(summary.void_summary?.by_currency || {});
   const stats = [
     ['Checks', String(summary.total_checks) + (returns ? ' · ' + returns + ' ' + label('Returns') : '')],
     ['Net Sales', sums('net_sales')],
     ['Collected / Paid', sums('paid_total')],
     ['On Account / Due', sums('unpaid_total')],
     ['VAT / Tax', sums('total_tax')],
+    ['Voids', voids.map(([code,v])=>formatMoneyAmount(v.item_void_value || 0,code)).join(' / ') || '0'],
   ];
   return (
-    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
       {stats.map(([title, value]) => (
         <div
           key={title}
           className={
             'rounded-lg border p-3 ' +
-            (title === 'On Account / Due' && summary.unpaid_total > 0
+            ((title === 'On Account / Due' && summary.unpaid_total > 0 || title === 'Voids' && voids.some(([,v])=>v.item_void_value > 0 || v.cancelled_check_count > 0))
               ? 'border-amber-300 bg-amber-50'
               : 'bg-white')
           }
         >
           <dt className="text-xs text-slate-600">{label(title)}</dt>
           <dd className="font-semibold tabular-nums">{value}</dd>
+          {title === 'Voids' && <small>{voids.reduce((n,[,v])=>n+v.item_void_count,0)} {label('items')} · {summary.cancelled_count || 0} {label('cancelled')}</small>}
         </div>
       ))}
     </dl>
@@ -135,6 +141,7 @@ export function CheckList({
                   {b.name}
                 </Button>
                 <Badges b={b} />
+                {!!b.void_count && <small className="rounded bg-amber-100 px-2" title={formatMoneyAmount(b.void_value || 0,b.currency)}>{b.void_count} {label('voided')}</small>}
               </td>
               <td className="tabular-nums">
                 {b.posting_date}
@@ -154,7 +161,8 @@ export function CheckList({
                 <Status bill={b} />
               </td>
               <td className={'text-end tabular-nums ' + (returned(b) ? 'text-rose-700' : '')}>
-                {formatMoneyAmount(total(b), b.currency)}
+                <span className={b.docstatus===2?'line-through':''}>{formatMoneyAmount(total(b), b.currency)}</span>
+                {b.docstatus===2 && <small className="block">{label('Not settled')}</small>}
                 {b.outstanding_amount > 0 && (
                   <small className="block text-amber-800">
                     {label('Due')} {formatMoneyAmount(b.outstanding_amount, b.currency)}
@@ -192,6 +200,9 @@ export function Receipt({ bill: b }: { bill: Bill }) {
         </div>
         <Badges b={b} detail />
       </header>
+      {(b.docstatus===2 || b.is_return===1) && <p className="rounded bg-rose-50 p-2">
+        {b.docstatus===2 ? label('Cancelled') : label('Return of')+' '+(b.return_against || '—')} · {label('Reason')} {b.cancel_reason || '—'} · {label('Approved by')} {b.custom_return_approver || '—'} · {b.modified || '—'}
+      </p>}
       <dl className="grid grid-cols-2 gap-2">
         {meta.map(
           ([key, value]) =>
@@ -226,6 +237,7 @@ export function Receipt({ bill: b }: { bill: Bill }) {
           ))}
         </tbody>
       </table>
+      <VoidLines lines={b.voided_items || []} currency={b.currency} corrections={b.error_correct_count} expanded />
       <dl className="space-y-1 rounded-md bg-slate-50 p-3 text-sm tabular-nums">
         {[
           [label('Net'), money(b.net_total)],
@@ -236,6 +248,7 @@ export function Receipt({ bill: b }: { bill: Bill }) {
           ...b.taxes.map((r) => [r.description, money(r.tax_amount)]),
           [label('Charged tip'), Number(b.custom_charged_tip) > 0 && money(b.custom_charged_tip)],
           [label('Total'), money(total(b))],
+          [label('Voided (not charged)'), !!b.void_value && money(b.void_value)],
           [label('Paid'), money(paid(b))],
           [label('Change'), Number(b.change_amount) > 0 && money(b.change_amount)],
         ].map(

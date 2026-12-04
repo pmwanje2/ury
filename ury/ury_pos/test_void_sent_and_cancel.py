@@ -293,6 +293,7 @@ class VoidCancelHarness:
         ]
         self.invoices = {}
         self.kots = []
+        self.void_events = []
         self.stock_entries = []
         self.auth_logs = []
         self.comments = []
@@ -578,6 +579,10 @@ class VoidCancelHarness:
                             continue
                     out.append(inv)
                 return out
+            if dt == "URY KOT Items":
+                names = filters["parent"][1]
+                return [Doc(dict(row.as_dict(), parent=k.name)) for k in h.kots if k.name in names
+                        for row in k.kot_items]
             if dt == "Account" and filters and filters.get("account_name") == "Wastage and Spoilage":
                 return list(h.wastage_accounts)
             if dt == "URY Production Unit":
@@ -607,7 +612,10 @@ class VoidCancelHarness:
             def _insert(ignore_permissions=False):
                 doc.flags.ignore_permissions = ignore_permissions
                 dt = doc.get("doctype")
-                if dt == "Stock Entry":
+                if dt == "POS Void Event":
+                    assert doc.flags.pos_void_server_insert and ignore_permissions
+                    h.void_events.append(doc)
+                elif dt == "Stock Entry":
                     doc["name"] = f"MAT-STE-{len(h.stock_entries) + 1:04d}"
                     doc["docstatus"] = 0
                     h.stock_entries.append(doc)
@@ -788,6 +796,7 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
         self.inv_hook = _load_fresh("ury.ury.hooks.ury_pos_invoice", "ury/ury/hooks/ury_pos_invoice.py")
         # Clear any previously loaded void_return_reopen so each test gets fresh module bindings.
         sys.modules.pop("ury.ury_pos.void_return_reopen", None)
+        sys.modules.pop("ury.ury_pos.void_events", None)
 
     # --- 1. Unsent (held) items stay free (Simphony Error Correct, row 5) ---
 

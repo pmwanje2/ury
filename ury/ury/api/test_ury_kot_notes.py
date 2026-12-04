@@ -36,15 +36,12 @@ class OrderingCases:
         self.framework.db.get_value.side_effect = self.get_value
         self.framework.db.get_list.return_value = [Row(price_list_rate=100)]
         self.framework.db.get_all.return_value = [Row(name="Kitchen")]
-        self.framework.get_all.side_effect = lambda dt, **kw: (
-            list(self.privilege_rules)
-            if dt == "POS Privilege Rule"
-            else []
-            if dt == "POS Reason"
-            else [Row(item="Fish"), Row(item="Tea")]
-            if dt == "URY Menu Item"
-            else [Row(item_group="Food")]
+        self.opening = Row(
+            name="OPEN-POS-A", pos_profile="POS A", user="cashier@example.com", company="Company",
+            status="Open", docstatus=1, period_start_date=datetime(2026, 10, 16, 8),
         )
+        self.void_events = []
+        self.framework.get_all.side_effect = self.get_all
         self.framework.get_precision.return_value = 3
         self.framework.get_doc.side_effect = self.get_doc
 
@@ -147,8 +144,23 @@ class OrderingCases:
                     "active_menu": "Menu A"}.get(field)
         return None
 
+    def get_all(self, doctype, **kwargs):
+        if doctype == "POS Opening Entry":
+            return [self.opening]
+        if doctype == "POS Privilege Rule":
+            return list(self.privilege_rules)
+        if doctype in ("POS Reason", "POS Authorisation Log"):
+            return []
+        if doctype == "URY Menu Item":
+            return [Row(item="Fish"), Row(item="Tea")]
+        return [Row(item_group="Food")]
+
     def get_doc(self, doctype, name=None):
         if isinstance(doctype, dict):
+            if doctype["doctype"] == "POS Void Event":
+                event = Row(**doctype, flags=Row())
+                event.insert = lambda **kwargs: self.void_events.append(event)
+                return event
             self.assertEqual(doctype["doctype"], "URY KOT")
             ticket = Row(**doctype, name=f"KOT-{len(self.tickets) + 1}", kot_items=[])
             ticket.append = lambda field, row: ticket.kot_items.append(Row(**row))
@@ -590,6 +602,8 @@ class TestSentNotePermissions(OrderingCases, TestCase):
         self.assertEqual([(row.comment, row.qty, row.rate) for row in self.invoice.items],
                          [("extra chilli", 1, 100)])
         self.invoice.save.assert_called_once()
+        self.assertEqual([(event.void_type, event.pos_opening_entry) for event in self.void_events],
+                         [("Item Void", self.opening.name)])
 
     def test_removal_permission_does_not_require_a_manager_role(self):
         # Under B2a, non-manager roles may perform void_sent_item when granted by POS Privilege Rule.

@@ -1,5 +1,43 @@
 import { t } from '../i18n';
+export type VoidLine = {
+  name?: string;
+  invoice: string;
+  void_type: string;
+  item_name?: string;
+  item_code?: string;
+  line_key?: string;
+  parent_line_key?: string;
+  qty_before?: number;
+  qty_after?: number;
+  qty_voided?: number;
+  event_time?: string;
+  source?: string;
+  approval_mode?: string;
+  requested_by?: string;
+  approved_by?: string;
+  voided_amount?: number;
+  is_waste?: number;
+  reason_code?: string;
+  reason_text?: string;
+  reason_note?: string;
+  kot?: string;
+  authorisation_log?: string;
+  waste_stock_entry?: string;
+  after_served?: number;
+  currency?: string;
+};
+export type VoidAmounts = { item_void_value: number; item_void_count: number; cancelled_check_count: number };
 export type Bill = {
+  detail_loaded?: boolean;
+  docstatus?: number;
+  modified?: string;
+  cancel_reason?: string;
+  custom_return_approver?: string;
+  void_count?: number;
+  void_value?: number;
+  error_correct_count?: number;
+  voided_items?: VoidLine[];
+  can_print_audit_copy?: boolean;
   name: string;
   customer: string;
   status: string;
@@ -62,10 +100,13 @@ export const quickFilters = [
   ['room_charge', 'Room Charge', 'room_charge_count'],
   ['complimentary', 'Complimentary', 'complimentary_count'],
   ['returns', 'Returns', 'returns_count'],
+  ['with_voids', 'With Voids', 'with_voids_count'],
+  ['cancelled', 'Cancelled', 'cancelled_count'],
 ] as const;
 type Amounts = Record<'net_sales' | 'gross_sales' | 'unpaid_total' | 'paid_total' | 'total_tax', number>;
 export type InquirySummary = Amounts &
   Record<(typeof quickFilters)[number][2], number> & {
     by_currency: Record<string, Amounts>;
+    void_summary?: { by_currency: Record<string, VoidAmounts> };
   };
 export type CheckPage = { rows: Bill[]; summary: InquirySummary; total_count: number };

@@ -622,3 +622,10 @@ it('saves counted opening floats for the closed profile after success', async ()
   await waitFor(() => expect(JSON.parse(sessionStorage.getItem('ury:next-opening:Main Till') ?? 'null'))
     .toEqual([{mode_of_payment: 'Cash', opening_amount: 150000}]));
 });
+
+it('loads the selected opening’s void summary in the closing dialog', async () => {
+  setupClosingMocks();
+  render(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  await waitFor(() => expect(call.get).toHaveBeenCalledWith(expect.stringMatching(/shift_void_summary$/),
+    expect.objectContaining({pos_opening_entry:'POS-OPE-1'})));
+});

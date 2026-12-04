@@ -3547,8 +3547,10 @@ _CLOSED_STATUSES = ('Paid', 'Partly Paid', 'Unpaid', 'Overdue', 'Consolidated', 
 _COPY_LOG = 'URY Bill Reprint Log'
 
 
-def _closed_branch(requested=None):
-    if not {'URY Cashier', 'URY Manager'}.intersection(frappe.get_roles()) or not frappe.has_permission('POS Invoice', 'read'):
+def _closed_branch(requested=None, *, audit=False):
+    from ury.ury_pos.void_events import AUDIT_ROLES
+    roles = AUDIT_ROLES | {'URY Cashier'} if audit else {'URY Manager', 'URY Cashier'}
+    if not roles.intersection(frappe.get_roles()) or not frappe.has_permission('POS Invoice', 'read'):
         frappe.throw('Not permitted to access closed checks.', frappe.PermissionError)
     branch = getBranch()
     if not branch or (requested and requested != branch):
@@ -3568,7 +3570,7 @@ def _user_assigned_to_till(user: str | None, pos_profile: str | None) -> bool:
     )
 
 
-def _closed_invoice(name, branch, *, for_update=False):
+def _closed_invoice(name, branch, *, for_update=False, allow_cancelled=False, confirmed_cancel=False):
     from ury.ury.doctype.ury_order.ury_order import _enforce_order_access
 
     doc = frappe.get_doc('POS Invoice', name, for_update=for_update)
@@ -3590,6 +3592,13 @@ def _closed_invoice(name, branch, *, for_update=False):
         )
         if not same_till_cashier:
             raise
+    if allow_cancelled and doc.docstatus == 2:
+        from ury.ury_pos.void_events import cancelled_check
+        if confirmed_cancel:
+            return doc
+        recorded = frappe.db.exists("POS Void Event", {"invoice": name, "void_type": "Cancelled Check"})
+        if cancelled_check(doc, recorded):
+            return doc
     if doc.docstatus != 1 or doc.status not in _CLOSED_STATUSES:
         frappe.throw('Only submitted closed checks can be viewed here.')
     return doc
@@ -3622,32 +3631,95 @@ def search_settled_bills(branch: str | None = None, pos_profile: str | None = No
                          date_from: str | None = None, date_to: str | None = None,
                          bill_no: str | None = None, table: str | None = None,
                          start: int = 0, page_length: int = 20):
-    branch = _closed_branch(branch)
+    branch = _closed_branch(branch, audit=True)
     filters = _closed_check_filters(branch, pos_profile, date_from, date_to, bill_no, table)
     names = _closed_check_names(filters, max(0, cint(start)), max(1, min(50, cint(page_length))))
-    rows = []
+    from ury.ury_pos.void_events import check_lines_by_invoice
+    docs = []
     for row in names:
         try:
-            doc = _closed_invoice(row.name, branch)
+            docs.append(_closed_invoice(row.name, branch))
         except frappe.PermissionError:
             continue
-        rows.append(_closed_check_data(doc))
-    return rows
+    events = check_lines_by_invoice(docs)
+    return [_closed_check_data(doc, events=events[doc.name]) for doc in docs]
 
 
-def _closed_check_data(doc):
+def _closed_check_data(doc, *, detail=True, audit_counts=None, events=None):
     data = {key: doc.get(key) for key in ('name', 'posting_date', 'posting_time', 'branch', 'restaurant_table',
             'pos_profile', 'customer', 'cashier', 'waiter', 'currency', 'grand_total', 'net_total', 'rounded_total',
             'order_type', 'custom_business_date', 'custom_charged_tip', 'custom_is_complimentary',
             'custom_comp_type', 'custom_comp_reason', 'custom_comp_approver', 'discount_amount', 'additional_discount_percentage', 'paid_amount', 'change_amount', 'room_number',
-            'is_return', 'return_against', 'custom_reopened_from', 'efris_irn', 'efris_status',
+            'docstatus', 'cancel_reason', 'custom_return_approver', 'modified', 'is_return', 'return_against', 'custom_reopened_from', 'efris_irn', 'efris_status',
             'total_taxes_and_charges', 'outstanding_amount', 'status', 'consolidated_invoice')}
     for child, fields in [('items', ('name', 'item_code', 'item_name', 'qty', 'rate', 'amount', 'custom_is_complimentary', 'discount_percentage')), ('taxes', ('description', 'tax_amount')),
                           ('payments', ('mode_of_payment', 'amount', 'reference_no', 'reference_date',
                                         'custom_tender_currency', 'custom_tender_amount',
                                         'custom_exchange_rate', 'custom_exchange_rate_date'))]:
         data[child] = [{key: entry.get(key) for key in fields} for entry in doc.get(child) or []]
+    from ury.ury_pos.void_events import AUDIT_COPY_ROLES, AUDIT_ROLES, check_lines
+    audit = bool(AUDIT_ROLES.intersection(frappe.get_roles()))
+    if events is None:
+        events = check_lines(doc) if detail else []
+    voids = [r for r in events if r.get("void_type") != "Error Correct"]
+    item_voids = [r for r in voids if r.get("void_type") == "Item Void"]
+    counts = audit_counts or {}
+    data.update(void_count=cint(counts.get("void_count",len(item_voids))),
+                void_value=flt(counts.get("void_value",sum(flt(r.get("voided_amount")) for r in item_voids))),
+                can_print_audit_copy=bool(AUDIT_COPY_ROLES.intersection(frappe.get_roles())), detail_loaded=detail, voided_items=voids)
+    if audit:
+        data["error_correct_count"] = cint(counts.get("error_correct_count",len(events)-len(voids)))
     return data
+
+
+@frappe.whitelist()
+def get_closed_check(invoice):
+    return _closed_check_data(_closed_invoice(invoice, _closed_branch(audit=True), allow_cancelled=True))
+
+
+@frappe.whitelist(methods=["POST"])
+def get_void_audit_copy(invoice: str):
+    from html import escape
+    from jinja2 import Environment, PackageLoader
+    from frappe.utils import now_datetime
+    from ury.ury_pos.void_events import AUDIT_COPY_ROLES
+
+    if not AUDIT_COPY_ROLES.intersection(frappe.get_roles()):
+        frappe.throw(_("Not permitted to print void audit copies."), frappe.PermissionError)
+    doc = _closed_invoice(invoice, _closed_branch(audit=True), allow_cancelled=True)
+    data = _closed_check_data(doc)
+    if doc.docstatus != 2 and not data["voided_items"]:
+        frappe.throw(_("This check has no voided items."))
+    actor, issued = frappe.session.user, now_datetime()
+    template = Environment(loader=PackageLoader("ury", "templates"), autoescape=True).get_template(
+        "pos_void_audit_copy.html"
+    )
+    html = template.render(check=data, actor=actor, issued=issued, _=_)
+    doc.add_comment("Info", _("Void audit copy issued for {0} by {1} at {2}.").format(
+        escape(doc.name), escape(actor), escape(str(issued))))
+    return {"html": html}
+
+
+def _void_counts(names):
+    if not names:
+        return {}
+    # KOT history is a fallback only for checks without a canonical audit trail.
+    rows = frappe.db.sql("""
+        SELECT invoice, SUM(item_count) AS void_count, SUM(item_value) AS void_value,
+               SUM(corrections) AS error_correct_count, MAX(cancelled) AS cancelled_check
+        FROM (
+          SELECT invoice, void_type = 'Item Void' AS item_count,
+                 IF(void_type = 'Item Void', voided_amount, 0) AS item_value,
+                 void_type = 'Error Correct' AS corrections, void_type = 'Cancelled Check' AS cancelled
+          FROM `tabPOS Void Event` WHERE invoice IN %(names)s
+          UNION ALL
+          SELECT k.invoice, GREATEST(COUNT(i.name), 1), NULL, 0, 0 FROM `tabURY KOT` k
+          LEFT JOIN `tabURY KOT Items` i ON i.parent=k.name AND i.cancelled_qty > 0
+          WHERE k.invoice IN %(names)s AND k.type='Partially cancelled'
+            AND NOT EXISTS (SELECT 1 FROM `tabPOS Void Event` e WHERE e.invoice=k.invoice)
+          GROUP BY k.invoice,k.name
+        ) events GROUP BY invoice""", {"names":tuple(names)}, as_dict=True)
+    return {r.invoice:r for r in rows}
 
 
 _CHECK_CATEGORIES = ('paid', 'unpaid', 'room_charge', 'complimentary', 'returns')
@@ -3720,7 +3792,7 @@ def _visible_inquiry_rows(rows, branch):
 
 
 def _inquiry_candidates(filters, branch, meta, scan_limit):
-    fields = ['name', 'branch', 'owner', 'pos_profile', 'currency', 'status', 'is_return',
+    fields = ['name', 'docstatus', 'creation', 'cancel_reason', 'branch', 'owner', 'pos_profile', 'currency', 'status', 'is_return',
               'outstanding_amount', 'rounded_total', 'grand_total', 'net_total',
               'total_taxes_and_charges', 'paid_amount']
     fields.extend(key for key in ('waiter', 'cashier', 'restaurant_table', 'room_number',
@@ -3768,7 +3840,7 @@ def list_settled_bills(branch: str | None = None, pos_profile: str | None = None
     Status limits the rows and total_count. All pill counts and currency subtotals
     describe the same unfiltered scope, regardless of the requested page.
     """
-    branch = _closed_branch(branch)
+    branch = _closed_branch(branch, audit=True)
     bill_no = (bill_no or '').strip()
     _validate_inquiry_dates(business_date, date_from, date_to, bill_no)
     meta = frappe.get_meta('POS Invoice')
@@ -3776,7 +3848,7 @@ def list_settled_bills(branch: str | None = None, pos_profile: str | None = None
     if business_date:
         field = 'custom_business_date' if meta.has_field('custom_business_date') else 'posting_date'
         filters[field] = date.fromisoformat(business_date)
-    if status_filter and status_filter not in ('all', *_CHECK_CATEGORIES):
+    if status_filter and status_filter not in ('all', 'with_voids', 'cancelled', *_CHECK_CATEGORIES):
         frappe.throw(_('Unknown closed check status filter.'))
 
     start = max(0, cint(start))
@@ -3786,17 +3858,30 @@ def list_settled_bills(branch: str | None = None, pos_profile: str | None = None
         # Without a date index range, only allow a primary-key lookup.
         filters['name'] = bill_no
         scan_limit = 1
-    candidates = _inquiry_candidates(filters, branch, meta, scan_limit)
+    filters.pop("status")
+    filters["docstatus"] = ["in", [1, 2]]
+    visible = _inquiry_candidates(filters, branch, meta, scan_limit)
+    candidates = [r for r in visible if r.docstatus == 1 and r.status in _CLOSED_STATUSES]
+    from ury.ury_pos.void_events import cancelled_check
+    counts = _void_counts([r.name for r in visible])
+    cancelled = [r for r in visible if cancelled_check(r, counts.get(r.name, {}).get("cancelled_check"))]
     charged_parents = _room_charge_parents(candidates, meta)
     classified = [(row, _closed_check_categories(row, charged_parents)) for row in candidates]
     matches = [row for row, categories in classified
                if not status_filter or status_filter == 'all' or status_filter in categories]
 
+    if status_filter == "with_voids":
+        matches = [r for r in candidates if counts.get(r.name, {}).get("void_count")]
+    elif status_filter == "cancelled":
+        matches = cancelled
+
     rows = []
     denied = set()
     for row in matches[start:start + length]:
         try:
-            rows.append(_closed_check_data(_closed_invoice(row.name, branch)))
+            rows.append(_closed_check_data(_closed_invoice(row.name, branch, allow_cancelled=row.docstatus == 2,
+                                                       confirmed_cancel=row.docstatus == 2),
+                                          detail=False, audit_counts=counts.get(row.name)))
         except frappe.PermissionError:
             denied.add(row.name)
 
@@ -3822,7 +3907,29 @@ def list_settled_bills(branch: str | None = None, pos_profile: str | None = None
         for key, value in amounts.items():
             summary[key] += value
             summary['by_currency'][currency][key] += value
+    from ury.ury_pos.void_events import AUDIT_ROLES
+    audit = bool(AUDIT_ROLES.intersection(frappe.get_roles()))
+    summary.update(with_voids_count=0, cancelled_count=0, void_summary={"by_currency":{}})
+    for row in [*candidates,*cancelled]:
+        if row.name in denied:
+            continue
+        values = summary["void_summary"]["by_currency"].setdefault(row.currency or "", dict(
+            item_void_count=0, item_void_value=0, cancelled_check_count=0, cancelled_check_value=0))
+        stat = counts.get(row.name, {})
+        if row.docstatus == 2:
+            summary["cancelled_count"] += 1
+            values["cancelled_check_count"] += 1
+            values["cancelled_check_value"] += flt(row.grand_total)
+        else:
+            summary["with_voids_count"] += int(bool(stat.get("void_count")))
+        values["item_void_count"] += cint(stat.get("void_count"))
+        values["item_void_value"] += flt(stat.get("void_value"))
+        if audit:
+            values["error_correct_count"] = values.get("error_correct_count",0) + cint(stat.get("error_correct_count"))
     return {'rows': rows, 'total_count': len(matches) - len(denied), 'summary': summary}
+
+
+closed_check_inquiry = list_settled_bills
 
 
 def _resolve_invoice_letter_head(doc) -> str | None:

@@ -336,7 +336,7 @@ doc_events = {
             "ury.ury.api.seating_membership.invoice_updated",
             "ury.ury.hooks.ury_pos_invoice.on_update",
         ],
-        "before_discard": "ury.ury.doctype.ury_order.ury_order.assert_no_shared_kitchen_void",
+        "before_discard": "ury.ury.doctype.ury_order.ury_order.before_discard",
         "on_discard": [
             "ury.ury.api.seating_membership.invoice_updated",
             "ury.ury.api.table_reservation.release_reservation_check_binding",

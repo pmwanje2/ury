@@ -1,3 +1,4 @@
+import ShiftVoidSummary from './ShiftVoidSummary';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeftRight, Printer, RefreshCw } from 'lucide-react';
 import {
@@ -85,6 +86,7 @@ const ShiftReportDialog = ({
           data-testid="shift-report-scroll-body"
           className="flex-1 min-h-0 overflow-y-auto px-6 pb-4 space-y-4"
         >
+          {open && posProfile && <ShiftVoidSummary profile={posProfile} opening={posOpeningEntry} currency={report?.currency || undefined} />}
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {report?.pos_profile && (
               <Badge variant="secondary" size="sm">
