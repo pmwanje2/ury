@@ -2,15 +2,17 @@ import importlib
 import unittest
 from contextlib import ExitStack
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import frappe
 
 from ury import role_permissions
+from ury.patches.v2_0 import default_permissions
 
 LEDGERS = ("Bin", "Stock Ledger Entry", "GL Entry", "Payment Ledger Entry")
 MUTATIONS = ("write", "create", "delete", "submit", "cancel", "amend", "import")
-PATCH = "ury.patches.security.revoke_immutable_ledger_writes"
+PATCH = "ury.patches.v3_48.revoke_immutable_ledger_writes"
 
 
 class TestImmutableLedgerPermissions(unittest.TestCase):
@@ -34,6 +36,25 @@ class TestImmutableLedgerPermissions(unittest.TestCase):
                         flags.add("share")
                 expected[role, ledger] = flags
         self.assertEqual(actual, expected)
+
+    def test_legacy_patch_grants(self):
+        with patch.object(default_permissions, "apply_permissions") as apply:
+            default_permissions.execute()
+
+        seen = set()
+        for call in apply.call_args_list:
+            ledger, role, perms = call.args
+            if ledger in LEDGERS:
+                seen.add(ledger)
+                with self.subTest(role=role, ledger=ledger):
+                    self.assertFalse(any(perms.get(flag) for flag in MUTATIONS), perms)
+        self.assertEqual(seen, set(LEDGERS))
+
+    def test_patch_registration(self):
+        manifest = (Path(role_permissions.__file__).parent / "patches.txt").read_text().splitlines()
+        self.assertEqual(manifest.count(PATCH), 1)
+        self.assertGreater(manifest.index(PATCH), manifest.index("[post_model_sync]"))
+        self.assertGreater(manifest.index(PATCH), manifest.index("ury.patches.v2_0.default_permissions"))
 
     def setUp(self):
         self.rows = {}
