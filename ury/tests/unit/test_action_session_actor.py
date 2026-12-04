@@ -172,7 +172,8 @@ class ActionSessionActorTests(TestCase):
         doc.validate_item_stock.assert_not_called()
 
     def test_submit_requires_approval(self):
-        self.check_controller_requires_approval(False, 'maker', 'maker')
+        with self.assertRaisesRegex(PermissionError, "Wastage page"):
+            self.services.controller.URYWastage.before_submit(Doc(flags=SimpleNamespace()))
 
     def test_submit_requires_distinct_checker_from_capturer(self):
         self.check_controller_requires_approval(True, 'WORKER', 'maker')

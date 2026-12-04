@@ -92,3 +92,9 @@ class WastageSessionActorTests(TestCase):
         self.assertNotIn("session_user", json.loads(doc.audit_log)[0])
         doc.submit.assert_called_once()
         self.assertTrue(doc.flags.wastage_approval)
+
+    def test_blank_actor_approves_as_signed_in_user(self):
+        framework, doc, module = self.approval
+        module.approve_wastage("W1", actor="")
+        self.assertEqual(doc.approved_by, framework.session.user)
+        doc.submit.assert_called_once()
