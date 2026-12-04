@@ -933,7 +933,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     kind: 'close_other_till' | 'over_short_close' | 'force_close',
   ) => {
     if (kind === 'close_other_till') {
-      setPendingCloseApproval({ kind, claimReason: '', needsPicker: false });
+      setPendingCloseApproval({ kind, claimReason: '', needsPicker: true });
       return;
     }
     const privilege = kind === 'over_short_close' ? 'over_short_close' : 'reopen_till';
