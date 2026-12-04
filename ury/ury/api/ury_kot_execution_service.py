@@ -202,7 +202,7 @@ def _require_kot_branch_scope(branch, user=None):
 # ---------------------------------------------------------------------------
 
 
-def append_audit(doc, actor, event, reason=None):
+def append_audit(doc, actor, event, reason=None, *, session_user=None):
 	existing = doc.get("audit_log")
 	entries = json.loads(existing) if existing else []
 	entry = {
@@ -213,6 +213,8 @@ def append_audit(doc, actor, event, reason=None):
 		"state": doc.get("state"),
 		"idempotency_key": doc.get("idempotency_key"),
 	}
+	if session_user:
+		entry["session_user"] = session_user
 	if reason:
 		entry["reason"] = reason
 	entries.append(entry)

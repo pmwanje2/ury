@@ -6,6 +6,7 @@ from erpnext.stock.utils import get_incoming_rate
 from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, now_datetime
 
+from ury.ury.api.session_actor import require_distinct_wastage_checker
 from ury.ury.api.ury_stock_check import get_available_stock
 
 
@@ -58,6 +59,9 @@ class URYWastage(Document):
 		self.cancel_stock_entry(getattr(self, "stock_entry", None))
 
 	def before_submit(self):
+		if not getattr(self.flags, "wastage_approval", False):
+			frappe.throw(frappe._("Approve this record on the Wastage page."), frappe.PermissionError)
+		require_distinct_wastage_checker(self)
 		self.validate_item_stock()
 
 	def validate_item_stock(self):

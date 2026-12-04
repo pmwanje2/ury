@@ -1581,6 +1581,20 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         self.assertIn("RE-FIRE", self.h.printer_calls[-1]["extra_metadata"].get("reprint_label", "").upper())
         self.assertEqual(len(self.h.logs), 1)
 
+    def test_restore_without_privilege_rules_requires_manager_role(self):
+        action = self.availability.set_item_availability
+        self.h.frappe.session.user = "kitchen_lead@example.com"
+        for role in ("Restaurant Kitchen", "Chef"):
+            with self.subTest(role=role):
+                self.h.roles[self.h.frappe.session.user] = [role]
+                action(self.h.branch, "FISH", status="Sold Out")
+                with self.assertRaisesRegex(PermissionError_, "POS-AUTH-REQUIRED"):
+                    action(self.h.branch, "FISH", status="Available")
+
+        self.h.frappe.session.user = "manager@example.com"
+        action(self.h.branch, "FISH", status="Available")
+        self.assertEqual(self.h.availability_rows[f"AVAIL-{self.h.branch}-FISH"].status, "Available")
+
     # 17. 86 availability: Sold Out stays easy; restore / count / reset_policy needs item_86_restore / PIN
     def test_item_86_mark_sold_out_stays_easy_but_restore_count_reset_need_pin(self):
         self._add_rule("item_86_restore", "URY Captain", may_perform=0, may_authorise=0)

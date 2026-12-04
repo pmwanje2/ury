@@ -135,7 +135,7 @@ MAX_BATCH_CODES = 500
 OVERRIDE_DOCTYPE = "URY Item Availability"
 OVERRIDE_FIELDS = ["item", "status", "countdown_enabled", "remaining_qty", "daily_limit", "auto_reset_on_open"]
 MANAGE_ROLES = frozenset({"URY Manager", "URY Admin", "System Manager"})
-MARK_ROLES = MANAGE_ROLES | {"URY Cashier", "URY Captain", "URY Waiter", "Kitchen User", "Kitchen Cook"}
+MARK_ROLES = MANAGE_ROLES | {"URY Cashier", "URY Captain", "URY Waiter", "Kitchen User", "Kitchen Cook", "Restaurant Kitchen", "Chef"}
 
 
 def _verify_branch_scope(user, branch, company):

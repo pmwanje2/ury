@@ -67,12 +67,15 @@ Authorization and locking conventions are copied from
 
 from __future__ import annotations
 
+import json
+
 import frappe
 from frappe import _
 from frappe.utils import flt
 
 from erpnext.manufacturing.doctype.work_order.work_order import make_stock_entry as _wo_make_stock_entry
 
+from ury.ury.api.session_actor import delegation_audit, resolve_actor
 from ury.ury.api.ury_batch_work_order_adapter import _resolve_active_bom
 from ury.ury.api.ury_fulfilment_posting_service import _service_mutation
 
@@ -93,7 +96,7 @@ class BatchManufactureError(frappe.ValidationError):
 
 
 def _authorize_batch_action(actor, config_name):
-	if actor == "Administrator":
+	if actor == frappe.session.user == "Administrator":
 		return
 	roles = set(frappe.get_roles(actor))
 	if not roles.intersection(BATCH_ROLES):
@@ -300,8 +303,16 @@ def _submit_stock_entry(*, company, stock_entry_type, items, config_name, idempo
 	return doc.name, False
 
 
+def _batch_remarks(actor, description=None):
+	audit = delegation_audit(actor)
+	if audit:
+		attribution = json.dumps({"actor": actor, **audit}, sort_keys=True)
+		return f"{description}, {attribution}" if description else attribution
+	return description
+
+
 def _load_and_validate_config(config_name, expected_sourcing_mode, actor):
-	actor = actor or frappe.session.user
+	actor = resolve_actor(actor)
 	_authorize_batch_action(actor, config_name)
 
 	config_row = _lock_config(config_name)
@@ -405,7 +416,7 @@ def start_batch(production_configuration, qty, idempotency_key=None, actor=None)
 		doc=stock_entry_doc,
 		config_name=production_configuration,
 		idempotency_key=idempotency_key,
-		extra_remarks="BOM {0}, Work Order {1}".format(bom_no, work_order.name),
+		extra_remarks=_batch_remarks(actor, f"BOM {bom_no}, Work Order {work_order.name}"),
 	)
 	return {
 		"stock_entry": stock_entry,
@@ -457,6 +468,7 @@ def receive_batch(production_configuration, qty, idempotency_key=None, actor=Non
 		company=company,
 		stock_entry_type="Material Receipt",
 		items=items,
+		extra_remarks=_batch_remarks(actor),
 		config_name=production_configuration,
 		idempotency_key=idempotency_key,
 	)

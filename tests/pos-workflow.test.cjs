@@ -33,6 +33,8 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
     `python3 -m pip install --user --break-system-packages --no-deps --only-binary=:all: --require-hashes -r ../${PRINT_JINJA}`,
     [
       'ury.tests.unit.test_offline_capture_fixture',
+      'ury.tests.unit.test_action_session_actor',
+      'ury.tests.unit.test_wastage_session_actor',
       'ury.ury.api.test_ury_kot_notes',
       'ury.ury.api.test_ury_hold_fire',
       'ury.ury.api.test_ury_table_bookings',
