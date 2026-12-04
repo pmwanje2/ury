@@ -96,6 +96,7 @@ describe("OpenEntries", () => {
     render(<OpenEntries />);
 
     await waitFor(() => {
+      expect(screen.getAllByRole("button", {name: "common.close"})).toHaveLength(2);
       expect(screen.getByText("user1@example.com")).toBeInTheDocument();
       expect(screen.getByText("user2@example.com")).toBeInTheDocument();
       expect(screen.getByText("POS-001")).toBeInTheDocument();

@@ -19,6 +19,30 @@ def _get_all_by_doctype(fulfilment_rows):
 
 
 class TestDayCloseFulfilmentBlocker(unittest.TestCase):
+	@patch("ury.ury.report_api.day_close.require_manager", side_effect=PermissionError)
+	def test_manager_required(self, manager):
+		with self.assertRaises(PermissionError):
+			get_close_day_checklist("BR-1", "2026-09-04")
+
+	@patch("ury.ury.report_api.day_close.require_manager")
+	@patch("ury.ury.report_api.day_close.frappe.db.count", return_value=2)
+	@patch("ury.ury.report_api.day_close.frappe.db.get_value", return_value="Jane")
+	@patch("ury.ury.report_api.day_close.frappe.get_all")
+	def test_open_shifts(self, get_all, value, count, manager):
+		entry = dict(name="OPEN-1", pos_profile="Till", user="jane", period_start_date="2026-09-03")
+		def rows(doctype, **kwargs):
+			if doctype == "POS Profile":
+				self.assertEqual(kwargs["filters"], {"branch": "BR-1"})
+				return ["Till"]
+			if doctype == "POS Opening Entry":
+				self.assertEqual(kwargs["filters"], {"pos_profile": ["in", ["Till"]], "docstatus": 1, "status": "Open"})
+				return [entry]
+			return []
+		get_all.side_effect = rows
+		result = get_close_day_checklist("BR-1", "2026-09-04")
+		self.assertEqual(result["open_tills"], [dict(entry, user_full_name="Jane", open_checks_count=2,
+			close_url="/pos?close_opening=OPEN-1")])
+
 	@patch("ury.ury.report_api.day_close.require_manager")
 	@patch("ury.ury.report_api.day_close.frappe.get_all")
 	@patch("ury.ury.report_api.day_close.frappe.db.get_value", return_value="URY Co")

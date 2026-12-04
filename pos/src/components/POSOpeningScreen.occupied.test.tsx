@@ -78,6 +78,18 @@ async function renderContext(data: Context = context) {
 }
 
 describe('occupied till message', () => {
+  it('targets a non-joinable shift for close', async () => {
+    const onCloseShift = vi.fn();
+    vi.mocked(getPOSOpeningContext).mockResolvedValue({
+      ...context, occupied_entry: { ...context.occupied_entry!, name: 'OPEN-1', joinable: false },
+    } as POSOpeningContext);
+    await act(async () => root.render(<POSOpeningScreen onCloseShift={onCloseShift} />));
+    const button = [...container.querySelectorAll('button')].find(b => b.textContent === 'Close this shift');
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+    expect(onCloseShift).toHaveBeenCalledWith('OPEN-1');
+  });
+
   it('blocks the opening form and names the holder and profile', async () => {
     const message = await renderContext();
     expect(container.textContent).toContain('Till already open');

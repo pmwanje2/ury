@@ -30,6 +30,7 @@ afterEach(() => {
 });
 
 function setupClosingMocks(opts?: {
+  solo?: boolean;
   carryApproval?: boolean;
   blind?: boolean;
   tolerance?: number | null;
@@ -107,6 +108,7 @@ function setupClosingMocks(opts?: {
           pos_profile: 'Main Till',
           pos_opening_entry: entries[0].name,
           opening_user: entries[0].user,
+          close_other: { is_other: !entries[0].is_own, solo: !!opts?.solo, reason_required: !entries[0].is_own },
           blind_close: blind,
           over_short_tolerance: tolerance,
           no_sale_count: 2,
@@ -230,6 +232,19 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
         }),
       ),
     );
+  });
+
+  it('requires a handover reason for a solo close and submits without PIN', async () => {
+    const {postSpy} = setupClosingMocks({solo: true, openEntries: [{name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till'}]});
+    render(<POSClosingDialog open onOpenChange={vi.fn()} requiredOpeningId="OTHER" />);
+    fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+    const close = screen.getByRole('button', {name: /^Close POS$/i});
+    expect(close).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Reason for closing this shift'), {target: {value: 'Handover'}});
+    fireEvent.click(close);
+    expect(screen.queryByText(/Manager authorisation required/i)).toBeNull();
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.till_controls.close_till_with_controls',
+      expect.objectContaining({pos_opening_entry: 'OTHER', close_other_reason: 'Handover'})));
   });
 
   it('supports closing another person\'s till with ManagerApproval PIN and active POS Reason', async () => {

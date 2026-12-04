@@ -365,6 +365,63 @@ class LoadedSlice2(unittest.TestCase):
         )
 
 
+class TestManagerClose(LoadedSlice2):
+    def setUp(self):
+        super().setUp()
+        self.store.current_user = "manager@example.com"
+        self.counts = [{"mode_of_payment": "Cash", "closing_amount": 150000}]
+
+    def close(self, reason):
+        return self.tc.close_till_with_controls("Main Till", "OPEN-MAIN-1", self.counts, close_other_reason=reason)
+
+    def test_solo_close_records_actor_and_reason(self):
+        with patch.object(self.tc._load_override_module(), "_write_log", create=True) as log:
+            result = self.close("  Handover  ")
+        self.assertEqual(self.cs.closings[result["name"]].custom_close_approver, self.store.current_user)
+        self.assertEqual(log.call_count, 1)
+        fields = log.call_args.kwargs
+        for key, value in dict(requester=self.store.current_user, approver=self.store.current_user,
+                               privilege="close_other_till", outcome="Approved", reason="Handover",
+                               reference_doctype="POS Opening Entry", reference_name="OPEN-MAIN-1").items():
+            self.assertEqual(fields[key], value)
+
+    def test_blank_solo_reason(self):
+        with self.assertRaisesRegex(Refused, "CLOSE-OTHER-REASON"):
+            self.close("  ")
+
+    def test_force_close_without_variance_token_refused(self):
+        self.counts[0]["closing_amount"] = 130000
+        with self.assertRaisesRegex(PermissionDenied, "VARIANCE-APPROVAL"):
+            self.tc.force_close_till("Main Till", "OPEN-MAIN-1", self.counts, "Handover")
+
+    def test_agent_refused(self):
+        self.store.user_roles[self.store.current_user] = ["System Manager"]
+        self.override.force_non_interactive = True
+        with self.assertRaisesRegex(PermissionDenied, "AUTH-REQUIRED"):
+            self.close("Handover")
+
+    def test_forged_flag_refused(self):
+        self.store.current_user = "cashier2@example.com"
+        doc = self.frappe.new_doc("POS Closing Entry")
+        doc.pos_profile = "Main Till"
+        doc.pos_opening_entry = "OPEN-MAIN-1"
+        doc.flags.close_other_approval = {"approver": "manager@example.com"}
+        with self.assertRaisesRegex(PermissionDenied, "AUTH-REQUIRED"):
+            self.tc.validate_closing_controls(doc)
+
+    def test_unconfigured_variance_requires_independent_pin(self):
+        self.store.openings["OPEN-MAIN-1"].user = self.store.current_user
+        self.counts[0]["closing_amount"] = 130000
+        with self.assertRaisesRegex(PermissionDenied, "VARIANCE-APPROVAL"):
+            self.close("")
+        claim = dict(action="over_short_close", pos_profile="Main Till", pos_opening_entry="OPEN-MAIN-1",
+                     counted_payments=self.counts, reason="Short")
+        self.override.mint("pin", requester=self.store.current_user, approver="manager2@example.com",
+                           privilege="over_short_close", pos_profile="Main Till", reference_name="OPEN-MAIN-1", claim=claim)
+        result = self.tc.close_till_with_controls("Main Till", "OPEN-MAIN-1", self.counts, "Short", "pin")
+        self.assertEqual(self.cs.closings[result["name"]].custom_over_short_approver, "manager2@example.com")
+
+
 class TestExactOpenTill(LoadedSlice2):
     def test_exact_open_till(self):
         old = Row(self.store.openings["OPEN-MAIN-1"], name="POS-OPE-OLD", docstatus=1, status="Open")
