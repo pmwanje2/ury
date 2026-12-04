@@ -232,3 +232,23 @@ class SettledBills(unittest.TestCase):
         self.assertEqual(page['rows'], [])
         self.assertEqual(page['total_count'], 0)
         self.assertEqual(page['summary']['total_checks'], 0)
+
+class VoidInquiry(unittest.TestCase):
+    setUp = SettledBills.setUp
+
+    def test_cancelled_and_legacy_void_slices(self):
+        sale = frappe._dict(self.doc)
+        sale.update(net_total=100, grand_total=110,total_taxes_and_charges=10,currency="UGX")
+        cancel = frappe._dict(sale)
+        cancel.update(name="CANCEL",docstatus=2,status="Cancelled",grand_total=900)
+        docs = {d.name:d for d in (sale,cancel)}
+        self.f.get_doc.side_effect = lambda dt,name,**kw: docs[name]
+        self.f.get_list.side_effect = lambda dt,filters,**kw: [
+            d for d in docs.values() if not isinstance(filters.get("docstatus"),int)
+            or filters["docstatus"] == d.docstatus]
+        self.f.db.sql.return_value = [frappe._dict(invoice=sale.name,void_count=1,void_value=None,error_correct_count=0)]
+        for status, expected in [("cancelled",[cancel.name]),("with_voids",[sale.name]),("all",[sale.name])]:
+            result = api.list_settled_bills(business_date="2026-01-02",status_filter=status)
+            self.assertEqual([r["name"] for r in result["rows"]],expected)
+            self.assertEqual(result["summary"]["total_checks"],1)
+            self.assertEqual(result["summary"]["net_sales"],100)

@@ -156,3 +156,30 @@ it('keeps zero covers on a saved split check with an empty item list', async () 
   await usePOSStore.getState().loadTableOrder('T1');
   expect(usePOSStore.getState()).toMatchObject({ orderId: 'INV-1', activeOrders: [], noOfPax: 0 });
 });
+
+it('captures only unsaved quantity reductions and removals', async () => {
+  const tea = {uniqueId:'t', name:'TEA', item_name:'Tea', quantity:3, price:10};
+  usePOSStore.setState({activeOrders:[tea, {...tea, uniqueId:'s', invoiceItemName:'ROW-2'}],
+    pendingErrorCorrects:[]} as never);
+  const store = usePOSStore.getState();
+  await store.updateQuantity('t',2);
+  await store.removeFromOrder('t');
+  await store.removeFromOrder('s');
+  expect(usePOSStore.getState().pendingErrorCorrects.map(row => row.qty)).toEqual([1,2]);
+});
+
+it('retains corrections on sync failure and drains the submitted corrections on success', async () => {
+  const {syncOrder} = await vi.importActual<typeof import('../lib/order-api')>('../lib/order-api');
+  const {call} = await import('@ury/core');
+  const entry = {item_code:'TEA',qty:1,rate:10};
+  usePOSStore.setState({pendingErrorCorrects:[entry]} as never);
+  const payload = {items:[],no_of_pax:1,pos_profile:'P',invoice:null,last_invoice:null,order_type:'Dine In'};
+  vi.mocked(call.post).mockResolvedValueOnce({message:{status:'Failure'}})
+    .mockResolvedValueOnce({message:{name:'POS-1'}});
+  await syncOrder(payload);
+  expect(usePOSStore.getState().pendingErrorCorrects).toEqual([entry]);
+  await syncOrder(payload);
+  expect(call.post).toHaveBeenLastCalledWith(expect.stringMatching(/sync_order$/),
+    expect.objectContaining({error_corrects:[entry]}));
+  expect(usePOSStore.getState().pendingErrorCorrects).toEqual([]);
+});

@@ -2067,3 +2067,16 @@ class TestPhaseHierarchyHooks(FrappeTestCase):
 			self.assertIn(
 				"ury.ury.hooks.pos_opening.update_daily_checklists", wired
 			)
+
+
+class TestCancelledCheckDetail(unittest.TestCase):
+    def test_cancelled_detail_exposes_audit_context(self):
+        from ury.ury_pos import api
+        doc = frappe._dict(name="INV-C", docstatus=2, status="Cancelled", cancel_reason="Guest left",
+                           custom_return_approver="manager", items=[], taxes=[], payments=[])
+        with patch.object(api.frappe, "get_roles", return_value=["URY Manager"]), patch.object(api.frappe,"get_all",return_value=[]):
+            row = api._closed_check_data(doc)
+        self.assertEqual(row["cancel_reason"], "Guest left")
+        self.assertEqual(row["custom_return_approver"], "manager")
+        self.assertTrue(row["can_print_audit_copy"])
+        self.assertEqual(row["voided_items"], [])

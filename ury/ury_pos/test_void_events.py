@@ -1,0 +1,213 @@
+"""Lineage contracts exercised through the production POS mutation entry points."""
+import json
+import unittest
+from unittest.mock import patch
+
+from ury.ury_pos import test_void_sent_and_cancel as fixture
+
+
+class TestVoidEvents(unittest.TestCase):
+    setUp = fixture.TestSentItemVoidAndCancelOrder.setUp
+
+    def reduce(self, qty, **kwargs):
+        self.h.frappe.session.user = "manager@example.test"
+        return self.qty_mod.reduce_order_item_qty(self.invoice.name, "ROW-1", qty, **kwargs)
+
+    def sync(self, invoice, rows, **kwargs):
+        return self.order_mod.sync_order(
+            items=rows, cashier="cashier@example.test", owner="waiter1@example.test",
+            mode_of_payment="Cash", customer="Walk-in", no_of_pax=2, last_invoice=invoice.name,
+            waiter="waiter1@example.test", pos_profile="Till A", last_modified_time=invoice.modified,
+            table="T1", invoice=invoice.name, order_type="Dine In", room="Main Hall", **kwargs,
+        )
+
+    def test_immutable(self):
+        from ury.ury.doctype.pos_void_event.pos_void_event import POSVoidEvent
+        from unittest.mock import MagicMock
+        doc = MagicMock()
+        for fresh, flagged, method in [(True, False, "validate"), (False, True, "validate"), (False, True, "on_trash")]:
+            doc.is_new.return_value = fresh
+            doc.flags.pos_void_server_insert = flagged
+            with self.assertRaisesRegex(Exception, "VOID-IMMUTABLE"):
+                getattr(POSVoidEvent, method)(doc)
+
+    def test_full_void(self):
+        add_invoice = self.h.add_invoice
+        def served(*args, **kwargs):
+            inv = add_invoice(*args, **kwargs)
+            self.h.kots[-1].order_status = "Served"
+            return inv
+        with patch.object(self.h,"add_invoice",side_effect=served):
+            fixture.TestSentItemVoidAndCancelOrder.test_reduce_sent_item_to_zero_uses_void_sent_item_privilege(self)
+        row, = self.h.void_events
+        self.assertEqual((row.unit_rate, row.voided_amount, row.approval_mode, row.approved_by),
+                         (35000, 70000, "Manager PIN", "manager@example.test"))
+        self.assertEqual(row.kot, self.h.kots[-1].name)
+        self.assertEqual(row.item_name,"Steak")
+        self.assertEqual(row.after_served,1)
+
+    def test_partial(self):
+        self.invoice = self.h.add_invoice()
+        self.reduce(1, reason="VOID-GUEST")
+        row, = self.h.void_events
+        self.assertEqual((row.qty_before, row.qty_after, row.qty_voided), (2, 1, 1))
+
+    def test_held(self):
+        fixture.TestSentItemVoidAndCancelOrder.test_unsent_held_item_reduction_in_reduce_order_item_qty_stays_free(self)
+        row, = self.h.void_events
+        self.assertEqual((row.void_type, row.approval_mode, row.source), ("Error Correct", "None", "Server"))
+
+    def test_sync(self):
+        fixture.TestSentItemVoidAndCancelOrder.test_sync_order_sent_reduction_requires_reason_and_pin_even_with_remove_items_on(self)
+        row, = self.h.void_events
+        self.assertTrue(row.event_group)
+        self.assertEqual(row.action, "Reduce Sent Qty")
+
+    def test_client_removal_cap(self):
+        inv = self.h.add_invoice(invoice_printed=0)
+        rows = [dict(r.as_dict(), item=r.item_code) for r in inv.items]
+        self.sync(inv, rows, error_corrects=json.dumps([dict(item_code="SOUP", qty=1, rate=15000)] * 51))
+        self.assertEqual(len(self.h.void_events), 50)
+        self.assertTrue(all(r.source == "Client Reported" for r in self.h.void_events))
+        self.assertEqual([r.qty for r in inv.items], [2, 1])
+
+    def test_cancel_survivors(self):
+        self.invoice = self.h.add_invoice()
+        self.reduce(1, reason="VOID-GUEST")
+        self.order_mod.cancel_order(self.invoice.name, "VOID-GUEST")
+        self.assertEqual(sum(r.qty_voided for r in self.h.void_events if r.item_code == "STEAK"), 2)
+        cancelled = [r for r in self.h.void_events if r.void_type == "Cancelled Check"]
+        self.assertEqual(len(cancelled), 2)
+        self.assertEqual(len({r.event_group for r in cancelled}), 1)
+
+    def test_unsent_cancel(self):
+        fixture.TestSentItemVoidAndCancelOrder.test_cancel_unsent_all_held_open_check_stays_free_for_check_owner(self)
+        row, = self.h.void_events
+        self.assertEqual(row.approval_mode, "None")
+
+    def test_claim_keys(self):
+        cases = [
+            ("test_reduce_sent_item_to_zero_uses_void_sent_item_privilege",
+             "invoice item_row_name item_code previous_qty new_qty delta reason note is_waste"),
+            ("test_sync_order_sent_reduction_requires_reason_and_pin_even_with_remove_items_on",
+             "invoice reductions reason note is_waste"),
+            ("test_cancel_sent_open_check_with_manager_pin_keeps_cashier_session_and_links_kot_and_waste",
+             "invoice reason note is_waste"),
+        ]
+        for method, keys in cases:
+            with self.subTest(method=method):
+                self.setUp()
+                getattr(fixture.TestSentItemVoidAndCancelOrder, method)(self)
+                self.assertEqual(set(json.loads(self.h.auth_logs[-1].claim_values)), set(keys.split()))
+
+    def test_two_waste_entries(self):
+        self.invoice = self.h.add_invoice()
+        first = self.reduce(1, reason="WASTE-SPOILED")
+        second = self.reduce(0, reason="WASTE-SPOILED")
+        for kot in [*first["cancel_kot_names"], *second["cancel_kot_names"]]:
+            self.h.frappe.db.set_value.assert_any_call("URY KOT Items", {"parent":kot,"cancelled_qty":[">",0]},
+                                                       "disposition","Wasted",update_modified=False)
+        self.assertNotEqual(first["waste_stock_entry"], second["waste_stock_entry"])
+        self.assertEqual([r.waste_stock_entry for r in self.h.void_events],
+                         [first["waste_stock_entry"], second["waste_stock_entry"]])
+
+    def test_recorder_failure_propagates(self):
+        self.invoice = self.h.add_invoice()
+        with patch("ury.ury_pos.void_events.record_void_events", side_effect=RuntimeError("recorder unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "recorder unavailable"):
+                self.reduce(1, reason="VOID-GUEST")
+        self.h.frappe.db.commit.assert_not_called()
+
+    def test_return_line_in_sales_ledger(self):
+        from ury.ury_pos.void_events import record_reversal
+        ret = self.h.add_invoice(docstatus=1)
+        ret.return_against = "SALE-1"
+        ret.items[0].qty = -1
+        ret.items = ret.items[:1]
+        record_reversal(ret, "Return", {}, "manager@example.test")
+        event, = self.h.void_events
+        self.assertEqual((event.void_type, event.in_sales_ledger, event.invoice, event.against_invoice),
+                         ("Post-Close Reversal", 1, ret.name, "SALE-1"))
+
+    def test_accounting_neutral_doctype(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        schema = json.loads((root / "ury/doctype/pos_void_event/pos_void_event.json").read_text())
+        self.assertFalse(schema.get("is_submittable"))
+        self.assertNotIn('"POS Void Event":', (root / "hooks.py").read_text())
+        self.assertFalse(any(p.get("write") or p.get("create") or p.get("delete") for p in schema["permissions"]))
+
+    def test_row_size_budget(self):
+        from ury.ury_pos.test_pos_invoice_row_size_budget import TestPosInvoiceRowSizeBudget
+        TestPosInvoiceRowSizeBudget("test_pos_invoice_custom_fields_fit_mariadb_row_size_budget").debug()
+
+    def test_legacy_reconstruction(self):
+        from ury.ury_pos.void_events import legacy_lines
+        inv = self.h.add_invoice()
+        version = fixture.Doc(creation=inv.creation, owner="waiter1@example.test", data=json.dumps({
+            "removed":[["items", {"name":"OLD","item_code":"SOUP","item_name":"Soup","rate":10,"qty":2}]],
+            "row_changed":[]}))
+        with patch.object(self.h.frappe, "get_all", side_effect=lambda dt, **kw: [version] if dt == "Version" else []):
+            line, = legacy_lines(inv)
+        self.assertEqual((line["source"], line["item_name"], line["voided_amount"]),
+                         ("Legacy Reconstructed", "Soup", 20))
+        self.assertIsNone(line.get("approved_by"))
+        log = fixture.Doc(name="LOG-7",event_time=inv.creation,claim_values='{"item_code":"SOUP"}',
+            privilege="void_sent_item",requester="waiter1@example.test",approver="manager",reason="Spill")
+        ticket = fixture.Doc(name="C-KOT",creation=inv.creation,type="Partially cancelled",
+            comments="Spill",custom_void_reason_code="WASTE",custom_waste_stock_entry="MAT-7",
+            kot_items=[fixture.Doc(item="SOUP")])
+        sources = {"Version":[version],"POS Authorisation Log":[log],"URY KOT":[ticket]}
+        with patch.object(self.h.frappe,"get_all",side_effect=lambda dt,**kw:sources.get(dt,[])), patch.object(
+            self.h.frappe,"get_doc",return_value=ticket):
+            line, = legacy_lines(inv)
+        self.assertEqual((line["kot"],line["waste_stock_entry"],line["authorisation_log"],line["approved_by"]),
+                         ("C-KOT","MAT-7","LOG-7","manager"))
+        self.h.frappe.db.set_value.assert_not_called()
+
+    def test_cutover_patch_idempotent(self):
+        from ury.patches.v3_48 import set_void_event_cutover
+        self.h.frappe.db.get_default.side_effect = [None, "2026-01-02T03:04:05"]
+        set_void_event_cutover.execute()
+        set_void_event_cutover.execute()
+        self.h.frappe.db.set_default.assert_called_once()
+
+    def test_cashier_cannot_read_other_shift(self):
+        from ury.ury_pos.void_events import shift_void_summary
+        inv = self.h.add_invoice()
+        self.h.frappe.session.user = "cashier@example.test"
+        with self.assertRaises(self.h.frappe.PermissionError):
+            shift_void_summary(pos_opening_entry="OTHER", pos_profile=inv.pos_profile)
+
+        shift = fixture.Doc(name="SHIFT",pos_profile=inv.pos_profile,company=inv.company,
+                            user=self.h.frappe.session.user,status="Open",docstatus=1,
+                            period_start_date=inv.creation)
+        event = fixture.Doc(void_type="Item Void",voided_amount=10,reason_code="SPILL",
+                            requested_by=shift.user,approved_by="manager",approval_mode="Manager PIN")
+        def read_events(dt, **kw):
+            return [] if kw.get("pluck") else [event]
+        with patch.object(self.h.frappe.db,"get_value",return_value=shift), patch.object(
+            self.h.frappe,"get_all",side_effect=read_events), patch.object(
+            self.h.frappe,"get_list",create=True,return_value=[]), patch(
+            "ury.ury_pos.api.getBranch",return_value=inv.branch):
+            own = shift_void_summary("SHIFT",inv.pos_profile)
+            self.assertFalse(own.get("by_employee"))
+            self.assertFalse(own.get("by_approver"))
+            self.h.frappe.session.user = "manager@example.test"
+            manager = shift_void_summary("SHIFT",inv.pos_profile)
+            self.assertEqual(manager["item_voids"],dict(count=1,value=10,manager_pin_count=1))
+            self.assertEqual(manager["by_approver"],[dict(name="manager",count=1,value=10)])
+            with patch("ury.ury_pos.api.getBranch",return_value="Other"):
+                with self.assertRaises(self.h.frappe.PermissionError):
+                    shift_void_summary("SHIFT",inv.pos_profile)
+
+    def test_invalid_client_quantities(self):
+        from ury.ury_pos.void_events import client_corrections
+        for qty in [0, -1, "Infinity", "NaN", [], None]:
+            with self.subTest(qty=qty):
+                self.assertEqual(client_corrections([{"item_code":"SOUP","qty":qty}]), [])
+
+    def test_held_sync(self):
+        fixture.TestSentItemVoidAndCancelOrder.test_unsent_held_item_removal_in_sync_order_stays_free_for_waiter(self)
+        row, = self.h.void_events
+        self.assertEqual((row.void_type,row.source,row.qty_voided), ("Error Correct","Server",2))

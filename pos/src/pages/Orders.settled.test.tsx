@@ -166,3 +166,24 @@ it.each([
   expect(await screen.findByRole('alert')).toHaveTextContent(reason);
   expect(get.mock.calls.length).toBe(calls);
 });
+
+it('opens a deep-linked cancelled check with only the manager audit print action available', async () => {
+  const cancelled = {...bill, name:'C-42', docstatus:2, status:'Cancelled',
+    can_print_audit_copy:true, cancel_reason:'Kitchen closed'};
+  const get = vi.spyOn(call,'get').mockImplementation(async method =>
+    method === inquiry ? settledPage([cancelled]) : {message:cancelled});
+  render(<MemoryRouter initialEntries={['/orders/settled?status=cancelled&check=C-42']}><Orders /></MemoryRouter>);
+  expect(await screen.findByRole('button',{name:'Print Audit Copy'})).toBeEnabled();
+  expect(within(screen.getByRole('article')).getByText('C-42')).toBeVisible();
+  expect(screen.getByRole('button',{name:/print copy|print receipt/i})).toBeDisabled();
+  const slip = document.implementation.createHTMLDocument();
+  const print = vi.fn();
+  const popup = vi.spyOn(window,'open').mockReturnValue({document:slip,print} as unknown as Window);
+  try {
+    fireEvent.click(screen.getByRole('button',{name:'Print Audit Copy'}));
+    expect(slip.body.textContent).toContain('AUDIT COPY — NOT A GUEST RECEIPT');
+    expect(slip.body.textContent).toContain('C-42');
+    expect(print).toHaveBeenCalledOnce();
+  } finally { popup.mockRestore(); }
+  expect(get).toHaveBeenCalledWith(inquiry,expect.objectContaining({status_filter:'cancelled'}));
+});

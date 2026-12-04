@@ -104,6 +104,16 @@ def _kot_doc_recorder():
 	return _get_doc, created
 
 
+class TestRecorderTransaction(FrappeTestCase):
+    def test_recorder_is_in_the_void_transaction(self):
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(inspect.unwrap(reduce_order_item_qty)))
+        calls = {ast.unparse(c.func).split(".")[-1] for c in ast.walk(tree) if isinstance(c, ast.Call)}
+        self.assertIn("record_void_events", calls)
+        self.assertNotIn("commit", calls)
+
+
 class TestQtyReductionOnAllowedOrderType(FrappeTestCase):
 	"""Test successful qty reduction on an order type explicitly allowed by POS Profile."""
 
@@ -160,9 +170,12 @@ class TestQtyReductionOnAllowedOrderType(FrappeTestCase):
 		with patch(f'{MODULE}.frappe.db.exists', return_value=True), \
 		     patch(f'{MODULE}.frappe.get_doc', side_effect=[invoice, _pos_profile_doc()]), \
 		     patch(f'{MODULE}.frappe.has_permission', return_value=True), \
+		     patch("ury.ury_pos.void_events.record_void_events") as record, \
 		     patch('ury.ury.api.ury_stock_policy.get_branch_stock_policy', return_value=frappe._dict(reservation_control_enabled=1)), \
 		     patch('ury.ury.api.ury_order_reservation_service.reconcile_order_reservations') as reconcile:
 			reduce_order_item_qty(invoice.name, 'H', 0)
+		record.assert_called_once()
+		self.assertEqual(record.call_args.args[1][0]["void_type"], "Error Correct")
 		reconcile.assert_called_once()
 		data = reconcile.call_args.kwargs
 		self.assertEqual(data['order_ref'], invoice.name)
