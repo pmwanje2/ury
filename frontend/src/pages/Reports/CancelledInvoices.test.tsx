@@ -22,7 +22,7 @@ vi.mock("../../components/DeskLink", () => ({
 }));
 
 describe("CancelledInvoices", () => {
-  beforeEach(() => { cleanup(); mockCall.mockReset(); });
+  beforeEach(() => { history.replaceState(null, "", "?tab=cancelled_checks"); cleanup(); mockCall.mockReset(); });
 
   it("renders header", async () => {
     mockCall.mockResolvedValue({
@@ -33,7 +33,7 @@ describe("CancelledInvoices", () => {
       },
     });
     render(<CancelledInvoices />);
-    expect(screen.getByText("Cancelled Invoices")).toBeInTheDocument();
+    expect(screen.getByText("Voids & Cancellations")).toBeInTheDocument();
   });
 
   it("displays invoice KPI", async () => {
@@ -97,4 +97,14 @@ describe("CancelledInvoices", () => {
       expect(mockCall).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ page: 2 }));
     });
   });
+});
+
+it('selects the void lines tab from the URL and labels reconstructed waste', async () => {
+  cleanup();
+  history.replaceState(null, '', '?tab=voided_items');
+  mockCall.mockResolvedValue({message: {rows: [{invoice: 'A', void_type: 'Item Void', is_waste: 1, reconstructed: true}], summary: {}, pagination: {total_pages: 1}}});
+  render(<CancelledInvoices />);
+  expect(await screen.findByRole('tab', {name: 'Voided items'})).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tab', {name: 'Cancelled checks'})).toBeInTheDocument();
+  for (const label of ['VOID', 'WASTE', 'RECONSTRUCTED']) expect(await screen.findByText(label)).toBeInTheDocument();
 });

@@ -45,7 +45,9 @@ vi.mock('../../services/dashboard', async (importOriginal) => {
     uryDashboardService: {
       getDailyPnlSummary: vi.fn().mockResolvedValue(null),
       getPlanStatus: vi.fn().mockResolvedValue(null),
-      getCloseDayChecklist: vi.fn().mockResolvedValue({ items: [], open_tills: [{
+      getCloseDayChecklist: vi.fn().mockResolvedValue({ items: ['void_review', 'void_dispositions'].map(key => ({
+        key, label: key, count: 1, blocking: false, href: '/' + key,
+      })), open_tills: [{
         name: 'OPEN-1', pos_profile: 'Till', user: 'jane', user_full_name: 'Jane', period_start_date: '2026-09-03 15:07:00',
         open_checks_count: 2, close_url: '/pos?close_opening=OPEN-1',
       }] }),
@@ -83,4 +85,13 @@ describe('DayClosePage', () => {
       expect(screen.getByTestId('day-close-page')).toBeInTheDocument();
     }, { timeout: 5000 });
   });
+});
+
+it('links both advisory items with outstanding counts', async () => {
+  cleanup();
+  render(<DayClosePage />);
+  for (const key of ['void_review', 'void_dispositions']) {
+    expect(await screen.findByRole('link', {name: key})).toHaveAttribute('href', '/' + key);
+    expect(screen.getByTestId('close-day-checklist-item-' + key)).toHaveTextContent('1 to review');
+  }
 });
