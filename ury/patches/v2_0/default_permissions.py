@@ -1,7 +1,6 @@
 import frappe
-from frappe.permissions import add_permission, update_permission_property
 from frappe.core.doctype.doctype.doctype import validate_permissions_for_doctype
-
+from frappe.permissions import add_permission, update_permission_property
 
 PERMISSION_KEYS = {
 	"select", "read", "write", "create", "delete",
@@ -11,12 +10,12 @@ PERMISSION_KEYS = {
 
 def execute():
 	print("Configuring ury role permissions...")
-	
+
 	permissions_map = {
 		"URY Captain": [
 			("Account", {"permlevel": 0, "select": 1, "read": 1}),
 			("Accounts Settings", {"permlevel": 0, "select": 1, "read": 1}),
-			("Bin", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
+			("Bin", {"permlevel": 0, "select": 1, "read": 1}),
 			("BOM", {"permlevel": 0, "select": 1, "read": 1}),
 			("Branch", {"permlevel": 0, "select": 1, "read": 1}),
 			("Company", {"permlevel": 0, "select": 1, "read": 1}),
@@ -46,7 +45,7 @@ def execute():
 		"URY Cashier": [
 			("Account", {"permlevel": 0, "select": 1, "read": 1}),
 			("Accounts Settings", {"permlevel": 0, "select": 1, "read": 1}),
-			("Bin", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
+			("Bin", {"permlevel": 0, "select": 1, "read": 1}),
 			("BOM", {"permlevel": 0, "select": 1, "read": 1}),
 			("Branch", {"permlevel": 0, "select": 1, "read": 1}),
 			("Buying Settings", {"permlevel": 0, "select": 1, "read": 1}),
@@ -89,7 +88,7 @@ def execute():
 			("Address", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1,}),
 			("Address Template", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
 			("Bank Reconciliation Tool", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
-			("Bin", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
+			("Bin", {"permlevel": 0, "select": 1, "read": 1}),
 			("BOM", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "submit": 1, "cancel": 1}),
 			("Branch", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
 			("Buying Settings", {"permlevel": 0, "select": 1, "read": 1}),
@@ -99,7 +98,7 @@ def execute():
 			("Customer", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
 			("Customer Group", {"permlevel": 0, "select": 1, "read": 1}),
 			("Employee", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
-			("GL Entry", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
+			("GL Entry", {"permlevel": 0, "select": 1, "read": 1, "report": 1}),
 			("Item", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
 			("Item Group", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1,  "report": 1}),
 			("Item Price", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
@@ -109,7 +108,7 @@ def execute():
 			("Mode of Payment", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
 			("Module Profile", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
 			("Payment Entry", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "submit": 1, "cancel": 1, "print": 1, "report": 1}),
-			("Payment Ledger Entry", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
+			("Payment Ledger Entry", {"permlevel": 0, "select": 1, "read": 1, "report": 1}),
 			("Payment Term", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
 			("Payment Terms Template", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
 			("POS Closing Entry", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "submit": 1, "cancel": 1}),
@@ -134,7 +133,7 @@ def execute():
 			("Sales Taxes and Charges Template", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1}),
 			("Stock Entry", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "submit": 1, "cancel": 1, "report": 1}),
 			("Stock Entry Type", {"permlevel": 0, "select": 1, "read": 1}),
-			("Stock Ledger Entry", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),
+			("Stock Ledger Entry", {"permlevel": 0, "select": 1, "read": 1, "report": 1}),
 			("Stock Reconciliation", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "submit": 1, "cancel": 1, "print": 1, "report": 1}),
 			("Stock Settings", {"permlevel": 0, "select": 1, "read": 1}),
 			("Supplier", {"permlevel": 0, "select": 1, "read": 1, "write": 1, "create": 1, "report": 1}),

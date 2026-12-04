@@ -1,5 +1,5 @@
 const MANAGERS = new Set(['URY Manager', 'URY Admin', 'System Manager']);
-const FLOOR = new Set(['URY Cashier', 'URY Captain', 'URY Waiter', 'Kitchen User', 'Kitchen Cook']);
+const FLOOR = new Set(['URY Cashier', 'URY Captain', 'URY Waiter', 'Kitchen User', 'Kitchen Cook', 'Restaurant Kitchen', 'Chef']);
 
 // Presentation only; the write endpoint repeats the role, privilege-rule, and branch checks.
 export function availabilityPermissions(roles: readonly string[] = []) {
