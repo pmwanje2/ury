@@ -1,6 +1,6 @@
 """Closed checks are searchable with read permission and no POS opening."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 from ury.ury_pos import api
@@ -9,6 +9,8 @@ from ury.ury_pos import api
 class SettledBills(unittest.TestCase):
     def setUp(self):
         self.f = self.enterContext(patch.object(api, 'frappe'))
+        self.enterContext(patch('ury.ury_pos.void_events.frappe', self.f))
+        self.f.db.get_default.return_value = None
         self.f.get_roles.return_value = ['URY Cashier']
         self.f.session.user = 'cashier@example.test'
         self.f.ValidationError = frappe.ValidationError
@@ -252,3 +254,106 @@ class VoidInquiry(unittest.TestCase):
             self.assertEqual([r["name"] for r in result["rows"]],expected)
             self.assertEqual(result["summary"]["total_checks"],1)
             self.assertEqual(result["summary"]["net_sales"],100)
+
+class VoidRevision(unittest.TestCase):
+    def setUp(self):
+        SettledBills.setUp(self)
+        self.enterContext(patch.object(api, "_", side_effect=lambda text: text))
+        self.enterContext(patch("frappe.utils.now_datetime", return_value="2026-12-02 14:00:00"))
+
+    def cancellation_cases(self):
+        cutoff = "2026-12-01 05:00:00"
+        self.f.db.get_default.return_value = cutoff
+        rows = []
+        for name, created, reason, total in [
+            ("OLD-MERGE", "2026-11-30", "Added to check INV-1", 80),
+            ("NEW-MERGE", "2026-12-02", "Added to check INV-1", 70),
+            ("UNRECORDED", "2026-12-02", "Other discard", 60),
+            ("LEGACY", "2026-11-30", "Guest left", 20),
+            ("RECORDED", "2026-12-02", "Guest left", 30),
+        ]:
+            doc = frappe._dict(self.doc)
+            doc.update(name=name, creation=created, cancel_reason=reason, grand_total=total,
+                       docstatus=2, status="Cancelled", currency="UGX")
+            rows.append(doc)
+        self.f.get_doc.side_effect = lambda dt, name, **kw: next(r for r in rows if r.name == name)
+        return rows
+
+    def test_cancelled_inquiry_excludes_merges_and_unrecorded_post_cutover_discards(self):
+        rows = self.cancellation_cases()
+        self.f.get_list.return_value = rows
+        self.f.db.sql.return_value = [frappe._dict(invoice="RECORDED", cancelled_check=1)]
+        page = api.list_settled_bills(business_date="2026-12-02", status_filter="cancelled")
+        self.assertEqual([r["name"] for r in page["rows"]], ["LEGACY", "RECORDED"])
+        self.assertEqual(page["summary"]["cancelled_count"], 2)
+        self.assertEqual(page["summary"]["void_summary"]["by_currency"]["UGX"]["cancelled_check_value"], 50)
+
+    def reports(self):
+        from ury.ury_pos import void_events
+        self.f.get_roles.return_value = ["URY Manager"]
+        rows = self.cancellation_cases()
+        sale = frappe._dict(self.doc)
+        sale.update(name="SALE", grand_total=200, creation="2026-12-02", posting_date="2026-12-02", posting_time="13:00:00")
+        shift = frappe._dict(name="SHIFT", pos_profile="Bar", company="C", docstatus=1,
+                             user="manager", status="Open", period_start_date="2026-12-02 12:00:00", period_end_date="2026-12-02 14:00:00")
+        self.f.get_doc.side_effect = None
+        self.f.get_doc.return_value = frappe._dict(name="Bar", branch="West", company="C")
+        self.f.get_meta.return_value.has_field.return_value = False
+        self.f.db.get_value.side_effect = lambda dt, *args, **kw: shift if dt=="POS Opening Entry" else "C"
+        self.f.get_list.side_effect = lambda dt, filters, **kw: (
+            [rows[-1]] if "name" in filters else [*rows, sale])
+        events = [frappe._dict(void_type="Item Void", voided_amount=20),
+                  frappe._dict(invoice="RECORDED", void_type="Cancelled Check", voided_amount=30)]
+        self.f.get_all.side_effect = lambda dt, **kw: ["RECORDED"] if kw.get("pluck") else events
+        return void_events
+
+    def test_shift_excludes_merge_and_post_cutover_header_only_discard(self):
+        service = self.reports()
+        self.assertEqual(service.shift_void_summary("SHIFT", "Bar")["cancelled_checks"],
+                         {"count": 2, "value": 50})
+
+    def test_shift_percent_of_gross_includes_settled_sales(self):
+        self.assertEqual(self.reports().shift_void_summary("SHIFT", "Bar")["percent_of_gross"], 10)
+
+    def test_day_summary_excludes_merge_and_post_cutover_header_only_discard(self):
+        service = self.reports()
+        with patch("ury.ury.report_api.utils.require_manager"):
+            result = service.business_date_void_summary("West", "2026-12-02")
+        self.assertEqual(result["cancelled_checks"], {"count": 2, "value": 50})
+
+    def test_page_batches_ledger_rows_and_only_reconstructs_historical_misses(self):
+        docs = [frappe._dict(self.doc, name=n, creation=when) for n, when in
+                [("OLD", "2026-11-01"), ("REC", "2026-11-01"), ("NEW", "2026-12-02")]]
+        self.f.db.get_default.return_value = "2026-12-01"
+        self.f.get_list.return_value = docs
+        self.f.get_doc.side_effect = lambda dt, name, **kw: next(row for row in docs if row.name == name)
+        canonical = frappe._dict(invoice="REC", void_type="Item Void", voided_amount=5)
+        self.f.get_all.return_value = [canonical]
+        with patch("ury.ury_pos.void_events.legacy_lines",return_value=[]) as legacy:
+            page = api.search_settled_bills()
+        queries = [c for c in self.f.get_all.call_args_list if c.args == ("POS Void Event",)]
+        self.assertEqual(len(queries), 1)
+        self.assertEqual([r["void_count"] for r in page], [0,1,0])
+        legacy.assert_called_once_with(docs[0])
+
+    def test_audit_copy_server_role_gate(self):
+        for role in ["URY Cashier", "URY Captain", "Accounts User"]:
+            with self.subTest(role=role):
+                self.f.get_roles.return_value = [role]
+                self.assertFalse(api._closed_check_data(self.doc)["can_print_audit_copy"])
+                with self.assertRaises(PermissionError):
+                    api.get_void_audit_copy(self.doc.name)
+
+    def test_audit_copy_logs_actor_and_prints_escaped_lineage(self):
+        self.doc.update(docstatus=2, add_comment=Mock(), cancel_reason="Guest left")
+        self.f.get_all.return_value = [frappe._dict(invoice=self.doc.name, void_type="Cancelled Check",
+                   item_name="<em>Tea</em>", qty_voided=1, kot="KOT-17", waste_stock_entry="MAT-3")]
+        for role in ["URY Manager", "Accounts Manager", "Auditor", "System Manager", "URY Admin"]:
+            with self.subTest(role=role):
+                self.f.get_roles.return_value = [role]
+                html = api.get_void_audit_copy(self.doc.name)["html"]
+                for value in ["AUDIT COPY — NOT A RECEIPT", "KOT-17", "MAT-3", "&lt;em&gt;Tea", "Soup", "@media print"]:
+                    self.assertIn(value, html)
+                self.assertIn(self.f.session.user, str(self.doc.add_comment.call_args))
+                self.assertIn(self.doc.name, str(self.doc.add_comment.call_args))
+        self.assertEqual(self.doc.add_comment.call_count, 5)

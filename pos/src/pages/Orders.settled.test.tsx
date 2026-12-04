@@ -1,6 +1,6 @@
 import { settledPage } from '../test/settled-page';
 import { usePOSStore } from '../store/pos-store';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { call } from '@ury/core';
@@ -173,15 +173,21 @@ it('opens a deep-linked cancelled check with only the manager audit print action
   const get = vi.spyOn(call,'get').mockImplementation(async method =>
     method === inquiry ? settledPage([cancelled]) : {message:cancelled});
   render(<MemoryRouter initialEntries={['/orders/settled?status=cancelled&check=C-42']}><Orders /></MemoryRouter>);
-  expect(await screen.findByRole('button',{name:'Print Audit Copy'})).toBeEnabled();
+  expect(await screen.findByRole('button',{name:'Print Audit Copy (Not a Receipt)'})).toBeEnabled();
   expect(within(screen.getByRole('article')).getByText('C-42')).toBeVisible();
   expect(screen.getByRole('button',{name:/print copy|print receipt/i})).toBeDisabled();
+  const html = '<html><body>AUDIT COPY — NOT A RECEIPT C-42 server-line</body></html>';
+  const post = vi.spyOn(call,'post').mockResolvedValue({message:{html}});
   const slip = document.implementation.createHTMLDocument();
   const print = vi.fn();
   const popup = vi.spyOn(window,'open').mockReturnValue({document:slip,print} as unknown as Window);
   try {
-    fireEvent.click(screen.getByRole('button',{name:'Print Audit Copy'}));
-    expect(slip.body.textContent).toContain('AUDIT COPY — NOT A GUEST RECEIPT');
+    fireEvent.click(screen.getByRole('button',{name:'Print Audit Copy (Not a Receipt)'}));
+    await waitFor(() => expect(print).toHaveBeenCalledOnce());
+    expect(post).toHaveBeenCalledWith('ury.ury_pos.api.get_void_audit_copy',{invoice:'C-42'});
+    expect(post.mock.invocationCallOrder[0]).toBeLessThan(popup.mock.invocationCallOrder[0]);
+    expect(slip.body.textContent).toContain('AUDIT COPY — NOT A RECEIPT');
+    expect(slip.body.textContent).toContain('server-line');
     expect(slip.body.textContent).toContain('C-42');
     expect(print).toHaveBeenCalledOnce();
   } finally { popup.mockRestore(); }

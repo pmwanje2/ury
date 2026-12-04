@@ -211,3 +211,62 @@ class TestVoidEvents(unittest.TestCase):
         fixture.TestSentItemVoidAndCancelOrder.test_unsent_held_item_removal_in_sync_order_stays_free_for_waiter(self)
         row, = self.h.void_events
         self.assertEqual((row.void_type,row.source,row.qty_voided), ("Error Correct","Server",2))
+
+    def test_bad_version_structures_do_not_break_check_detail(self):
+        from ury.ury_pos.void_events import legacy_lines
+        invoice = self.h.add_invoice()
+        for data in [None, [], 42, {"removed": [["items"], ["items", None]]}]:
+            version = fixture.Doc(creation=invoice.creation, owner="user", data=json.dumps(data))
+            with self.subTest(data=data), patch.object(self.h.frappe, "get_all",
+                    side_effect=lambda dt, **kw: [version] if dt == "Version" else []):
+                self.assertEqual(legacy_lines(invoice), [])
+
+    def test_unkeyed_version_replacement_counts_only_the_net_drop(self):
+        from ury.ury_pos.void_events import legacy_lines
+        invoice = self.h.add_invoice()
+        def row(name, qty):
+            return ["items", dict(name=name, item_code="SOUP", qty=qty, rate=5)]
+        for added, expected in [(2, 0), (1, 1)]:
+            data = {"removed": [row("A", 1), row("B", 1)], "added": [row("C", added)]}
+            version = fixture.Doc(creation=invoice.creation, owner="user", data=json.dumps(data))
+            with self.subTest(added=added), patch.object(self.h.frappe, "get_all",
+                    side_effect=lambda dt, **kw: [version] if dt == "Version" else []):
+                self.assertEqual(sum(r["qty_voided"] for r in legacy_lines(invoice)), expected)
+
+    def test_legacy_merge_survivors_are_not_cancellations(self):
+        from ury.ury_pos.void_events import legacy_lines
+        invoice = self.h.add_invoice()
+        invoice.update(docstatus=2, cancel_reason="Added to check INV-1")
+        with patch.object(self.h.frappe, "get_all", return_value=[]):
+            self.assertEqual(legacy_lines(invoice), [])
+
+    def test_long_free_text_void_fits_persisted_field_types(self):
+        from pathlib import Path
+        from ury.ury_pos import void_return_reopen
+        reason = "a" * 220
+        self.invoice = self.h.add_invoice()
+        with patch.object(void_return_reopen, "_active_pos_reasons", return_value=[]):
+            self.reduce(1, reason=reason, note="Guest note")
+        event, = self.h.void_events
+        self.assertIn(reason, event.reason_text)
+        self.assertEqual(event.reason_note, "Guest note")
+        self.assertEqual(event.reason_code, reason[:140])
+        schema = Path(__file__).parents[1] / "ury/doctype/pos_void_event/pos_void_event.json"
+        fields = {f["fieldname"]: f for f in json.loads(schema.read_text())["fields"]}
+        self.assertEqual(fields["reason_text"]["fieldtype"], "Small Text")
+
+    def test_direct_save_records_one_privileged_reduction_after_update(self):
+        self.h.frappe.session.user = "manager@example.test"
+        original = self.h.add_invoice(invoice_printed=0)
+        edited = fixture.Doc(original)
+        edited["items"] = [fixture.Doc(original.items[0], qty=1), fixture.Doc(original.items[1])]
+        self.inv_hook.validate_invoice(edited, "validate")
+        self.assertEqual(self.h.void_events, [])
+        with patch.object(self.inv_hook, "sync_merged_invoice"):
+            self.inv_hook.on_update(edited, "on_update")
+            self.inv_hook.on_update(edited, "on_update")
+        event, = self.h.void_events
+        self.assertEqual((event.invoice, event.qty_before, event.qty_after, event.action),
+                         (original.name, 2, 1, "Reduce Sent Qty"))
+        self.assertEqual((event.approval_mode, event.approved_by, event.channel),
+                         ("Own Privilege", self.h.frappe.session.user, "Desk / REST"))
