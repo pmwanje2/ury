@@ -102,6 +102,7 @@ export async function getTableOrder(table_no: string, strict = false, payment = 
 } 
 
 export interface SyncOrderRequest {
+  error_corrects?: import('../store/pos-store').ErrorCorrect[];
   client_order_id?: string;
   round_id?: string;
   table?: string;
@@ -182,11 +183,23 @@ async function postHeldOrder<T>(method: string, params: object) {
 
 export const syncOrder = async (data: SyncOrderRequest) => {
   const method = 'ury.ury.doctype.ury_order.ury_order.sync_order';
+  const {usePOSStore} = await import('../store/pos-store');
+  const state = usePOSStore.getState();
+  const pending = state.orderId === data.invoice && (!state.posProfile || state.posProfile.name === data.pos_profile)
+    ? state.pendingErrorCorrects : [];
+  const submitted = data.error_corrects ?? pending;
+  const params = submitted?.length ? {...data,error_corrects:submitted} : data;
+  let response;
   if (data.items?.some(item => item.ury_held)) {
-    return postHeldOrder<SyncOrderResponse>(method, data);
+    response = await postHeldOrder<SyncOrderResponse>(method, params);
+  } else {
+    await assertOfflineActionAllowed('online-order rounds');
+    response = await call.post<{ message: SyncOrderResponse }>(method, params);
   }
-  await assertOfflineActionAllowed('online-order rounds');
-  return call.post<{ message: SyncOrderResponse }>(method, data);
+  if (submitted?.length && response.message && 'name' in response.message) {
+    usePOSStore.setState(s=>({pendingErrorCorrects:s.pendingErrorCorrects.filter(row=>!submitted.includes(row))}));
+  }
+  return response;
 };
 
 export interface HeldSelection {

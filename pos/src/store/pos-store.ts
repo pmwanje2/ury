@@ -191,7 +191,18 @@ interface Aggregator {
   customer: string;
 }
 
+export type ErrorCorrect = {item_code:string;qty:number;rate:number};
+function cartCorrections(pending:ErrorCorrect[], before:OrderItem[], after:OrderItem[]) {
+  const kept = new Map(after.map(row=>[row.uniqueId,row.quantity]));
+  const removed = before.flatMap(row=>{
+    const qty = row.quantity - (kept.get(row.uniqueId) ?? 0);
+    return !row.invoiceItemName && qty>0 ? [{item_code:row.item || row.name, qty, rate:row.price}] : [];
+  });
+  return [...pending,...removed].slice(0,50);
+}
+
 interface POSState {
+  pendingErrorCorrects: ErrorCorrect[];
   menuItems: MenuItem[];
   categories: Category[];
   categoriesDerived: boolean;
@@ -401,6 +412,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   isInitializing: true,
   editCustomer: null,
   isUpdatingOrder: false,
+  pendingErrorCorrects: [],
   orderId: null,
   originalSentItems: [],
   showVoluntaryClosing: false,
@@ -492,6 +504,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       tableOrder: null,
       isUpdatingOrder: false,
       editCustomer: null,
+      pendingErrorCorrects: [],
       orderId: null,
       originalSentItems: [],
       orderComment: '',
@@ -946,7 +959,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       const newOrders = current.filter(
         (item) => item.uniqueId !== uniqueId && (!targetKey || item.parentLineKey !== targetKey)
       );
-      set({ activeOrders: newOrders });
+      set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
     } catch (error) {
       set({ error: 'Failed to remove item from cart' });
     }
@@ -973,7 +986,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         }
         return item;
       });
-      set({ activeOrders: newOrders });
+      set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
     } catch (error) {
       if (error instanceof CartError) {
         set({ error: error.message });
@@ -1005,7 +1018,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
   clearOrder: async () => {
     try {
-      set({ activeOrders: [] });
+      set({ activeOrders: [], pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,get().activeOrders,[]) });
     } catch (error) {
       set({ error: 'Failed to clear cart' });
     }
@@ -1055,6 +1068,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       activeSeat: 0,
       isUpdatingOrder: false,
       editCustomer: null,
+      pendingErrorCorrects: [],
       orderId: null,
       ...(type !== 'Dine In' ? { selectedTable: null, selectedRoom: null } : {}),
       ...(followDefault ? { selectedCustomer: resolveDefaultCustomer(type, posProfile) } : {}),
@@ -1269,6 +1283,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           } : null,
           customerSource: 'order',
           isUpdatingOrder: true,
+          pendingErrorCorrects: get().orderId === order.name ? get().pendingErrorCorrects : [],
           orderId: order.name,
           originalSentItems: order.items.map((item) => ({
             invoice_item_name: item.name,
@@ -1309,6 +1324,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
                 customerSource: 'auto' as CustomerSource,
               }),
           isUpdatingOrder: false,
+          pendingErrorCorrects: get().orderId === (order?.name || null) ? get().pendingErrorCorrects : [],
           orderId: order?.name || null,
           noOfPax: checkCovers(order),
           lastModifiedTime: order?.modified || null,
@@ -1330,6 +1346,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         customerSource: 'auto',
         isUpdatingOrder: false,
         editCustomer: null,
+        pendingErrorCorrects: [],
         orderId: null,
         noOfPax: 1,
         lastModifiedTime: null,
@@ -1356,6 +1373,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       customerSource: 'auto',
       isUpdatingOrder: false,
       editCustomer: null,
+      pendingErrorCorrects: [],
       orderId: null,
       noOfPax: 1,
       lastModifiedTime: null,
@@ -1373,6 +1391,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       orderLoading: false,
       editCustomer: orderId && customer ? { invoice: orderId, customer } : null,
       lastModifiedTime: modified ?? null,
+      pendingErrorCorrects: get().orderId === orderId ? get().pendingErrorCorrects : [],
       isUpdatingOrder: orderId !== null,
       orderId,
       originalSentItems: originalItems ?? [],
@@ -1413,6 +1432,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       selectedAggregator: null,
       isUpdatingOrder: false,
       editCustomer: null,
+      pendingErrorCorrects: [],
       orderId: null,
       originalSentItems: [],
       activeOrders: [],

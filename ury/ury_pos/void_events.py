@@ -1,0 +1,710 @@
+"""Append-only check-line history. Accounting documents remain the source of booked sales."""
+
+import json
+import math
+from collections import defaultdict
+from uuid import uuid4
+
+import frappe
+from frappe.utils import cint, flt, now_datetime
+
+AUDIT_ROLES = {"URY Manager", "URY Admin", "Accounts Manager", "Accounts User", "Auditor", "System Manager"}
+
+
+def audit_access():
+	return bool(AUDIT_ROLES.intersection(frappe.get_roles()))
+
+
+def line_snapshot(row, before, after, void_type=None):
+	held = cint(row.get("ury_held"))
+	kind = void_type or ("Error Correct" if held else "Item Void")
+	quantity = before - after
+	rate = flt(row.get("rate"))
+	denominator = abs(flt(row.get("qty"))) or 1
+	gross = abs(flt(row.get("amount"))) / denominator if row.get("amount") is not None else rate
+	net = abs(flt(row.get("net_amount"))) / denominator if row.get("net_amount") is not None else gross
+	return dict(
+		void_type=kind,
+		action={
+			"Item Void": "Reduce Sent Qty" if after else "Void Sent Item",
+			"Error Correct": "Unsent Removal",
+			"Cancelled Check": "Cancel Check",
+			"Post-Close Reversal": "Return",
+		}[kind],
+		invoice_item=row.get("name"),
+		line_key=row.get("reservation_line_key"),
+		parent_line_key=row.get("custom_parent_line_key"),
+		item_code=row.get("item_code"),
+		item_name=row.get("item_name"),
+		item_group=row.get("item_group"),
+		uom=row.get("uom"),
+		is_modifier=cint(row.get("custom_is_modifier") or bool(row.get("custom_parent_line_key"))),
+		qty_before=before,
+		qty_after=after,
+		qty_voided=quantity,
+		unit_rate=rate,
+		voided_amount=gross * quantity,
+		voided_net_amount=net * quantity,
+		tax_amount=(gross - net) * quantity,
+		was_sent=int(not held),
+		source="Server",
+	)
+
+
+def snapshot_taxes(invoice, rows):
+	"""Use ERPNext's item-level base-currency tax amounts before the invoice is rebuilt."""
+	details = invoice.get("item_wise_tax_details") or []
+	if not details:
+		return
+	base_tax = defaultdict(float)
+	signs = {
+		t.get("name"): -1 if t.get("add_deduct_tax") == "Deduct" else 1 for t in invoice.get("taxes") or []
+	}
+	for detail in details:
+		base_tax[detail.get("item_row")] += flt(detail.get("amount")) * signs.get(detail.get("tax_row"), 1)
+	quantities = {r.get("name"): abs(flt(r.get("qty"))) for r in invoice.get("items") or []}
+	conversion = flt(invoice.get("conversion_rate")) or 1
+	for row in rows:
+		key = row["invoice_item"]
+		if quantities.get(key):
+			row["tax_amount"] = abs(base_tax[key]) * row["qty_voided"] / quantities[key] / conversion
+
+
+def client_corrections(payload):
+	if isinstance(payload, str):
+		if len(payload) > 65536:
+			return []
+		try:
+			payload = json.loads(payload)
+		except ValueError:
+			return []
+	result = []
+	for row in payload[:50] if isinstance(payload, list) else ():
+		if not isinstance(row, dict):
+			continue
+		code = row.get("item_code")
+		if not isinstance(code, str) or not code or len(code) > 140:
+			continue
+		try:
+			qty, rate = float(row["qty"]), float(row.get("rate", 0))
+		except (ValueError, KeyError, TypeError, OverflowError):
+			continue
+		if not (0 < qty <= 1e9 and 0 <= rate <= 1e12 and math.isfinite(qty * rate)):
+			continue
+		master = frappe.db.get_value("Item", code, ["name", "item_name"], as_dict=True)
+		if not master:
+			continue
+		event = line_snapshot(
+			dict(item_code=code, item_name=master.get("item_name"), qty=qty, rate=rate, ury_held=1), qty, 0
+		)
+		result.append(dict(event, source="Client Reported"))
+	return result
+
+
+def _last_consumed_log(reference_name, privilege, approver, approval_token):
+	if not privilege or not approver:
+		return None
+	privileges = [privilege, "void_sent_item"] if privilege == "reduce_sent_qty" else [privilege]
+	filters = dict(
+		reference_name=reference_name,
+		privilege=["in", privileges],
+		outcome="Consumed",
+		requester=frappe.session.user,
+		approver=approver,
+	)
+	if approval_token:
+		from ury.ury_pos import override
+
+		isolated_read = getattr(override, "_with_isolated_db", None)
+		if isolated_read:
+			# The token service committed this immutable row independently. The
+			# invoice transaction still sees its original consistent snapshot.
+			digest = override._token_digest(approval_token.strip())
+			rows = isolated_read(
+				lambda db: db.sql(
+					"""
+                SELECT name, privilege FROM `tabPOS Authorisation Log`
+                WHERE consumed_token_hash=%s AND reference_name=%s AND outcome='Consumed'
+                  AND requester=%s AND approver=%s
+            """,
+					(digest, reference_name, frappe.session.user, approver),
+					as_dict=True,
+				)
+			)
+			if not rows:
+				frappe.throw("Could not resolve the consumed POS approval.")
+			return rows[0]
+	logs = frappe.get_all(
+		"POS Authorisation Log",
+		filters=filters,
+		fields=["name", "privilege"],
+		order_by="creation desc",
+		limit_page_length=1,
+	)
+	return logs[0] if logs else None
+
+
+def _ticket_lines(names):
+	tickets = defaultdict(list)
+	if names:
+		rows = frappe.get_all(
+			"URY KOT Items",
+			filters={"parenttype": "URY KOT", "parent": ["in", names]},
+			fields=["parent", "item", "reservation_line_key"],
+		)
+		for row in rows:
+			tickets[row.get("item")].append((row.get("reservation_line_key"), row.get("parent")))
+	return tickets
+
+
+def _ticket_for(event, mapping):
+	matches = mapping.get(event["item_code"], [])
+	exact = [name for key, name in matches if key and key == event["line_key"]]
+	return next(iter(exact), None) or (matches[0][1] if len({n for _, n in matches}) == 1 else None)
+
+
+def snapshot_disposition(invoice, rows):
+	"""Capture served state and taxes while the original invoice and KOTs are intact."""
+	snapshot_taxes(invoice, rows)
+	served = {}
+	if any(row["was_sent"] for row in rows):
+		names = frappe.get_all(
+			"URY KOT",
+			filters={
+				"invoice": invoice.get("return_against") or invoice.name,
+				"type": ["in", ["New Order", "Order Modified"]],
+				"order_status": "Served",
+			},
+			fields=["name", "order_status", "type"],
+		)
+		served = _ticket_lines([r.name for r in names if r.get("order_status") == "Served"])
+	for row in rows:
+		row["after_served"] = int(
+			bool(
+				row["was_sent"]
+				and any(
+					not key or not row["line_key"] or key == row["line_key"]
+					for key, _ in served.get(row["item_code"], [])
+				)
+			)
+		)
+
+
+def record_void_events(
+	invoice,
+	rows,
+	*,
+	privilege=None,
+	reason=None,
+	approver=None,
+	kots=(),
+	waste=None,
+	log_reference=None,
+	approval_token=None,
+):
+	if not rows:
+		return
+	from ury.ury_pos.till_controls import _resolve_open_shift
+
+	profile = frappe.get_doc("POS Profile", invoice.get("pos_profile"))
+	opening = _resolve_open_shift(profile, required=False)
+	actor = frappe.session.user
+	reason = reason or {}
+	log = _last_consumed_log(log_reference or invoice.name, privilege, approver, approval_token)
+	cancel_tickets = _ticket_lines(kots or [])
+	group, time = str(uuid4()), now_datetime()
+	for row in rows:
+		correction = row["void_type"] == "Error Correct"
+		approved = None if correction else approver
+		sent = row["was_sent"]
+		is_waste = bool(sent and reason.get("is_waste") and not correction)
+		values = {
+			k: invoice.get(k)
+			for k in (
+				"company",
+				"branch",
+				"pos_profile",
+				"restaurant_table",
+				"waiter",
+				"order_type",
+				"currency",
+			)
+		}
+		values.update(
+			row,
+			invoice=invoice.name,
+			against_invoice=invoice.get("return_against"),
+			conversion_rate=flt(invoice.get("conversion_rate")) or 1,
+			event_group=group,
+			event_time=time,
+			pos_opening_entry=opening.name if opening else None,
+			requested_by=actor,
+			approved_by=approved,
+			business_date=invoice.get("custom_business_date") or invoice.get("posting_date"),
+			privilege=(log.get("privilege") if log else privilege) if approved else None,
+			approval_mode=("Own Privilege" if approved == actor else "Manager PIN") if approved else "None",
+			authorisation_log=log.name if approved and log else None,
+			reason_code=None if correction else reason.get("code"),
+			reason_text=None if correction else reason.get("description"),
+			reason_note=None if correction else reason.get("note"),
+			is_waste=int(is_waste),
+			waste_stock_entry=waste if is_waste else None,
+			kot=_ticket_for(row, cancel_tickets) if sent else None,
+			in_sales_ledger=int(row["void_type"] == "Post-Close Reversal"),
+		)
+		values["base_voided_amount"] = values["voided_amount"] * values["conversion_rate"]
+		doc = frappe.get_doc(dict(doctype="POS Void Event", **values))
+		if approved and approval_token and log:
+			# Validated on a fresh snapshot above. Validate all other links normally.
+			doc.authorisation_log = None
+			doc.flags.pos_void_verified_log = log.name
+		doc.flags.pos_void_server_insert = True
+		doc.insert(ignore_permissions=True)
+
+
+def record_reversal(
+	invoice,
+	action,
+	reason,
+	approver,
+	privilege="return",
+	log_reference=None,
+	remaining=None,
+	approval_token=None,
+):
+	rows = [
+		dict(line_snapshot(row, abs(flt(row.get("qty"))), 0, "Post-Close Reversal"), action=action)
+		for row in invoice.items
+		if flt(row.get("qty"))
+	]
+	snapshot_disposition(invoice, rows)
+	if remaining:
+		for event, row in zip(rows, (r for r in invoice.items if flt(r.get("qty"))), strict=True):
+			original = row.get("pos_invoice_item")
+			if original in remaining:
+				event["qty_before"] = remaining[original]
+				event["qty_after"] = event["qty_before"] - event["qty_voided"]
+	record_void_events(
+		invoice,
+		rows,
+		reason=reason,
+		approver=approver,
+		privilege=privilege,
+		approval_token=approval_token,
+		log_reference=log_reference or invoice.get("return_against") or invoice.get("pos_profile"),
+	)
+
+
+def _decoded(value):
+	try:
+		return json.loads(value or "{}") if isinstance(value, str) else value or {}
+	except (ValueError, TypeError):
+		return {}
+
+
+def _legacy_row(doc, row, before, after, when, owner, kind):
+	qty = before - after
+	rate = row.get("rate")
+	return dict(
+		invoice=doc.name,
+		void_type=kind,
+		source="Legacy Reconstructed",
+		event_time=when,
+		requested_by=owner,
+		item_code=row.get("item_code"),
+		item_name=row.get("item_name"),
+		invoice_item=row.get("name"),
+		line_key=row.get("reservation_line_key"),
+		parent_line_key=row.get("custom_parent_line_key"),
+		qty_before=before,
+		qty_after=after,
+		qty_voided=qty,
+		unit_rate=rate,
+		voided_amount=qty * flt(rate) if rate is not None else None,
+		currency=doc.get("currency"),
+		approved_by=None,
+	)
+
+
+def legacy_lines(doc):
+	from frappe.utils import get_datetime
+
+	versions = frappe.get_all(
+		"Version",
+		filters={"ref_doctype": "POS Invoice", "docname": doc.name},
+		fields=["data", "creation", "owner"],
+		order_by="creation desc",
+	)
+	state = {r.get("name"): dict(r.as_dict() if hasattr(r, "as_dict") else r) for r in doc.get("items") or []}
+	result = []
+	for version in versions:
+		data = _decoded(version.get("data"))
+		# sync_order may recreate child names even for retained lines. Pair added
+		# and removed rows by the persisted reservation identity within this Version.
+		added = {
+			row["reservation_line_key"]: row
+			for field, row in data.get("added", [])
+			if field == "items" and row.get("reservation_line_key")
+		}
+		for field, row in data.get("removed", []):
+			if field != "items" or flt(row.get("qty")) <= 0:
+				continue
+			state[row["name"]] = row
+			replacement = added.get(row.get("reservation_line_key"), {})
+			before = flt(row["qty"])
+			after = flt(replacement.get("qty")) if replacement.get("item_code") == row.get("item_code") else 0
+			if after < before:
+				result.append(
+					_legacy_row(
+						doc,
+						row,
+						before,
+						after,
+						version.creation,
+						version.owner,
+						"Error Correct" if cint(row.get("ury_held")) else "Item Void",
+					)
+				)
+		for field, _, name, diffs in data.get("row_changed", []):
+			if field != "items":
+				continue
+			row = state.setdefault(name, {"name": name})
+			old = {key: before for key, before, after in diffs}
+			row.update(old)
+			for key, before, after in diffs:
+				if key == "qty" and flt(before) > flt(after):
+					result.append(
+						_legacy_row(
+							doc,
+							row,
+							flt(before),
+							flt(after),
+							version.creation,
+							version.owner,
+							"Error Correct" if cint(row.get("ury_held")) else "Item Void",
+						)
+					)
+		for field, row in data.get("added", []):
+			if field == "items":
+				state.pop(row.get("name"), None)
+	if cint(doc.get("docstatus")) == 2:
+		for row in doc.get("items") or []:
+			if flt(row.get("qty")) > 0:
+				event = _legacy_row(
+					doc, row, flt(row.get("qty")), 0, doc.get("modified"), None, "Cancelled Check"
+				)
+				result.append(
+					dict(
+						event,
+						reason_text=doc.get("cancel_reason"),
+						approved_by=doc.get("custom_return_approver"),
+					)
+				)
+	logs = frappe.get_all(
+		"POS Authorisation Log",
+		filters={
+			"reference_name": doc.name,
+			"reference_doctype": "POS Invoice",
+			"outcome": "Consumed",
+			"privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]],
+		},
+		fields=["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
+	)
+	tickets = frappe.get_all(
+		"URY KOT",
+		filters={"invoice": doc.name, "type": ["in", ["Cancelled", "Partially cancelled"]]},
+		fields=[
+			"name",
+			"creation",
+			"type",
+			"comments",
+			"custom_void_reason_code",
+			"custom_waste_stock_entry",
+		],
+	)
+	ticket_rows = {k.name: frappe.get_doc("URY KOT", k.name).get("kot_items") or [] for k in tickets}
+	ticket_items = {name: {r.get("item") for r in rows} for name, rows in ticket_rows.items()}
+	for kot in tickets:
+		if kot.type != "Partially cancelled":
+			continue
+		version_codes = {
+			r["item_code"]
+			for r in result
+			if r["void_type"] == "Item Void"
+			and r["event_time"]
+			and abs((get_datetime(r["event_time"]) - get_datetime(kot.creation)).total_seconds()) <= 5
+		}
+		for item in ticket_rows[kot.name]:
+			if item.get("item") in version_codes or flt(item.get("cancelled_qty")) <= 0:
+				continue
+			result.append(
+				dict(
+					invoice=doc.name,
+					void_type="Item Void",
+					source="Legacy Reconstructed",
+					event_time=kot.creation,
+					item_code=item.get("item"),
+					item_name=item.get("item_name"),
+					line_key=item.get("reservation_line_key"),
+					parent_line_key=item.get("parent_line_key"),
+					qty_before=None,
+					qty_after=None,
+					qty_voided=flt(item.get("cancelled_qty")),
+					unit_rate=None,
+					voided_amount=None,
+					kot=kot.name,
+					reason_code=kot.get("custom_void_reason_code"),
+					reason_text=kot.get("comments"),
+					waste_stock_entry=kot.get("custom_waste_stock_entry"),
+				)
+			)
+	for row in result:
+		when = row.get("event_time")
+		if not when:
+			continue
+
+		def nearby(time):
+			return time and abs((get_datetime(time) - get_datetime(when)).total_seconds()) <= 5
+
+		matches = []
+		for log in logs:
+			claim = _decoded(log.get("claim_values"))
+			codes = {
+				entry.get("item_code")
+				for entry in [claim, *claim.get("reductions", []), *claim.get("lines", [])]
+			}
+			cancel = row["void_type"] == "Cancelled Check" and log.privilege == "cancel_check"
+			if nearby(log.event_time) and (cancel or row.get("item_code") and row["item_code"] in codes):
+				matches.append(log)
+		if len(matches) == 1:
+			log = matches[0]
+			row.update(
+				authorisation_log=log.name,
+				requested_by=log.requester,
+				approved_by=log.approver,
+				reason_text=log.reason,
+			)
+		candidates = [
+			k for k in tickets if nearby(k.creation) and row.get("item_code") in ticket_items[k.name]
+		]
+		if len(candidates) == 1:
+			kot = candidates[0]
+			row.update(
+				kot=kot.name,
+				reason_code=kot.custom_void_reason_code,
+				reason_text=kot.comments or row.get("reason_text"),
+				waste_stock_entry=kot.custom_waste_stock_entry,
+			)
+	return result
+
+
+def check_lines(doc):
+	rows = frappe.get_all(
+		"POS Void Event", filters={"invoice": doc.name}, fields=["*"], order_by="event_time, creation, name"
+	)
+	if not rows and doc.get("creation"):
+		from frappe.utils import get_datetime
+
+		cutoff = frappe.db.get_default("ury_void_events_since")
+		if not cutoff or get_datetime(doc.creation) < get_datetime(cutoff):
+			rows = legacy_lines(doc)
+	return rows
+
+
+@frappe.whitelist()
+def get_check_void_lines(invoice):
+	from ury.ury_pos.api import _closed_branch, _closed_invoice
+	from ury.ury.doctype.ury_order.ury_order import _enforce_order_access
+
+	doc = frappe.get_doc("POS Invoice", invoice)
+	if doc.docstatus:
+		doc = _closed_invoice(invoice, _closed_branch(audit=True), allow_cancelled=True)
+	else:
+		doc.check_permission("read")
+		_enforce_order_access(doc, require_modify=False)
+	rows = check_lines(doc)
+	return rows if audit_access() else [r for r in rows if r.get("void_type") != "Error Correct"]
+
+
+def _aggregate(event_filters, headers, audit):
+	summary = {
+		k: dict(count=0, value=0) for k in ("error_corrects", "item_voids", "cancelled_checks", "returns")
+	}
+	summary["item_voids"]["manager_pin_count"] = 0
+	groups = {
+		k: defaultdict(lambda: dict(count=0, value=0)) for k in ("reason_code", "requested_by", "approved_by")
+	}
+	events = frappe.get_all(
+		"POS Void Event",
+		filters=dict(event_filters, in_sales_ledger=0),
+		fields=["void_type", "voided_amount", "reason_code", "requested_by", "approved_by", "approval_mode"],
+	)
+	for event in events:
+		key = {"Error Correct": "error_corrects", "Item Void": "item_voids"}.get(event.void_type)
+		if key:
+			summary[key]["count"] += 1
+			summary[key]["value"] += flt(event.voided_amount)
+			if key == "item_voids" and event.approval_mode == "Manager PIN":
+				summary[key]["manager_pin_count"] += 1
+		for field, groups_by_name in groups.items():
+			name = event.get(field)
+			if name:
+				groups_by_name[name]["count"] += 1
+				groups_by_name[name]["value"] += flt(event.voided_amount)
+	gross = 0
+	for doc in headers:
+		if doc.docstatus == 2:
+			key = "cancelled_checks"
+		elif doc.is_return:
+			key = "returns"
+		else:
+			gross += flt(doc.grand_total)
+			continue
+		summary[key]["count"] += 1
+		summary[key]["value"] += abs(flt(doc.grand_total))
+	for field, key in [
+		("reason_code", "top_reasons"),
+		("requested_by", "by_employee"),
+		("approved_by", "by_approver"),
+	]:
+		if audit or field == "reason_code":
+			summary[key] = [
+				dict(name=name, **values)
+				for name, values in sorted(
+					groups[field].items(), key=lambda pair: (-pair[1]["value"], pair[0])
+				)
+			]
+	summary["percent_of_gross"] = 100 * summary["item_voids"]["value"] / gross if gross else 0
+	return summary
+
+
+@frappe.whitelist()
+def shift_void_summary(pos_opening_entry=None, pos_profile=None):
+	from ury.ury_pos.api import getBranch
+	from ury.ury_pos.till_controls import _resolve_open_shift
+
+	if not pos_profile and not pos_opening_entry:
+		own_shifts = frappe.get_list(
+			"POS Opening Entry",
+			filters={"user": frappe.session.user, "status": "Open", "docstatus": 1},
+			pluck="name",
+			order_by="period_start_date desc",
+			limit_page_length=1,
+		)
+		if not own_shifts:
+			frappe.throw("No open shift for this user.", frappe.PermissionError)
+		pos_opening_entry = own_shifts[0]
+	if not pos_profile and pos_opening_entry:
+		pos_profile = frappe.db.get_value("POS Opening Entry", pos_opening_entry, "pos_profile")
+	profile = frappe.get_doc("POS Profile", pos_profile)
+	audit = audit_access()
+	opening = (
+		frappe.db.get_value(
+			"POS Opening Entry",
+			pos_opening_entry,
+			[
+				"name",
+				"pos_profile",
+				"company",
+				"user",
+				"status",
+				"period_start_date",
+				"period_end_date",
+				"docstatus",
+			],
+			as_dict=True,
+		)
+		if pos_opening_entry
+		else _resolve_open_shift(profile, required=False)
+	)
+	if (
+		not opening
+		or opening.pos_profile != profile.name
+		or opening.docstatus != 1
+		or opening.company != profile.company
+		or not frappe.has_permission("POS Profile", "read", doc=profile)
+		or profile.get("branch") != getBranch()
+		or not audit
+		and (
+			"URY Cashier" not in frappe.get_roles()
+			or opening.user != frappe.session.user
+			or opening.status != "Open"
+		)
+	):
+		frappe.throw("Not permitted to read this shift.", frappe.PermissionError)
+	# New events pin the exact opening, including on shared tills. Count check
+	# headers once even when their audit group contains several lines.
+	events = frappe.get_all(
+		"POS Void Event",
+		filters={
+			"pos_opening_entry": opening.name,
+			"void_type": ["in", ["Cancelled Check", "Post-Close Reversal"]],
+		},
+		pluck="invoice",
+		order_by="invoice",
+		distinct=True,
+	)
+	header_fields = ["name", "docstatus", "is_return", "grand_total"]
+	scope = dict(company=opening.company, pos_profile=profile.name, docstatus=["in", [1, 2]])
+	headers = (
+		frappe.get_list(
+			"POS Invoice", filters=dict(scope, name=["in", events]), fields=header_fields, limit_page_length=0
+		)
+		if events
+		else []
+	)
+	# Historical invoices lack an event-opening link. Use their time and till
+	# holder, then exclude any invoice recorded against another opening.
+	start, end = opening.period_start_date, opening.get("period_end_date") or now_datetime()
+	legacy = frappe.get_list(
+		"POS Invoice",
+		filters=dict(scope, cashier=opening.user, modified=["between", [start, end]]),
+		fields=header_fields,
+		limit_page_length=0,
+	)
+	candidates = [r for r in legacy if r.docstatus == 2 or r.is_return]
+	if candidates:
+		recorded = set(
+			frappe.get_all(
+				"POS Void Event",
+				filters={
+					"invoice": ["in", [r.name for r in candidates]],
+					"void_type": ["in", ["Cancelled Check", "Post-Close Reversal"]],
+				},
+				pluck="invoice",
+				order_by="invoice",
+				distinct=True,
+			)
+		)
+		headers.extend(r for r in candidates if r.name not in recorded)
+	return _aggregate({"pos_opening_entry": opening.name}, headers, audit)
+
+
+@frappe.whitelist()
+def business_date_void_summary(branch, business_date):
+	from ury.ury.report_api.utils import require_manager
+
+	require_manager()
+	company = frappe.db.get_value("Branch", branch, "company")
+	if not (
+		company
+		and frappe.has_permission("Branch", "read", doc=branch)
+		and frappe.has_permission("Company", "read", doc=company)
+	):
+		frappe.throw("Not permitted to read this branch.", frappe.PermissionError)
+	scope = dict(company=company, branch=branch, docstatus=["in", [1, 2]])
+	fields = ["docstatus", "is_return", "grand_total"]
+	dates = [{"posting_date": business_date}]
+	if frappe.get_meta("POS Invoice").has_field("custom_business_date"):
+		dates = [
+			{"custom_business_date": business_date},
+			{"custom_business_date": ["is", "not set"], "posting_date": business_date},
+		]
+	headers = [
+		row
+		for date_filter in dates
+		for row in frappe.get_list(
+			"POS Invoice", filters={**scope, **date_filter}, fields=fields, limit_page_length=0
+		)
+	]
+	return _aggregate(dict(company=company, branch=branch, business_date=business_date), headers, True)

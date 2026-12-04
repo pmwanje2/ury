@@ -1,0 +1,470 @@
+{
+ "doctype": "DocType",
+ "name": "POS Void Event",
+ "module": "URY",
+ "autoname": "hash",
+ "track_changes": 0,
+ "is_submittable": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "void_type",
+  "action",
+  "privilege",
+  "source",
+  "in_sales_ledger",
+  "event_group",
+  "event_time",
+  "company",
+  "branch",
+  "pos_profile",
+  "pos_opening_entry",
+  "business_date",
+  "invoice",
+  "against_invoice",
+  "restaurant_table",
+  "order_type",
+  "waiter",
+  "invoice_item",
+  "line_key",
+  "parent_line_key",
+  "item_code",
+  "item_name",
+  "item_group",
+  "is_modifier",
+  "uom",
+  "qty_before",
+  "qty_after",
+  "qty_voided",
+  "currency",
+  "conversion_rate",
+  "unit_rate",
+  "voided_amount",
+  "voided_net_amount",
+  "tax_amount",
+  "base_voided_amount",
+  "was_sent",
+  "after_served",
+  "is_waste",
+  "waste_stock_entry",
+  "kot",
+  "reason_code",
+  "reason_text",
+  "reason_note",
+  "requested_by",
+  "approved_by",
+  "approval_mode",
+  "authorisation_log"
+ ],
+ "fields": [
+  {
+   "fieldname": "void_type",
+   "label": "Void Type",
+   "fieldtype": "Select",
+   "options": "Error Correct\nItem Void\nCancelled Check\nPost-Close Reversal",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "action",
+   "label": "Action",
+   "fieldtype": "Select",
+   "options": "Unsent Removal\nVoid Sent Item\nReduce Sent Qty\nCancel Check\nReturn\nVoid Closed Check\nReopen Adjust",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "privilege",
+   "label": "Privilege",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "source",
+   "label": "Source",
+   "fieldtype": "Select",
+   "options": "Server\nClient Reported",
+   "read_only": 1,
+   "set_only_once": 1,
+   "default": "Server"
+  },
+  {
+   "fieldname": "in_sales_ledger",
+   "label": "In Sales Ledger",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "set_only_once": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "event_group",
+   "label": "Event Group",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "event_time",
+   "label": "Event Time",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "company",
+   "label": "Company",
+   "fieldtype": "Link",
+   "options": "Company",
+   "read_only": 1,
+   "set_only_once": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "branch",
+   "label": "Branch",
+   "fieldtype": "Link",
+   "options": "Branch",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "pos_profile",
+   "label": "Pos Profile",
+   "fieldtype": "Link",
+   "options": "POS Profile",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "pos_opening_entry",
+   "label": "Pos Opening Entry",
+   "fieldtype": "Link",
+   "options": "POS Opening Entry",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "business_date",
+   "label": "Business Date",
+   "fieldtype": "Date",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "invoice",
+   "label": "Invoice",
+   "fieldtype": "Link",
+   "options": "POS Invoice",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "against_invoice",
+   "label": "Against Invoice",
+   "fieldtype": "Link",
+   "options": "POS Invoice",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "restaurant_table",
+   "label": "Restaurant Table",
+   "fieldtype": "Link",
+   "options": "URY Table",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "order_type",
+   "label": "Order Type",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "waiter",
+   "label": "Waiter",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "invoice_item",
+   "label": "Invoice Item",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "line_key",
+   "label": "Line Key",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "parent_line_key",
+   "label": "Parent Line Key",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "item_code",
+   "label": "Item Code",
+   "fieldtype": "Link",
+   "options": "Item",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "item_name",
+   "label": "Item Name",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "item_group",
+   "label": "Item Group",
+   "fieldtype": "Link",
+   "options": "Item Group",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "is_modifier",
+   "label": "Is Modifier",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "uom",
+   "label": "Uom",
+   "fieldtype": "Link",
+   "options": "UOM",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "qty_before",
+   "label": "Qty Before",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "qty_after",
+   "label": "Qty After",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "qty_voided",
+   "label": "Qty Voided",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "currency",
+   "label": "Currency",
+   "fieldtype": "Link",
+   "options": "Currency",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "conversion_rate",
+   "label": "Conversion Rate",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "unit_rate",
+   "label": "Unit Rate",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "set_only_once": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "voided_amount",
+   "label": "Voided Amount",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "set_only_once": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "voided_net_amount",
+   "label": "Voided Net Amount",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "set_only_once": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "tax_amount",
+   "label": "Tax Amount",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "set_only_once": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "base_voided_amount",
+   "label": "Base Voided Amount",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "was_sent",
+   "label": "Was Sent",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "after_served",
+   "label": "After Served",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "is_waste",
+   "label": "Is Waste",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "waste_stock_entry",
+   "label": "Waste Stock Entry",
+   "fieldtype": "Link",
+   "options": "Stock Entry",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "kot",
+   "label": "Kot",
+   "fieldtype": "Link",
+   "options": "URY KOT",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "reason_code",
+   "label": "Reason Code",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "reason_text",
+   "label": "Reason Text",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "reason_note",
+   "label": "Reason Note",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "requested_by",
+   "label": "Requested By",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "approved_by",
+   "label": "Approved By",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "set_only_once": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "approval_mode",
+   "label": "Approval Mode",
+   "fieldtype": "Select",
+   "options": "None\nOwn Privilege\nManager PIN",
+   "read_only": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "authorisation_log",
+   "label": "Authorisation Log",
+   "fieldtype": "Link",
+   "options": "POS Authorisation Log",
+   "read_only": 1,
+   "set_only_once": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "URY Admin",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "URY Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "report": 1,
+   "export": 0
+  }
+ ]
+}

@@ -30,9 +30,9 @@ const OrderStatusSidebar = ({
   return <SidePane id="orders-status" title={t('orders.status_title')} user={getSessionUser()} disabled={disabled}
     labels={{collapse:t('side_pane.collapse'), expand:t('side_pane.expand'), resize:t('side_pane.resize')}}
     listClassName="flex flex-row flex-wrap gap-1 lg:flex-col lg:flex-nowrap"
-    footer={settledHref && <Link className="flex min-h-11 items-center gap-2 rounded-md p-2 text-blue-700" to={settledHref} title={t('orders.settled_closed')}>
+    footer={settledHref && <><Link className="flex min-h-11 items-center gap-2 rounded-md p-2 text-blue-700" to={settledHref} title={t('orders.settled_closed')}>
       <Archive size={16} /><span className="[[data-collapsed=true]_&]:sr-only">{t('orders.settled_closed')}</span>
-    </Link>}>
+    </Link><Link className="block p-2 text-red-800" to={settledHref+'?status=cancelled'}>{t('inquiry.Cancelled')}</Link></>}>
     {statusTypes.map(({value}) => {
       const status = value as OrderStatusType;
       const Icon = icons[status];

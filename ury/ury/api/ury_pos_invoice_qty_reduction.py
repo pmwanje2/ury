@@ -393,6 +393,10 @@ def reduce_order_item_qty(
 			for line in _line_keyed_items(_kitchen_snapshot([row])).values():
 				cancel_payload.append({**line, "qty": after - before})
 
+	from ury.ury_pos.void_events import line_snapshot, record_void_events, snapshot_disposition
+
+	audit_rows = [line_snapshot(row, before, after) for row, before, after in updates]
+	snapshot_disposition(pos_invoice, audit_rows)
 	# Apply the reduction (or full removal) to the invoice, bypassing
 	# validate_invoice's post-print guard for exactly this legitimate write.
 	frappe.flags.ury_qty_reduction = True
@@ -454,6 +458,8 @@ def reduce_order_item_qty(
 				approver=approver,
 			)
 
+	record_void_events(pos_invoice, audit_rows, privilege=privilege if sent_updates else None,
+	                   reason=reason_info, approver=approver, kots=created_kot_names, waste=waste_stock_entry, approval_token=approval_token)
 	modified = pos_invoice.get("modified")
 	if sent_updates:
 		modified = frappe.db.get_value("POS Invoice", invoice_id, "modified")

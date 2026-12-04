@@ -68,6 +68,7 @@ export function resolveOfflineModeConfig(
 }
 export interface OfflineUser { name: string; roles: string[] }
 export interface OfflineRound {
+  error_corrects?: import('../store/pos-store').ErrorCorrect[];
   seat_names?: Record<number, string>;
   round_id: string;
   items: Array<{ item: string; item_name: string; qty: number; rate: number; comment?: string; ury_held?: number; reservation_line_key?: string }>;
@@ -82,6 +83,7 @@ export function roundItems<T extends { reservation_line_key?: string }>(items: T
     ? { ...item, reservation_line_key: `${roundId}:${index}` } : item);
 }
 export interface OfflineOrder {
+  error_corrects?: OfflineRound['error_corrects'];
   seat_names?: Record<number, string>;
   pos_profile: string; customer?: string; cashier?: string; owner?: string; waiter?: string;
   items: OfflineRound['items']; no_of_pax: number; invoice: string | null; last_invoice: string | null;
@@ -393,7 +395,7 @@ export class OfflineOutbox {
     return entry;
   }
   private round(order: OfflineOrder, expected: number, roundId = uuid()): OfflineRound {
-    return { seat_names: order.seat_names, items: roundItems(structuredClone(order.items), roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
+    return { error_corrects: order.error_corrects, seat_names: order.seat_names, items: roundItems(structuredClone(order.items), roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
   }
   // One open check per table, same as the server. A caller-supplied client id
   // keeps the total it was given (already cumulative). Auto-bind adds the new
@@ -601,6 +603,7 @@ export class OfflineOutbox {
             while (entry.next_round < entry.rounds.length) {
               const round = entry.rounds[entry.next_round];
               const reply = await this.call('ury.ury.doctype.ury_order.ury_order.sync_order', { ...entry.order,
+                error_corrects: round.error_corrects,
                 seat_names: round.seat_names ?? (entry.next_round === 0 ? entry.order.seat_names : undefined),
                 items: round.items, invoice: entry.server_invoice || null, last_invoice: entry.server_invoice || null,
                 client_order_id: entry.client_order_id, round_id: round.round_id, captured_at: round.captured_at,

@@ -1,3 +1,4 @@
+import {OpenVoidLines} from './VoidLines';
 import { useShiftState } from '../lib/shift-state';
 import { hasTillRole } from '../lib/home-route';
 import { checkCovers } from '../lib/check-covers';
@@ -58,7 +59,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   availabilityMap?: MenuAvailability;
 }) => {
   const { 
-    activeOrders,
+    activeOrders, pendingErrorCorrects,
     activeSeat = 0,
     categories = [],
     categoriesDerived,
@@ -387,7 +388,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
       const submission = await submitOrderOfflineAware({
         profile: posProfile,
         user,
-        order: target ? { ...target.order, seat_names: orderData.seat_names, items: orderData.items } : orderData,
+        order: target ? { ...target.order, error_corrects:orderData.error_corrects, seat_names: orderData.seat_names, items: orderData.items } : orderData,
         total: total + (target ? target.rounds[target.rounds.length - 1].expected_total : 0),
         clientOrderId: target?.client_order_id,
         onlineSubmit: (ids) =>
@@ -561,6 +562,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
       }
 
       const orderData: SyncOrderRequest = {
+        ...(pendingErrorCorrects?.length && {error_corrects:pendingErrorCorrects}),
         items: activeOrders.map(item => ({
           ...(item.invoiceItemName ? { name: item.invoiceItemName } : {}),
           ...(posProfile.ury_enable_hold_fire || item.ury_held ? { ury_held: item.ury_held || 0 } : {}),
@@ -1069,6 +1071,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                 </div>
               );
             })}
+            {!!activeOrders.length && orderId && <OpenVoidLines invoice={orderId} revision={lastModifiedTime} currency={posProfile?.currency} />}
             {unsent.length > 0 && (
               <Button
                 onClick={() => unsent.forEach(row => removeFromOrder(row.uniqueId!))}
@@ -1323,6 +1326,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
           <button disabled={!reason.trim()}>{t('floor.apply_reason')}</button>
         </form>
       </div>}
+      {!activeOrders.length && orderId && <OpenVoidLines invoice={orderId} revision={lastModifiedTime} currency={posProfile?.currency} />}
       {voidLine?.invoiceItemName && orderId && posProfile && <VoidItemDialog open invoiceId={orderId} posProfile={posProfile.name}
         currency={activeCurrency} item={{ name: voidLine.invoiceItemName, item_code: voidLine.item, item_name: voidLine.name,
           qty: voidLine.quantity, rate: voidLine.price, reservation_line_key: voidLine.reservationLineKey }}

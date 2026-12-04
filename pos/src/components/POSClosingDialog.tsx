@@ -1,3 +1,4 @@
+import ShiftVoidSummary from './ShiftVoidSummary';
 import { saveOpeningFloat } from '../lib/next-opening-defaults';
 import { revokeConfirmedOpening } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
@@ -1464,6 +1465,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           data-testid="pos-closing-scroll-body"
           className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pb-4"
         >
+          {open && openingEntry && <ShiftVoidSummary profile={openingEntry.pos_profile} opening={openingEntry.name} currency={posProfile?.currency} />}
           {isLoading ? (
             <div className="flex items-center justify-center py-12">
               <Spinner message={t('pos_closing.loading')} />
