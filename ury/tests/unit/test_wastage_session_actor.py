@@ -39,42 +39,49 @@ def approval():
         "ury.ury.api.ury_issue_authorization": SimpleNamespace(ISSUE_AUTH_DOCTYPE="URY Issue Authorization"),
     }):
         spec.loader.exec_module(module)
-        yield framework, doc, module.approve_wastage
+        yield framework, doc, module
 
 
 def test_different_actor_refused(approval):
-    framework, doc, approve = approval
+    framework, doc, module = approval
     framework.session.user = "operator"
     with pytest.raises(PermissionError, match="signed-in user"):
-        approve("W1", actor="approver")
+        module.approve_wastage("W1", actor="approver")
     doc.submit.assert_not_called()
 
 
 def test_capturer_cannot_approve(approval):
-    _, doc, approve = approval
+    _, doc, module = approval
     doc.captured_by = "approver"
     with pytest.raises(PermissionError, match="another authorised approver"):
-        approve("W1")
+        module.approve_wastage("W1")
     doc.submit.assert_not_called()
 
 
-@pytest.mark.parametrize("session_user", ["Administrator", "manager"])
-def test_delegation_audits_both_users(approval, session_user):
-    framework, doc, approve = approval
-    framework.session.user = session_user
-    approve("W1", actor="approver")
-    framework.has_permission.assert_called_once_with("URY Wastage", "write", user="approver")
-    entry, = json.loads(doc.audit_log)
-    assert entry["actor"] == doc.approved_by == "approver"
-    assert entry.get("session_user") == session_user
-    doc.submit.assert_called_once()
+@pytest.mark.parametrize("decision", ["approve_wastage", "reject_wastage"])
+@pytest.mark.parametrize(("owner", "captured", "actor"), [
+    ("manager", "manager", "approver"),
+    ("manager", "production", None),
+    ("other", "MANAGER", None),
+])
+def test_signed_in_checker(approval, decision, owner, captured, actor):
+    framework, doc, module = approval
+    framework.session.user = "manager"
+    doc.owner, doc.captured_by = owner, captured
+    doc.save = Mock()
+    decide = getattr(module, decision)
+    with pytest.raises(PermissionError):
+        decide("W1", actor=actor)
+    doc.submit.assert_not_called()
+    doc.save.assert_not_called()
 
 
 def test_own_session_approves(approval):
-    framework, doc, approve = approval
-    approve("W1")
+    framework, doc, module = approval
+    module.approve_wastage("W1")
     framework.has_permission.assert_called_once_with("URY Wastage", "write", user="approver")
     assert doc.approved_by == framework.session.user
     assert doc.status == "Authorized"
     assert "session_user" not in json.loads(doc.audit_log)[0]
     doc.submit.assert_called_once()
+    assert doc.flags.wastage_approval
