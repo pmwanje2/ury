@@ -31,6 +31,7 @@ afterEach(() => {
 
 function setupClosingMocks(opts?: {
   solo?: boolean;
+  policyRequiresReason?: boolean;
   carryApproval?: boolean;
   blind?: boolean;
   tolerance?: number | null;
@@ -136,7 +137,7 @@ function setupClosingMocks(opts?: {
       return Promise.resolve({ message: [{ user: 'manager@example.com', full_name: 'Alex Manager' }] });
     }
     if (method === 'ury.ury_pos.override.privilege_policy') {
-      return Promise.resolve({ message: { may_perform: false, requires_reason: true } });
+      return Promise.resolve({ message: { may_perform: false, requires_reason: opts?.policyRequiresReason ?? true } });
     }
     if (method === 'ury.ury_pos.override.list_reasons') {
       return Promise.resolve({ message: opts?.reasons ?? [] });
@@ -276,6 +277,34 @@ describe('POSClosingDialog till controls (Over/Short PIN, Blind Close, Close Oth
     fireEvent.click(await screen.findByRole('button', {name: /Yes, Close POS/i}));
     await screen.findByText(/Retry later/i);
     expect(reason).toHaveValue('Manager handover');
+  });
+
+  it('binds the required handover reason to the PIN even when the privilege policy makes it optional', async () => {
+    const { postSpy } = setupClosingMocks({
+      policyRequiresReason: false,
+      openEntries: [{ name: 'OTHER', user: 'other', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till', is_own: false }],
+    });
+    const onClosingSubmitted = vi.fn();
+    render(<POSClosingDialog open requiredOpeningId="OTHER" onOpenChange={vi.fn()} onClosingSubmitted={onClosingSubmitted} />);
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '150000' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Close POS$/i }));
+    const reasonInput = await screen.findByRole('textbox', { name: /Reason/i });
+    for (const digit of ['2', '4', '6', '8']) {
+      fireEvent.click(await screen.findByRole('button', { name: digit }));
+    }
+    const approve = screen.getByRole('button', { name: /^Approve$/i });
+    expect(approve).toBeDisabled();
+    const reason = 'Cashier handed over the drawer';
+    fireEvent.change(reasonInput, { target: { value: reason } });
+    fireEvent.click(approve);
+    await waitFor(() => expect(onClosingSubmitted).toHaveBeenCalledOnce());
+    expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.override.authorise', expect.objectContaining({
+      privilege: 'close_other_till', reference_name: 'OTHER',
+      claim: { action: 'close_other_till', pos_profile: 'Main Till', pos_opening_entry: 'OTHER', opening_user: 'other', reason },
+    }));
+    expect(postSpy).toHaveBeenCalledWith('ury.ury_pos.till_controls.close_till_with_controls', expect.objectContaining({
+      pos_opening_entry: 'OTHER', close_other_approval_token: 'close-pin-tok-1', close_other_reason: reason,
+    }));
   });
 
   it('supports closing another person\'s till with ManagerApproval PIN and active POS Reason', async () => {
