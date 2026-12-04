@@ -64,6 +64,7 @@ describe("CancelledInvoices", () => {
     render(<CancelledInvoices />);
     await waitFor(() => {
       expect(screen.getByText("INV-001-link")).toBeInTheDocument();
+      expect(screen.getByRole("link", {name:"INV-001"})).toHaveAttribute("href","/pos/orders/settled?status=cancelled&check=INV-001");
       expect(screen.getByText("john")).toBeInTheDocument();
     });
   });
@@ -107,4 +108,22 @@ it('selects the void lines tab from the URL and labels reconstructed waste', asy
   expect(await screen.findByRole('tab', {name: 'Voided items'})).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('tab', {name: 'Cancelled checks'})).toBeInTheDocument();
   for (const label of ['VOID', 'WASTE', 'RECONSTRUCTED']) expect(await screen.findByText(label)).toBeInTheDocument();
+});
+
+it('renders void lineage, quantities and approval evidence and debounces search', async () => {
+  cleanup(); mockCall.mockClear();
+  history.replaceState(null, '', '?tab=voided_items');
+  mockCall.mockResolvedValue({message:{rows:[{name:'VOID-1', invoice:'A', void_type:'Item Void', authorisation_log:'LOG-1',
+    item_name:'Soup', qty_voided:2, approval_mode:'Manager PIN', after_served:1}],options:{requester:['Alice'],approver:['Bob']},
+    summary:{},pagination:{total_pages:1}}});
+  render(<CancelledInvoices />);
+  expect(await screen.findByRole('link',{name:'A'})).toHaveAttribute('href','/pos/orders/settled?status=with_voids&check=A');
+  for(const label of ['VOID-1-link','LOG-1-link','−2','PIN','Served']) expect(screen.getByText(label)).toBeInTheDocument();
+  expect(screen.queryByText('→')).toBeNull();
+  expect(screen.getByText('Soup')).toHaveClass('line-through');
+  expect(screen.getByRole('combobox',{name:'Requester'})).toBeInTheDocument();
+  mockCall.mockClear();
+  await userEvent.type(screen.getByLabelText('Search'),'Soup');
+  expect(mockCall).not.toHaveBeenCalled();
+  await waitFor(()=>expect(mockCall).toHaveBeenCalledTimes(1));
 });

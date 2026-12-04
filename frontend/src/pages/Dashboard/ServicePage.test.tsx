@@ -158,5 +158,7 @@ describe('ServicePage', () => {
 it('flags a two percent void ratio on the report link', async () => {
   cleanup();
   render(<ServicePage />);
-  expect(await screen.findByRole('link', {name: /Voids today/})).toHaveClass('border-amber-500');
+  const tile = await screen.findByRole('link', {name: /Voids today/});
+  expect(tile.closest('.border-hair')).toHaveTextContent('Net Sales');
+  expect(tile.querySelector('.text-warning-600')).toBeInTheDocument();
 });
