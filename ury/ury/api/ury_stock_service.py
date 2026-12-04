@@ -104,8 +104,8 @@ def receive_at_department(transfer_movement, qty, branch=None, company=None, act
     record, if branch/company do not match, or if `qty` would push cumulative
     receipts against that transfer beyond the transfer's own `qty`.
     """
-    actor = actor or frappe.session.user
-    _require_create_permission()
+    actor = resolve_actor(actor)
+    _require_create_permission(actor)
     _require_positive_qty(qty)
 
     transfer_doc = frappe.get_doc(STOCK_MOVEMENT_DOCTYPE, transfer_movement)
@@ -157,8 +157,8 @@ def return_to_central_store(issue_authorization, qty, branch=None, company=None,
     Fails closed if `qty` would push cumulative returns beyond the
     department's effective holding: `received_qty - returned_qty`.
     """
-    actor = actor or frappe.session.user
-    _require_create_permission()
+    actor = resolve_actor(actor)
+    _require_create_permission(actor)
     _require_positive_qty(qty)
 
     auth_doc = _load_authorization(issue_authorization)
@@ -306,8 +306,7 @@ def append_audit(doc, actor, event, qty, remaining_before, remaining_after, tran
         "remaining_before": remaining_before,
         "remaining_after": remaining_after,
     }
-    if event == "transfer":
-        entry.update(delegation_audit(actor))
+    entry.update(delegation_audit(actor))
     if transfer_ref:
         entry["transfer_ref"] = transfer_ref
     entries.append(entry)

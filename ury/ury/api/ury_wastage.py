@@ -33,7 +33,7 @@ import json
 import frappe
 from frappe import _
 
-from ury.ury.api.session_actor import delegation_audit, resolve_actor
+from ury.ury.api.session_actor import delegation_audit, require_distinct_wastage_checker, resolve_actor
 
 from ury.ury.api.ury_issue_authorization import ISSUE_AUTH_DOCTYPE
 
@@ -140,7 +140,9 @@ def reject_wastage(wastage, actor=None):
 
 
 def _resolve_wastage(wastage, actor, approve):
-    actor = resolve_actor(actor)
+    if actor is not None and actor != frappe.session.user:
+        frappe.throw(_("Wastage approval runs as the signed-in user."), frappe.PermissionError)
+    actor = frappe.session.user
     _require_role(actor, APPROVE_ROLES, "approve/reject wastage")
     if not frappe.has_permission(WASTAGE_DOCTYPE, "write", user=actor):
         frappe.throw(_("Not permitted to approve/reject Issue Wastage"), frappe.PermissionError)
@@ -152,12 +154,8 @@ def _resolve_wastage(wastage, actor, approve):
     doc_items = doc.get("items")
     qty = doc_items[0].qty if doc_items else 0
 
+    require_distinct_wastage_checker(doc)
     if approve:
-        if actor == doc.get("captured_by"):
-            frappe.throw(
-                _("You captured this wastage, so another authorised approver must approve it."),
-                frappe.PermissionError,
-            )
         if doc.get("issue_authorization"):
             auth_doc = frappe.get_doc(ISSUE_AUTH_DOCTYPE, doc.get("issue_authorization"))
             held_qty = held_quantity(auth_doc, exclude_wastage=doc.get("name"))
@@ -187,6 +185,7 @@ def _resolve_wastage(wastage, actor, approve):
     if approve:
         if getattr(doc, "flags", None) is None:
             doc.flags = frappe._dict()
+        doc.flags.wastage_approval = True
         doc.flags.ignore_permissions = True
         doc.submit()
     else:
