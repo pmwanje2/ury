@@ -94,8 +94,12 @@ never mutate `Bin` either -- "restoring capacity" there is nothing more than
 a reservation status transition, not a stock mutation.
 """
 
+from html import escape
+
 import frappe
 from frappe import _
+
+from ury.ury.api.session_actor import resolve_actor
 
 from ury.ury.api.ury_kot_execution_service import (
 	CANCELLED_AFTER_READY,
@@ -573,7 +577,7 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 	double-processing (e.g. double-counting a wastage qty).
 	"""
 	_require_kot(kot)
-	actor = actor or frappe.session.user
+	actor = resolve_actor(actor)
 
 	if disposition not in (_RETURN_TO_STOCK, _WASTE):
 		raise CancellationError(
@@ -591,6 +595,10 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 		raise CancellationError(INVALID_QTY, _("qty must be greater than zero, got {0}").format(qty))
 
 	kot_doc, row = _resolve_kot_item_row(kot, item_row_name)
+
+	delegated = actor != frappe.session.user
+	if delegated and not frappe.has_permission("URY KOT", "write", doc=kot_doc, user=actor):
+		frappe.throw(_("Not permitted to update this KOT"), frappe.PermissionError)
 
 	current_disposition = row.get("disposition") or DISPOSITION_PENDING
 	if current_disposition != DISPOSITION_PENDING:
@@ -669,6 +677,8 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 		# issue_authorization/plan/stock_uom are mandatory on this doctype for
 		# its OWN capture_wastage() flow (ury_wastage.py) but have no
 		# equivalent here -- see docstring above.
+		if delegated and not frappe.has_permission("URY Wastage", "create", doc=wastage_doc, user=actor):
+			frappe.throw(_("Not permitted to create Issue Wastage"), frappe.PermissionError)
 		wastage_doc.insert(ignore_permissions=False, ignore_mandatory=True)
 
 		row.disposition = DISPOSITION_WASTED
@@ -683,4 +693,11 @@ def resolve_cancellation_disposition(kot, item_row_name, disposition, qty, actor
 			"Draft-vs-Authorized semantics)."
 		).format(wastage_doc.name)
 
+	if delegated:
+		kot_doc.add_comment(
+			"Info",
+			_("Row {0}: {1} recorded {2} on behalf of {3}.").format(
+				escape(item_row_name), escape(frappe.session.user), escape(disposition), escape(actor)
+			),
+		)
 	return result
