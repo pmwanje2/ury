@@ -20,7 +20,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({ children, voidAudit = fals
           const roles = await getUserRoles(userId);
           const userRoles = roles.roles || [];
           const allowed = voidAudit
-            ? ['System Manager', 'URY Admin', 'URY Manager', 'Accounts Manager', 'Auditor', 'Accounts User']
+            ? ['System Manager', 'URY Admin', 'URY Manager', 'Accounts Manager', 'Auditor', 'Accounts User', 'Manager']
             : ['URY Manager'];
           const hasURYManagerRole = userRoles.some(
             (role: any) => allowed.includes(typeof role === 'string' ? role : role.name)

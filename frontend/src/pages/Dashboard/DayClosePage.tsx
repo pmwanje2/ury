@@ -336,15 +336,15 @@ export const DayClosePage: React.FC = () => {
               {checklist.items.map((item) => (
                 <li key={item.key} className="flex items-center justify-between gap-3 text-sm" data-testid={`close-day-checklist-item-${item.key}`}>
                   <span className="inline-flex items-center gap-2">
-                    <StatusDot tone={(item.blocking || (item.href && item.count > 0)) ? 'warning' : 'success'} />
+                    <StatusDot tone={(item.unavailable || item.blocking || (item.href && item.count > 0)) ? 'warning' : 'success'} />
                     {item.href ? <a href={item.href} className="underline">{item.label}</a> : item.label}
-                    {item.total_void_value != null && <small>{formatCurrency(item.total_void_value)} · {item.manager_pin_count} {__('manager PIN approvals')}</small>}
+                    {!item.unavailable && item.total_void_value != null && <small>{formatCurrency(item.total_void_value)} · {item.manager_pin_count} {__('manager PIN approvals')}</small>}
                     {item.scope_note && (
                       <span className="text-xs text-muted-foreground">({item.scope_note})</span>
                     )}
                   </span>
                   <span className={numericCellClass}>
-                    {item.blocking ? __('{0} open', [item.count]) : item.href && item.count ? __('{0} to review', [item.count]) : __('Clear')}
+                    {item.unavailable ? __('Unavailable') : item.blocking ? __('{0} open', [item.count]) : item.href && item.count ? __('{0} to review', [item.count]) : __('Clear')}
                   </span>
                 </li>
               ))}

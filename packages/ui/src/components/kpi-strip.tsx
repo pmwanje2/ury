@@ -15,6 +15,7 @@ export interface KpiItemProps {
   value: string | number;
   /** Secondary line under the value — a comparison, a target, a timestamp. */
   hint?: string;
+  href?: string;
   /** Tints the value text only — no background, no border. */
   tone?: KpiTone;
 }
@@ -42,7 +43,7 @@ export interface KpiStripProps {
 const WRAP_THRESHOLD = 6;
 
 function KpiItemContent({ item }: { item: KpiItemProps }) {
-  return (
+  const content = (
     <>
       <div className="text-[11px] text-muted-foreground">{item.label}</div>
       <div
@@ -58,6 +59,7 @@ function KpiItemContent({ item }: { item: KpiItemProps }) {
       ) : null}
     </>
   );
+  return item.href ? <a href={item.href} className="block">{content}</a> : content;
 }
 
 export const KpiStrip = React.forwardRef<HTMLDivElement, KpiStripProps>(

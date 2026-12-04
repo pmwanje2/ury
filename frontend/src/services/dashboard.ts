@@ -190,7 +190,7 @@ export interface BaselineStats {
 }
 
 export interface ShiftMetrics {
-  voids_today?: { count: number; total_void_value: number; void_pct_gross: number; business_date: string };
+  voids_today?: { unavailable?: boolean; count: number; total_void_value: number; void_pct_gross: number; business_date: string };
   sales: number;
   covers: number;
   avg_per_cover: number;
@@ -235,6 +235,7 @@ export interface CloseDayChecklistItem {
   label: string;
   count: number;
   blocking: boolean;
+  unavailable?: boolean;
   href?: string;
   manager_pin_count?: number;
   total_void_value?: number;

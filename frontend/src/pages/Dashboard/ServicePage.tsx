@@ -10,6 +10,7 @@ import {
   DrawerSectionLabel,
   KeyValueRow,
   KpiStrip,
+  type KpiItemProps,
   Page,
   Section,
   Spinner,
@@ -283,7 +284,7 @@ export const ServicePage: React.FC = () => {
 
   const kpiItems = useMemo(() => {
     if (!shiftMetrics) return [];
-    const items = [
+    const items: KpiItemProps[] = [
       { label: __('Net Sales'), value: formatCurrency(shiftMetrics.sales) },
       { label: __('Covers'), value: shiftMetrics.covers.toLocaleString() },
       { label: __('Avg / Cover'), value: formatCurrency(shiftMetrics.avg_per_cover) },
@@ -295,8 +296,20 @@ export const ServicePage: React.FC = () => {
     if (shiftMetrics.avg_ticket_minutes !== undefined && shiftMetrics.avg_ticket_minutes !== null) {
       items.push({ label: __('Avg Ticket Time'), value: `${shiftMetrics.avg_ticket_minutes.toFixed(0)} min` });
     }
+    const voids = shiftMetrics.voids_today;
+    if (voids) {
+      items.push({
+        label: __('Voids today'),
+        value: voids.unavailable ? __('Unavailable') : formatCurrency(voids.total_void_value),
+        hint: voids.unavailable ? undefined : __('{0} voids · {1}% item voids / gross · business date {2}',
+          [voids.count, voids.void_pct_gross.toFixed(2), voids.business_date]),
+        tone: voids.void_pct_gross >= 2 ? 'warning' : 'default',
+        href: '/ury/reports/cancelled-invoices?' + new URLSearchParams({tab:'voided_items', branch:activeBranchId || '',
+          start_date:voids.business_date, end_date:voids.business_date}),
+      });
+    }
     return items;
-  }, [shiftMetrics]);
+  }, [shiftMetrics, activeBranchId]);
 
   const departmentColumns: DataTableColumn<DepartmentRow>[] = useMemo(() => {
     const columns: DataTableColumn<DepartmentRow>[] = [
@@ -377,14 +390,6 @@ export const ServicePage: React.FC = () => {
 
   return (
     <Page data-testid="service-page">
-      {shiftMetrics?.voids_today && (
-        <a className={`block rounded-lg border p-4 ${shiftMetrics.voids_today.void_pct_gross >= 2 ? 'border-amber-500 bg-amber-50' : ''}`}
-          href={'/ury/reports/cancelled-invoices?' + new URLSearchParams({tab: 'voided_items', branch: activeBranchId || '',
-            start_date: shiftMetrics.voids_today.business_date, end_date: shiftMetrics.voids_today.business_date})}>
-          <strong>{__('Voids today')}</strong>
-          <div>{shiftMetrics.voids_today.count} · {formatCurrency(shiftMetrics.voids_today.total_void_value)} · {shiftMetrics.voids_today.void_pct_gross.toFixed(2)}% {__('of gross')}</div>
-        </a>
-      )}
       {kpiItems.length > 0 && (
         <Section>
           <KpiStrip items={kpiItems} />

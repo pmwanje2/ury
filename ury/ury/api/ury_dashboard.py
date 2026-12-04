@@ -556,12 +556,11 @@ MAX_TICKET_SECONDS = 6 * 60 * 60
 @frappe.whitelist(methods=["GET"])
 def get_shift_metrics(branch=None):
 	from ury.ury_pos.void_events import audit_access
-	from ury.ury.report_api.void_reporting import day_summary
+	from ury.ury.report_api.void_reporting import advisory_summary
 
 	result = _shift_metrics(branch)
-	if branch and audit_access() and frappe.has_permission("Branch", "read", doc=branch):
-		start, _ = _business_day_bounds(branch)
-		return {**result, "voids_today": day_summary(branch, start.date())}
+	if branch and audit_access():
+		return {**result, "voids_today": advisory_summary(branch, result.get("business_date"))}
 	return result
 
 
@@ -627,6 +626,7 @@ def _shift_metrics(branch):
 	)[0]
 
 	result = {
+		"business_date": str(start.date()),
 		"sales": sales,
 		"covers": covers,
 		"avg_per_cover": avg_per_cover,

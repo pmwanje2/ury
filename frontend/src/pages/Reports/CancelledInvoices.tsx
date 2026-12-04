@@ -118,7 +118,7 @@ function CancelledChecks({branch, range}: {branch?: string; range: DateRangeValu
       header: __('Invoice'),
       render: (r) => (
         <span className="inline-flex items-center gap-1.5">
-          <a href={'/pos?status=cancelled&check=' + encodeURIComponent(r.invoice)}>{r.invoice}</a>
+          <a href={'/pos/orders/settled?status=cancelled&check=' + encodeURIComponent(r.invoice)}>{r.invoice}</a>
           {/* Link to editable desk document; this report is read-only */}
           <DeskLink doctype="POS Invoice" name={r.invoice} iconOnly />
         </span>
