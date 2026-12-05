@@ -179,12 +179,14 @@ it.each(['floor_sso', 'social_unverified', 'pin'] as const)('ends %s at the corr
   }
 });
 
-it('finishes logout locally if the Maximus endpoint cannot be parsed', async () => {
-  Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
-    auth_method: 'floor_sso', social_provider: 'maximus', idp_logout_url: 'https://192.0.2.999/logout',
-  } });
-  boundary.logout.mockResolvedValue(true);
-  await expect((await floorSession()).floorSignOut()).resolves.toBe('signed_out');
-  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
-  expect(localStorage.getItem('ury_floor_idp_logout_state')).toBeNull();
-});
+it.each(['https://192.0.2.999/logout', 'https://id.example:6000/logout', 'http://id.example/logout'])(
+  'finishes logout locally with an unusable Maximus endpoint %s', async endpoint => {
+    Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
+      auth_method: 'floor_sso', social_provider: 'maximus', idp_logout_url: endpoint,
+    } });
+    boundary.logout.mockResolvedValue(true);
+    await expect((await floorSession()).floorSignOut()).resolves.toBe('signed_out');
+    expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
+    expect(localStorage.getItem('ury_floor_idp_logout_state')).toBeNull();
+  },
+);

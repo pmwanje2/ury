@@ -288,7 +288,7 @@ class TestFloorPin(unittest.TestCase):
 			("https:///realm", "pos"), ("https://[broken", "pos"),
 			("https://id.test", "   "), ("https://192.0.2.999", "pos"),
 			("https://id.test/#", "pos"), ("https://id.test/?", "pos"),
-			("https://id.test:99999", "pos"), ("https://bad_label.test", "pos"),
+			("https://id.example:6000", "pos"), ("https://id.test:99999", "pos"), ("https://bad_label.test", "pos"),
 			("https://-id.test", "pos"), ("https://id..test", "pos"),
 			("https://id.test/has space", "pos"), ("https://id.test/\x00", "pos"),
 		]:
@@ -298,7 +298,7 @@ class TestFloorPin(unittest.TestCase):
 
 	def test_valid_provider_hosts(self):
 		api = self.api()
-		for host in ("192.0.2.1", "[2001:db8::1]:8443", "tenant-1.id.test"):
+		for host in ("192.0.2.1", "[2001:db8::1]:8443", "tenant-1.id.test", "id.example:443", "bücher.example"):
 			with self.subTest(host=host):
 				self.assertIsNotNone(api.https_provider_url(f"https://{host}/realm"))
 

@@ -184,7 +184,7 @@ describe('paired floor tablet sign-in', () => {
     }
   });
 
-  it.each([null, 'https://192.0.2.999/logout'])('resumes sign-in with unusable endpoint %s', async endpoint => {
+  it.each([null, 'https://192.0.2.999/logout', 'https://id.example:6000/logout', 'http://id.example/logout'])('resumes sign-in with unusable endpoint %s', async endpoint => {
     const pad = { paired: false, till_open: false, idp_logout_url: endpoint };
     setFloorPad(pad);
     const key = 'ury_floor_idp_logout_state';
@@ -194,6 +194,21 @@ describe('paired floor tablet sign-in', () => {
     await startFloorSso('maximus');
     expect(localStorage.getItem(key)).toBeNull();
     expect(replace).toHaveBeenCalledWith(auth);
+  });
+
+  it('restores the sign-in button after a cleared logout marker and a failed sign-in', async () => {
+    const key = 'ury_floor_idp_logout_state';
+    localStorage.setItem(key, JSON.stringify({ state: 'nonce', createdAt: Date.now() }));
+    const pad = { paired: false, till_open: false, idp_logout_url: 'https://192.0.2.999/logout',
+      social_logins: [{ name: 'maximus', provider_name: 'Staff ID' }] };
+    setFloorPad(pad);
+    boundary.callPost.mockRejectedValueOnce(new Error('Sign-in unavailable'));
+    await render();
+    await act(async () => digit('Finish signing out of Staff ID').click());
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(container.textContent).toContain('Sign-in unavailable');
+    expect(digit('Sign in with Staff ID').disabled).toBe(false);
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it.each([null, 'owner@example.test'])('offers workstation SSO above the password form and binds the queued owner (%s)', async owner => {
