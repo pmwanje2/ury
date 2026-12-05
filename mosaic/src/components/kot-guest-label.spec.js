@@ -108,3 +108,12 @@ it("groups billed children and highlights individual prep instructions", async (
   expect(wrapper.get(".kot-modifier-child").text()).toContain("Cheese");
   expect(wrapper.findAll(".kot-prep-alert").map(node => node.text())).toEqual(["No Onion", "Peanut allergy"]);
 });
+
+it("shows indented preparation lines below the Expo dish", async () => {
+  server.kots = [ticket({ kot_items: [{ name: "fish", item_name: "Fish", qty: 1, modifier_summary: "No lemon · Light salt" }] })];
+  await board();
+  await wrapper.setData({ isExpo: true });
+  const dish = wrapper.get('[data-testid="expo-board"]').findAll('li');
+  expect(dish.map(line => line.text())).toEqual(["No lemon", "Light salt"]);
+  expect(dish[0].element.parentElement.parentElement.textContent).toContain("Fish");
+});
