@@ -9,6 +9,7 @@ type Catalog = { floor?: Record<string, string> };
 it.each([['en', en], ['fr', fr], ['es', es], ['ar', ar]] as const)(
   'translates the entire floor lifecycle workflow in %s',
   (_language, catalog) => {
+    expect(catalog.floor_pin.finish_logout).toContain('{{name}}');
     const strings = (catalog as Catalog).floor;
     const english = (en as Catalog).floor;
     for (const key of ['seat', 'course', 'split_by_seat', 'split_even', 'split_manual', 'share',

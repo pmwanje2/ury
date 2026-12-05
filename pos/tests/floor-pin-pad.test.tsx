@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../src/i18n';
-import { beginFloorLogin, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
+import { pendingIdpLogout, startFloorSso, beginFloorLogin, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
 import { showToast } from '@ury/ui';
 import FloorPinPad from '../src/components/FloorPinPad';
 import AuthGuard from '../src/components/AuthGuard';
@@ -135,23 +135,42 @@ afterEach(async () => {
 describe('paired floor tablet sign-in', () => {
   it.each(['pending', 'different', 'matching'])('handles a %s MAX\\MUS logout return', async kind => {
     const key = 'ury_floor_idp_logout_state';
-    localStorage.setItem(key, 'nonce');
+    const marker = JSON.stringify({ state: 'nonce', createdAt: Date.now() });
+    localStorage.setItem(key, marker);
     const endpoint = 'https://id.test/logout?client_id=pos';
     const pad = { paired: false, till_open: false, idp_logout_url: endpoint,
-      social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }] };
+      social_logins: [{ name: 'maximus', provider_name: 'Staff ID' }] };
     setFloorPad(pad);
     history.replaceState(null, '', '/pos?keep=1' + (kind === 'pending' ? '' : '&state=' + (kind === 'matching' ? 'nonce' : 'other')));
     await render();
     if (kind === 'matching') {
       expect(localStorage.getItem(key)).toBeNull();
       expect(location.search).toBe('?keep=1');
-      expect(digit('Sign in with MAX\\MUS')).toBeTruthy();
+      expect(digit('Sign in with Staff ID')).toBeTruthy();
     } else {
-      await act(async () => digit('Finish signing out of MAX\\MUS').click());
+      await act(async () => digit('Finish signing out of Staff ID').click());
       expect(boundary.callPost).not.toHaveBeenCalled();
       expect(replace).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=nonce');
-      expect(localStorage.getItem(key)).toBe('nonce');
+      expect(localStorage.getItem(key)).toBe(marker);
     }
+  });
+
+  it.each(['expired', 'malformed'])('discards a %s logout marker', kind => {
+    const key = 'ury_floor_idp_logout_state';
+    localStorage.setItem(key, kind === 'expired'
+      ? JSON.stringify({ state: 'nonce', createdAt: Date.now() - 28_800_000 }) : 'legacy');
+    expect(pendingIdpLogout()).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('resumes sign-in when the pending logout endpoint disappears', async () => {
+    const key = 'ury_floor_idp_logout_state';
+    localStorage.setItem(key, JSON.stringify({ state: 'nonce', createdAt: Date.now() }));
+    const auth = 'https://id.test/auth?state=fresh';
+    boundary.callPost.mockResolvedValue({ message: { auth_url: auth, previous_session: 'current' } });
+    await startFloorSso('maximus');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(replace).toHaveBeenCalledWith(auth);
   });
 
   it.each([null, 'owner@example.test'])('offers workstation SSO above the password form and binds the queued owner (%s)', async owner => {

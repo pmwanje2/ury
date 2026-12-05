@@ -162,7 +162,7 @@ it('retains confirmation on reload and rejects a copy inherited from the opener'
 it.each(['floor_sso', 'social_unverified', 'pin'] as const)('ends %s at the correct provider', async method => {
   const endpoint = 'https://id.test/logout?client_id=pos';
   Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
-    auth_method: method, idp_logout_url: endpoint, paired: false, till_open: false,
+    auth_method: method, social_provider: 'maximus', idp_logout_url: endpoint, paired: false, till_open: false,
   } });
   boundary.logout.mockResolvedValue(true);
   await (await floorSession()).floorSignOut();
@@ -172,7 +172,9 @@ it.each(['floor_sso', 'social_unverified', 'pin'] as const)('ends %s at the corr
     expect(state).toBeNull();
     expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
   } else {
-    expect(state).toMatch(/^[a-f0-9-]{36}$/i);
-    expect(replacement).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=' + state);
+    const marker = JSON.parse(state!);
+    expect(marker.createdAt).toEqual(expect.any(Number));
+    expect(marker.state).toMatch(/^[a-f0-9-]{36}$/i);
+    expect(replacement).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=' + marker.state);
   }
 });

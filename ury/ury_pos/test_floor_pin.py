@@ -278,6 +278,19 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.db.get_value.return_value = None
 		self.assertIsNone(api.get_floor_pad()["idp_logout_url"])
 
+	def test_invalid_logout_configuration_is_ignored(self):
+		api = self.api()
+		self.frappe.db.get_value.side_effect = None
+		for base, client in [
+			("javascript:alert(1);//", "pos"), ("http://id.test", "pos"),
+			("https://user:pass@host", "pos"), ("https://evil.com\\@good.com", "pos"),
+			("https:///realm", "pos"), ("https://[broken", "pos"),
+			("https://id.test", "   "),
+		]:
+			with self.subTest(base=base, client=client):
+				self.frappe.db.get_value.return_value = (base, client)
+				self.assertIsNone(api._idp_logout_url())
+
 	def test_pad_lists_labels_without_minting_authorizations(self):
 		api = self.pair()
 		oauth = MagicMock()
@@ -533,6 +546,7 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.session.user = self.user
 		api.record_floor_social_session()
 		pad = api.get_floor_pad()
+		self.assertEqual(pad["social_provider"], "company")
 		self.assertEqual((pad["sso_state"], pad["sso_user"], pad["auth_method"]),
 			("personal", self.user, "social_unverified"))
 		self.frappe.local.session_obj.update.assert_called_once_with(force=True)
@@ -543,6 +557,7 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.form_dict["state"] = "native"
 		api.validate_floor_sso_login(self.user, "id", {})
 		api.record_floor_social_session()
+		self.assertEqual(api.get_floor_pad()["social_provider"], "id")
 		self.assertEqual(self.frappe.session.data.floor_auth_method, "social_unverified")
 
 	def test_configured_manager_can_issue_and_sign_in_with_issued_pin(self):

@@ -30,8 +30,9 @@ class TestPosFloorPad(unittest.TestCase):
         for kind, paired, url, allowed, prompt in [
             ("Custom", False, "https://id.test/auth?state=s", True, ["login"]),
             ("Custom", False, "https://id.test/auth?state=s&prompt=login", True, ["login"]),
-            ("Google", False, "https://id.test/auth?state=s", True, ["login"]),
-            ("Custom", False, "http://localhost:9000/auth?state=s", True, ["login"]),
+            ("Google", False, "https://id.test/auth?state=s", True, None),
+            ("Google", False, "https://id.test/auth?state=s&prompt=select_account", True, ["select_account"]),
+            ("Custom", False, "http://localhost:9000/auth?state=s", False, None),
             ("Custom", False, "http://id.test/auth?state=s", False, None),
             ("Custom", False, "https://id.test/auth", False, None),
             (None, False, "https://id.test/auth?state=s", False, None),
@@ -42,6 +43,7 @@ class TestPosFloorPad(unittest.TestCase):
                 patch.object(controller, "_device", return_value=object() if paired else None, create=True),
                 patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value=url) as authorize,
             ):
+                provider = "google" if kind == "Google" else "maximus"
                 fw.ValidationError = frappe.ValidationError
                 fw.throw.side_effect = frappe.ValidationError
                 fw.db.get_value.return_value = kind
@@ -49,19 +51,19 @@ class TestPosFloorPad(unittest.TestCase):
                 import inspect
                 start = inspect.unwrap(controller.start_floor_sso)
                 if allowed:
-                    response = start("company")
+                    response = start(provider)
                     self.assertEqual(parse_qs(urlsplit(response["auth_url"]).query).get("prompt"), prompt)
                     self.assertEqual(response["previous_session"], controller._receipt_copy_session("token"))
-                    authorize.assert_called_once_with("company", redirect_to="/pos?sso_login=1")
+                    authorize.assert_called_once_with(provider, redirect_to="/pos?sso_login=1")
                     args, kwargs = fw.cache.set_value.call_args
                     self.assertEqual((args[0], kwargs), ("ury_floor_sso_state:s", {"expires_in_sec": 600}))
-                    self.assertEqual(args[1]["provider"], "company")
+                    self.assertEqual(args[1]["provider"], provider)
                 else:
                     with self.assertRaises(frappe.ValidationError):
-                        start("company")
+                        start(provider)
                     fw.cache.set_value.assert_not_called()
                 fw.db.get_value.assert_called_once_with("Social Login Key",
-                    {"name": "company", "enable_social_login": 1}, "social_login_provider")
+                    {"name": provider, "enable_social_login": 1}, "social_login_provider")
 
     def test_paired_start_refuses_before_minting_provider_state(self):
         import inspect
