@@ -165,7 +165,28 @@ describe('paired floor tablet sign-in', () => {
     expect(localStorage.getItem(key)).toBeNull();
   });
 
-  it('resumes sign-in when the pending logout endpoint disappears', async () => {
+  it('expires the finish-logout button on an idle pad at the original deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const key = 'ury_floor_idp_logout_state';
+      const pad = { paired: false, till_open: false, idp_logout_url: 'https://id.test/logout',
+        social_logins: [{ name: 'maximus', provider_name: 'Staff ID' }] };
+      setFloorPad(pad);
+      localStorage.setItem(key, JSON.stringify({ state: 'idle', createdAt: Date.now() - 28_799_000 }));
+      await render();
+      await act(async () => vi.advanceTimersByTime(999));
+      expect(digit('Finish signing out of Staff ID')).toBeTruthy();
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(digit('Sign in with Staff ID')).toBeTruthy();
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([null, 'https://192.0.2.999/logout'])('resumes sign-in with unusable endpoint %s', async endpoint => {
+    const pad = { paired: false, till_open: false, idp_logout_url: endpoint };
+    setFloorPad(pad);
     const key = 'ury_floor_idp_logout_state';
     localStorage.setItem(key, JSON.stringify({ state: 'nonce', createdAt: Date.now() }));
     const auth = 'https://id.test/auth?state=fresh';

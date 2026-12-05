@@ -178,3 +178,13 @@ it.each(['floor_sso', 'social_unverified', 'pin'] as const)('ends %s at the corr
     expect(replacement).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=' + marker.state);
   }
 });
+
+it('finishes logout locally if the Maximus endpoint cannot be parsed', async () => {
+  Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
+    auth_method: 'floor_sso', social_provider: 'maximus', idp_logout_url: 'https://192.0.2.999/logout',
+  } });
+  boundary.logout.mockResolvedValue(true);
+  await expect((await floorSession()).floorSignOut()).resolves.toBe('signed_out');
+  expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
+  expect(localStorage.getItem('ury_floor_idp_logout_state')).toBeNull();
+});

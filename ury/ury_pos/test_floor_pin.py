@@ -77,6 +77,7 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.ValidationError = Invalid
 		self.frappe.UniqueValidationError = UniqueCollision
 		self.frappe.session.user = "manager@example.test"
+		self.frappe.conf = {}
 		self.frappe.form_dict = {}
 		self.frappe.request.cookies = {}
 		self.profile = Doc(name="Floor POS", branch="Branch A", disabled=0, custom_floor_pin_login=1,
@@ -285,11 +286,21 @@ class TestFloorPin(unittest.TestCase):
 			("javascript:alert(1);//", "pos"), ("http://id.test", "pos"),
 			("https://user:pass@host", "pos"), ("https://evil.com\\@good.com", "pos"),
 			("https:///realm", "pos"), ("https://[broken", "pos"),
-			("https://id.test", "   "),
+			("https://id.test", "   "), ("https://192.0.2.999", "pos"),
+			("https://id.test/#", "pos"), ("https://id.test/?", "pos"),
+			("https://id.test:99999", "pos"), ("https://bad_label.test", "pos"),
+			("https://-id.test", "pos"), ("https://id..test", "pos"),
+			("https://id.test/has space", "pos"), ("https://id.test/\x00", "pos"),
 		]:
 			with self.subTest(base=base, client=client):
 				self.frappe.db.get_value.return_value = (base, client)
 				self.assertIsNone(api._idp_logout_url())
+
+	def test_valid_provider_hosts(self):
+		api = self.api()
+		for host in ("192.0.2.1", "[2001:db8::1]:8443", "tenant-1.id.test"):
+			with self.subTest(host=host):
+				self.assertIsNotNone(api.https_provider_url(f"https://{host}/realm"))
 
 	def test_pad_lists_labels_without_minting_authorizations(self):
 		api = self.pair()
