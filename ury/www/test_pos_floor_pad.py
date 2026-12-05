@@ -21,13 +21,17 @@ def _render(**context):
 
 
 class TestPosFloorPad(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("frappe.translate.get_all_translations", return_value={}))
+
     def test_start_verifies_provider_transport_and_caches_only_selected_state(self):
         controller = importlib.import_module("ury.www.pos")
         from urllib.parse import parse_qs, urlsplit
         for kind, paired, url, allowed, prompt in [
-            ("Custom", False, "https://id.test/auth?state=s", True, None),
-            ("Google", False, "https://id.test/auth?state=s", True, None),
-            ("Custom", False, "http://localhost:9000/auth?state=s", True, None),
+            ("Custom", False, "https://id.test/auth?state=s", True, ["login"]),
+            ("Custom", False, "https://id.test/auth?state=s&prompt=login", True, ["login"]),
+            ("Google", False, "https://id.test/auth?state=s", True, ["login"]),
+            ("Custom", False, "http://localhost:9000/auth?state=s", True, ["login"]),
             ("Custom", False, "http://id.test/auth?state=s", False, None),
             ("Custom", False, "https://id.test/auth", False, None),
             (None, False, "https://id.test/auth?state=s", False, None),

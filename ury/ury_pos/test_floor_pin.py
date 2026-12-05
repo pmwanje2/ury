@@ -90,7 +90,7 @@ class TestFloorPin(unittest.TestCase):
 		self.frappe.db.exists.return_value = True
 		self.user = "waiter@example.test"
 		self.frappe.db.get_value.side_effect = lambda dt, filters, field=None, **kw: (
-			self.user if isinstance(filters, dict) and filters.get("enabled") == 1 else 1)
+			None if dt == "Social Login Key" else self.user if isinstance(filters, dict) and filters.get("enabled") == 1 else 1)
 		self.frappe.sessions.get_csrf_token.return_value = "fresh-csrf"
 		self.frappe.utils.get_fullname.return_value = "Waiter"
 		self.limited_calls = []
@@ -257,11 +257,26 @@ class TestFloorPin(unittest.TestCase):
 	def test_get_floor_pad_is_paired_and_till_open_with_no_providers(self):
 		self.frappe.get_all.return_value = []
 		api = self.pair()
-		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": True, "social_logins": []})
+		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": True, "social_logins": [], "idp_logout_url": None})
 		self.frappe.db.exists.side_effect = lambda dt, filters: dt != "POS Opening Entry"
-		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": False, "social_logins": []})
+		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": False, "social_logins": [], "idp_logout_url": None})
 		self.frappe.request.cookies.clear()
-		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": []})
+		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": [], "idp_logout_url": None})
+
+	def test_logout_url_uses_enabled_maximus_key_and_pos_return(self):
+		api = self.api()
+		self.frappe.db.get_value.side_effect = lambda dt, filters, fields: (
+			("https://id.test/realms/staff/", "floor client")
+			if dt == "Social Login Key" and filters == {"name": "maximus", "enable_social_login": 1}
+			else None)
+		self.frappe.utils.get_url.return_value = "https://pos.test/pos"
+		self.assertEqual(api.get_floor_pad()["idp_logout_url"],
+			"https://id.test/realms/staff/protocol/openid-connect/logout?client_id=floor+client"
+			"&post_logout_redirect_uri=https%3A%2F%2Fpos.test%2Fpos")
+		self.frappe.utils.get_url.assert_called_once_with("/pos")
+		self.frappe.db.get_value.side_effect = None
+		self.frappe.db.get_value.return_value = None
+		self.assertIsNone(api.get_floor_pad()["idp_logout_url"])
 
 	def test_pad_lists_labels_without_minting_authorizations(self):
 		api = self.pair()
@@ -826,7 +841,7 @@ class TestFloorPin(unittest.TestCase):
 		api = self.pair()
 		self.profile.disabled = 1
 		self.refused("URY_FLOOR_DEVICE_NOT_PAIRED", Unauthenticated, self.sign_in)
-		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": []})
+		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": [], "idp_logout_url": None})
 		self.frappe.local.login_manager.login_as.assert_not_called()
 
 	def test_sign_in_refuses_when_no_open_pos_opening_entry(self):

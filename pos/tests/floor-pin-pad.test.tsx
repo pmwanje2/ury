@@ -133,6 +133,27 @@ afterEach(async () => {
 });
 
 describe('paired floor tablet sign-in', () => {
+  it.each(['pending', 'different', 'matching'])('handles a %s MAX\\MUS logout return', async kind => {
+    const key = 'ury_floor_idp_logout_state';
+    localStorage.setItem(key, 'nonce');
+    const endpoint = 'https://id.test/logout?client_id=pos';
+    const pad = { paired: false, till_open: false, idp_logout_url: endpoint,
+      social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }] };
+    setFloorPad(pad);
+    history.replaceState(null, '', '/pos?keep=1' + (kind === 'pending' ? '' : '&state=' + (kind === 'matching' ? 'nonce' : 'other')));
+    await render();
+    if (kind === 'matching') {
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(location.search).toBe('?keep=1');
+      expect(digit('Sign in with MAX\\MUS')).toBeTruthy();
+    } else {
+      await act(async () => digit('Finish signing out of MAX\\MUS').click());
+      expect(boundary.callPost).not.toHaveBeenCalled();
+      expect(replace).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=nonce');
+      expect(localStorage.getItem(key)).toBe('nonce');
+    }
+  });
+
   it.each([null, 'owner@example.test'])('offers workstation SSO above the password form and binds the queued owner (%s)', async owner => {
     pendingOwner = owner;
     const pad = { paired: false, till_open: false, social_logins: [
@@ -283,6 +304,10 @@ describe('paired floor tablet sign-in', () => {
     setFloorPad({ paired: true, till_open: false });
     boundary.callGet.mockResolvedValue({ message: true });
     await render();
+    expect(container.querySelector('h1')?.textContent).toContain('The till shift is closed');
+    expect(container.querySelector('button')).toBe(digit('Try PIN again'));
+    expect(container.querySelector('input[type=password]')).toBeNull();
+    await openUsernameForm();
     expect(container.querySelector('input[type=password]')).toBeTruthy();
     expect(boundary.callGet).toHaveBeenCalledWith('ury.ury_pos.floor_pin.is_guest_session');
     expect(digit('Unpair this device').disabled).toBe(false);
@@ -554,7 +579,6 @@ describe('paired floor tablet sign-in', () => {
 
   it.each([
     ['unpaired tablet', { paired: false, till_open: true }],
-    ['closed till', { paired: true, till_open: false }],
   ])('renders only username sign-in for a Guest on a %s', async (_name, floorPad) => {
     setFloorPad(floorPad);
     await render();
