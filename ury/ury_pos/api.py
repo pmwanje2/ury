@@ -1219,6 +1219,13 @@ def _profile_business_date_meta(profile_name):
 
 
 @frappe.whitelist()
+def preview_package_allowance(invoice: str, room: str):
+    from ury.ury_pos.package_allowance import preview
+
+    return preview(invoice, room)
+
+
+@frappe.whitelist()
 def getPosProfile(pos_profile=None):
     authorized_outlets = []
     resolved_outlet = None
@@ -1346,6 +1353,8 @@ def getPosProfile(pos_profile=None):
     }
 
     room_lookup_method = (pos_profiles.get("custom_room_lookup_method") or "").strip()
+    from ury.ury_pos.package_allowance import bridge_mode
+
     room_charge_modes, room_charge_unconfigured = _room_charge_config(
         payment_mode_accounts, company, room_lookup_method
     )
@@ -1446,6 +1455,7 @@ def getPosProfile(pos_profile=None):
         "room_charge_unconfigured": room_charge_unconfigured,
         # optional room lookup before a Room Charge; blank keeps free-text room
         "room_lookup_method": room_lookup_method,
+        "package_allowance_enabled": bool(bridge_mode(pos_profiles, room_charge_modes, framework=frappe)),
         "approval_currency": approval_currency,
         "approval_conversion_rate": approval_conversion_rate,
         "offline_tender_limit": till_offline_limit,

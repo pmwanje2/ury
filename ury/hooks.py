@@ -996,6 +996,7 @@ fixtures = [
                     "Mode of Payment-custom_offline_requires_reference",
                     "POS Profile-custom_offline_tender_limit",
                     "POS Invoice-custom_room_charge_stay",
+                    "POS Invoice-custom_requested_package_allowance",
                     "POS Invoice-custom_override_approver",
                     "POS Invoice-custom_override_reason",
                     "POS Profile-custom_order_type_tax_categories",

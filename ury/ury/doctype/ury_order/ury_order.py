@@ -7519,8 +7519,10 @@ def make_invoice(
     if isinstance(payments, str):
         payments = frappe.parse_json(payments) or []
 
+    from ury.ury_pos import package_allowance
+
     payments = prepare_settlement_payments(
-        payments=payments,
+        payments=package_allowance.prepare(invoice, pos_prof, payments or []),
         pos_profile=pos_prof,
         posting_date=invoice.get("posting_date"),
         invoice_name=invoice.name,

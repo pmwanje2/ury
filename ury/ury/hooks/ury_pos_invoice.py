@@ -75,6 +75,9 @@ def validate_configured_covers(doc):
     doc.no_of_pax = normalize_covers(value, doc.order_type, profile)
 
 def validate(doc, method):
+    from ury.ury_pos import package_allowance
+
+    package_allowance.validate(doc)
     validate_invoice(doc, method)
     validate_customer(doc, method)
     validate_price_list(doc, method)
