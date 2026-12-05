@@ -215,3 +215,45 @@ describe("Room Charge with a room lookup method on the POS Profile", () => {
 });
 
 vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
+
+describe("Package Allowance", () => {
+  function breakfast(covered: number) {
+    setProfile({ package_allowance_enabled: true });
+    store.state.paymentModes = ["Room Charge", "Cash"];
+    vi.mocked(call.get).mockResolvedValue({ message: {
+      room_number: "108", reservation: "STAY-1", guest_name: "Susan K.",
+      remaining_allowance: covered, covered_amount: covered,
+    } });
+    renderDialog();
+    fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
+  }
+
+  it("applies full breakfast coverage to the verified room", async () => {
+    breakfast(100);
+    await screen.findByText(/Susan K/);
+    expect(payButton()).toBeEnabled();
+    fireEvent.click(payButton());
+    await waitFor(() => expect(call.post).toHaveBeenCalledWith(
+      "ury.ury.doctype.ury_order.ury_order.make_invoice",
+      expect.objectContaining({ room_number: "108", room_charge_stay: "STAY-1",
+        payments: [{ mode_of_payment: "Package Allowance", amount: 100 }] }),
+    ));
+  });
+
+  it("shows excess and enables payment once another tender covers it", async () => {
+    breakfast(40);
+    await screen.findByText(/Excess due.*60/);
+    expect(payButton()).toBeDisabled();
+    fireEvent.change(screen.getByTestId("payment-amount-Cash"), { target: { value: "60" } });
+    expect(payButton()).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "109" } });
+    expect(payButton()).toBeDisabled();
+  });
+
+  it("refuses a stay with no eligible breakfast", async () => {
+    breakfast(0);
+    await screen.findByText(/No eligible package allowance/);
+    expect(payButton()).toBeDisabled();
+  });
+});
