@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { ProductConfigurator, type ModifierGroupView } from '@ury/ui';
+import { ProductConfigurator, showToast, type ModifierGroupView } from '@ury/ui';
 import { formatCurrency, db } from '@ury/core';
 import { OrderItem, usePOSStore } from '../store/pos-store';
 import type { BundleOverride, ModifierGroup, SelectedModifier } from '../lib/menu-api';
@@ -286,7 +286,16 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
     });
   }, [modifierGroups, selectedByGroup, activePrefixByGroup, activeCurrency]);
 
-  if (!selectedItem) return null;
+  const sentLine = editMode && Boolean(itemToReplace?.invoiceItemName ||
+    activeOrders.some(row => row.uniqueId && row.uniqueId === itemToReplace?.uniqueId && row.invoiceItemName));
+  useEffect(() => {
+    if (sentLine) {
+      showToast.error(t('product_dialog.sent_modifier_edit'));
+      onClose();
+    }
+  }, [sentLine, onClose]);
+
+  if (!selectedItem || sentLine) return null;
 
   const basePrice = Number(selectedItem.price) || 0;
   const numericQuantity = quantity === '' ? 0 : parseFloat(quantity);
@@ -508,6 +517,7 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
           editMode || existingCartItem
             ? t('product_dialog.update_order')
             : t('product_dialog.add_to_order'),
+        chooseMore: (count) => t('product_dialog.choose_more', { count }),
         requiredBadge: t('product_dialog.required_badge'),
         optionalBadge: t('product_dialog.optional_badge'),
         includedBadge: t('product_dialog.included_badge'),

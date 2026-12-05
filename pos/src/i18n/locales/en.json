@@ -948,6 +948,8 @@
     "total": "Total",
     "update_order": "Update Order",
     "add_to_order": "Add to Order",
+    "choose_more": "Choose {{count}} more",
+    "sent_modifier_edit": "Void and re-ring to change modifiers on a sent item.",
     "required_badge": "Required",
     "optional_badge": "Optional",
     "included_badge": "Included",

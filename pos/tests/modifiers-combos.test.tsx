@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { showToast } from '@ury/ui';
 import ProductDialog from '../src/components/ProductDialog';
 import OrderPanel from '../src/components/OrderPanel';
+import CaptainMenu from '../src/captain/components/CaptainMenu';
+import { repeatModifiers } from '../src/lib/condiment';
 import POS from '../src/pages/POS';
 import { usePOSStore, type MenuItem } from '../src/store/pos-store';
 import { useRootStore } from '../src/store/root-store';
@@ -256,6 +259,83 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
     });
   });
 
+  it.each(['register', 'captain'])('quick-adds an optional-only item with its modifier badge on a %s tile tap', async channel => {
+    const item = { ...STEAK_ITEM, has_required_modifiers: false, prompt_on_add: false,
+      modifier_groups: STEAK_ITEM.modifier_groups!.slice(1) };
+    usePOSStore.setState({ menuItems: [item] });
+    render(channel === 'register' ? <POS /> : <CaptainMenu canAddItems />);
+    const tile = screen.getByRole('button', { name: /Ribeye Steak/ });
+    expect(tile).toHaveTextContent(en.product_dialog.modifiers);
+    await userEvent.click(tile);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(usePOSStore.getState().activeOrders).toHaveLength(1));
+    expect(usePOSStore.getState().activeOrders[0]).toMatchObject({ item: item.item, quantity: 1 });
+    if (channel === 'register') {
+      await userEvent.dblClick(tile);
+      expect(await screen.findByRole('dialog')).toBeVisible();
+    }
+  });
+
+  it.each(['has_required_modifiers', 'prompt_on_add', 'is_combo_meal'] as const)(
+    'opens the picker on either channel when %s is set', async flag => {
+      const item = { ...STEAK_ITEM, has_required_modifiers: false, prompt_on_add: false, [flag]: true };
+      usePOSStore.setState({ menuItems: [item] });
+      for (const menu of [<POS />, <CaptainMenu canAddItems />]) {
+        const view = render(menu);
+        await userEvent.click(screen.getByText('Ribeye Steak'));
+        expect(screen.getByRole('navigation', { name: 'Modifier groups' })).toBeVisible();
+        expect(usePOSStore.getState().activeOrders).toHaveLength(0);
+        view.unmount();
+      }
+    },
+  );
+
+  it('labels configured menu tiles', () => {
+    render(<CaptainMenu canAddItems />);
+    expect(screen.getByRole('button', { name: /Ribeye Steak/ })).toHaveTextContent(en.product_dialog.modifiers);
+  });
+
+  it('starts on the required step even with optional extras listed first', async () => {
+    usePOSStore.setState({ selectedItem: { ...STEAK_ITEM, modifier_groups: [...STEAK_ITEM.modifier_groups!].reverse() } });
+    render(<ProductDialog onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Onion' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Medium Rare' }));
+    expect(screen.getByRole('button', { name: 'Onion' })).toBeVisible();
+  });
+
+  it('drops an armed prefix when the operator switches steps and taps another condiment', async () => {
+    const [temp, extras] = STEAK_ITEM.modifier_groups!;
+    usePOSStore.setState({ selectedItem: { ...STEAK_ITEM, modifier_groups: [temp, { ...extras, required: true }] } });
+    const confirm = vi.fn();
+    render(<ProductDialog onClose={vi.fn()} onConfirm={confirm} />);
+    for (const name of [/Steak Extras.*Choose/, 'No', /Meat Temperature.*Choose/, 'Medium Rare', 'Onion', /add to order/i]) {
+      await userEvent.click(screen.getByRole('button', { name }));
+    }
+    expect(confirm.mock.calls[0][0][0].parent.selectedModifiers.find((m: { option_code: string }) => m.option_code === 'ONION')).toMatchObject({ prefix: null });
+  });
+
+  it('blocks modifier submission when the edited line is already sent', () => {
+    const sent = { ...STEAK_ITEM, quantity: 1, uniqueId: 'old', invoiceItemName: 'sent' };
+    usePOSStore.setState({ selectedItem: STEAK_ITEM, activeOrders: [sent] });
+    const warning = vi.spyOn(showToast, 'error').mockImplementation(() => {});
+    render(<ProductDialog editMode itemToReplace={sent} initialQuantity={1} onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Medium Rare' })).toBeNull();
+    expect(warning).toHaveBeenCalledWith('Void and re-ring to change modifiers on a sent item.');
+    warning.mockRestore();
+  });
+
+  it('repeats linked modifiers for a sent parent identified by its older unique key', async () => {
+    const parent = { ...STEAK_ITEM, quantity: 2, uniqueId: 'parent', invoiceItemName: 'parent' };
+    const child = { ...parent, uniqueId: 'cheese', invoiceItemName: 'cheese', item: 'CHEESE',
+      parentLineKey: 'parent', isModifier: true, modifierPrefix: 'Extra', quantity: 4 };
+    usePOSStore.setState({ activeOrders: [parent, child] });
+    render(<OrderPanel />);
+    await userEvent.click(screen.getByRole('button', { name: '+' }));
+    const fresh = usePOSStore.getState().activeOrders.filter(row => !row.invoiceItemName);
+    expect(fresh).toHaveLength(2);
+    expect(fresh[1]).toMatchObject({ parentLineKey: fresh[0].reservationLineKey, item: 'CHEESE', quantity: 2, modifierPrefix: 'Extra' });
+  });
+
   it('single tap on item with required modifiers immediately opens selector without adding unconfigured item', async () => {
     const user = userEvent.setup();
     render(<POS />);
@@ -382,6 +462,22 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0].selectedModifiers?.map(m => m.option_code)).toContain(option.option_code)
   })
+
+  it.each([0, 3000])('repeats a condiment with an upcharge of %i and preserves its prefix', async price => {
+    const group = STEAK_ITEM.modifier_groups![1];
+    const option = { ...COMBO_ITEM.modifier_groups![0].options[1], replaces_bundle_item: undefined, unit_price: price };
+    const item = { ...STEAK_ITEM, modifier_groups: [{ ...group, options: [option] }] };
+    usePOSStore.setState({ selectedItem: item });
+    render(<ProductDialog onClose={vi.fn()} />);
+    for (const name of ['Extra', /Onion Rings/i, /add to order/i]) {
+      await userEvent.click(screen.getByRole('button', { name }));
+    }
+    const [parent, ...children] = usePOSStore.getState().activeOrders;
+    const repeat = repeatModifiers(parent, item, children);
+    expect(repeat?.selectedModifiers).toEqual(parent.selectedModifiers);
+    expect(repeat?.children.map(row => [row.modifierOption, row.modifierPrefix, row.price]))
+      .toEqual(children.map(row => [row.modifierOption, row.modifierPrefix, row.price]));
+  });
 
   it('pre-selects Product Bundle combo defaults, swaps side with upcharge, and sends bundle overrides', async () => {
     const user = userEvent.setup();
@@ -551,6 +647,8 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
       'product_dialog.modifiers': '',
       'product_dialog.selection_count_required': '{{min}},{{selected}}',
       'product_dialog.selection_count_range': '{{max}},{{selected}}',
+      'product_dialog.choose_more': '{{count}}',
+      'product_dialog.sent_modifier_edit': '',
       'cart.modify': '',
     };
     const FORBIDDEN = /\b(?:erpnext|frappe|ury|kamra|huf|heykoala|tridz|buildsuite)\b/i;

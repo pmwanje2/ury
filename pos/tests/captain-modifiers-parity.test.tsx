@@ -133,6 +133,15 @@ describe('Captain Split & Mobile Cart Modifier Parity (R1 M3)', () => {
     expect(within(childEl).queryByRole('button', { name: /decrease/i })).not.toBeInTheDocument();
   });
 
+  it('disables the modifier editor on a quantity increase for a sent line', () => {
+    const line: OrderDeltaLine = {
+      id: 'FISH', name: 'Fish', price: 4, uniqueId: 'fish', invoiceItemName: 'sent-fish',
+      baseQty: 1, curQty: 2, delta: 1, confirmedQty: 1,
+    };
+    render(<CaptainOrderLine line={line} variant="delta" currency="UGX" onEditNote={vi.fn()} />);
+    expect(screen.getByRole('button', { name: /Fish/ })).toBeDisabled();
+  });
+
   it('CaptainOrder passes modifier linkage fields to BillSplitDialog and nests modifiers in Mobile cart', async () => {
     const loadedOrders: OrderItem[] = [
       {

@@ -1,6 +1,10 @@
-import { repeatComboChoices } from './combo-choice';
+import { buildComboChoice, repeatComboChoices } from './combo-choice';
 import type { ModifierGroup, ModifierOption, SelectedModifier } from './menu-api';
 import type { MenuItem, OrderItem } from '../store/pos-store';
+
+export function hasModifierGroups(item: MenuItem) {
+  return Boolean(item.modifier_groups?.length || item.has_modifiers || item.has_required_modifiers || item.is_combo_meal);
+}
 
 export function pricedCondiment(
   group: ModifierGroup, option: ModifierOption, quantity: number, course: string, prefix?: string | null,
@@ -48,10 +52,21 @@ export function repeatModifiers(parent: OrderItem, item: MenuItem, linked: Order
   const pricedRows = linked.filter(row => row.lineRole !== 'Combo Upcharge');
   const selectedModifiers: SelectedModifier[] = [];
   const children: OrderItem[] = [];
-  for (const saved of parent.selectedModifiers || []) {
-    const match = currentCondiment(item, saved.group, saved.option_code, 'Unpriced Prep', saved.prefix);
+  const prepChoices = [
+    ...(parent.selectedModifiers || []),
+    ...combo.condimentFees.map(row => ({
+      group: row.modifierGroup, option_code: row.modifierOption,
+      prefix: row.modifierPrefix, price_mode: 'Combo Upcharge' as const,
+    })),
+  ];
+  for (const saved of prepChoices) {
+    const mode = saved.price_mode === 'Combo Upcharge' ? 'Combo Upcharge' : 'Unpriced Prep';
+    const match = currentCondiment(item, saved.group, saved.option_code, mode, saved.prefix);
     if (!match) return null;
-    selectedModifiers.push(prepChoice(match.group, match.option, match.prefix));
+    const { group, option, prefix } = match;
+    const fee = mode === 'Combo Upcharge' && buildComboChoice(group, option, parent.quantity, item.course, prefix).fee;
+    if (fee) children.push(fee);
+    else selectedModifiers.push(prepChoice(group, option, prefix));
   }
   for (const row of pricedRows) {
     const match = currentCondiment(item, row.modifierGroup, row.modifierOption, 'Menu Item Price', row.modifierPrefix);

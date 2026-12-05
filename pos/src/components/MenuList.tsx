@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import { usePOSStore } from '../store/pos-store';
+import { hasModifierGroups } from '../lib/condiment';
 import MenuCard from './MenuCard';
 import { Spinner, type AvailabilityActions } from '@ury/ui';
 import { cn } from '@ury/ui';
@@ -102,6 +103,7 @@ const MenuList: React.FC<MenuListProps> = ({ manageAvailability, pageItems, onIt
                 key={item.id}
                 currency={posProfile?.currency || currency}
                 id={item.id}
+                hasModifiers={hasModifierGroups(item)}
                 name={item.name}
                 price={item.price}
                 promoRate={item.promo_rate}
