@@ -158,6 +158,19 @@ describe('ProductConfigurator modifier & combo groups', () => {
     expect(screen.getByRole('button', { name: 'Add to Order' })).toBeDisabled();
   });
 
+  it('formats the remaining selection count with the supplied step label', () => {
+    const group = { name: 'Extras', displayTitle: 'Extras', groupType: 'Condiment' as const,
+      required: true, minSelections: 3, maxSelections: 4, allowPrefixes: false,
+      allowedPrefixes: [], selectedCount: 1, options: [] };
+    render(<ProductConfigurator open onOpenChange={vi.fn()} itemName="Fish" itemCode="FISH"
+      quantity="1" onQuantityChange={vi.fn()} onIncrement={vi.fn()} onDecrement={vi.fn()}
+      comments="" onCommentsChange={vi.fn()} variants={[]} onSelectVariant={vi.fn()}
+      addons={[]} selectedAddonIds={[]} onToggleAddon={vi.fn()} totalLabel="4" onSubmit={vi.fn()}
+      steppedModifiers modifierGroups={[group, { ...group, name: 'Sides', displayTitle: 'Sides' }]}
+      labels={{ ...BASE_LABELS, chooseMore: (count: number) => `Elige ${count} más` }} />);
+    expect(screen.getByRole('button', { name: 'Extras · Elige 2 más' })).toBeVisible();
+  });
+
   it('deduplicates Regular prefix chip when allowedPrefixes already includes Regular', () => {
     render(
       <ProductConfigurator
