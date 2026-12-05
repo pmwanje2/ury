@@ -768,7 +768,7 @@ class TestSiteBrand(unittest.TestCase):
         self.assertEqual(tokens["--font-inter"], "var(--font-sans)")
         html = self.render("pos", self.context("pos"))
         self.assertIn("font-size:14px;", html)
-        self.assertIn("family=Noto+Sans+2:wght@400;500;600;700&amp;display=swap", html)
+        self.assertNotIn("family=Noto+Sans+2:wght@400;500;600;700&amp;display=swap", html)
         self.assertEqual(len(ScriptParser(html).inline), 1)
         self.set_theme(button_rounded_corners=1)
         self.assertNotIn("--radius", self.theme_tokens())
@@ -787,7 +787,7 @@ class TestSiteBrand(unittest.TestCase):
         html = self.render("pos", self.context("pos"))
         # First space terminates the CSS escape; the second separates words.
         self.assertIn(r"--font-sans:M PLUS \31  Code, sans-serif;", html)
-        self.assertIn("family=M+PLUS+1+Code:wght", html)
+        self.assertNotIn("family=M+PLUS+1+Code:wght", html)
 
     def test_invalid_code_payload_cannot_break_out_of_pos_style_or_link(self):
         self.set_theme(primary_color="</style><script>evil()</script>", google_font='Noto\" onload=evil()',
