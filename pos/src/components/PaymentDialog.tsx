@@ -438,6 +438,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   const [checkingAllowance, setCheckingAllowance] = useState(false);
   const allowanceKey = JSON.stringify([invoice, posProfile, roomNumber.trim()]);
   const activeAllowance = allowanceEnabled && allowance?.key === allowanceKey ? allowance : null;
+  const [checkedRoomAmount, setCheckedRoomAmount] = useState<number | null>(null);
   const [roomCheck, setRoomCheck] = useState<RoomCheckState | null>(null);
   const [roomMatches, setRoomMatches] = useState<RoomMatchCandidate[]>([]);
   const [checkingRoom, setCheckingRoom] = useState(false);
@@ -676,9 +677,13 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   // Room-charge tenders are those the POS Profile reports as posting to Guest Ledger Clearing.
   const roomChargeModes = storePosProfile?.room_charge_modes || [];
   const roomChargeUnconfigured = Boolean(storePosProfile?.room_charge_unconfigured) && roomChargeModes.length === 0;
-  const roomChargeAmount = roomChargeModes
-    .reduce((sum: number, mode: string) => sum + (parseFloat(paymentInputs[mode] || '') || 0), 0);
-  const roomMatchActive = !!roomCheck && roomCheck.room === roomNumber.trim();
+  const isRoomTender = (row: TenderPayload) =>
+    row.mode_of_payment === 'Package Allowance' || roomChargeModes.includes(row.mode_of_payment);
+  const roomChargeAmount = newPayments.some(isRoomTender)
+    ? roundToCurrency(combinedPayments.filter(isRoomTender).reduce((sum, row) => sum + row.amount, 0), currencyCode)
+    : 0;
+  const roomMatchActive = !!roomCheck && roomCheck.room === roomNumber.trim() && checkedRoomAmount === roomChargeAmount
+    && (!activeAllowance || !roomCheck.reservation || roomCheck.reservation === activeAllowance.reservation);
   const roomVerified = !roomLookupMethod || !(roomChargeAmount > 0)
     || (roomMatchActive && (roomCheck.ok || (Boolean(roomCheck.overrideRequired) && Boolean(roomApproval))));
   const effectiveRoomValue = (roomMatchActive && roomCheck?.roomNumber) ? roomCheck.roomNumber : roomNumber;
@@ -862,6 +867,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   const handleCheckRoom = async () => {
     const queryText = roomNumber.trim();
     if (!queryText || !roomLookupMethod) return;
+    setCheckedRoomAmount(roomChargeAmount);
     setCheckingRoom(true);
     setRoomCheck(null);
     setRoomMatches([]);

@@ -1037,6 +1037,7 @@
     "main_cashier_not_open": "The main cashier hasn't opened the register yet. Please wait or contact your main cashier.",
     "main_cashier_not_configured": "No main cashier is set up for this terminal. Contact your manager.",
     "session_already_open": "A session is already open for this terminal.",
+    "occupied_till_back_office": "{{profile}} is open under {{holder}} since {{since}}; {{holder}} must close the shift, or a manager closes it in Back Office.",
     "occupied_till": "{{profile}} is open under {{holder}} since {{since}}; {{holder}} must close the shift, or a manager can close it here.",
     "occupied_title": "Till already open",
     "joinable_till": "Till opened by {{holder}} since {{since}}",
