@@ -113,7 +113,8 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
       ...row, quantity, invoiceItemName: undefined, reservationLineKey: undefined,
       uniqueId: undefined, parentLineKey: undefined, ury_held: 0, fireAt: undefined, fireConfirmationPending: false,
     });
-    const children = activeOrders.filter(row => item.reservationLineKey && row.parentLineKey === item.reservationLineKey);
+    const key = item.reservationLineKey || item.uniqueId;
+    const children = activeOrders.filter(row => key && row.parentLineKey === key);
     void addConfiguredItems(fresh(item, 1), children.map(row => fresh(row, row.quantity / item.quantity)));
   }
   const shift = latestShift && latestShift.profile === posProfile ? latestShift.data : posProfile;

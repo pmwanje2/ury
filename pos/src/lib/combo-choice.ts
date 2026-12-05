@@ -45,5 +45,5 @@ export function repeatComboChoices(parent: OrderItem, item: MenuItem, previousFe
     overrides.push(override);
     if (fee) fees.push(fee);
   }
-  return unmatched.size ? null : { overrides, fees };
+  return { overrides, fees, condimentFees: [...unmatched] };
 }

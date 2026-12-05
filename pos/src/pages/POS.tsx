@@ -167,8 +167,6 @@ export default function POS({ onCheckAction, onRoundSent, onCashierCheck, lastRo
       return;
     }
 
-    // Single tap on any item with required modifiers, auto-prompt modifiers, or combo choices
-    // immediately opens the selector without adding an unconfigured item to the cart.
     if (item.has_required_modifiers || item.prompt_on_add || item.is_combo_meal) {
       if (clickTimerRef.current) {
         clearTimeout(clickTimerRef.current);
@@ -242,7 +240,7 @@ export default function POS({ onCheckAction, onRoundSent, onCashierCheck, lastRo
         showToast.error(t('menu.unavailable'));
         return;
       }
-      const linked = lastRound.lines.filter(line => line.parentLineKey && line.parentLineKey === row.reservationLineKey);
+      const linked = lastRound.lines.filter(line => line.parentLineKey && line.parentLineKey === (row.reservationLineKey || row.uniqueId));
       const modifiers = repeatModifiers(row, item, linked);
       if (!modifiers) {
         groups.push({ item, row });

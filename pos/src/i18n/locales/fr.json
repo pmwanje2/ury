@@ -832,6 +832,8 @@
     "total": "Total",
     "update_order": "Mettre à jour la commande",
     "add_to_order": "Ajouter à la commande",
+    "choose_more": "Encore {{count}} à sélectionner",
+    "sent_modifier_edit": "Pour modifier les options d’un article déjà envoyé, annulez-le puis saisissez-le à nouveau.",
     "required_badge": "Obligatoire",
     "optional_badge": "Facultatif",
     "included_badge": "Inclus",

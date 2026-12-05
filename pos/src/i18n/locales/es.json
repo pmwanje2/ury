@@ -906,6 +906,8 @@
     "total": "Total",
     "update_order": "Actualizar pedido",
     "add_to_order": "Agregar al pedido",
+    "choose_more": "Elige {{count}} más",
+    "sent_modifier_edit": "Para cambiar los modificadores de un artículo ya enviado, anúlalo y vuelve a registrarlo.",
     "required_badge": "Obligatorio",
     "optional_badge": "Opcional",
     "included_badge": "Incluido",

@@ -3,6 +3,7 @@ import { t } from '../../i18n';
 import { Search } from 'lucide-react';
 import { usePOSStore } from '../../store/pos-store';
 import { cn, Spinner } from '@ury/ui';
+import { hasModifierGroups } from '../../lib/condiment';
 import MenuCard from '../../components/MenuCard';
 import ProductDialog from '../../components/ProductDialog';
 
@@ -127,6 +128,7 @@ const CaptainMenu: React.FC<CaptainMenuProps> = ({ canAddItems }) => {
                 key={item.id}
                 currency={posProfile?.currency || currency}
                 id={item.id}
+                hasModifiers={hasModifierGroups(item)}
                 name={item.name}
                 price={item.price}
                 promoRate={item.promo_rate}

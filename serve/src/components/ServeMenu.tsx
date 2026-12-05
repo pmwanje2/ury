@@ -416,6 +416,7 @@ export default function ServeMenu({
           submitDisabled={submitDisabled || modifiers.incomplete}
           onSubmit={handleSubmit}
           labels={{
+            chooseMore: (count) => `Choose ${count} more`,
             specialInstructions: 'Special instructions',
             specialInstructionsPlaceholder: 'Notes for kitchen…',
             quantity: 'Quantity',

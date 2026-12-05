@@ -969,6 +969,8 @@
     "total": "الإجمالي",
     "update_order": "تحديث الطلب",
     "add_to_order": "إضافة إلى الطلب",
+    "choose_more": "العدد المتبقي للاختيار: {{count}}",
+    "sent_modifier_edit": "لتغيير إضافات صنف أُرسل إلى المطبخ، ألغِ الصنف ثم سجّله من جديد.",
     "required_badge": "مطلوب",
     "optional_badge": "اختياري",
     "included_badge": "مشمول",
