@@ -21,43 +21,78 @@ def _render(**context):
 
 
 class TestPosFloorPad(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("frappe.translate.get_all_translations", return_value={}))
+
     def test_start_verifies_provider_transport_and_caches_only_selected_state(self):
         controller = importlib.import_module("ury.www.pos")
         from urllib.parse import parse_qs, urlsplit
         for kind, paired, url, allowed, prompt in [
-            ("Custom", False, "https://id.test/auth?state=s", True, None),
-            ("Google", False, "https://id.test/auth?state=s", True, None),
-            ("Custom", False, "http://localhost:9000/auth?state=s", True, None),
-            ("Custom", False, "http://id.test/auth?state=s", False, None),
+            ("Custom", False, "https://id.test/auth?client_id=pos&state=s", True, ["login"]),
+            ("Custom", False, "https://id.test/auth?client_id=pos&state=s&prompt=login", True, ["login"]),
+            ("Google", False, "https://id.test/auth?client_id=pos&state=s", True, None),
+            ("Google", False, "https://id.test/auth?client_id=pos&state=s&prompt=select_account", True, ["select_account"]),
+            ("Custom", False, "http://localhost:9000/auth?client_id=pos&state=s", False, None),
+            ("Custom", False, "http://id.test/auth?client_id=pos&state=s", False, None),
             ("Custom", False, "https://id.test/auth", False, None),
-            (None, False, "https://id.test/auth?state=s", False, None),
+            ("Custom", False, "https://id.test/auth?state=s", False, None),
+            ("Custom", False, "https://id.test/auth?client_id=%20&state=s", False, None),
+            (None, False, "https://id.test/auth?client_id=pos&state=s", False, None),
         ]:
             with (
                 self.subTest(kind=kind, paired=paired, url=url),
                 patch.object(controller, "frappe", autospec=False) as fw,
+                patch("ury.ury_pos.floor_pin.frappe", fw),
                 patch.object(controller, "_device", return_value=object() if paired else None, create=True),
                 patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value=url) as authorize,
             ):
+                provider = "google" if kind == "Google" else "maximus"
                 fw.ValidationError = frappe.ValidationError
                 fw.throw.side_effect = frappe.ValidationError
-                fw.db.get_value.return_value = kind
+                fw.conf = {}
+                fw.db.get_value.return_value = (kind, "pos") if kind else None
                 fw.sessions.get_csrf_token.return_value = "token"
                 import inspect
                 start = inspect.unwrap(controller.start_floor_sso)
                 if allowed:
-                    response = start("company")
+                    response = start(provider)
                     self.assertEqual(parse_qs(urlsplit(response["auth_url"]).query).get("prompt"), prompt)
                     self.assertEqual(response["previous_session"], controller._receipt_copy_session("token"))
-                    authorize.assert_called_once_with("company", redirect_to="/pos?sso_login=1")
+                    authorize.assert_called_once_with(provider, redirect_to="/pos?sso_login=1")
                     args, kwargs = fw.cache.set_value.call_args
                     self.assertEqual((args[0], kwargs), ("ury_floor_sso_state:s", {"expires_in_sec": 600}))
-                    self.assertEqual(args[1]["provider"], "company")
+                    self.assertEqual(args[1]["provider"], provider)
                 else:
                     with self.assertRaises(frappe.ValidationError):
-                        start("company")
+                        start(provider)
                     fw.cache.set_value.assert_not_called()
-                fw.db.get_value.assert_called_once_with("Social Login Key",
-                    {"name": "company", "enable_social_login": 1}, "social_login_provider")
+                self.assertEqual(fw.db.get_value.call_args.args[:2], ("Social Login Key",
+                    {"name": provider, "enable_social_login": 1}))
+
+    def test_configured_client_is_shared_by_frappe_authorization_and_logout(self):
+        import inspect
+        from urllib.parse import parse_qs, urlsplit
+        from frappe.utils import oauth
+        from ury.ury_pos import floor_pin
+        from ury.www import pos
+
+        fw = MagicMock()
+        fw.sessions.get_csrf_token.return_value = "csrf"
+        fw.conf = {"maximus_login": {"client_id": "site-client", "client_secret": "fixture"}}
+        fw.db.get_value.side_effect = lambda dt, filters, fields: (
+            ("https://id.test", "row-client") if fields[0] == "base_url" else ("Custom", "row-client"))
+        providers = {"maximus": {"flow_params": {"name": "maximus", "authorize_url": "https://id.test/auth"}}}
+        with (
+            patch.object(oauth, "frappe", fw), patch.object(pos, "frappe", fw),
+            patch.object(floor_pin, "frappe", fw), patch.object(pos, "_device", return_value=None),
+            patch.object(oauth, "get_oauth2_providers", return_value=providers),
+            patch.object(oauth, "get_redirect_uri", return_value="https://pos.test/login"),
+            patch.object(oauth, "create_oauth_state", return_value="nonce"),
+        ):
+            auth = inspect.unwrap(pos.start_floor_sso)("maximus")["auth_url"]
+            logout = floor_pin._idp_logout_url()
+            for url in (auth, logout):
+                self.assertEqual(parse_qs(urlsplit(url).query)["client_id"], ["site-client"])
 
     def test_paired_start_refuses_before_minting_provider_state(self):
         import inspect

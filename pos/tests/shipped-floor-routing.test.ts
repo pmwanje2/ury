@@ -28,7 +28,7 @@ describe(`shipped floor navigation in ${entry}`, () => {
     expect(replaceTarget(/window\.location\.replace\(([^)]+)\)[);]*,?[\w$]+\?"signed_out":"logout_failed"/)).toBe('"/pos"');
   });
 
-  it('opens POS home after till logout', () => {
-    expect(bundle.match(/window\.location\.href=("[^"]*")\}catch\([^)]*\)\{[^}]*?"errors\.failed_logout"/)?.[1]).toBe('"/pos"');
+  it('opens POS home when till logout has no IdP redirect', () => {
+    expect(bundle.match(/\|\|\(window\.location\.href=("[^"]*")\)\}catch\([^)]*\)\{[^}]*?"errors\.failed_logout"/)?.[1]).toBe('"/pos"');
   });
 });

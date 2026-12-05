@@ -18,12 +18,13 @@ Refusal ids (closed, append-only):
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from html import escape
-from urllib.parse import unquote, urlencode
+from urllib.parse import unquote, urlencode, urlsplit
 
 import frappe
 import frappe.sessions
@@ -250,6 +251,7 @@ def validate_floor_sso_login(user=None, provider=None, claims=None):
 	meta = frappe.cache.get_value(key, use_local_cache=False) if state else None
 	# Native social logins have no floor proof. Preserve this fact on the new
 	# session even if the Strict tablet cookie was omitted from the callback.
+	frappe.flags.floor_social_provider = provider
 	frappe.flags.floor_social_method = "social_unverified"
 	frappe.flags.floor_sso_state = None
 	if meta is None:
@@ -266,19 +268,89 @@ def validate_floor_sso_login(user=None, provider=None, claims=None):
 def record_floor_social_session(login_manager=None):
 	method = frappe.flags.floor_social_method
 	if method:
+		frappe.session.data.floor_social_provider = frappe.flags.floor_social_provider
 		frappe.session.data.floor_auth_method = method
 		frappe.session.data.floor_sso_state = frappe.flags.floor_sso_state
 		frappe.local.session_obj.update(force=True)
+
+
+# Fetch port blocking: https://fetch.spec.whatwg.org/#port-blocking
+FETCH_BAD_PORTS = frozenset({
+	0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+	101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+	389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+	636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+	6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+})
+
+
+def _valid_provider_host(host):
+	try:
+		ipaddress.ip_address(host)
+		return "%" not in host  # Browser URLs do not support IPv6 zone identifiers.
+	except ValueError:
+		pass
+	try:
+		name = host.encode("idna").decode("ascii").lower().removesuffix(".")
+	except UnicodeError:
+		return False
+	labels = name.split(".")
+	# Browsers interpret a numeric final label as the end of an IPv4 address.
+	return (len(name) <= 253 and not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", labels[-1])
+		and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels))
+
+
+def https_provider_url(url, *, allow_query=True):
+	"""Validate provider URLs before constructing browser redirects."""
+	if (not isinstance(url, str) or "\\" in url or "#" in url or ("?" in url and not allow_query)
+			or any(c.isspace() or not c.isprintable() for c in url)):
+		return None
+	try:
+		parts = urlsplit(url)
+		if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+				or parts.password is not None or not _valid_provider_host(parts.hostname)):
+			return None
+		if "[" in parts.netloc and not re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]+)?", parts.netloc):
+			return None
+		port = parts.port
+		if port is not None and port in FETCH_BAD_PORTS:
+			return None
+		return parts
+	except ValueError:
+		return None
+
+
+def floor_oauth_client_id(provider, row_client_id):
+	# Match Frappe's get_oauth_keys without reading the client secret for the guest pad.
+	config = frappe.conf.get(f"{provider}_login")
+	client_id = config.get("client_id") if config else row_client_id
+	return client_id if isinstance(client_id, str) and client_id.strip() else None
+
+
+def _idp_logout_url():
+	key = frappe.db.get_value("Social Login Key", {"name": "maximus", "enable_social_login": 1},
+		["base_url", "client_id"])
+	if not key:
+		return None
+	base_url, client_id = key
+	client_id = floor_oauth_client_id("maximus", client_id)
+	if not client_id or not https_provider_url(base_url, allow_query=False):
+		return None
+	query = urlencode({"client_id": client_id, "post_logout_redirect_uri": frappe.utils.get_url("/pos")})
+	return f"{base_url.rstrip('/')}/protocol/openid-connect/logout?{query}"
 
 
 def get_floor_pad():
 	"""Page context for /pos with optional keypad bounds."""
 	device = _device()
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
+	context["idp_logout_url"] = _idp_logout_url()
 	context["social_logins"] = [] if device is not None else _social_logins()
 	method = frappe.session.data.get("floor_auth_method")
 	if method in ("pin", "floor_sso", "social_unverified"):
 		context["auth_method"] = method
+		if method != "pin":
+			context["social_provider"] = frappe.session.data.get("floor_social_provider")
 		if state := frappe.session.data.get("floor_sso_state"):
 			context["sso_state"] = state
 			context["sso_user"] = frappe.session.user

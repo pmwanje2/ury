@@ -1,6 +1,6 @@
 import json
 from hashlib import sha256
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode
 
 import frappe
 import frappe.sessions
@@ -9,7 +9,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils.telemetry import capture
 
 from ury.brand import get_brand, get_brand_context, get_theme_context, json_for_script
-from ury.ury_pos.floor_pin import PAIRED_SSO_REFUSAL, _device, get_floor_pad
+from ury.ury_pos.floor_pin import PAIRED_SSO_REFUSAL, _device, floor_oauth_client_id, get_floor_pad, https_provider_url
 
 no_cache = 1
 
@@ -25,20 +25,26 @@ def start_floor_sso(provider: str):
 
 	if _device() is not None:
 		raise frappe.PermissionError("URY_FLOOR_SSO_PAIRED_FORBIDDEN: " + _(PAIRED_SSO_REFUSAL))
-	kind = frappe.db.get_value("Social Login Key", {"name": provider, "enable_social_login": 1}, "social_login_provider")
-	if not kind:
+	key = frappe.db.get_value("Social Login Key", {"name": provider, "enable_social_login": 1},
+		["social_login_provider", "client_id"])
+	client_id = floor_oauth_client_id(provider, key[1]) if key and key[0] else None
+	if not client_id:
 		raise frappe.ValidationError(_("This sign-in option is unavailable."))
 	url = get_oauth2_authorize_url(provider, redirect_to="/pos?sso_login=1")
-	parts = urlsplit(url)
-	loopback = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
+	parts = https_provider_url(url)
+	if not parts:
+		raise frappe.ValidationError(_("Invalid sign-in provider URL."))
 	params = parse_qsl(parts.query, keep_blank_values=True)
 	states = [v for k, v in params if k == "state"]
-	if (not parts.hostname or parts.username is not None or "\\" in url
-			or (parts.scheme != "https" and not loopback) or len(states) != 1 or not states[0]):
+	clients = [v for k, v in params if k == "client_id"]
+	if len(states) != 1 or not states[0] or clients != [client_id]:
 		raise frappe.ValidationError(_("Invalid sign-in provider URL."))
 	frappe.cache.set_value(f"ury_floor_sso_state:{states[0]}",
 		{"provider": provider}, expires_in_sec=600)
-	return {"auth_url": url, "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
+	if provider == "maximus":
+		params = [(k, v) for k, v in params if k != "prompt"]
+		params.append(("prompt", "login"))
+	return {"auth_url": parts._replace(query=urlencode(params)).geturl(), "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
 
 
 @frappe.whitelist(methods=["GET"])
