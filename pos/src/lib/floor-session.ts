@@ -59,7 +59,7 @@ function clearPendingIdpLogout() {
   try { localStorage.removeItem(IDP_LOGOUT_STATE); } catch { /* Cookie-only marker. */ }
 }
 
-export function pendingIdpLogout(): string | null {
+export function pendingIdpLogout(): { state: string; expiresAt: number } | null {
   const cookie = cookieValue(IDP_LOGOUT_STATE);
   try {
     const raw = cookie ? decodeURIComponent(cookie) : localStorage.getItem(IDP_LOGOUT_STATE);
@@ -68,7 +68,7 @@ export function pendingIdpLogout(): string | null {
     const age = Date.now() - marker.createdAt;
     if (getFloorPad().idp_logout_url && typeof marker.state === 'string' && marker.state &&
         Number.isFinite(marker.createdAt) && age >= 0 && age < IDP_LOGOUT_MAX_AGE * 1000) {
-      return marker.state;
+      return { state: marker.state, expiresAt: marker.createdAt + IDP_LOGOUT_MAX_AGE * 1000 };
     }
   } catch { /* Ignore legacy, unreadable or malformed markers. */ }
   clearPendingIdpLogout();
@@ -76,19 +76,24 @@ export function pendingIdpLogout(): string | null {
 }
 
 export function finishIdpLogoutReturn() {
-  const state = pendingIdpLogout();
-  if (!state) return;
+  const pending = pendingIdpLogout();
+  if (!pending) return;
   const url = new URL(window.location.href);
-  if (url.pathname !== FLOOR_HOME || url.searchParams.get('state') !== state) return;
+  if (url.pathname !== FLOOR_HOME || url.searchParams.get('state') !== pending.state) return;
   clearPendingIdpLogout();
   url.searchParams.delete('state');
   window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
 }
 
-function redirectToIdpLogout(endpoint: string, state: string) {
-  const url = new URL(endpoint);
-  url.searchParams.set('state', state);
-  window.location.replace(url.href);
+function idpLogoutTarget(endpoint: string, state: string): string | null {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:' || url.username || url.password || /[\\#\s]/.test(endpoint)) return null;
+    url.searchParams.set('state', state);
+    return url.href;
+  } catch {
+    return null;
+  }
 }
 
 const SSO_PENDING = 'ury_floor_sso_pending';
@@ -101,11 +106,15 @@ export async function startFloorSso(provider: string, recoveryOwner?: string) {
   const expectedOwner = recoveryOwner ?? await queuedOrderOwner();
   await withOutboxLogin(expectedOwner, async owner => {
     if (provider === 'maximus') {
-      const state = pendingIdpLogout();
+      const pending = pendingIdpLogout();
       const endpoint = getFloorPad().idp_logout_url;
-      if (state && endpoint) {
-        redirectToIdpLogout(endpoint, state);
-        return;
+      if (pending && endpoint) {
+        const target = idpLogoutTarget(endpoint, pending.state);
+        if (target) {
+          window.location.replace(target);
+          return;
+        }
+        clearPendingIdpLogout();
       }
     }
     const { result, generation } = await requestFloorLogin(() => call.post<{
@@ -505,12 +514,14 @@ export function startIdpLogout(): boolean {
   const { auth_method, social_provider, idp_logout_url } = getFloorPad();
   if (social_provider !== 'maximus' || !idp_logout_url || (auth_method !== 'floor_sso' && auth_method !== 'social_unverified')) return false;
   const state = uuid();
+  const target = idpLogoutTarget(idp_logout_url, state);
+  if (!target) return false;
   const marker = JSON.stringify({ state, createdAt: Date.now() });
   try {
     localStorage.setItem(IDP_LOGOUT_STATE, marker);
   } catch {
     writePosCookie(IDP_LOGOUT_STATE, encodeURIComponent(marker) + '; Max-Age=' + IDP_LOGOUT_MAX_AGE);
   }
-  redirectToIdpLogout(idp_logout_url, state);
+  window.location.replace(target);
   return true;
 }

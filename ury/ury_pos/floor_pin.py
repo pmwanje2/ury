@@ -18,6 +18,7 @@ Refusal ids (closed, append-only):
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import secrets
@@ -273,19 +274,42 @@ def record_floor_social_session(login_manager=None):
 		frappe.local.session_obj.update(force=True)
 
 
-def https_provider_url(url):
-	"""Parse a provider URL before using it as a browser redirect target."""
-	if not isinstance(url, str) or "\\" in url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+def _valid_provider_host(host):
+	try:
+		ipaddress.ip_address(host)
+		return "%" not in host  # Browser URLs do not support IPv6 zone identifiers.
+	except ValueError:
+		pass
+	name = host.removesuffix(".")
+	labels = name.split(".")
+	# Browsers interpret a numeric final label as the end of an IPv4 address.
+	return (len(name) <= 253 and not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", labels[-1])
+		and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels))
+
+
+def https_provider_url(url, *, allow_query=True):
+	"""Validate provider URLs before constructing browser redirects."""
+	if (not isinstance(url, str) or "\\" in url or "#" in url or ("?" in url and not allow_query)
+			or any(c.isspace() or not c.isprintable() for c in url)):
 		return None
 	try:
 		parts = urlsplit(url)
-		if (parts.scheme == "https" and parts.hostname and parts.username is None
-				and parts.password is None):
-			_ = parts.port  # Reject invalid or out-of-range ports.
-			return parts
+		if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+				or parts.password is not None or not _valid_provider_host(parts.hostname)):
+			return None
+		if "[" in parts.netloc and not re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]+)?", parts.netloc):
+			return None
+		_ = parts.port  # Accessing the port validates its syntax and range.
+		return parts
 	except ValueError:
-		pass
-	return None
+		return None
+
+
+def floor_oauth_client_id(provider, row_client_id):
+	# Match Frappe's get_oauth_keys without reading the client secret for the guest pad.
+	config = frappe.conf.get(f"{provider}_login")
+	client_id = config.get("client_id") if config else row_client_id
+	return client_id if isinstance(client_id, str) and client_id.strip() else None
 
 
 def _idp_logout_url():
@@ -294,8 +318,8 @@ def _idp_logout_url():
 	if not key:
 		return None
 	base_url, client_id = key
-	parts = https_provider_url(base_url)
-	if not parts or parts.query or parts.fragment or not isinstance(client_id, str) or not client_id.strip():
+	client_id = floor_oauth_client_id("maximus", client_id)
+	if not client_id or not https_provider_url(base_url, allow_query=False):
 		return None
 	query = urlencode({"client_id": client_id, "post_logout_redirect_uri": frappe.utils.get_url("/pos")})
 	return f"{base_url.rstrip('/')}/protocol/openid-connect/logout?{query}"

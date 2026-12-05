@@ -42,6 +42,7 @@ class TestPosFloorPad(unittest.TestCase):
             with (
                 self.subTest(kind=kind, paired=paired, url=url),
                 patch.object(controller, "frappe", autospec=False) as fw,
+                patch("ury.ury_pos.floor_pin.frappe", fw),
                 patch.object(controller, "_device", return_value=object() if paired else None, create=True),
                 patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value=url) as authorize,
             ):

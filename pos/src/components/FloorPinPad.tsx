@@ -29,12 +29,19 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
   const { min_length: minLength = 4, max_length: maxLength = 4, social_logins = [], paired, till_open } = getFloorPad();
   const [logoutState, setLogoutState] = useState(pendingIdpLogout);
   useEffect(() => {
-    const refresh = () => setLogoutState(pendingIdpLogout());
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      clearTimeout(timer);
+      const pending = pendingIdpLogout();
+      setLogoutState(pending);
+      if (pending) timer = setTimeout(refresh, Math.max(0, pending.expiresAt - Date.now()));
+    };
     finishIdpLogoutReturn();
     refresh();
     window.addEventListener('storage', refresh);
     window.addEventListener('pageshow', refresh);
     return () => {
+      clearTimeout(timer);
       window.removeEventListener('storage', refresh);
       window.removeEventListener('pageshow', refresh);
     };
