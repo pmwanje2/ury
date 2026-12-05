@@ -184,7 +184,8 @@ describe('paired floor tablet sign-in', () => {
     }
   });
 
-  it.each([null, 'https://192.0.2.999/logout', 'https://id.example:6000/logout', 'http://id.example/logout'])('resumes sign-in with unusable endpoint %s', async endpoint => {
+  it.each([null, 'https://192.0.2.999/logout', 'https://id.example:6000/logout',
+    'https://id.example:0/logout', 'https://id.example:6679/logout', 'http://id.example/logout'])('resumes sign-in with unusable endpoint %s', async endpoint => {
     const pad = { paired: false, till_open: false, idp_logout_url: endpoint };
     setFloorPad(pad);
     const key = 'ury_floor_idp_logout_state';
@@ -194,6 +195,19 @@ describe('paired floor tablet sign-in', () => {
     await startFloorSso('maximus');
     expect(localStorage.getItem(key)).toBeNull();
     expect(replace).toHaveBeenCalledWith(auth);
+  });
+
+  it.each(['', ':443', ':8443'])('retries logout on an allowed HTTPS authority id.example%s', async port => {
+    const endpoint = 'https://id.example' + port + '/logout';
+    const pad = { paired: false, till_open: false, idp_logout_url: endpoint };
+    setFloorPad(pad);
+    const key = 'ury_floor_idp_logout_state';
+    const marker = JSON.stringify({ state: 'nonce', createdAt: Date.now() });
+    localStorage.setItem(key, marker);
+    await startFloorSso('maximus');
+    expect(replace).toHaveBeenCalledExactlyOnceWith(new URL(endpoint).href + '?state=nonce');
+    expect(localStorage.getItem(key)).toBe(marker);
+    expect(boundary.callPost).not.toHaveBeenCalled();
   });
 
   it('restores the sign-in button after a cleared logout marker and a failed sign-in', async () => {

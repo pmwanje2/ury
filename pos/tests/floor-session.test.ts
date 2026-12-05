@@ -159,8 +159,11 @@ it('retains confirmation on reload and rejects a copy inherited from the opener'
   expect(hasFloorSessionMarker(user)).toBe(false);
 });
 
-it.each(['floor_sso', 'social_unverified', 'pin'] as const)('ends %s at the correct provider', async method => {
-  const endpoint = 'https://id.test/logout?client_id=pos';
+it.each([
+  ['floor_sso', ''], ['floor_sso', ':443'], ['floor_sso', ':8443'],
+  ['social_unverified', ''], ['pin', ''],
+])('ends %s at the correct provider with HTTPS port %s', async (method, port) => {
+  const endpoint = 'https://id.test' + port + '/logout?client_id=pos';
   Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
     auth_method: method, social_provider: 'maximus', idp_logout_url: endpoint, paired: false, till_open: false,
   } });
@@ -175,11 +178,12 @@ it.each(['floor_sso', 'social_unverified', 'pin'] as const)('ends %s at the corr
     const marker = JSON.parse(state!);
     expect(marker.createdAt).toEqual(expect.any(Number));
     expect(marker.state).toMatch(/^[a-f0-9-]{36}$/i);
-    expect(replacement).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=' + marker.state);
+    expect(replacement).toHaveBeenCalledExactlyOnceWith(new URL(endpoint).href + '&state=' + marker.state);
   }
 });
 
-it.each(['https://192.0.2.999/logout', 'https://id.example:6000/logout', 'http://id.example/logout'])(
+it.each(['https://192.0.2.999/logout', 'https://id.example:6000/logout',
+    'https://id.example:0/logout', 'https://id.example:6679/logout', 'http://id.example/logout'])(
   'finishes logout locally with an unusable Maximus endpoint %s', async endpoint => {
     Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
       auth_method: 'floor_sso', social_provider: 'maximus', idp_logout_url: endpoint,
