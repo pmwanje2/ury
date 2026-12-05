@@ -1,6 +1,20 @@
 [
  {
   "doctype": "Custom Field",
+  "dt": "POS Invoice",
+  "name": "POS Invoice-custom_requested_package_allowance",
+  "fieldname": "custom_requested_package_allowance",
+  "fieldtype": "Currency",
+  "options": "currency",
+  "insert_after": "custom_room_charge_stay",
+  "label": "Requested Package Allowance",
+  "module": "URY",
+  "hidden": 1,
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
   "dt": "POS Profile",
   "fieldname": "custom_workstation_layout",
   "fieldtype": "Code",

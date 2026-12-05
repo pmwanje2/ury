@@ -267,7 +267,8 @@ const POSOpeningScreen = ({ onCloseShift, activeProfile, closeSequence, onSelect
           <div className="flex items-start gap-3 p-4 bg-orange-50 border border-orange-200 rounded-lg">
             <AlertTriangle className="w-5 h-5 text-orange-600 mt-0.5 shrink-0" />
             <p className="text-orange-700 text-sm">
-              {t(occupied?.joinable ? 'pos_opening.joinable_till' : 'pos_opening.occupied_till', {
+              {t(occupied?.joinable ? 'pos_opening.joinable_till'
+                : occupied?.name && onCloseShift ? 'pos_opening.occupied_till' : 'pos_opening.occupied_till_back_office', {
                 profile: context?.selected_profile || '',
                 holder: occupied?.user_full_name && !occupied.user_full_name.includes('@')
                   ? occupied.user_full_name

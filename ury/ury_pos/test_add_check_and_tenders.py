@@ -211,6 +211,16 @@ class TestTillTenderConfiguration(Loaded):
             return self.company_currency
         return None
 
+    def test_package_mode_is_the_configured_f1_clearing_mode(self):
+        self.profile.custom_room_lookup_method = "hotel.lookup"
+        self.profile.payments.append(Row(mode_of_payment="Folio Charge"))
+        self.accounts["Folio Charge"] = self.clearing
+        profile = self.api.getPosProfile()
+        self.assertTrue(profile["package_allowance_enabled"])
+        self.assertEqual(profile["package_allowance_mode"], "Folio Charge")
+        self.profile.custom_room_lookup_method = ""
+        self.assertFalse(self.api.getPosProfile()["package_allowance_enabled"])
+
     def test_the_default_tender_is_the_profiles_default_payment_row(self):
         self.assertEqual(self.api.getPosProfile()["default_payment_mode"], "Mobile Money")
 

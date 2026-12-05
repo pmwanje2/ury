@@ -85,6 +85,13 @@ class Loaded(unittest.TestCase):
         spec.loader.exec_module(self.hooks)
 
 
+class TestPackageSubmission(Loaded):
+    def test_validate_reaches_the_server_allowance_guard(self):
+        doc = Row(docstatus=1, payments=[Row(mode_of_payment="Package Allowance", amount=100)])
+        with self.assertRaisesRegex(Refused, "POS settlement"):
+            self.hooks.validate(doc, "validate")
+
+
 class Records:
     """Configuration records the price-list resolution reads, keyed as frappe.db.get_value is called."""
 

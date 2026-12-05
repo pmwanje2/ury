@@ -86,6 +86,8 @@ export interface PosProfileLimited extends BusinessDateSnapshot {
   floor_signout_after_send?: number;
   /** Whitelisted method the till calls before a Room Charge; "" keeps the free-text room box. */
   room_lookup_method?: string;
+  package_allowance_enabled?: boolean;
+  package_allowance_mode?: string | null;
   /** The POS Profile payment row marked Default; the till prefills it with the total. */
   default_payment_mode?: string | null;
   /** Payment methods posting to the Company's Guest Ledger Clearing account (room charge). */
@@ -257,6 +259,8 @@ export interface PosProfileCombined extends PosProfileFull {
   floor_idle_signout_seconds?: number;
   floor_signout_after_send?: number;
   room_lookup_method?: string;
+  package_allowance_enabled?: boolean;
+  package_allowance_mode?: string | null;
   default_payment_mode?: string;
   room_charge_modes?: string[];
   room_charge_unconfigured?: boolean;
@@ -376,6 +380,8 @@ function combinePosProfiles(
     cash_drawer_id: limitedProfile.cash_drawer_id,
     floor_idle_signout_seconds: limitedProfile.floor_idle_signout_seconds ?? 0,
     floor_signout_after_send: limitedProfile.floor_signout_after_send ?? 0,
+    package_allowance_mode: limitedProfile.package_allowance_mode,
+    package_allowance_enabled: Boolean(limitedProfile.package_allowance_enabled),
     room_lookup_method: limitedProfile.room_lookup_method ?? '',
     default_payment_mode: limitedProfile.default_payment_mode ?? '',
     room_charge_modes: limitedProfile.room_charge_modes ?? [],
