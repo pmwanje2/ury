@@ -105,7 +105,11 @@ class TestSiteBrand(unittest.TestCase):
         website.utils = website_utils
         self.framework = framework
         self.enterContext(patch.dict(sys.modules, {
-            "ury.ury_pos.floor_pin": SimpleNamespace(get_floor_pad=lambda: {"paired": False, "till_open": False}),
+            "ury.ury_pos.floor_pin": SimpleNamespace(
+                get_floor_pad=lambda: {"paired": False, "till_open": False},
+                _device=lambda: None, PAIRED_SSO_REFUSAL="paired device",
+            ),
+            "frappe.rate_limiter": SimpleNamespace(rate_limit=lambda **kwargs: lambda fn: fn),
             "frappe": framework, "frappe.sessions": sessions, "frappe.website": website,
             "frappe.website.utils": website_utils, "frappe.utils": utils,
             "frappe.utils.telemetry": telemetry,

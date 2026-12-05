@@ -2,7 +2,6 @@
 
 import colorsys
 import re
-from urllib.parse import quote_plus
 
 import frappe
 
@@ -134,15 +133,7 @@ def theme_style(theme):
 
 
 def get_theme_context():
-    theme = get_theme()
-    return {
-        "theme_style": theme_style(theme),
-        "theme_font_url": (
-            "https://fonts.googleapis.com/css2?family=" + quote_plus(theme["font"])
-            + ":wght@400;500;600;700&display=swap"
-            if theme and "font" in theme else None
-        ),
-    }
+    return {"theme_style": theme_style(get_theme())}
 
 
 def get_brand(surface="site"):
