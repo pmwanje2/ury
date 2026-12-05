@@ -33,6 +33,7 @@ const CaptainOrderLine: React.FC<CaptainOrderLineProps> = ({
   onEditNote,
   currency,
 }) => {
+  const editNote = variant === 'delta' && line.invoiceItemName ? undefined : onEditNote;
   const displayQty = variant === 'confirmed' ? line.confirmedQty : variant === 'reduction' ? Math.abs(line.delta) : line.delta;
   const sign = variant === 'delta' ? '+' : variant === 'reduction' ? '−' : '';
 
@@ -104,9 +105,9 @@ const CaptainOrderLine: React.FC<CaptainOrderLineProps> = ({
     >
       <button
         type="button"
-        onClick={onEditNote}
-        disabled={!onEditNote}
-        className={cn('flex-1 min-w-0 text-start', !onEditNote && 'cursor-default')}
+        onClick={editNote}
+        disabled={!editNote}
+        className={cn('flex-1 min-w-0 text-start', !editNote && 'cursor-default')}
       >
         <div className="flex items-center gap-2">
           <span

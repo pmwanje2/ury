@@ -60,7 +60,7 @@ const CaptainMenu: React.FC<CaptainMenuProps> = ({ canAddItems }) => {
 
   const handleTap = (item: (typeof menuItems)[number]) => {
     if (disabled || item.unavailable_daypart) return;
-    if (hasModifierGroups(item) || item.prompt_on_add) {
+    if (item.has_required_modifiers || item.prompt_on_add || item.is_combo_meal) {
       setSelectedItem(item);
       setConfiguring(true);
       return;

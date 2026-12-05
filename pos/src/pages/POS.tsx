@@ -3,7 +3,7 @@ import { t, tData } from '../i18n';
 import { Sparkles, Star, TrendingUp } from 'lucide-react';
 import { PLUKeypad } from '../components/PLUKeypad';
 import TillCashDialog from '../components/TillCashDialog';
-import { hasModifierGroups, repeatModifiers } from '../lib/condiment';
+import { repeatModifiers } from '../lib/condiment';
 import { workstation } from '../lib/workstation';
 import { isUnavailable } from '../lib/availability-api';
 import Sidebar from '../components/Sidebar';
@@ -167,7 +167,7 @@ export default function POS({ onCheckAction, onRoundSent, onCashierCheck, lastRo
       return;
     }
 
-    if (hasModifierGroups(item) || item.prompt_on_add) {
+    if (item.has_required_modifiers || item.prompt_on_add || item.is_combo_meal) {
       if (clickTimerRef.current) {
         clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;

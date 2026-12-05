@@ -45,6 +45,7 @@ export interface ProductConfiguratorLabels {
   noAddons: string
   total: string
   submit: string
+  chooseMore?: (remaining: number) => string
   requiredBadge?: string
   optionalBadge?: string
   includedBadge?: string
@@ -260,7 +261,9 @@ export function ProductConfigurator({
                         }}
                         aria-current={active === group ? 'step' : undefined}
                         className="min-h-11 rounded-full border px-3 aria-[current=step]:border-blue-600">
-                        {group.displayTitle}{group.selectedCount < group.minSelections && ` · Choose ${group.minSelections - group.selectedCount} more`}
+                        {group.displayTitle}{group.selectedCount < group.minSelections && labels.chooseMore && (
+                          <> · {labels.chooseMore(group.minSelections - group.selectedCount)}</>
+                        )}
                       </button>
                     ))}
                   </nav>
