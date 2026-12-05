@@ -1104,7 +1104,7 @@
     "confirm_unpair": "¿Desvincular este dispositivo y cerrar sesión? Se desactivará el acceso con PIN.",
     "paired_guidance": "Para acceder con Maximus, pide al responsable del punto de venta que desvincule el dispositivo desde /pos.",
     "local_password": "O inicia sesión con la contraseña local",
-    "finish_logout": "Completar el cierre de sesión de MAX\\MUS",
+    "finish_logout": "Completar el cierre de sesión de {{name}}",
     "till_closed_title": "El turno de caja está cerrado",
     "till_closed_help": "Abre el turno en el equipo de un gerente y vuelve a intentar con tu PIN.",
     "retry_pin": "Volver a intentar con PIN",

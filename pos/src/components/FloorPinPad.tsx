@@ -164,7 +164,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
         busyRef.current = false;
         setBusy(false);
       }
-    }}>{provider.name === 'maximus' && logoutState ? t('floor_pin.finish_logout') : t('floor_pin.provider', { name: provider.provider_name })}</Button>
+    }}>{t(provider.name === 'maximus' && logoutState ? 'floor_pin.finish_logout' : 'floor_pin.provider', { name: provider.provider_name })}</Button>
   ));
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-gray-50 p-4">

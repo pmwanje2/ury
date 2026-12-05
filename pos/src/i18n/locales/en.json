@@ -1318,7 +1318,7 @@
     "confirm_unpair": "Unpair this device and sign out? Floor PIN sign-in will be disabled.",
     "paired_guidance": "For Maximus sign-in, ask a POS manager to unpair this device from /pos.",
     "local_password": "Or sign in with local password",
-    "finish_logout": "Finish signing out of MAX\\MUS",
+    "finish_logout": "Finish signing out of {{name}}",
     "till_closed_title": "The till shift is closed",
     "till_closed_help": "Open the shift on a manager workstation, then try your PIN again.",
     "retry_pin": "Try PIN again",

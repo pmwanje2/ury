@@ -157,6 +157,8 @@ describe('paired floor tablet sign-in', () => {
 
   it.each(['expired', 'malformed'])('discards a %s logout marker', kind => {
     const key = 'ury_floor_idp_logout_state';
+    const pad = { paired: false, till_open: false, idp_logout_url: 'https://id.test/logout' };
+    setFloorPad(pad);
     localStorage.setItem(key, kind === 'expired'
       ? JSON.stringify({ state: 'nonce', createdAt: Date.now() - 28_800_000 }) : 'legacy');
     expect(pendingIdpLogout()).toBeNull();

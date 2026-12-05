@@ -553,6 +553,7 @@ class TestFloorPin(unittest.TestCase):
 
 	def test_native_social_session_without_floor_state_is_marked_unverified(self):
 		api = self.api()
+		self.frappe.session.data = Doc()
 		self.frappe.cache.get_value.return_value = None
 		self.frappe.form_dict["state"] = "native"
 		api.validate_floor_sso_login(self.user, "id", {})

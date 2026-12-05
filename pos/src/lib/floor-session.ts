@@ -18,6 +18,7 @@ const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customer
 export interface FloorPadContext {
   idp_logout_url: string | null;
   social_logins?: Array<{ name: string; provider_name: string }>;
+  social_provider?: string | null;
   auth_method?: 'pin' | 'floor_sso' | 'social_unverified';
   sso_state?: string;
   sso_user?: string;
@@ -51,11 +52,27 @@ export function getFloorPad(): FloorPadContext {
 
 const IDP_LOGOUT_STATE = 'ury_floor_idp_logout_state';
 
-export function pendingIdpLogout() {
-  // The POS-scoped cookie also works when the origin's storage quota is exhausted.
+const IDP_LOGOUT_MAX_AGE = 28_800;
+
+function clearPendingIdpLogout() {
+  if (cookieValue(IDP_LOGOUT_STATE)) writePosCookie(IDP_LOGOUT_STATE, '; Max-Age=0');
+  try { localStorage.removeItem(IDP_LOGOUT_STATE); } catch { /* Cookie-only marker. */ }
+}
+
+export function pendingIdpLogout(): string | null {
   const cookie = cookieValue(IDP_LOGOUT_STATE);
-  if (cookie) return cookie;
-  try { return localStorage.getItem(IDP_LOGOUT_STATE); } catch { return null; }
+  try {
+    const raw = cookie ? decodeURIComponent(cookie) : localStorage.getItem(IDP_LOGOUT_STATE);
+    if (raw === null) return null;
+    const marker = JSON.parse(raw);
+    const age = Date.now() - marker.createdAt;
+    if (getFloorPad().idp_logout_url && typeof marker.state === 'string' && marker.state &&
+        Number.isFinite(marker.createdAt) && age >= 0 && age < IDP_LOGOUT_MAX_AGE * 1000) {
+      return marker.state;
+    }
+  } catch { /* Ignore legacy, unreadable or malformed markers. */ }
+  clearPendingIdpLogout();
+  return null;
 }
 
 export function finishIdpLogoutReturn() {
@@ -63,8 +80,7 @@ export function finishIdpLogoutReturn() {
   if (!state) return;
   const url = new URL(window.location.href);
   if (url.pathname !== FLOOR_HOME || url.searchParams.get('state') !== state) return;
-  if (cookieValue(IDP_LOGOUT_STATE)) writePosCookie(IDP_LOGOUT_STATE, '; Max-Age=0');
-  try { localStorage.removeItem(IDP_LOGOUT_STATE); } catch { /* Cookie-only marker. */ }
+  clearPendingIdpLogout();
   url.searchParams.delete('state');
   window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
 }
@@ -86,9 +102,8 @@ export async function startFloorSso(provider: string, recoveryOwner?: string) {
   await withOutboxLogin(expectedOwner, async owner => {
     if (provider === 'maximus') {
       const state = pendingIdpLogout();
-      if (state) {
-        const endpoint = getFloorPad().idp_logout_url;
-        if (!endpoint) throw new Error();
+      const endpoint = getFloorPad().idp_logout_url;
+      if (state && endpoint) {
         redirectToIdpLogout(endpoint, state);
         return;
       }
@@ -487,13 +502,14 @@ async function endFloorSession(retryingFailedLogout: boolean, stillRequested?: (
 }
 
 export function startIdpLogout(): boolean {
-  const { auth_method, idp_logout_url } = getFloorPad();
-  if (!idp_logout_url || (auth_method !== 'floor_sso' && auth_method !== 'social_unverified')) return false;
+  const { auth_method, social_provider, idp_logout_url } = getFloorPad();
+  if (social_provider !== 'maximus' || !idp_logout_url || (auth_method !== 'floor_sso' && auth_method !== 'social_unverified')) return false;
   const state = uuid();
+  const marker = JSON.stringify({ state, createdAt: Date.now() });
   try {
-    localStorage.setItem(IDP_LOGOUT_STATE, state);
+    localStorage.setItem(IDP_LOGOUT_STATE, marker);
   } catch {
-    writePosCookie(IDP_LOGOUT_STATE, state + '; Max-Age=34560000');
+    writePosCookie(IDP_LOGOUT_STATE, encodeURIComponent(marker) + '; Max-Age=' + IDP_LOGOUT_MAX_AGE);
   }
   redirectToIdpLogout(idp_logout_url, state);
   return true;

@@ -23,7 +23,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from html import escape
-from urllib.parse import unquote, urlencode
+from urllib.parse import unquote, urlencode, urlsplit
 
 import frappe
 import frappe.sessions
@@ -250,6 +250,7 @@ def validate_floor_sso_login(user=None, provider=None, claims=None):
 	meta = frappe.cache.get_value(key, use_local_cache=False) if state else None
 	# Native social logins have no floor proof. Preserve this fact on the new
 	# session even if the Strict tablet cookie was omitted from the callback.
+	frappe.flags.floor_social_provider = provider
 	frappe.flags.floor_social_method = "social_unverified"
 	frappe.flags.floor_sso_state = None
 	if meta is None:
@@ -266,9 +267,25 @@ def validate_floor_sso_login(user=None, provider=None, claims=None):
 def record_floor_social_session(login_manager=None):
 	method = frappe.flags.floor_social_method
 	if method:
+		frappe.session.data.floor_social_provider = frappe.flags.floor_social_provider
 		frappe.session.data.floor_auth_method = method
 		frappe.session.data.floor_sso_state = frappe.flags.floor_sso_state
 		frappe.local.session_obj.update(force=True)
+
+
+def https_provider_url(url):
+	"""Parse a provider URL before using it as a browser redirect target."""
+	if not isinstance(url, str) or "\\" in url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+		return None
+	try:
+		parts = urlsplit(url)
+		if (parts.scheme == "https" and parts.hostname and parts.username is None
+				and parts.password is None):
+			_ = parts.port  # Reject invalid or out-of-range ports.
+			return parts
+	except ValueError:
+		pass
+	return None
 
 
 def _idp_logout_url():
@@ -277,7 +294,8 @@ def _idp_logout_url():
 	if not key:
 		return None
 	base_url, client_id = key
-	if not base_url or not client_id:
+	parts = https_provider_url(base_url)
+	if not parts or parts.query or parts.fragment or not isinstance(client_id, str) or not client_id.strip():
 		return None
 	query = urlencode({"client_id": client_id, "post_logout_redirect_uri": frappe.utils.get_url("/pos")})
 	return f"{base_url.rstrip('/')}/protocol/openid-connect/logout?{query}"
@@ -292,6 +310,8 @@ def get_floor_pad():
 	method = frappe.session.data.get("floor_auth_method")
 	if method in ("pin", "floor_sso", "social_unverified"):
 		context["auth_method"] = method
+		if method != "pin":
+			context["social_provider"] = frappe.session.data.get("floor_social_provider")
 		if state := frappe.session.data.get("floor_sso_state"):
 			context["sso_state"] = state
 			context["sso_user"] = frappe.session.user

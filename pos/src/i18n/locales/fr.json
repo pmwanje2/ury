@@ -1119,7 +1119,7 @@
     "confirm_unpair": "Dissocier cet appareil et vous déconnecter ? La connexion par code PIN sera désactivée.",
     "paired_guidance": "Pour vous connecter avec Maximus, demandez au responsable du point de vente de dissocier cet appareil depuis /pos.",
     "local_password": "Ou se connecter avec le mot de passe local",
-    "finish_logout": "Terminer la déconnexion de MAX\\MUS",
+    "finish_logout": "Terminer la déconnexion de {{name}}",
     "till_closed_title": "La caisse est fermée",
     "till_closed_help": "Ouvrez la caisse sur un poste de responsable, puis réessayez votre PIN.",
     "retry_pin": "Réessayer le PIN",
