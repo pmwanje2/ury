@@ -1,5 +1,6 @@
 """Cashier tender backed by SiteOps F1's room-tender pricing and Kamra allowance rows."""
 
+import json
 from decimal import Decimal, InvalidOperation
 
 TENDER = "Package Allowance"
@@ -8,9 +9,11 @@ SPLIT = "Package Allowance - POS Room Charge Split"
 
 
 def validate_absorption(*, requested, covered, remaining, total, paid, allowance_ref):
-    if not allowance_ref:
+    if not allowance_ref or remaining <= 0:
         raise ValueError("No eligible package allowance for this check.")
-    if requested <= 0 or requested != covered or requested > remaining:
+    if requested < covered:
+        raise ValueError("The hotel applies more allowance to the Room Charge portion. Use Cash or Card for the excess.")
+    if requested <= 0 or requested > covered:
         raise ValueError("Package allowance changed. Check the room again and split the excess.")
     if paid < total:
         raise ValueError("Use a split tender for the excess balance.")
@@ -88,6 +91,13 @@ def preview(invoice, room):
     # Price the saved check in memory with F1's item, outlet, tax and stay rules.
     # No draft mutation or consumption occurs during a cashier lookup.
     doc.load_doc_before_save()
+    tip = doc.get("custom_charged_tip") or 0
+    if tip:
+        # F1 distributes every tax row over items. Price the saved meal without the gratuity.
+        doc.set("taxes", [row for row in doc.get("taxes") or []
+                          if row.account_head != profile.custom_tips_payable_account])
+        doc.grand_total -= tip
+        doc.custom_charged_tip = 0
     doc.set("payments", [{"mode_of_payment": mode, "amount": doc.grand_total}])
     script = frappe.get_doc("Server Script", SPLIT)
     if script.disabled:
@@ -97,11 +107,11 @@ def preview(invoice, room):
     return {
         "reservation": stay, "room_number": doc.room_number, "guest_name": match.get("guest_name"),
         "remaining_allowance": remaining,
-        "covered_amount": min(remaining, doc.get("custom_package_allowance_applied") or 0),
+        "covered_amount": doc.get("custom_package_allowance_applied") or 0,
     }
 
 
-def prepare(doc, profile, payments):
+def prepare(doc, profile, payments, *, submit=True):
     """Translate the virtual tender into the clearing mode recognized by F1."""
     import frappe
 
@@ -110,6 +120,8 @@ def prepare(doc, profile, payments):
         if doc.get("custom_requested_package_allowance"):
             doc.custom_requested_package_allowance = 0
         return payments
+    if not submit:
+        frappe.throw("Package Allowance requires submission in the same payment transaction.")
     mode = configured_mode(profile)
     if doc.get("is_return") or doc.get("custom_merged_pos_invoice"):
         frappe.throw("Apply Package Allowance to an individual sale.")
@@ -135,15 +147,28 @@ def validate(doc):
     if any(row.get("mode_of_payment") == TENDER for row in doc.get("payments") or []):
         frappe.throw("Use POS settlement to verify the Package Allowance tender.")
     requested = doc.get("custom_requested_package_allowance")
-    if not requested:
+    if not requested or doc.docstatus != 1:
         return
-    configured_mode(frappe.get_cached_doc("POS Profile", doc.pos_profile))
+    profile = frappe.get_cached_doc("POS Profile", doc.pos_profile)
+    configured_mode(profile)
     _, remaining = allowance_balance(doc)
     digits = doc.precision("grand_total")
+    requested = flt(requested, digits)
+    tip = flt(doc.get("custom_charged_tip"), digits)
+    if tip:
+        # The hotel's signed allocation is also the source of the clearing journal.
+        # Reject a split that would clear any gratuity against the meal entitlement.
+        policy = json.loads(doc.get("custom_package_allowance_policy") or "{}")
+        tip_account = profile.get("custom_tips_payable_account")
+        if (not tip_account or "tax_breakdown" not in policy
+                or requested > flt(doc.grand_total - tip, digits)
+                or any(row["account_head"] == tip_account and flt(row["tax_amount"], digits)
+                       for row in policy["tax_breakdown"])):
+            frappe.throw("The hotel included a tip in the meal allowance. Settle the gratuity separately.")
     try:
         validate_absorption(
-            requested=flt(requested), remaining=remaining,
-            covered=flt(doc.get("custom_package_allowance_applied")),
+            requested=requested, remaining=remaining,
+            covered=flt(doc.get("custom_package_allowance_applied"), digits),
             total=flt(doc.get("rounded_total") or doc.grand_total, digits),
             paid=flt(sum(flt(row.amount) for row in doc.payments), digits),
             allowance_ref=doc.get("custom_package_allowance_ref"),

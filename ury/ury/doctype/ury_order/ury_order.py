@@ -7522,7 +7522,7 @@ def make_invoice(
     from ury.ury_pos import package_allowance
 
     payments = prepare_settlement_payments(
-        payments=package_allowance.prepare(invoice, pos_prof, payments or []),
+        payments=package_allowance.prepare(invoice, pos_prof, payments or [], submit=bool(submit_invoice)),
         pos_profile=pos_prof,
         posting_date=invoice.get("posting_date"),
         invoice_name=invoice.name,

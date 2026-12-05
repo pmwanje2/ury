@@ -210,6 +210,11 @@ function isSafeReferencePattern(raw: string): boolean {
   return !inCharClass && stack.length === 1;
 }
 
+function packageError(message: string): string {
+  const match = /HSP-PKG-(00[1-4])/.exec(message);
+  return match ? t(`payment.hotel_package_${match[1]}`) : message;
+}
+
 function matchesReferencePattern(value: string, pattern?: string | null): boolean {
   const raw = (pattern || '').trim();
   if (!raw) return true;
@@ -649,9 +654,11 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     const totalsByMode = new Map<string, number>();
     for (const row of combinedPayments) {
       if (row.amount <= 0) continue;
+      const mode = row.mode_of_payment === 'Package Allowance'
+        ? storePosProfile?.package_allowance_mode || row.mode_of_payment : row.mode_of_payment;
       totalsByMode.set(
-        row.mode_of_payment,
-        roundToCurrency((totalsByMode.get(row.mode_of_payment) || 0) + row.amount, currencyCode),
+        mode,
+        roundToCurrency((totalsByMode.get(mode) || 0) + row.amount, currencyCode),
       );
     }
     const exceeded: Array<{ mode_of_payment: string; amount: number; halo: number; approvalAmount: number }> = [];
@@ -751,7 +758,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   const recoveryOutbox = useOutbox(recovery ? paymentProfile : null, user);
   const tenderBlocked = recovery || !shift;
   const allowanceInvalid = allowanceAmount > 0 && (!activeAllowance || !activeAllowance.reservation ||
-    allowanceAmount > Math.min(activeAllowance.covered_amount, activeAllowance.remaining_allowance, balanceDue) || isShort);
+    allowanceAmount > Math.min(activeAllowance.covered_amount, balanceDue) || isShort);
   const paymentDisabled = checkingAllowance || allowanceInvalid || tenderBlocked || isProcessing || !roomVerified || tipInvalid || hasRefValidationError || hasStaleFxInput
     || ((combinedPayments.length === 0 || isShort) && !canPayOnAccount && !isZeroBalanceSettlement);
   const settlementPayments = combinedPayments.length === 0 && (canPayOnAccount || isZeroBalanceSettlement) && zeroSettlementMode
@@ -910,7 +917,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     try {
       const { message } = await call.get<{message: AllowanceQuote}>('ury.ury_pos.api.preview_package_allowance',
         { invoice, room: roomNumber.trim() });
-      const cap = Math.min(message.covered_amount, message.remaining_allowance);
+      const cap = message.covered_amount;
       setAllowance({ ...message, key: allowanceKey });
       if (!(cap > 0) || !message.reservation) {
         setAllowanceError(t('payment.no_allowance'));
@@ -922,7 +929,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
       setPaymentInputs(prev => ({ ...prev, 'Package Allowance': String(Math.max(0,
         Math.min(cap, roundToCurrency(balanceDue - other, currencyCode)))) }));
     } catch (err) {
-      setAllowanceError(parseFrappeError(err, t('payment.no_allowance')));
+      setAllowanceError(packageError(parseFrappeError(err, t('payment.no_allowance'))));
     } finally {
       setCheckingAllowance(false);
     }
@@ -1070,7 +1077,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
           payments: settlementPayments,
           pos_profile: posProfile,
           table,
-          submit_invoice: 0,
+          submit_invoice: allowanceAmount > 0 ? 1 : 0,
           ...tipFields,
           ...roomFields,
           ...accountApprovalFields,
@@ -1080,13 +1087,15 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
         // Step 2: Submit to settle. Submission fiscalises the invoice (EFRIS),
         // so the customer receipt prints only after it (Simphony: the guest
         // check is pro forma; the receipt prints at tender).
-        await call.post('ury.ury.doctype.ury_order.ury_order.submit_order_invoice', {
-          invoice,
-          ...(roomChargeAmount > 0 && roomApproval
-            ? { room_charge_approval: roomApproval.token, room_charge_reason: roomApproval.reason }
-            : {}),
-          ...accountApprovalFields,
-        });
+        if (!allowanceAmount) {
+          await call.post('ury.ury.doctype.ury_order.ury_order.submit_order_invoice', {
+            invoice,
+            ...(roomChargeAmount > 0 && roomApproval
+              ? { room_charge_approval: roomApproval.token, room_charge_reason: roomApproval.reason }
+              : {}),
+            ...accountApprovalFields,
+          });
+        }
       } else {
         const settlement = await submitSettlementOfflineAware({
           serverOnly, confirmedOutage,
@@ -1162,7 +1171,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
       await fetchOrders();
     } catch (err) {
       console.error('Payment failed:', err);
-      const parsed = parseFrappeError(err, t('errors.payment_failed'));
+      const parsed = packageError(parseFrappeError(err, t('errors.payment_failed')));
       if (/POS-SHIFT-002|Outdated POS Opening Entry/i.test(parsed)) {
         setStaleOpening(true);
         await refreshShift();
@@ -1513,7 +1522,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
             </section>}
             {allowanceEnabled && (
               <section className="space-y-2 rounded border p-3">
-                <h4 className="font-semibold">Package Allowance</h4>
+                <h4 className="font-semibold">{t('payment.package_allowance')}</h4>
                 <label htmlFor="breakfast-room">{t('payment.breakfast_room')}</label>
                 <div className="flex gap-2">
                   <Input id="breakfast-room" value={roomNumber} disabled={tenderBlocked || isProcessing || checkingAllowance}
@@ -1524,7 +1533,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
                 </div>
                 {activeAllowance && <div role="status">
                   <p>{activeAllowance.room_number} · {activeAllowance.guest_name}</p>
-                  <p>{t('payment.allowance_remaining')} {formatMoney(activeAllowance.remaining_allowance)}</p>
+                  <p>{t('payment.gross_coverage')} {formatMoney(activeAllowance.covered_amount)}</p>
                   <label htmlFor="absorbed-amount">{t('payment.absorbed_amount')}</label>
                   <Input id="absorbed-amount" type="number" min="0" value={paymentInputs['Package Allowance'] || ''}
                     disabled={tenderBlocked || isProcessing}

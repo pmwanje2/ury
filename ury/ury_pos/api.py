@@ -1380,6 +1380,7 @@ def getPosProfile(pos_profile=None):
 
     from ury.ury_pos.covers import covers_config
 
+    allowance_mode = bridge_mode(pos_profiles, room_charge_modes, framework=frappe)
     invoice_details = {
         "pos_profile": pos_profile_name,
         "branch": branch,
@@ -1455,7 +1456,8 @@ def getPosProfile(pos_profile=None):
         "room_charge_unconfigured": room_charge_unconfigured,
         # optional room lookup before a Room Charge; blank keeps free-text room
         "room_lookup_method": room_lookup_method,
-        "package_allowance_enabled": bool(bridge_mode(pos_profiles, room_charge_modes, framework=frappe)),
+        "package_allowance_enabled": bool(allowance_mode),
+        "package_allowance_mode": allowance_mode,
         "approval_currency": approval_currency,
         "approval_conversion_rate": approval_conversion_rate,
         "offline_tender_limit": till_offline_limit,
