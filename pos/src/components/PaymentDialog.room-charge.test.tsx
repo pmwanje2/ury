@@ -217,17 +217,52 @@ describe("Room Charge with a room lookup method on the POS Profile", () => {
 vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
 
 describe("Package Allowance", () => {
-  function breakfast(covered: number) {
-    setProfile({ package_allowance_enabled: true });
+  function breakfast(covered: number, remaining = covered, profile = {}) {
+    setProfile({ package_allowance_enabled: true, package_allowance_mode: "Room Charge", ...profile });
     store.state.paymentModes = ["Room Charge", "Cash"];
     vi.mocked(call.get).mockResolvedValue({ message: {
       room_number: "108", reservation: "STAY-1", guest_name: "Susan K.",
-      remaining_allowance: covered, covered_amount: covered,
+      remaining_allowance: remaining, covered_amount: covered,
     } });
     renderDialog();
     fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
     fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
   }
+
+  it("labels the package tender in the active language", async () => {
+    const { initI18n } = await import("../i18n");
+    await initI18n("fr");
+    try {
+      setProfile({ package_allowance_enabled: true });
+      renderDialog();
+      expect(screen.getByRole("heading", { name: "Forfait repas" })).toBeVisible();
+    } finally {
+      await initI18n("en");
+    }
+  });
+
+  it("applies gross cover even when the ledger balance is net of VAT", async () => {
+    breakfast(100, 84.75);
+    await screen.findByText(/Susan K/);
+    expect(screen.getByLabelText("Absorbed amount")).toHaveValue(100);
+    expect(payButton()).toBeEnabled();
+  });
+
+  it("adds allowance and room excess for the manager limit", async () => {
+    breakfast(60, 60, { payment_mode_meta: { "Room Charge": { halo_max_amount: 80 } } });
+    await screen.findByText(/Susan K/);
+    fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "40" } });
+    expect(screen.getByText(/High Amount Lockout: Room Charge tender.*100/)).toBeInTheDocument();
+  });
+
+  it("explains a hotel split error to the cashier", async () => {
+    setProfile({ package_allowance_enabled: true });
+    vi.mocked(call.get).mockRejectedValue({ message: "HSP-PKG-004: Reconcile the signed package split" });
+    renderDialog();
+    fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/hotel could not reconcile/i);
+  });
 
   it("applies full breakfast coverage to the verified room", async () => {
     breakfast(100);
@@ -236,7 +271,7 @@ describe("Package Allowance", () => {
     fireEvent.click(payButton());
     await waitFor(() => expect(call.post).toHaveBeenCalledWith(
       "ury.ury.doctype.ury_order.ury_order.make_invoice",
-      expect.objectContaining({ room_number: "108", room_charge_stay: "STAY-1",
+      expect.objectContaining({ room_number: "108", room_charge_stay: "STAY-1", submit_invoice: 1,
         payments: [{ mode_of_payment: "Package Allowance", amount: 100 }] }),
     ));
   });

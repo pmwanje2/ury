@@ -25,3 +25,123 @@ class TestPackageAllowance(unittest.TestCase):
     def test_ineligible_guest_refused(self):
         with self.assertRaisesRegex(ValueError, "eligible"):
             self.validate(40, 0, 0, 40, 40, ref=None)
+
+
+class Record(dict):
+    __getattr__ = dict.get
+    __setattr__ = dict.__setitem__
+
+    def set(self, field, value):
+        self[field] = value
+
+
+class TestHotelSettlement(unittest.TestCase):
+    def setUp(self):
+        import sys
+        from unittest.mock import Mock, patch
+        from ury.ury_pos import package_allowance
+
+        self.api = package_allowance
+        self.profile = Record(name="Till", custom_room_lookup_method="hotel.lookup",
+                              custom_tips_payable_account="Staff Tips")
+        self.doc = Record(name="Breakfast", docstatus=1, pos_profile="Till", company="Hotel",
+                          currency="UGX", posting_date="2026-12-05", grand_total=38000,
+                          custom_requested_package_allowance=38000,
+                          custom_package_allowance_applied=38000, custom_package_allowance_ref="A",
+                          payments=[Record(mode_of_payment="Room Charge", amount=38000)],
+                          precision=lambda field: 2, check_permission=Mock(), load_doc_before_save=Mock())
+        self.f = Mock()
+        self.f.get_cached_doc.return_value = self.profile
+        self.f.db.get_value.return_value = "Stay"
+        def throw(message):
+            raise ValueError(message)
+        self.f.throw = throw
+        self.f.db.exists.return_value = True
+        self.quote = Mock(return_value={"meal_plan": "Breakfast", "currency": "UGX", "remaining_allowance": 32203})
+        match = Mock(return_value={"room_number": "101", "guest_name": "Guest", "reservation": "Stay"})
+        self.lookup = Mock(side_effect=lambda path, **kwargs: self.quote if path == self.api.PREVIEW else match)
+        self.date = Mock(return_value=self.doc.posting_date)
+        self.split = Mock(disabled=False)
+        self.f.get_doc.side_effect = lambda dt, name: {
+            "POS Invoice": self.doc, "POS Profile": self.profile, "Server Script": self.split
+        }[dt]
+        self.enterContext(patch.dict(sys.modules, {
+            "frappe": self.f, "frappe.utils": Record(flt=lambda n, p=2: round(float(n or 0), p)),
+            "ury.ury_pos.business_date": Record(property_business_date=self.date),
+            "ury.ury_pos.api": Record(_authorize_pos_profile_access=Mock()),
+            "ury.ury_pos.room_charge": Record(_resolve_verifier=self.lookup,
+                                               profile_room_charge_modes=lambda p: ["Room Charge"]),
+        }))
+
+    def test_vat_preview_uses_gross_coverage(self):
+        self.doc.docstatus = 0
+        quote = self.api.preview(self.doc.name, "101")
+        self.assertEqual(quote["covered_amount"], 38000)
+        self.assertEqual(quote["remaining_allowance"], 32203)
+        self.split.execute_doc.assert_called_once_with(self.doc)
+
+    def test_saved_tip_is_removed_only_from_in_memory_breakfast_quote(self):
+        self.doc.docstatus = 0
+        self.doc.custom_charged_tip = 2000
+        self.doc.grand_total += 2000
+        self.doc.taxes = [Record(account_head="VAT"), Record(account_head="Staff Tips")]
+        def check_basis(doc):
+            self.assertEqual(doc.grand_total, 38000)
+            self.assertEqual(doc.payments[0]["amount"], 38000)
+            self.assertEqual([row.account_head for row in doc.taxes], ["VAT"])
+        self.split.execute_doc.side_effect = check_basis
+        self.api.preview(self.doc.name, "101")
+
+    def test_posted_check_accepts_gross_coverage(self):
+        self.api.validate(self.doc)
+        self.quote.assert_called_once_with(reservation="Stay", business_date=self.doc.posting_date, company="Hotel")
+
+    def test_prepare_converts_only_package_rows(self):
+        rows = [Record(mode_of_payment="Package Allowance", amount=38000), Record(mode_of_payment="Card", amount=100)]
+        self.assertEqual(self.api.prepare(self.doc, self.profile, rows),
+                         [dict(mode_of_payment="Room Charge", amount=38000), rows[1]])
+        self.assertEqual(self.doc.custom_requested_package_allowance, 38000)
+
+    def test_disabled_hotel_scripts_refuse_conversion(self):
+        self.f.db.exists.return_value = False
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            self.api.configured_mode(self.profile)
+
+    def test_submit_refuses_a_rolled_business_date(self):
+        self.date.return_value = "2026-12-06"
+        with self.assertRaisesRegex(ValueError, "business date"):
+            self.api.validate(self.doc)
+
+    def test_old_requested_amount_does_not_lock_draft(self):
+        self.doc.docstatus = 0
+        self.date.return_value = "2026-12-06"
+        self.api.validate(self.doc)
+        self.date.assert_not_called()
+
+    def test_rounding_uses_currency_precision(self):
+        self.doc.custom_package_allowance_applied = 37999.999999
+        self.api.validate(self.doc)
+
+    def test_excess_on_room_charge_with_more_coverage_explains_split(self):
+        self.doc.custom_requested_package_allowance = 30000
+        with self.assertRaisesRegex(ValueError, "Room Charge.*Cash or Card"):
+            self.api.validate(self.doc)
+
+    def test_tip_tax_must_never_be_cleared_against_package(self):
+        self.quote.return_value["remaining_allowance"] = 50000
+        self.doc.custom_charged_tip = 2000
+        self.doc.custom_package_allowance_policy = '{"tax_breakdown":[{"account_head":"Staff Tips","tax_amount":1000}]}'
+        self.doc.grand_total += 2000
+        self.doc.payments[0].amount += 2000
+        with self.assertRaisesRegex(ValueError, "tip"):
+            self.api.validate(self.doc)
+
+    def test_tip_and_excess_covered_separately_from_breakfast(self):
+        for mode, excess in [("Cash", 12000), ("Card", 12000), ("Room Charge", 12000), ("Card", 0)]:
+            with self.subTest(mode=mode, excess=excess):
+                self.doc.custom_charged_tip = 2000
+                self.doc.grand_total = 38000 + excess + 2000
+                self.doc.custom_package_allowance_policy = '{"tax_breakdown":[{"account_head":"VAT","tax_amount":5797}]}'
+                self.doc.payments = [Record(mode_of_payment="Room Charge", amount=38000),
+                                     Record(mode_of_payment=mode, amount=excess + 2000)]
+                self.api.validate(self.doc)

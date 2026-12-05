@@ -800,6 +800,13 @@ class SettlementFixture(Loaded):
 
 
 class TestSettlementPreservesExistingTenders(SettlementFixture):
+    def test_package_settlement_cannot_leave_converted_payments_on_a_draft(self):
+        check = Check("BREAKFAST", grand_total=100, rounded_total=100)
+        with patch("ury.ury_pos.package_allowance.configured_mode", return_value="Room Charge"):
+            with self.assertRaisesRegex(Refused, "submission"):
+                self._settle(check, [{"mode_of_payment": "Package Allowance", "amount": 100}])
+        self.assertFalse(any(event[0] == "save" for event in check.events))
+
     def test_refuses_dropping_an_existing_tender_on_settle(self):
         check = Check(
             "LKG-00061",
