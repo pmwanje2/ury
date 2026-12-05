@@ -105,7 +105,11 @@ class TestSiteBrand(unittest.TestCase):
         website.utils = website_utils
         self.framework = framework
         self.enterContext(patch.dict(sys.modules, {
-            "ury.ury_pos.floor_pin": SimpleNamespace(get_floor_pad=lambda: {"paired": False, "till_open": False}),
+            "ury.ury_pos.floor_pin": SimpleNamespace(
+                get_floor_pad=lambda: {"paired": False, "till_open": False},
+                _device=lambda: None, PAIRED_SSO_REFUSAL="paired device",
+            ),
+            "frappe.rate_limiter": SimpleNamespace(rate_limit=lambda **kwargs: lambda fn: fn),
             "frappe": framework, "frappe.sessions": sessions, "frappe.website": website,
             "frappe.website.utils": website_utils, "frappe.utils": utils,
             "frappe.utils.telemetry": telemetry,
@@ -768,7 +772,7 @@ class TestSiteBrand(unittest.TestCase):
         self.assertEqual(tokens["--font-inter"], "var(--font-sans)")
         html = self.render("pos", self.context("pos"))
         self.assertIn("font-size:14px;", html)
-        self.assertIn("family=Noto+Sans+2:wght@400;500;600;700&amp;display=swap", html)
+        self.assertNotIn("family=Noto+Sans+2:wght@400;500;600;700&amp;display=swap", html)
         self.assertEqual(len(ScriptParser(html).inline), 1)
         self.set_theme(button_rounded_corners=1)
         self.assertNotIn("--radius", self.theme_tokens())
@@ -787,7 +791,7 @@ class TestSiteBrand(unittest.TestCase):
         html = self.render("pos", self.context("pos"))
         # First space terminates the CSS escape; the second separates words.
         self.assertIn(r"--font-sans:M PLUS \31  Code, sans-serif;", html)
-        self.assertIn("family=M+PLUS+1+Code:wght", html)
+        self.assertNotIn("family=M+PLUS+1+Code:wght", html)
 
     def test_invalid_code_payload_cannot_break_out_of_pos_style_or_link(self):
         self.set_theme(primary_color="</style><script>evil()</script>", google_font='Noto\" onload=evil()',
