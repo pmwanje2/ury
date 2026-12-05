@@ -1,6 +1,6 @@
 import json
 from hashlib import sha256
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import frappe
 import frappe.sessions
@@ -38,7 +38,9 @@ def start_floor_sso(provider: str):
 		raise frappe.ValidationError(_("Invalid sign-in provider URL."))
 	frappe.cache.set_value(f"ury_floor_sso_state:{states[0]}",
 		{"provider": provider}, expires_in_sec=600)
-	return {"auth_url": url, "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
+	params = [(k, v) for k, v in params if k != "prompt"]
+	params.append(("prompt", "login"))
+	return {"auth_url": parts._replace(query=urlencode(params)).geturl(), "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
 
 
 @frappe.whitelist(methods=["GET"])

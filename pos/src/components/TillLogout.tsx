@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Button, showToast } from '@ury/ui';
 import { clearCashierStorage } from '../offline/cashier';
 import { useRootStore } from '../store/root-store';
+import { startIdpLogout } from '../lib/floor-session';
 import { t } from '../i18n';
 
 export function useTillLogout() {
@@ -15,7 +16,7 @@ export function useTillLogout() {
     setLoggingOut(true);
     try {
       await clearCashierStorage(true, user?.name);
-      window.location.href = '/pos';
+      if (!startIdpLogout()) window.location.href = '/pos';
     } catch (error) {
       showToast.error(error instanceof Error && /outbox/i.test(error.message) ? error.message : t('errors.failed_logout'));
       logoutPending.current = false;

@@ -8,7 +8,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     {% if theme_style %}{% include "templates/includes/ury_theme.html" %}{% endif %}
     <title>{{ (brand.name if brand and brand.name else 'Maximus POS') | e }}</title>
-    <script type="module" crossorigin src="/assets/ury/pos/assets/index-CclEbJ1H.js"></script>
+    <script type="module" crossorigin src="/assets/ury/pos/assets/index-CSwN0dbj.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/ury/pos/assets/index-Clg3BQnw.css">
   </head>
   <body>
@@ -23,7 +23,7 @@
       window.app_name = {{ app_name | default('') | tojson }};
       window.brand_source_url = {{ brand_source_url | default('') | tojson }};
       frappe.boot = JSON.parse({{ boot | safe }});
-      window.floor_pad = {{ floor_pad | default({'paired': false, 'till_open': false}) | tojson }};
+      window.floor_pad = {{ floor_pad | default({'paired': false, 'till_open': false, 'idp_logout_url': none}) | tojson }};
     </script>
   </body>
 </html>

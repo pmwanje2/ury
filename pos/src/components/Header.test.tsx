@@ -355,7 +355,7 @@ it("switches waiter directly on paired floor tills for transient operators", asy
   const button = () => screen.queryByRole("button", { name: "header.switch_waiter" });
   try {
     expect(button()).toBeNull();
-    window.floor_pad = { paired: true, till_open: true };
+    window.floor_pad = { paired: true, till_open: true, idp_logout_url: null };
     rerender(header());
     for (const state of ["offline", "replaying"] as const) {
       queue[state] = true;

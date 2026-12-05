@@ -271,10 +271,23 @@ def record_floor_social_session(login_manager=None):
 		frappe.local.session_obj.update(force=True)
 
 
+def _idp_logout_url():
+	key = frappe.db.get_value("Social Login Key", {"name": "maximus", "enable_social_login": 1},
+		["base_url", "client_id"])
+	if not key:
+		return None
+	base_url, client_id = key
+	if not base_url or not client_id:
+		return None
+	query = urlencode({"client_id": client_id, "post_logout_redirect_uri": frappe.utils.get_url("/pos")})
+	return f"{base_url.rstrip('/')}/protocol/openid-connect/logout?{query}"
+
+
 def get_floor_pad():
 	"""Page context for /pos with optional keypad bounds."""
 	device = _device()
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
+	context["idp_logout_url"] = _idp_logout_url()
 	context["social_logins"] = [] if device is not None else _social_logins()
 	method = frappe.session.data.get("floor_auth_method")
 	if method in ("pin", "floor_sso", "social_unverified"):
