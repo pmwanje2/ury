@@ -59,8 +59,8 @@ class TestHotelSettlement(unittest.TestCase):
         self.f.throw = throw
         self.f.db.exists.return_value = True
         self.quote = Mock(return_value={"meal_plan": "Breakfast", "currency": "UGX", "remaining_allowance": 32203})
-        match = Mock(return_value={"room_number": "101", "guest_name": "Guest", "reservation": "Stay"})
-        self.lookup = Mock(side_effect=lambda path, **kwargs: self.quote if path == self.api.PREVIEW else match)
+        self.match = Mock(return_value={"room_number": "101", "guest_name": "Guest", "reservation": "Stay"})
+        self.lookup = Mock(side_effect=lambda path, **kwargs: self.quote if path == self.api.PREVIEW else self.match)
         self.date = Mock(return_value=self.doc.posting_date)
         self.split = Mock(disabled=False)
         self.f.get_doc.side_effect = lambda dt, name: {
@@ -79,6 +79,13 @@ class TestHotelSettlement(unittest.TestCase):
         quote = self.api.preview(self.doc.name, "101")
         self.assertEqual(quote["covered_amount"], 38000)
         self.assertEqual(quote["remaining_allowance"], 32203)
+        self.split.execute_doc.assert_called_once_with(self.doc)
+
+    def test_preview_prices_an_over_limit_stay_with_override_required(self):
+        self.doc.docstatus = 0
+        self.match.return_value.update(posting_allowed=False, override_required=True)
+        quote = self.api.preview(self.doc.name, "101")
+        self.assertEqual((quote["reservation"], quote["covered_amount"]), ("Stay", 38000))
         self.split.execute_doc.assert_called_once_with(self.doc)
 
     def test_saved_tip_is_removed_only_from_in_memory_breakfast_quote(self):
@@ -134,6 +141,25 @@ class TestHotelSettlement(unittest.TestCase):
         prepared = self.api.prepare(self.doc, self.profile, rows)
         self.assertEqual(prepared, [dict(mode_of_payment="Room Charge", amount=15.456, reference_no="108")])
         self.assertEqual(str(self.doc.custom_requested_package_allowance), "12.345")
+
+    def test_prepare_refuses_conflicting_room_charge_references(self):
+        rows = [Record(mode_of_payment="Package Allowance", amount=38000),
+                Record(mode_of_payment="Room Charge", amount=2000, reference_no="RC-1"),
+                Record(mode_of_payment="Room Charge", amount=1000, reference_no="RC-2")]
+        with self.assertRaisesRegex(ValueError, "Room Charge references must match"):
+            self.api.prepare(self.doc, self.profile, rows)
+
+    def test_prepare_refuses_foreign_currency_room_charge(self):
+        rows = [Record(mode_of_payment="Package Allowance", amount=38000),
+                Record(mode_of_payment="Room Charge", amount=2000, custom_tender_currency="USD")]
+        with self.assertRaisesRegex(ValueError, "Room Charge in the check currency"):
+            self.api.prepare(self.doc, self.profile, rows)
+
+    def test_prepare_refuses_negative_room_charge(self):
+        rows = [Record(mode_of_payment="Package Allowance", amount=38000),
+                Record(mode_of_payment="Room Charge", amount=-1000)]
+        with self.assertRaisesRegex(ValueError, "Enter a valid Room Charge amount"):
+            self.api.prepare(self.doc, self.profile, rows)
 
     def test_submit_refuses_a_rolled_business_date(self):
         self.date.return_value = "2026-12-06"

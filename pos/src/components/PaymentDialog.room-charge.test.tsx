@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { call } from "@ury/core";
+import type { POSInvoicePayment } from "../lib/invoice-api";
 import PaymentDialog from "./PaymentDialog";
 
 // Ported from the fork (#65/#68 PaymentDialog room charge, M02 room-charge-lookup):
@@ -51,10 +52,11 @@ function setProfile(extra: Record<string, unknown> = {}) {
   };
 }
 
-function renderDialog() {
+function renderDialog(existingPayments?: POSInvoicePayment[]) {
   return render(
     <PaymentDialog
       order={{ invoice_printed: 1 }}
+      existingPayments={existingPayments}
       onClose={vi.fn()}
       grandTotal={100}
       roundedTotal={100}
@@ -222,14 +224,14 @@ describe("Room Charge with a room lookup method on the POS Profile", () => {
 vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
 
 describe("Package Allowance", () => {
-  function breakfast(covered: number, remaining = covered, profile = {}) {
+  function breakfast(covered: number, remaining = covered, profile = {}, existingPayments?: POSInvoicePayment[]) {
     setProfile({ package_allowance_enabled: true, package_allowance_mode: "Room Charge", ...profile });
     store.state.paymentModes = ["Room Charge", "Cash"];
     vi.mocked(call.get).mockResolvedValue({ message: {
       room_number: "108", reservation: "STAY-1", guest_name: "Susan K.",
       remaining_allowance: remaining, covered_amount: covered,
     } });
-    renderDialog();
+    renderDialog(existingPayments);
     fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
     fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
   }
@@ -276,6 +278,53 @@ describe("Package Allowance", () => {
     expect(payButton()).toBeDisabled();
     fireEvent.click(await screen.findByRole("button", { name: "Request manager approval" }));
     expect(screen.getByLabelText("room_charge_over_limit")).toHaveTextContent(/^100$/);
+  });
+
+  it("requires a fresh room check when the room tender amount changes", async () => {
+    const verifier = "hotel.verify_room_charge";
+    breakfast(60, 60, { currency: "UGX", room_lookup_method: verifier });
+    await screen.findByText(/Susan K/);
+    const cash = screen.getByTestId("payment-amount-Cash");
+    fireEvent.change(cash, { target: { value: "40" } });
+    await checkRoom();
+    expect(call.get).toHaveBeenLastCalledWith(verifier, expect.objectContaining({ amount: 60 }));
+    expect(payButton()).toBeEnabled();
+
+    fireEvent.change(cash, { target: { value: "20" } });
+    fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "20" } });
+    expect(payButton()).toBeDisabled();
+    await checkRoom();
+    expect(call.get).toHaveBeenLastCalledWith(verifier, expect.objectContaining({ amount: 80 }));
+    expect(payButton()).toBeEnabled();
+  });
+
+  it("requires the verified stay to match the allowance stay for the same room", async () => {
+    breakfast(100, 100, { room_lookup_method: METHOD });
+    await screen.findByText(/Susan K/);
+    vi.mocked(call.get).mockResolvedValueOnce({ message: {
+      room_number: "108", reservation: "STAY-2", guest_name: "Another guest", posting_allowed: true,
+    } });
+    await checkRoom();
+    expect(payButton()).toBeDisabled();
+
+    await checkRoom(); // The default lookup returns the allowance holder, STAY-1.
+    expect(payButton()).toBeEnabled();
+  });
+
+  it("includes previously received room charges in the approval amount", async () => {
+    const verifier = "hotel.verify_room_charge";
+    breakfast(65, 65, { currency: "UGX", room_lookup_method: verifier }, [
+      { mode_of_payment: "Room Charge", amount: 25, custom_tender_received: 1 },
+      { mode_of_payment: "Cash", amount: 10, custom_tender_received: 1 },
+    ]);
+    await screen.findByText(/Susan K/);
+    vi.mocked(call.get).mockResolvedValueOnce({ message: {
+      room_number: "108", reservation: "STAY-1", posting_allowed: false, override_required: true,
+    } });
+    await checkRoom();
+    expect(call.get).toHaveBeenLastCalledWith(verifier, expect.objectContaining({ amount: 90, currency: "UGX" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Request manager approval" }));
+    expect(screen.getByLabelText("room_charge_over_limit")).toHaveTextContent(/^90$/);
   });
 
   it("explains a hotel split error to the cashier", async () => {
