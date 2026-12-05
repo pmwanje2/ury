@@ -11,6 +11,7 @@ import {
 } from '../lib/availability-api';
 
 interface MenuCardProps {
+  hasModifiers?: boolean;
   id: string;
   name: string;
   price: number;
@@ -33,6 +34,7 @@ interface MenuCardProps {
 }
 
 const MenuCard: FC<MenuCardProps> = ({
+  hasModifiers,
   name,
   price,
   promoRate,
@@ -125,6 +127,7 @@ const MenuCard: FC<MenuCardProps> = ({
 
   const tile = (
     <MenuItemCard
+      modifierBadge={hasModifiers ? t('product_dialog.modifiers') : undefined}
       name={name}
       priceLabel={effectivePriceLabel}
       originalPriceLabel={originalPriceLabel}

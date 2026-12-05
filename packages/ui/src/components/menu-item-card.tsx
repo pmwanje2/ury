@@ -17,6 +17,7 @@ export interface MenuItemCardProps {
   name: string
   priceLabel: string
   originalPriceLabel?: string | null
+  modifierBadge?: string
   promoBadge?: string | null
   daypartLabel?: string | null
   imageUrl?: string | null
@@ -51,6 +52,7 @@ export function MenuItemCard({
   name,
   priceLabel,
   originalPriceLabel,
+  modifierBadge,
   promoBadge,
   daypartLabel,
   compactWhenNoImage,
@@ -158,6 +160,7 @@ export function MenuItemCard({
       role="button"
       tabIndex={isDisabled ? -1 : 0}
       aria-label={onConfigure ? `${name}. Options available` : name}
+      aria-description={modifierBadge}
       aria-keyshortcuts={onConfigure ? 'Shift+Enter' : undefined}
       className={cn(
         // min-h, not h: a wrapped stock chip grows the card instead of running under the stepper.
@@ -251,6 +254,7 @@ export function MenuItemCard({
               {originalPriceLabel}
             </span>
           ) : null}
+          {modifierBadge && <Badge size="sm">{modifierBadge}</Badge>}
           {availabilityTag ? (
             <Badge size="tag" variant={availabilityTag.variant}>
               {availabilityTag.showDot ? (

@@ -123,7 +123,7 @@ export function ProductConfigurator({
   const showImage = Boolean(imageUrl) && !imageFailed
   const [step, setStep] = useState<string | null>(null)
   useEffect(() => setStep(null), [itemCode])
-  const stepped = steppedModifiers && modifierGroups.filter(group => group.required).length > 1
+  const stepped = steppedModifiers && modifierGroups.length > 1
   const incomplete = modifierGroups.filter(group => group.selectedCount < group.minSelections)
   const active = modifierGroups.find(group => group.name === step) ?? incomplete[0] ?? modifierGroups[0]
   const hasModifierGroups = modifierGroups.length > 0
@@ -254,7 +254,10 @@ export function ProductConfigurator({
                 {stepped && (
                   <nav aria-label="Modifier groups" className="flex flex-wrap gap-2">
                     {modifierGroups.map(group => (
-                      <button key={group.name} type="button" onClick={() => setStep(group.name)}
+                      <button key={group.name} type="button" onClick={() => {
+                          if (group !== active && active.activePrefix) onSelectModifierPrefix?.(active.name, null)
+                          setStep(group.name)
+                        }}
                         aria-current={active === group ? 'step' : undefined}
                         className="min-h-11 rounded-full border px-3 aria-[current=step]:border-blue-600">
                         {group.displayTitle}{group.selectedCount < group.minSelections && ` · Choose ${group.minSelections - group.selectedCount} more`}
@@ -354,7 +357,9 @@ export function ProductConfigurator({
                             onClick={() => {
                               onToggleModifierOption?.(group.name, opt.optionCode)
                               if (stepped && group.required && group.maxSelections === 1) {
-                                setStep(incomplete.find(candidate => candidate.name !== group.name)?.name ?? group.name)
+                                const next = incomplete.find(candidate => candidate !== group)
+                                  ?? modifierGroups.find(candidate => !candidate.required)
+                                setStep(next?.name ?? group.name)
                               }
                             }}
                             className={cn(

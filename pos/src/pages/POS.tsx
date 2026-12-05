@@ -3,7 +3,7 @@ import { t, tData } from '../i18n';
 import { Sparkles, Star, TrendingUp } from 'lucide-react';
 import { PLUKeypad } from '../components/PLUKeypad';
 import TillCashDialog from '../components/TillCashDialog';
-import { repeatModifiers } from '../lib/condiment';
+import { hasModifierGroups, repeatModifiers } from '../lib/condiment';
 import { workstation } from '../lib/workstation';
 import { isUnavailable } from '../lib/availability-api';
 import Sidebar from '../components/Sidebar';
@@ -167,9 +167,7 @@ export default function POS({ onCheckAction, onRoundSent, onCashierCheck, lastRo
       return;
     }
 
-    // Single tap on any item with required modifiers, auto-prompt modifiers, or combo choices
-    // immediately opens the selector without adding an unconfigured item to the cart.
-    if (item.has_required_modifiers || item.prompt_on_add || item.is_combo_meal) {
+    if (hasModifierGroups(item) || item.prompt_on_add) {
       if (clickTimerRef.current) {
         clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
@@ -242,7 +240,7 @@ export default function POS({ onCheckAction, onRoundSent, onCashierCheck, lastRo
         showToast.error(t('menu.unavailable'));
         return;
       }
-      const linked = lastRound.lines.filter(line => line.parentLineKey && line.parentLineKey === row.reservationLineKey);
+      const linked = lastRound.lines.filter(line => line.parentLineKey && line.parentLineKey === (row.reservationLineKey || row.uniqueId));
       const modifiers = repeatModifiers(row, item, linked);
       if (!modifiers) {
         groups.push({ item, row });

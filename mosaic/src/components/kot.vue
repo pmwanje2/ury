@@ -293,7 +293,13 @@
                 </div>
                 <div v-for="kotitem in group.items"
                     :class="{ 'kot-modifier-child': Number(kotitem.is_modifier) || kotitem.parent_line_key }" :key="kotitem.name" class="flex items-center justify-between text-base font-semibold py-0.5" style="color: var(--t1)">
-                  <span><span dir="ltr" style="font-family: var(--m)">{{ kotitem.qty ?? kotitem.quantity }}</span> {{ kotitem.item_name }}</span>
+                  <div>
+                    <span dir="ltr" style="font-family: var(--m)">{{ kotitem.qty ?? kotitem.quantity }}</span> {{ kotitem.item_name }}
+                    <ul v-if="kotitem.modifier_summary" class="ms-5 text-sm">
+                      <li v-for="(prep, index) in prepLines(kotitem.modifier_summary)"
+                        :key="index" :class="{ 'kot-prep-alert': /(^no\s|\ballerg)/i.test(prep) }">{{ prep }}</li>
+                    </ul>
+                  </div>
                   <span class="px-1.5 py-0.5 rounded text-xs font-semibold" :style="itemStatusStyle(kotitem.state)">{{ itemStatusLabel(kotitem.state) }}</span>
                 </div>
               </template>

@@ -286,7 +286,13 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
     });
   }, [modifierGroups, selectedByGroup, activePrefixByGroup, activeCurrency]);
 
-  if (!selectedItem) return null;
+  const sentLine = editMode && Boolean(itemToReplace?.invoiceItemName ||
+    activeOrders.some(row => row.uniqueId && row.uniqueId === itemToReplace?.uniqueId && row.invoiceItemName));
+  useEffect(() => {
+    if (sentLine) onClose();
+  }, [sentLine, onClose]);
+
+  if (!selectedItem || sentLine) return null;
 
   const basePrice = Number(selectedItem.price) || 0;
   const numericQuantity = quantity === '' ? 0 : parseFloat(quantity);

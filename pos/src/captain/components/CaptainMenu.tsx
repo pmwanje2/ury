@@ -3,6 +3,7 @@ import { t } from '../../i18n';
 import { Search } from 'lucide-react';
 import { usePOSStore } from '../../store/pos-store';
 import { cn, Spinner } from '@ury/ui';
+import { hasModifierGroups } from '../../lib/condiment';
 import MenuCard from '../../components/MenuCard';
 import ProductDialog from '../../components/ProductDialog';
 
@@ -59,7 +60,7 @@ const CaptainMenu: React.FC<CaptainMenuProps> = ({ canAddItems }) => {
 
   const handleTap = (item: (typeof menuItems)[number]) => {
     if (disabled || item.unavailable_daypart) return;
-    if (item.has_required_modifiers || item.prompt_on_add || item.is_combo_meal) {
+    if (hasModifierGroups(item) || item.prompt_on_add) {
       setSelectedItem(item);
       setConfiguring(true);
       return;
@@ -127,6 +128,7 @@ const CaptainMenu: React.FC<CaptainMenuProps> = ({ canAddItems }) => {
                 key={item.id}
                 currency={posProfile?.currency || currency}
                 id={item.id}
+                hasModifiers={hasModifierGroups(item)}
                 name={item.name}
                 price={item.price}
                 promoRate={item.promo_rate}
