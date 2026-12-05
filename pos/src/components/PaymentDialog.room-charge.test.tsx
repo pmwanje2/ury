@@ -17,6 +17,11 @@ vi.mock("../store/pos-store", () => ({
   usePOSStore: () => store.state,
 }));
 
+vi.mock("./ManagerApproval", () => ({
+  default: ({ privilege, claim }: { privilege: string; claim: { amount: number } }) =>
+    <output aria-label={privilege}>{claim.amount}</output>,
+}));
+
 vi.mock("../lib/print", () => ({
   printOrder: vi.fn().mockResolvedValue("qz"),
 }));
@@ -253,6 +258,24 @@ describe("Package Allowance", () => {
     await screen.findByText(/Susan K/);
     fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "40" } });
     expect(screen.getByText(/High Amount Lockout: Room Charge tender.*100/)).toBeInTheDocument();
+  });
+
+  it.each([100, 60])("requests room credit approval for the combined 100 with %s package coverage", async covered => {
+    const verifier = "hotel.verify_room_charge";
+    breakfast(covered, covered, { currency: "UGX", room_lookup_method: verifier });
+    await screen.findByText(/Susan K/);
+    if (covered < 100) {
+      fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "40" } });
+    }
+    vi.mocked(call.get).mockResolvedValue({ message: {
+      room_number: "108", reservation: "STAY-1", guest_name: "Susan K.", override_required: true,
+      posting_allowed: false, currency: "UGX", reason: "Room credit limit exceeded",
+    } });
+    fireEvent.click(screen.getByRole("button", { name: "Check room" }));
+    expect(call.get).toHaveBeenCalledWith(verifier, expect.objectContaining({ amount: 100, currency: "UGX" }));
+    expect(payButton()).toBeDisabled();
+    fireEvent.click(await screen.findByRole("button", { name: "Request manager approval" }));
+    expect(screen.getByLabelText("room_charge_over_limit")).toHaveTextContent(/^100$/);
   });
 
   it("explains a hotel split error to the cashier", async () => {

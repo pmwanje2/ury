@@ -65,6 +65,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.ury.doctype.ury_order.test_merged_bill_integrity',
       'ury.ury_pos.test_add_check_and_tenders',
       'ury.ury_pos.test_room_charge_script_interop',
+      'ury.ury_pos.test_package_allowance',
       'ury.ury_pos.test_till_cash_controls',
       'ury.ury_pos.test_till_close_controls',
       'ury.ury_pos.test_tender_halo',

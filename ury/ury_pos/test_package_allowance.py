@@ -51,6 +51,7 @@ class TestHotelSettlement(unittest.TestCase):
                           payments=[Record(mode_of_payment="Room Charge", amount=38000)],
                           precision=lambda field: 2, check_permission=Mock(), load_doc_before_save=Mock())
         self.f = Mock()
+        self.f._ = lambda msg: msg
         self.f.get_cached_doc.return_value = self.profile
         self.f.db.get_value.return_value = "Stay"
         def throw(message):
@@ -66,7 +67,7 @@ class TestHotelSettlement(unittest.TestCase):
             "POS Invoice": self.doc, "POS Profile": self.profile, "Server Script": self.split
         }[dt]
         self.enterContext(patch.dict(sys.modules, {
-            "frappe": self.f, "frappe.utils": Record(flt=lambda n, p=2: round(float(n or 0), p)),
+            "frappe": self.f, "frappe.utils": Record(flt=lambda n, p=None: float(n or 0) if p is None else round(float(n or 0), p)),
             "ury.ury_pos.business_date": Record(property_business_date=self.date),
             "ury.ury_pos.api": Record(_authorize_pos_profile_access=Mock()),
             "ury.ury_pos.room_charge": Record(_resolve_verifier=self.lookup,
@@ -107,6 +108,33 @@ class TestHotelSettlement(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unavailable"):
             self.api.configured_mode(self.profile)
 
+    def test_each_enabled_document_event_is_required(self):
+        for name, event in [
+            ("Package Allowance - POS Room Charge Split", "Before Validate"),
+            ("Package Allowance - POS Consumption Post", "After Submit"),
+            ("Package Allowance - POS Consumption Reverse", "After Cancel"),
+        ]:
+            with self.subTest(event=event):
+                missing = {"name": name, "doctype_event": event, "disabled": 0,
+                           "reference_doctype": "POS Invoice", "script_type": "DocType Event"}
+                self.f.db.exists.side_effect = lambda dt, filters: filters != missing
+                self.assertIsNone(self.api.bridge_mode(self.profile, ["Room Charge"]))
+
+    def test_switching_to_cash_clears_previous_request(self):
+        cash = [Record(mode_of_payment="Cash", amount=38000)]
+        self.assertEqual(self.api.prepare(self.doc, self.profile, cash), cash)
+        self.assertEqual(self.doc.custom_requested_package_allowance, 0)
+
+    def test_all_room_tipped_settlement_has_one_rounded_clearing_row(self):
+        self.doc.precision = lambda field: 3
+        self.doc.currency = "KWD"
+        self.doc.custom_charged_tip = 1
+        rows = [Record(mode_of_payment="Package Allowance", amount="12.345"),
+                Record(mode_of_payment="Room Charge", amount="3.1114", reference_no="108")]
+        prepared = self.api.prepare(self.doc, self.profile, rows)
+        self.assertEqual(prepared, [dict(mode_of_payment="Room Charge", amount=15.456, reference_no="108")])
+        self.assertEqual(str(self.doc.custom_requested_package_allowance), "12.345")
+
     def test_submit_refuses_a_rolled_business_date(self):
         self.date.return_value = "2026-12-06"
         with self.assertRaisesRegex(ValueError, "business date"):
@@ -119,7 +147,9 @@ class TestHotelSettlement(unittest.TestCase):
         self.date.assert_not_called()
 
     def test_rounding_uses_currency_precision(self):
-        self.doc.custom_package_allowance_applied = 37999.999999
+        self.doc.precision = lambda field: 0  # UGX
+        self.doc.custom_requested_package_allowance = 38000.12
+        self.doc.custom_package_allowance_applied = 37999.88
         self.api.validate(self.doc)
 
     def test_excess_on_room_charge_with_more_coverage_explains_split(self):
