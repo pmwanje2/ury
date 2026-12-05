@@ -166,6 +166,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
       try {
         await startFloorSso(provider.name, recoveryOwner);
       } catch (reason) {
+        setLogoutState(pendingIdpLogout());
         setError(parseFrappeError(reason, t('floor_pin.sso_failed')));
       } finally {
         busyRef.current = false;

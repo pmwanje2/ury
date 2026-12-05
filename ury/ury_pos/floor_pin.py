@@ -274,13 +274,26 @@ def record_floor_social_session(login_manager=None):
 		frappe.local.session_obj.update(force=True)
 
 
+# Fetch port blocking: https://fetch.spec.whatwg.org/#port-blocking
+FETCH_BAD_PORTS = frozenset({
+	1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+	101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+	389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+	636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+	6665, 6666, 6667, 6668, 6669, 6697, 10080,
+})
+
+
 def _valid_provider_host(host):
 	try:
 		ipaddress.ip_address(host)
 		return "%" not in host  # Browser URLs do not support IPv6 zone identifiers.
 	except ValueError:
 		pass
-	name = host.removesuffix(".")
+	try:
+		name = host.encode("idna").decode("ascii").lower().removesuffix(".")
+	except UnicodeError:
+		return False
 	labels = name.split(".")
 	# Browsers interpret a numeric final label as the end of an IPv4 address.
 	return (len(name) <= 253 and not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", labels[-1])
@@ -299,7 +312,8 @@ def https_provider_url(url, *, allow_query=True):
 			return None
 		if "[" in parts.netloc and not re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]+)?", parts.netloc):
 			return None
-		_ = parts.port  # Accessing the port validates its syntax and range.
+		if parts.port in FETCH_BAD_PORTS:
+			return None
 		return parts
 	except ValueError:
 		return None
