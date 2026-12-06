@@ -65,8 +65,7 @@ class TestRoutingCopy(OrderingCases, TestCase):
     def test_conflict(self):
         self.error.reason_code = "ROUTING_AMBIGUOUS"
         self.assertEqual(self.routing.routing_staff_message(self.error, item_name="Fish"),
-                         "[POS-KOT-ROUTE-CONFLICT] Fish was not sent. Two routing rules send Fish to "
-                         "different stations, so nothing in this send went to the kitchen. Ask a manager "
+                         "[POS-KOT-ROUTE-CONFLICT] Fish was not sent. Multiple routing rules match Fish, so nothing in this send went to the kitchen. Ask a manager "
                          "to fix the routing rules, then send again.")
 
     def test_department_off_without_context(self):
@@ -106,8 +105,15 @@ class TestRoutingCopy(OrderingCases, TestCase):
                 cashier=None, owner=None, mode_of_payment="Cash", customer="Walk-in", no_of_pax=1,
                 last_invoice=None, waiter="waiter@example.com", pos_profile="POS A", order_type="Take Away",
             )
-        self.assertIn("[POS-KOT-NO-STATION] Fish was not sent.", str(caught.exception))
-        self.assertIn("Food at Branch A", str(caught.exception))
+        self.assertEqual(str(caught.exception), "[POS-KOT-NO-STATION] No kitchen stations are set up for "
+                         "Branch A, so nothing in this send went to the kitchen. Ask a manager to set up "
+                         "kitchen stations for Branch A, then send again.")
+
+    def test_zero_stations_escapes_branch(self):
+        self.error.context.update(no_branch_stations=True, branch="<Central>")
+        message = self.routing.routing_staff_message(self.error)
+        self.assertEqual(message.count("&lt;Central&gt;"), 2)
+        self.assertNotIn("<Central>", message)
 
     def test_zero_stations_guest_server_messages(self):
         messages = self.framework.local.message_log = []
@@ -120,6 +126,9 @@ class TestRoutingCopy(OrderingCases, TestCase):
             messages.append({"message": "Looking for kitchen stations for POS A"})
             return []
 
+        self.invoice.save.side_effect = lambda **kwargs: messages.append(
+            {"message": "POS Profile POS A / Branch A / Grill station"}
+        )
         self.framework.throw.side_effect = throw
         self.framework.db.get_all.side_effect = no_stations
         with self.assertRaises(ValueError):

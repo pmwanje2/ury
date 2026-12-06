@@ -64,6 +64,17 @@ describe('sync_order outcome classification (backend semantics)', () => {
     },
   )
 
+  it('finds the coded refusal after an invoice warning in Frappe server messages', () => {
+    const message = '[POS-KOT-NO-STATION] No kitchen stations are set up.'
+    const error = {
+      _server_messages: JSON.stringify([
+        JSON.stringify({ message: 'Invoice warning' }),
+        JSON.stringify({ message, raise_exception: 1 }),
+      ]),
+    }
+    expect(classifySyncThrownError(error)).toEqual({ kind: 'failure', message })
+  })
+
   it('keeps non-KOT throws as uncertain (do not weaken resend gate)', () => {
     const thrown = classifySyncThrownError({ message: 'Network Error' })
     expect(thrown.kind).toBe('uncertain')
