@@ -70,6 +70,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.ury_pos.test_till_cash_controls',
       'ury.ury_pos.test_till_close_controls',
       'ury.ury_pos.test_tender_halo',
+      'ury.ury.doctype.ury_print_job.test_ury_print_job',
       'ury.ury_pos.test_tax_determination',
       'ury.ury_pos.test_dayparts',
       'ury.ury_pos.test_channel_checkout',
