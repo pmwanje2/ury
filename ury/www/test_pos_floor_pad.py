@@ -224,6 +224,7 @@ class TestPosFloorPad(unittest.TestCase):
         context = {}
         with (
             patch.object(controller, "get_floor_pad", return_value={"paired": True, "till_open": True}),
+            patch.object(controller.frappe, "get_system_settings", return_value=1),
             patch.object(controller.frappe, "get_cached_doc", return_value=SimpleNamespace(app_name=None, app_logo=None, favicon=None)),
             patch.object(controller.frappe, "get_hooks", return_value={}),
             patch("frappe.website.doctype.website_theme.website_theme.get_active_theme", return_value=None),
@@ -237,6 +238,7 @@ class TestPosFloorPad(unittest.TestCase):
         ):
             result = controller.get_context(context)
 
+        self.assertEqual(json.loads(json.loads(context["boot"]))["disable_user_pass_login"], 1)
         self.assertIs(result, context)
         self.assertEqual(context["floor_pad"], {"paired": True, "till_open": True})
         self.assertEqual(set(context["floor_pad"]), {"paired", "till_open"})

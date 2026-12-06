@@ -84,7 +84,7 @@ function RecoveryOutbox({ profile, user }: { profile: OfflineProfile | null; use
 function OwnerSignIn({ user, passwordOnly }: { user: OfflineUser; passwordOnly: boolean }) {
   return (
     <>
-      <p role="status" className="px-6 py-3 text-center">{t('floor_pin.owner_required')}</p>
+      {!getFloorPad().central_login && <p role="status" className="px-6 py-3 text-center">{t('floor_pin.owner_required')}</p>}
       <FloorPinPad recoveryOwner={user.name} usernameOnly={passwordOnly} />
     </>
   );
@@ -310,6 +310,8 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   }
 
   if (logoutFailed || recovery) return <FloorPinPad usernameOnly offline={user?.provisional} />;
+
+  if (pad.central_login && (!user || user.provisional)) return <FloorPinPad guestSignIn={!user} />;
 
   if (authError || configError) {
     return (

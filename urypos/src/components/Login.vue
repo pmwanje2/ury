@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col items-center justify-center">
+  <div v-if="!centralLogin" class="flex flex-col items-center justify-center">
     <!-- Main Container -->
     <div class="mt-20 w-full max-w-md">
       <!-- Logo Container -->
@@ -105,6 +105,14 @@ import { resolveBrand } from "../../../packages/core/src/brand.ts";
 import { useAuthStore } from "@/stores/Auth.js";
 
 export default {
+  computed: {
+    centralLogin() {
+      return window.frappe?.boot?.central_login === true;
+    },
+  },
+  created() {
+    if (this.centralLogin) window.location.replace("/login");
+  },
   setup() {
     const auth = useAuthStore();
     return { auth };

@@ -1,5 +1,5 @@
 <template>
-  <div class="min-h-screen bg-[var(--bg)] flex">
+  <div v-if="!centralLogin" class="min-h-screen bg-[var(--bg)] flex">
 	<div class="mx-auto w-full max-w-sm lg:w-96">
 	  <form @submit.prevent="login" class="space-y-6">
 		<label for="email">{{ __("Username:") }}</label>
@@ -20,6 +20,14 @@
 </template>
 <script>
 export default {
+  computed: {
+    centralLogin() {
+      return window.frappe?.boot?.central_login === true;
+    },
+  },
+  created() {
+    if (this.centralLogin) window.location.replace("/login");
+  },
   data() {
 	return {
 	  email: null,

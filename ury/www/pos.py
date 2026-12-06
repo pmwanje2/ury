@@ -82,6 +82,7 @@ def get_context(context):
 
 	# Bind reloadable copy requests to this login without storing a session secret in the browser queue.
 	boot["receipt_copy_session"] = _receipt_copy_session(csrf_token)
+	boot["disable_user_pass_login"] = frappe.utils.cint(frappe.get_system_settings("disable_user_pass_login"))
 	boot["ury_brand"] = context["brand"]
 	boot_json = json.dumps(json_for_script(boot))
 

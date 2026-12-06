@@ -1078,6 +1078,7 @@
     "acknowledged": "Confirmado"
   },
   "floor_pin": {
+    "central_prompt": "Usa tu cuenta de personal para continuar.",
     "enter_staff_pin": "Introduce tu PIN de empleado",
     "offline_notice": "Sin conexión. Vuelve a iniciar sesión antes de tomar pedidos.",
     "title": "Acceso del personal",
