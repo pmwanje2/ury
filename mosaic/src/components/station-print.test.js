@@ -873,18 +873,22 @@ test("cloud settings dialog skips discovery and direct discovery never touches Q
 
 test("late enable response cannot undo a newer disable for the same station", async () => {
   const { printer, qz } = await makePrinter({ serverSettings: settings() });
-  const replies = [];
+  let releaseEnable;
+  const slowEnable = new Promise(resolve => { releaseEnable = resolve; });
   const vm = managerStation(printer, settings(), {
-    post: () => new Promise(resolve => replies.push(resolve)),
+    post: async (_method, { config }) => {
+      const saved = JSON.parse(config);
+      if (saved.enabled) await slowEnable;
+      return { message: saved };
+    },
   });
   vm.stationSettings = settings();
   const enable = vm.savePrintSettings();
   vm.stationSettings = settings({ enabled: false });
   const disable = vm.savePrintSettings();
-  replies[1]({ message: settings({ enabled: false }) });
-  await disable;
-  replies[0]({ message: settings() });
-  await enable;
+  await new Promise(setImmediate);
+  releaseEnable();
+  await Promise.all([enable, disable]);
   assert.equal(vm.serverDeviceConfig.enabled, false);
   await vm.printKot(ticket("AFTER-SAVES"));
   assert.equal(qz.calls.prints.length, 0);
@@ -912,10 +916,62 @@ test("a submitted disable fences tickets through stale snapshots and superseded 
   await enable;
   await vm.printKot(ticket("SUPERSEDED-ENABLE"));
   const enabledWhilePending = printer.settings.enabled;
+  await new Promise(setImmediate);
   replies[1]({ message: disabled });
   await disable;
 
   assert.equal(qz.calls.prints.length, 0);
   assert.equal(enabledWhilePending, false);
   assert.equal(vm.serverDeviceConfig.enabled, false);
+});
+
+test.each([false, true])("station saves reach the server in order even when enable fails=%s", async failEnable => {
+  const enabled = settings();
+  const { printer, qz } = await makePrinter({ serverSettings: enabled, now: () => Date.parse(enabled.enabledAt) });
+  let releaseEnable;
+  const networkDelay = new Promise(resolve => { releaseEnable = resolve; });
+  let persisted = enabled;
+  const submissions = [];
+  const writes = [];
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const vm = managerStation(printer, enabled, {
+    post: async (_method, { config }) => {
+      const submitted = JSON.parse(config);
+      submissions.push(submitted.enabled);
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        if (submitted.enabled) {
+          await networkDelay;
+          if (failEnable) throw Error("Enable request failed");
+        }
+        persisted = submitted;
+        writes.push(persisted.enabled);
+        return { message: persisted };
+      } finally {
+        inFlight--;
+      }
+    },
+    get: async () => ({ message: { KOT: [], station_device_config: persisted } }),
+  });
+  vm.masonryLoading = () => {};
+  vm.stationSettings = enabled;
+  const first = vm.savePrintSettings();
+  vm.stationSettings = settings({ enabled: false });
+  const second = vm.savePrintSettings();
+  await new Promise(setImmediate);
+  const startedBeforeEnableSettled = [...submissions];
+  releaseEnable();
+  await Promise.all([first, second]);
+
+  await vm.fetchKOT();
+  await vm.printKot(ticket("AFTER-SERVER-REFRESH"));
+  assert.deepEqual({
+    startedBeforeEnableSettled, peakInFlight, submissions, writes, persisted: persisted.enabled,
+    refreshed: vm.serverDeviceConfig.enabled, prints: qz.calls.prints.length,
+  }, {
+    startedBeforeEnableSettled: [true], peakInFlight: 1, submissions: [true, false],
+    writes: failEnable ? [false] : [true, false], persisted: false, refreshed: false, prints: 0,
+  });
 });
