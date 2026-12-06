@@ -33,7 +33,9 @@ test("realtime QZ failure does not stop display updates and reconnect prints mis
   const printed = [];
   const stored = new Map();
   const call = {
-    get: async () => ({ message: { html: "<div>Ticket</div>" } }),
+    get: async method => method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched"
+      ? { message: { cloud_output_installed: true, dispatched: false } }
+      : { message: { html: "<div>Ticket</div>" } },
     post: async () => ({}),
   };
   const printer = helpers.createStationPrinter({

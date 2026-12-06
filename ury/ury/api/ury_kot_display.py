@@ -1,6 +1,7 @@
 import json
 from collections import OrderedDict
 from datetime import timedelta
+from hashlib import sha256
 from math import isfinite
 
 import frappe
@@ -752,6 +753,9 @@ def record_station_heartbeat(production_unit):
     return {"production_unit": production_unit, "last_heartbeat": str(now_dt)}
 
 
+_PRINT_ENABLED_DEVICE_MODES = ("Network Printer", "KDS + Auto Print")
+
+
 def _extract_station_device_config(production_unit):
     if not production_unit or not isinstance(production_unit, str):
         return None
@@ -770,6 +774,8 @@ def _extract_station_device_config(production_unit):
         "custom_heartbeat_timeout_seconds",
         "custom_last_heartbeat",
     ]
+    if frappe.get_meta("URY Production Unit").has_field("custom_output_queue"):
+        fields.append("custom_output_queue")
     try:
         row = frappe.db.get_value("URY Production Unit", production_unit, fields, as_dict=True)
     except TypeError:
@@ -777,6 +783,10 @@ def _extract_station_device_config(production_unit):
     if not isinstance(row, dict):
         return None
 
+    return _station_device_config(production_unit, row)
+
+
+def _station_device_config(production_unit, row):
     primary = str(row.get("custom_primary_printer") or "").strip()
     backup = str(row.get("custom_backup_printer") or "").strip()
     transport = str(row.get("custom_printer_transport") or "None").strip()
@@ -795,6 +805,7 @@ def _extract_station_device_config(production_unit):
                 return {"printer": "", "host": host_part, "port": int(port_part)}
         return {"printer": value, "host": "", "port": 9100}
 
+    output_queue = row.get("custom_output_queue") or ""
     primary_target = _split_target(primary)
     backup_target = _split_target(backup)
     return {
@@ -802,7 +813,8 @@ def _extract_station_device_config(production_unit):
         "is_expo": bool(_cint(row.get("custom_is_expo"))),
         "device_mode": device_mode,
         "printer_transport": transport,
-        "enabled": device_mode in ("Network Printer", "KDS + Auto Print") and bool(primary),
+        "output_queue": output_queue,
+        "enabled": not output_queue and device_mode in _PRINT_ENABLED_DEVICE_MODES and bool(primary),
         "printer": primary_target["printer"],
         "host": primary_target["host"],
         "port": primary_target["port"],
@@ -848,11 +860,7 @@ def get_production_units(company=None, branch=None):
     return result
 
 
-@frappe.whitelist()
-def get_station_device_config(production_unit):
-    """Return server-stored order device & backup printer settings for a Production Unit."""
-    if not production_unit:
-        return None
+def _readable_station(production_unit):
     unit_doc = frappe.get_doc("URY Production Unit", production_unit)
     _require_station_scope(unit_doc)
     if not frappe.has_permission("URY Production Unit", "read", doc=unit_doc):
@@ -866,11 +874,76 @@ def get_station_device_config(production_unit):
             coded_message("KOT-DEVICE-OTHER-BRANCH", _("Cannot read station settings for another branch.")),
             frappe.PermissionError,
         )
+    return unit_doc
+
+
+@frappe.whitelist(methods=["GET"])
+def is_cloud_output_dispatched(name: str, production_unit: str):
+    """Report whether the optional cloud output service has claimed this station ticket."""
+    import importlib.util
+
+    station = _readable_station(production_unit)
+    kot = frappe.get_doc("URY KOT", name)
+    if (
+        kot.production != station.name
+        or kot.branch != station.branch
+        or not frappe.has_permission("URY KOT", "read", doc=kot)
+    ):
+        frappe.throw(_("You do not have permission to view this kitchen ticket."), frappe.PermissionError)
+
+    legacy = {"cloud_output_installed": False, "dispatched": False}
+    if "maximus_core" not in frappe.get_installed_apps():
+        return legacy
+
+    module_name = "maximus_core.output.api"
+    try:
+        spec = importlib.util.find_spec(module_name)
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"maximus_core", "maximus_core.output", module_name}:
+            raise
+        return legacy
+    if spec is None:
+        return legacy
+    module = importlib.import_module(module_name)
+    check = getattr(module, "is_dispatched", None)
+    if check is None:
+        return legacy
+
+    dispatched = check("URY KOT", kot.name, station.name)
+    if isinstance(dispatched, dict):
+        dispatched = dispatched["dispatched"]
+    if not isinstance(dispatched, bool):
+        raise ValueError("Invalid cloud dispatch status")
+    return {"cloud_output_installed": True, "dispatched": dispatched}
+
+
+@frappe.whitelist()
+def get_station_device_config(production_unit):
+    """Return server-stored order device & backup printer settings for a Production Unit."""
+    if not production_unit:
+        return None
+    _readable_station(production_unit)
     return _extract_station_device_config(production_unit)
 
 
+_LEGACY_STATION_REVISION_PARENT = "__ury_station_save_revisions"
+
+
+def _station_save_revision(session_id, revision):
+    if session_id is None and revision is None:
+        return None
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
+        frappe.throw(_("Invalid station save session."))
+    # Form submissions may encode an integer as text. Bound it to the browser's safe integer range.
+    if isinstance(revision, str) and revision.isascii() and revision.isdecimal() and len(revision) <= 16:
+        revision = int(revision)
+    if type(revision) is not int or not 1 <= revision <= 2**53 - 1:
+        frappe.throw(_("Invalid station save revision."))
+    return revision
+
+
 @frappe.whitelist(methods=["POST"])
-def save_station_device_config(production_unit, config):
+def save_station_device_config(production_unit, config, client_session_id=None, save_revision=None):
     """Persist unified station printer & backup printer config on `URY Production Unit`."""
     if frappe.request and frappe.request.method != "POST":
         frappe.throw(
@@ -885,7 +958,23 @@ def save_station_device_config(production_unit, config):
             frappe.ValidationError,
         )
 
-    unit_doc = frappe.get_doc("URY Production Unit", production_unit)
+    revision = _station_save_revision(client_session_id, save_revision)
+    try:
+        unit_doc = frappe.get_doc("URY Production Unit", production_unit, for_update=True)
+    except frappe.QueryDeadlockError as exc:
+        # MariaDB snapshot isolation aborts an old reader with ER_CHECKREAD (1020)
+        # when this row changed. Retry the initial lock once in a fresh transaction.
+        prior_work = (
+            frappe.db.transaction_writes
+            or len(frappe.db.before_commit)
+            or len(frappe.db.after_commit)
+            or len(getattr(frappe.db, "before_rollback", ()))
+            or len(getattr(frappe.db, "after_rollback", ()))
+        )
+        if revision is None or prior_work or getattr(exc.__cause__, "args", ())[:1] != (1020,):
+            raise
+        frappe.db.rollback()
+        unit_doc = frappe.get_doc("URY Production Unit", production_unit, for_update=True)
     _require_station_scope(unit_doc)
     if not frappe.has_permission("URY Production Unit", "write", doc=unit_doc):
         frappe.throw(
@@ -899,6 +988,23 @@ def save_station_device_config(production_unit, config):
             coded_message("KOT-DEVICE-OTHER-BRANCH", _("Cannot update station settings for another branch.")),
             frappe.PermissionError,
         )
+
+    if revision is not None:
+        # The station lock also serializes the first write, when no revision row exists yet.
+        revision_parent = "__ury_station_save_rev:" + sha256(unit_doc.name.encode()).hexdigest()
+        revision_key = sha256(client_session_id.encode()).hexdigest()
+        last_revision = frappe.db.get_value(
+            "DefaultValue", {"parent": revision_parent, "defkey": revision_key}, "defvalue", for_update=True,
+        )
+        if last_revision is None:
+            # Honor pre-upgrade sessions until their next accepted save creates an individual row.
+            legacy = frappe.db.get_value(
+                "DefaultValue", {"parent": _LEGACY_STATION_REVISION_PARENT, "defkey": unit_doc.name},
+                "defvalue", for_update=True,
+            )
+            last_revision = json.loads(legacy).get(client_session_id, 0) if legacy else 0
+        if revision <= int(last_revision):
+            return {**_station_device_config(unit_doc.name, unit_doc.as_dict()), "superseded": True}
 
     printer = str(config.get("printer") or "").strip()
     host = str(config.get("host") or "").strip()
@@ -938,9 +1044,11 @@ def save_station_device_config(production_unit, config):
     if enabled:
         unit_doc.custom_device_mode = "KDS + Auto Print"
         unit_doc.custom_printer_transport = "QZ Tray"
-    elif getattr(unit_doc, "custom_device_mode", None) == "KDS + Auto Print":
+    elif getattr(unit_doc, "custom_device_mode", None) in _PRINT_ENABLED_DEVICE_MODES:
         unit_doc.custom_device_mode = "KDS Display"
     unit_doc.save_device_settings()
+    if revision is not None:
+        frappe.db.set_default(revision_key, str(revision), parent=revision_parent)
     return _extract_station_device_config(production_unit)
 
 
