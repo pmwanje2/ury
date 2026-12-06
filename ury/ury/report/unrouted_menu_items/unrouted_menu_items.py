@@ -2,6 +2,7 @@
 
 import frappe
 
+from ury.ury.api.ury_availability import branch_operational_menus
 from ury.ury.api.ury_kot_routing_coverage import routing_status
 
 
@@ -25,27 +26,36 @@ def _fix(row):
     return "Map the item or its item group to an enabled production unit in this branch."
 
 
+def _served_menus(filters):
+    branches = frappe.get_list(
+        "Branch", filters={"name": filters["branch"]} if filters.get("branch") else {},
+        pluck="name", limit_page_length=0, order_by="name",
+    )
+    menus = frappe.get_list(
+        "URY Menu", filters={"name": filters["menu"]} if filters.get("menu") else {},
+        fields=["name", "branch", "enabled"], limit_page_length=0, order_by="name",
+    )
+    for branch in branches:
+        operational = branch_operational_menus(branch)
+        for menu in menus:
+            if menu["name"] in operational or (menu["branch"] == branch and menu["enabled"]):
+                yield branch, menu["name"]
+
+
 def execute(filters=None):
     filters = filters or {}
-    menu_filters = {"enabled": 1}
-    if filters.get("branch"):
-        menu_filters["branch"] = filters["branch"]
-    if filters.get("menu"):
-        menu_filters["name"] = filters["menu"]
-    menus = frappe.get_list("URY Menu", filters=menu_filters, fields=["name", "branch"],
-                            limit_page_length=0, order_by="branch, name")
     show_routed = str(filters.get("show_routed")) in ("1", "True")
     data = []
-    for menu in menus:
+    for branch, menu in _served_menus(filters):
         items = frappe.get_all("URY Menu Item", filters={
-            "parent": menu["name"], "parenttype": "URY Menu", "parentfield": "items", "disabled": 0,
+            "parent": menu, "parenttype": "URY Menu", "parentfield": "items", "disabled": 0,
         }, fields=["idx", "item", "item_name"], order_by="idx")
-        diagnostics = {r["item_code"]: r for r in routing_status(menu["branch"], [i["item"] for i in items])}
+        diagnostics = {r["item_code"]: r for r in routing_status(branch, [i["item"] for i in items])}
         for item in items:
             row = diagnostics.get(item["item"])
             if not row or (row["routed"] and not show_routed):
                 continue
-            data.append(dict(branch=menu["branch"], menu=menu["name"], row=item["idx"], item=item["item"],
+            data.append(dict(branch=branch, menu=menu, row=item["idx"], item=item["item"],
                              item_name=item["item_name"], item_group=row["item_group"],
                              status="Routed" if row["routed"] else "Unrouted", routed_by=_routed_by(row),
                              stations=", ".join(row["units"]), fix=_fix(row)))

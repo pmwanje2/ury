@@ -2396,13 +2396,17 @@ def create_pos_opening_entry(pos_profile: str, company: str = None, balance_deta
     return opening.as_dict()
 
 
-def _opening_kitchen_routing(branch):
+@frappe.whitelist()
+def get_pos_opening_kitchen_routing(pos_profile: str) -> dict:
+    """Read advisory routing for an authorized outlet independently of opening the till."""
     unknown = {"status": "unknown", "unrouted_count": 0, "items": [], "report": None}
-    if not branch:
-        return unknown
     try:
         from ury.ury.api.ury_kot_routing_coverage import live_menu_items, routing_status
+        from ury.ury_pos.outlet_context import assert_outlet_access
 
+        branch = assert_outlet_access(pos_profile)["branch"]
+        if not branch:
+            return unknown
         gaps = [row for row in routing_status(branch, live_menu_items(branch)) if not row["routed"]]
         samples = [{
             "item_name": frappe.db.get_value("Item", row["item_code"], "item_name") or row["item_code"],
@@ -2634,7 +2638,6 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         "allowed_profiles": allowed_profiles,
         "selected_profile": pos_profile_name,
         "branch": branch,
-        "kitchen_routing": _opening_kitchen_routing(branch),
         "restaurant": pos_profile_data.get("restaurant") if pos_profile_data else None,
         "payment_modes": payment_modes,
         "daily_close_pending": daily_close_pending,

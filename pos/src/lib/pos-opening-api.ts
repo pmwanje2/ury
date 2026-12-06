@@ -51,13 +51,21 @@ export interface POSOpeningOccupiedEntry {
   period_start_date: string;
 }
 
+export interface OpeningKitchenRouting {
+  status: 'ok' | 'unknown';
+  unrouted_count: number;
+  items: { item_name: string; item_group: string | null; reason_code: string | null }[];
+  report: 'Unrouted Menu Items' | null;
+}
+
+export async function getPOSOpeningKitchenRouting(posProfile: string): Promise<OpeningKitchenRouting> {
+  const response = await call.get<{ message: OpeningKitchenRouting }>(
+    'ury.ury_pos.api.get_pos_opening_kitchen_routing', { pos_profile: posProfile },
+  );
+  return response.message;
+}
+
 export interface POSOpeningContext {
-  kitchen_routing?: {
-    status: 'ok' | 'unknown';
-    unrouted_count: number;
-    items: { item_name: string; item_group: string | null; reason_code: string | null }[];
-    report: 'Unrouted Menu Items' | null;
-  };
   expected_business_date?: string;
   business_date_preview?: string;
   audit_overdue?: boolean;

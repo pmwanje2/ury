@@ -9,6 +9,8 @@ import {
   dailyCloseOpeningId,
   createPOSOpening,
   getPOSOpeningContext,
+  getPOSOpeningKitchenRouting,
+  type OpeningKitchenRouting,
   parseFrappeError,
   POSOpeningContext,
   POSOpeningEntryRef,
@@ -57,6 +59,7 @@ const POSOpeningScreen = ({ onCloseShift, activeProfile, closeSequence, onSelect
   const { user } = useRootStore();
 
   const [context, setContext] = useState<POSOpeningContext | null>(null);
+  const [routing, setRouting] = useState<OpeningKitchenRouting | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +83,7 @@ const POSOpeningScreen = ({ onCloseShift, activeProfile, closeSequence, onSelect
     const request = ++requestRef.current;
     setIsSubmitting(false);
     setIsLoading(true);
+    setRouting(null);
     setError(null);
     try {
       const sequence = closeSequence?.current;
@@ -95,6 +99,13 @@ const POSOpeningScreen = ({ onCloseShift, activeProfile, closeSequence, onSelect
       })));
       setZeroBalanceConfirmed(false);
       setContext(data);
+      if (data.selected_profile) {
+        void getPOSOpeningKitchenRouting(data.selected_profile).then(summary => {
+          if (request === requestRef.current) setRouting(summary);
+        }).catch(() => {
+          // Keep the advisory hidden if the independent request fails.
+        });
+      }
       if (data.daily_close_pending && data.selected_profile === activeProfile) {
         onError?.('dailyClosePending', undefined, dailyCloseOpeningId(data));
       }
@@ -361,17 +372,17 @@ const POSOpeningScreen = ({ onCloseShift, activeProfile, closeSequence, onSelect
           {(context?.business_date_preview || context?.expected_business_date) && <p>{t('floor.date_label')} <strong>{context.business_date_preview || context.expected_business_date}</strong></p>}
           {context?.business_date_closed ? <div role="alert" className="rounded bg-red-100 p-3 text-red-900">HSP-OUT-009 · {t('floor.closed')}</div> :
             context?.audit_overdue && <div role="status" className="rounded bg-amber-100 p-3 text-amber-900">{t('floor.audit_pending', {date: context.business_date_preview || context.expected_business_date || ''})}</div>}
-          {context?.kitchen_routing && context.kitchen_routing.unrouted_count > 0 && (
+          {context && routing?.status === 'ok' && routing.unrouted_count > 0 && (
             <div role="status" className="rounded bg-amber-100 p-3 text-amber-900">
-              <strong>{context.kitchen_routing.unrouted_count} {t('pos_opening.unrouted_items')}</strong>
+              <strong>{routing.unrouted_count} {t('pos_opening.unrouted_items')}</strong>
               <ul className="list-inside list-disc">
-                {context.kitchen_routing.items.slice(0, 5).map((item, index) => (
+                {routing.items.slice(0, 5).map((item, index) => (
                   <li key={index}>{item.item_name}{item.item_group && ` (${item.item_group})`}</li>
                 ))}
               </ul>
-              {context.kitchen_routing.report && (
+              {routing.report && (
                 <a className="underline" href={`/app/query-report/Unrouted%20Menu%20Items?branch=${encodeURIComponent(context.branch)}`}>
-                  {context.kitchen_routing.report}
+                  {routing.report}
                 </a>
               )}
             </div>

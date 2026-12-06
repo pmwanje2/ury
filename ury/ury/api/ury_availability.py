@@ -531,8 +531,8 @@ def get_menu_availability(branch, company, item_codes):
 	}
 
 
-def _branch_menu_items(branch):
-	"""Items on enabled active, daypart, room, and order-type menus served by the branch."""
+def branch_operational_menus(branch):
+	"""Active, daypart, room, and order-type menus served by the branch."""
 	restaurants = frappe.get_all(
 		"URY Restaurant", filters={"branch": branch}, fields=["name", "active_menu", "room_wise_menu", "order_type_wise_menu"],
 	)
@@ -550,6 +550,11 @@ def _branch_menu_items(branch):
 				table, filters={"parent": ("in", parents), "parenttype": "URY Restaurant"}, pluck="menu",
 			)
 			menus.update(menu for menu in linked_menus if menu)
+	return menus
+
+
+def _branch_menu_items(branch):
+	menus = branch_operational_menus(branch)
 	if not menus:
 		return []
 	enabled = frappe.get_all("URY Menu", filters={"name": ("in", sorted(menus)), "enabled": 1}, pluck="name")
