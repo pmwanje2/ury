@@ -392,23 +392,32 @@ def _match_rank(row, event, cutoff):
 	if any(row.get(k) is not None and event.get(k) is not None and flt(row[k]) != flt(event[k])
 		   for k in ("qty_before", "qty_after", "qty_voided")):
 		return 0
-	if shared.intersection(("kot", "authorisation_log")):
+	if "kot" in shared:
 		return 3
 	when, other = row.get("event_time"), event.get("event_time")
-	if not when or not other:
+	if not when or not other or _before(when, cutoff) != _before(other, cutoff):
 		return 0
+	if "authorisation_log" in shared:
+		return 3
 	seconds = abs(_seconds_between(when, other))
 	if seconds == 0:
 		return 2
-	return int(seconds <= 5 and _before(when, cutoff) == _before(other, cutoff))
+	return int(seconds <= 5)
 
 
-def _pair_lines(rows, events, cutoff=None):
+def _ticket_match_rank(ticket, version, cutoff):
+	# A ticket can corroborate a Version only within the same replay period.
+	if _before(ticket.get("event_time"), cutoff) != _before(version.get("event_time"), cutoff):
+		return 0
+	return _match_rank(ticket, version, cutoff)
+
+
+def _pair_lines(rows, events, cutoff=None, *, match_rank=_match_rank):
 	"""Match operation references first, then exact times, then unique nearby evidence."""
 	ranks = defaultdict(list)
 	for i, row in enumerate(rows):
 		for j, event in enumerate(events):
-			rank = _match_rank(row, event, cutoff)
+			rank = match_rank(row, event, cutoff)
 			if rank:
 				ranks[rank].append((i, j))
 	paired = {}
@@ -424,6 +433,22 @@ def _pair_lines(rows, events, cutoff=None):
 	return paired
 
 
+def _unkeyed_ticket_overlap(tickets, versions, paired, cutoff):
+	"""Count corroborating ticket quantities without attributing them to a particular child."""
+	available = set(range(len(versions))) - set(paired.values())
+	overlap = set()
+	for i, ticket in enumerate(tickets):
+		if i in paired or ticket.get("line_key") or not ticket.get("qty_voided"):
+			continue
+		candidates = [j for j in available if _ticket_match_rank(ticket, versions[j], cutoff)]
+		# Multiple identical children from the same change are interchangeable for
+		# counting. Separate changes near the ticket do not establish that overlap.
+		if len({versions[j]["event_time"] for j in candidates}) == 1:
+			available.remove(candidates[0])
+			overlap.add(i)
+	return overlap
+
+
 def cancelled_check(doc, recorded, cutoff=None):
 	"""Count every discarded check except an unrecorded merge source, regardless of cutover."""
 	if cint(doc.get("docstatus")) != 2:
@@ -434,36 +459,7 @@ def cancelled_check(doc, recorded, cutoff=None):
 
 
 def legacy_lines(doc):
-	versions = frappe.get_all(
-		"Version",
-		filters={"ref_doctype": "POS Invoice", "docname": doc.name},
-		fields=["data", "creation", "owner"],
-		order_by="creation desc",
-	)
-	logs = frappe.get_all(
-		"POS Authorisation Log",
-		filters={
-			"reference_name": doc.name,
-			"reference_doctype": "POS Invoice",
-			"outcome": "Consumed",
-			"privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]],
-		},
-		fields=["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
-	)
-	tickets = frappe.get_all(
-		"URY KOT",
-		filters={"invoice": doc.name, "type": ["in", ["Cancelled", "Partially cancelled"]]},
-		fields=[
-			"name",
-			"creation",
-			"type",
-			"comments",
-			"custom_void_reason_code",
-			"custom_waste_stock_entry",
-		],
-	)
-	ticket_rows = {k.name: frappe.get_doc("URY KOT", k.name).get("kot_items") or [] for k in tickets}
-	return replay_legacy_lines(doc, versions, logs, tickets, ticket_rows)
+	return reconstructed_lines([doc], {}, cutoff=None, recorded={})
 
 
 def _group(doctype, parent, names, fields, filters=None, **kwargs):
@@ -503,18 +499,22 @@ def reconstructed_lines(headers, scope, cutoff, recorded=None):
 						  ["*"], {"parenttype": "URY KOT", "parentfield": "kot_items"})
 	result = []
 	for doc in signalled:
-		replay = replay_legacy_lines(doc, versions[doc.name], logs[doc.name], tickets[doc.name], ticket_items,
-									 items=doc.get("items") if doc.get("items") is not None else items[doc.name])
+		ledger = recorded.get(doc.name, [])
+		replay = replay_legacy_lines(
+			doc, versions[doc.name], logs[doc.name], tickets[doc.name], ticket_items,
+			recorded=ledger, cutoff=cutoff,
+			items=doc.get("items") if doc.get("items") is not None else items[doc.name],
+		)
 		# Include post-cutover Versions in matching: they may be the true counterpart
 		# of a recorded event close to a separate, pre-cutover reduction.
-		paired = _pair_lines(replay, recorded.get(doc.name, []), cutoff)
+		paired = _pair_lines(replay, ledger, cutoff)
 		for index, row in enumerate(replay):
 			if index not in paired and _before(row.get("event_time"), cutoff):
 				result.append(dict(row, restaurant_table=doc.get("restaurant_table")))
 	return result
 
 
-def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None):
+def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None, recorded=(), cutoff=None):
 	if items is None:
 		items = doc.get("items") or []
 
@@ -594,6 +594,12 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 						approved_by=doc.get("custom_return_approver"),
 					)
 				)
+	# Resolve Version-to-ledger links before using ticket proximity. A Version
+	# already linked to K-B cannot also supply value or child identity for K-A.
+	for version_index, ledger_index in _pair_lines(result, recorded, cutoff).items():
+		kot = recorded[ledger_index].get("kot")
+		if kot:
+			result[version_index]["kot"] = kot
 	# A ticket item is evidence for one Version line. Older tickets can supply
 	# context without a cancelled quantity, but cannot independently prove a loss.
 	ticket_lines = []
@@ -609,15 +615,14 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 				reason_code=kot.get("custom_void_reason_code"), reason_text=kot.get("comments"),
 				waste_stock_entry=kot.get("custom_waste_stock_entry"),
 			))
-	paired = _pair_lines(ticket_lines, result)
+	paired = _pair_lines(ticket_lines, result, cutoff, match_rank=_ticket_match_rank)
+	overlap = _unkeyed_ticket_overlap(ticket_lines, result, paired, cutoff)
 	for i, ticket in enumerate(ticket_lines):
 		if i in paired:
 			row = result[paired[i]]
 			row.update({k: ticket[k] for k in ("kot", "reason_code", "reason_text", "waste_stock_entry")
 						if ticket[k]})
-			if _seconds_between(ticket["event_time"], row["event_time"]) < 0:
-				row["event_time"] = ticket["event_time"]
-		elif ticket["void_type"] == "Item Void" and flt(ticket["qty_voided"]) > 0:
+		elif i not in overlap and ticket["void_type"] == "Item Void" and flt(ticket["qty_voided"]) > 0:
 			result.append(ticket)
 	for row in result:
 		when = row.get("event_time")
@@ -625,7 +630,7 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 			continue
 
 		def nearby(time):
-			return time and abs(_seconds_between(time, when)) <= 5
+			return time and _before(time, cutoff) == _before(when, cutoff) and abs(_seconds_between(time, when)) <= 5
 
 		matches = []
 		for log in logs:
@@ -664,12 +669,6 @@ def check_lines_by_invoice(docs):
 		lines[row.get("invoice")].append(row)
 	cutoff = frappe.db.get_default("ury_void_events_since")
 	historical = [doc for doc in docs if doc.get("creation") and before_cutover(doc, cutoff)]
-	# A single ledger-free detail already has its items loaded and needs no ledger matching.
-	unrecorded = [doc for doc in historical if not lines[doc.name]]
-	if len(unrecorded) == 1:
-		doc = unrecorded[0]
-		lines[doc.name].extend(row for row in legacy_lines(doc) if _before(row.get("event_time"), cutoff))
-		historical = [other for other in historical if other.name != doc.name]
 	for row in reconstructed_lines(historical, {}, cutoff, recorded=lines):
 		lines[row["invoice"]].append(row)
 	return lines

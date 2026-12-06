@@ -133,13 +133,16 @@ def day_summary(branch, date):
     rows, checks, gross = _read(date, date, branch, None, reconstruct=True)
     rows = [r for r in rows if r["void_type"] != "Cancelled Check" or r.get("source") != "Legacy Reconstructed"]
     summary = summarize(rows, gross)
-    # Headers retain the cancelled value on checks discarded before ledger cutover.
-    recorded = {r["invoice"] for r in rows if r["void_type"] == "Cancelled Check"}
+    # Replace each cancelled check's ledger subtotal with its tax- and discount-inclusive header.
+    recorded = defaultdict(float)
+    for row in rows:
+        if row["void_type"] == "Cancelled Check":
+            recorded[row["invoice"]] += 0 if row.get("in_sales_ledger") else flt(row.get("voided_amount"))
     for check in checks:
         if check["invoice"] not in recorded:
             summary["cancelled_check_count"] += 1
             summary["count"] += 1
-            summary["total_void_value"] += check["amount"]
+        summary["total_void_value"] += check["amount"] - recorded[check["invoice"]]
     return dict(summary, business_date=str(date))
 
 
