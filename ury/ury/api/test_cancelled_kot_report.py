@@ -104,3 +104,39 @@ class TestCancelledKotReport(TestCase):
         self.branches.return_value = []
         self.assertEqual(pending_cancellation_items(self.h.frappe, None, START), 0)
         self.ledger.assert_not_called()
+
+    def set_disjoint_profile_grants(self):
+        self.permissions["POS Profile"] = [
+            {"doc": "Bar", "applicable_for": "URY KOT"},
+            {"doc": "Cafe", "applicable_for": "POS Invoice"},
+        ]
+
+    def test_disjoint_branch_and_profile_grants(self):
+        from ury.ury.report_api.void_scope import report_scope
+
+        self.permissions["Branch"] = [
+            {"doc": "West", "applicable_for": "URY KOT"},
+            {"doc": "East", "applicable_for": "POS Invoice"},
+        ]
+        self.set_disjoint_profile_grants()
+        with self.subTest("report"):
+            self.assertEqual(self.execute({"branch": ""})[1], [])
+        with self.subTest("pending"):
+            self.assertEqual(pending_cancellation_items(self.h.frappe, "", START), 0)
+        with self.assertRaises(self.h.frappe.PermissionError):
+            self.execute({"branch": "West"})
+        with self.assertRaises(self.h.frappe.PermissionError):
+            report_scope(profile="Bar")
+        self.report.execute_query_report.assert_not_called()
+        self.ledger.assert_not_called()
+
+    def test_disjoint_profiles_with_explicit_branch(self):
+        self.set_disjoint_profile_grants()
+        self.branches.return_value = [SimpleNamespace(name="West", company="Co")]
+        self.assertEqual(self.execute({"branch": "West"})[1], [])
+        # A branch outside the caller's company scope is still unauthorized.
+        self.branches.return_value = []
+        with self.assertRaises(self.h.frappe.PermissionError):
+            self.execute({"branch": "West"})
+        self.report.execute_query_report.assert_not_called()
+        self.ledger.assert_not_called()
