@@ -720,6 +720,7 @@ export default {
       allDayExpanded: true,
       bumpingExpo: {},
       serverDeviceConfig: null,
+      stationSaveQueue: Promise.resolve(),
       latestSubmittedSaveRevision: 0,
       pendingDisableStation: null,
       appliedStationSaveRevision: 0,
@@ -838,9 +839,12 @@ export default {
             this.pendingDisableStation = production;
             this.applyStationDeviceConfig(this.serverDeviceConfig || this.stationSettings);
           }
-          return this.call.post("ury.ury.api.ury_kot_display.save_station_device_config", {
+          const postSettings = () => this.call.post("ury.ury.api.ury_kot_display.save_station_device_config", {
             production_unit: production, config,
-          }).then(({ message }) => {
+          });
+          // Send the next edit after the preceding POST settles, including on failure.
+          this.stationSaveQueue = this.stationSaveQueue.then(postSettings, postSettings);
+          return this.stationSaveQueue.then(({ message }) => {
             if (!isCurrentSave() || typeof message?.enabled !== "boolean") return;
             this.appliedStationSaveRevision = saveRevision;
             this.pendingDisableStation = null;
