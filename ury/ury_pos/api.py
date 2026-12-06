@@ -2401,13 +2401,18 @@ def get_pos_opening_kitchen_routing(pos_profile: str) -> dict:
     """Read advisory routing for an authorized outlet independently of opening the till."""
     unknown = {"status": "unknown", "unrouted_count": 0, "items": [], "report": None}
     try:
-        from ury.ury.api.ury_kot_routing_coverage import live_menu_items, routing_status
+        from ury.ury.api.ury_kot_routing_coverage import routing_status
+        from ury.ury.api.ury_menu_visibility import visible_served_menus
         from ury.ury_pos.outlet_context import assert_outlet_access
 
         branch = assert_outlet_access(pos_profile)["branch"]
         if not branch:
             return unknown
-        gaps = [row for row in routing_status(branch, live_menu_items(branch)) if not row["routed"]]
+        menus = visible_served_menus(branch)
+        codes = frappe.get_all("URY Menu Item", filters={
+            "parent": ["in", menus], "parenttype": "URY Menu", "parentfield": "items", "disabled": 0,
+        }, pluck="item") if menus else []
+        gaps = [row for row in routing_status(branch, codes) if not row["routed"]]
         samples = [{
             "item_name": frappe.db.get_value("Item", row["item_code"], "item_name") or row["item_code"],
             "item_group": row["item_group"],

@@ -2,8 +2,8 @@
 
 import frappe
 
-from ury.ury.api.ury_availability import branch_operational_menus
 from ury.ury.api.ury_kot_routing_coverage import routing_status
+from ury.ury.api.ury_menu_visibility import visible_served_menus
 
 
 def _routed_by(row):
@@ -31,15 +31,9 @@ def _served_menus(filters):
         "Branch", filters={"name": filters["branch"]} if filters.get("branch") else {},
         pluck="name", limit_page_length=0, order_by="name",
     )
-    menus = frappe.get_list(
-        "URY Menu", filters={"name": filters["menu"]} if filters.get("menu") else {},
-        fields=["name", "branch", "enabled"], limit_page_length=0, order_by="name",
-    )
     for branch in branches:
-        operational = branch_operational_menus(branch)
-        for menu in menus:
-            if menu["name"] in operational or (menu["branch"] == branch and menu["enabled"]):
-                yield branch, menu["name"]
+        for menu in visible_served_menus(branch, filters.get("menu")):
+            yield branch, menu
 
 
 def execute(filters=None):

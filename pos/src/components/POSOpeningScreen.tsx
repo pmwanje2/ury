@@ -380,11 +380,14 @@ const POSOpeningScreen = ({ onCloseShift, activeProfile, closeSequence, onSelect
                   <li key={index}>{item.item_name}{item.item_group && ` (${item.item_group})`}</li>
                 ))}
               </ul>
-              {routing.report && (
+              {routing.report ? (
                 <a className="underline" href={`/app/query-report/Unrouted%20Menu%20Items?branch=${encodeURIComponent(context.branch)}`}>
                   {routing.report}
                 </a>
-              )}
+              ) : <p>{t('pos_opening.routing_guidance')}</p>}
+              <button type="button" className="mt-2 underline" onClick={() => setRouting(null)}>
+                {t('common.dismiss')}
+              </button>
             </div>
           )}
           {/* Session Details */}
