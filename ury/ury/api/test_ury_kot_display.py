@@ -267,3 +267,44 @@ class TestLegacyStationSettings(FrappeTestCase):
         save.assert_called_once()
         self.assertIs(result["enabled"], False)
         self.assertEqual(result["device_mode"], "KDS Display")
+
+    def test_committed_disable_supersedes_delayed_enable_under_station_lock(self):
+        from ury.ury.api import ury_kot_display as api
+
+        station = "SaveFence-" + frappe.generate_hash(length=16)
+        branch = frappe.get_doc({"doctype": "Branch", "name": station, "branch": station, "company": station})
+        unit = frappe.get_doc({
+            "doctype": "URY Production Unit", "name": station, "production": station, "branch": station,
+            "custom_device_mode": "Network Printer", "custom_primary_printer": "Kitchen RAW",
+        })
+
+        def save(enabled, revision):
+            return frappe.call(
+                api.save_station_device_config, production_unit=station, client_session_id="S1",
+                save_revision=revision, config={"enabled": enabled, "printer": "Kitchen RAW", "printFormat": "KOT"},
+            )
+
+        try:
+            branch.db_insert()
+            unit.db_insert()
+            with patch.object(frappe, "request", None):
+                disabled = save(False, 2)
+                self.assertIs(disabled["enabled"], False)
+                frappe.db.commit()
+                with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
+                    late = save(True, 1)
+                self.assertIs(late.get("superseded"), True)
+                self.assertIs(late["enabled"], False)
+                queries = [str(c.args[0]).upper() for c in sql.call_args_list if c.args]
+                self.assertTrue(any("TABURY PRODUCTION UNIT" in q and "FOR UPDATE" in q for q in queries))
+                self.assertFalse(any(q.lstrip().startswith(("INSERT ", "UPDATE ", "DELETE ")) for q in queries))
+                self.assertIs(save(True, 2).get("superseded"), True)
+                frappe.db.commit()
+                self.assertEqual(api.get_station_device_config(station), disabled)
+                self.assertNotIn("S1", str(disabled))
+        finally:
+            frappe.db.rollback()
+            frappe.db.delete("DefaultValue", {"defkey": station})
+            frappe.db.delete("URY Production Unit", {"name": station})
+            frappe.db.delete("Branch", {"name": station})
+            frappe.db.commit()

@@ -975,3 +975,61 @@ test.each([false, true])("station saves reach the server in order even when enab
     writes: failEnable ? [false] : [true, false], persisted: false, refreshed: false, prints: 0,
   });
 });
+
+test("an accepted Enable that disconnects before commit cannot undo the acknowledged Disable", async () => {
+  const enabled = settings();
+  const disabled = settings({ enabled: false });
+  const { printer, qz } = await makePrinter({ serverSettings: enabled, now: () => Date.parse(enabled.enabledAt) });
+  let persisted = enabled;
+  const revisions = new Map();
+  const received = [];
+  let finishEnable;
+  function commit({ config, client_session_id, save_revision }) {
+    if (client_session_id && save_revision <= (revisions.get(client_session_id) ?? 0)) {
+      return { ...persisted, superseded: true };
+    }
+    revisions.set(client_session_id, save_revision);
+    persisted = JSON.parse(config);
+    return persisted;
+  }
+  const vm = managerStation(printer, enabled, {
+    post: async (_method, args) => {
+      received.push(args);
+      if (received.length === 1) {
+        finishEnable = () => commit(args);
+        throw Error("Connection lost after request reached worker");
+      }
+      return { message: commit(args) };
+    },
+    get: async () => ({ message: { KOT: [], station_device_config: persisted } }),
+  });
+  vm.masonryLoading = () => {};
+  vm.stationSettings = enabled;
+  const enable = vm.savePrintSettings();
+  vm.stationSettings = disabled;
+  const disable = vm.savePrintSettings();
+  await Promise.all([enable, disable]);
+  const late = finishEnable();
+  await vm.fetchKOT();
+  await vm.printKot(ticket("AFTER-LATE-COMMIT"));
+
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(late.superseded, true);
+  assert.equal(persisted.enabled, false);
+  assert.equal(vm.serverDeviceConfig.enabled, false);
+  assert.deepEqual(received.map(request => request.save_revision), [1, 2]);
+  assert.ok(typeof received[0].client_session_id === "string" && received[0].client_session_id.length);
+  assert.equal(received[1].client_session_id, received[0].client_session_id);
+});
+
+test("a superseded save reply cannot re-enable this editor", async () => {
+  const { printer, qz } = await makePrinter({ serverSettings: settings() });
+  const vm = managerStation(printer, settings(), {
+    post: async () => ({ message: { ...settings(), superseded: true } }),
+  });
+  vm.stationSettings = settings({ enabled: false });
+  await vm.savePrintSettings();
+  await vm.printKot(ticket("SUPERSEDED-REPLY"));
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(vm.serverDeviceConfig.enabled, false);
+});
