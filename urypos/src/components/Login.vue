@@ -14,7 +14,7 @@
           />
         </div>
 
-        <form class="space-y-6" @submit.prevent="this.auth.login">
+        <form class="space-y-6" @submit.prevent="login">
           <!-- Email Input -->
           <div class="relative">
             <div class="absolute inset-y-0 left-0 flex items-center pl-3">
@@ -101,18 +101,27 @@
 </template>
 
 <script>
+import { loginReturnTarget } from "../../../packages/core/src/login-return";
 import { centralLoginPolicy } from "../../../packages/core/src/login-policy";
 import { resolveBrand } from "../../../packages/core/src/brand.ts";
 import { useAuthStore } from "@/stores/Auth.js";
 
 export default {
   computed: {
+    returnTarget() {
+      return loginReturnTarget("/urypos", this.$route.query.redirect);
+    },
     centralLogin() {
       return centralLoginPolicy(window.frappe?.boot) !== false;
     },
   },
   created() {
-    if (this.centralLogin) window.location.replace("/login?redirect-to=%2Furypos");
+    if (this.centralLogin) window.location.replace("/login?redirect-to=" + encodeURIComponent(this.returnTarget));
+  },
+  methods: {
+    async login() {
+      if (await this.auth.login()) window.location.replace(this.returnTarget);
+    },
   },
   setup() {
     const auth = useAuthStore();

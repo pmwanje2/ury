@@ -28,7 +28,7 @@ export default {
     return { auth };
   },
   mounted() {
-    this.auth.fetchUserDetails();
+    if (this.$route.name !== 'Login') this.auth.fetchUserDetails();
   },
   computed: {
     isLoginPage() {
