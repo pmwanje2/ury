@@ -6,7 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 
 from ury.brand import coded_message
-from ury.ury.api.ury_kot_routing import RoutingError, validate_failover_chain
+from ury.ury.api.ury_kot_routing import RoutingError
 
 from .station_scope import prune_station_shares, station_company, transaction_scope
 
@@ -60,23 +60,13 @@ class URYProductionUnit(Document):
                 frappe.throw(_("You cannot move a station outside your ownership scope."), frappe.PermissionError)
         if not station_company(self):
             frappe.throw(_("Station ownership must match an authorized branch and company."), frappe.PermissionError)
-        failover_target = self.get("custom_failover_production_unit")
-        if failover_target:
-            try:
-                validate_failover_chain(
-                    self.name or self.get("production"),
-                    failover_target,
-                    branch=self.get("branch"),
-                )
-            except RoutingError as exc:
-                frappe.throw(
-                    coded_message(exc.reason_code.replace("_", "-"), str(exc)),
-                    frappe.ValidationError,
-                )
+        from ury.ury.api.ury_kot_routing_coverage import validate_station_edit
 
-        from ury.ury.api.ury_kot_routing_coverage import stash_station
+        try:
+            validate_station_edit(self)
+        except RoutingError as exc:
+            frappe.throw(coded_message(exc.reason_code.replace("_", "-"), str(exc)), frappe.ValidationError)
 
-        stash_station(self)
         timeout = self.get("custom_heartbeat_timeout_seconds")
         if timeout is not None and timeout != "":
             try:

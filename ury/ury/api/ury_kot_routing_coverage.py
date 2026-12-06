@@ -295,7 +295,7 @@ def _subtree_groups(name, lft, rgt):
     return groups
 
 
-def _stash_added_station_groups(doc, added):
+def _stash_added_station_groups(doc, added, view):
     live = live_menu_items(doc.branch)
     if not live:
         return
@@ -304,7 +304,7 @@ def _stash_added_station_groups(doc, added):
         groups.update(_subtree_groups(row["name"], row["lft"], row["rgt"]))
     candidates = frappe.get_all("Item", filters={"name": ["in", live], "item_group": ["in", sorted(groups)]}, pluck="name")
     # These items can switch away from another station when a nearer mapping is saved.
-    rows = routing_status(doc.branch, candidates, station_view=_branch_station_view(doc.branch))
+    rows = routing_status(doc.branch, candidates, station_view=view or _branch_station_view(doc.branch))
     codes = {r["item_code"] for r in rows if r["routed"] and r["tier"] == "item_group"}
     if codes:
         doc.flags.station_routes.append((doc.branch, codes, {}))
@@ -351,25 +351,57 @@ def check_station_deletion(doc):
         enforce(branch, codes, removed_station=doc.name, station_view=view, **scope)
 
 
+def validate_station_edit(doc):
+    view = stash_station(doc)
+    if view is None:
+        return
+    states, _ = view
+    target = _station_target(doc)
+    path = [doc.name or doc.production]
+    while target:
+        chain = " -> ".join([*path, target])
+        if target in path:
+            raise RoutingError(ROUTING_FAILOVER_CYCLE, f"Circular station failover detected: {chain}")
+        if len(path) > MAX_FAILOVER_HOPS:
+            raise RoutingError(ROUTING_FAILOVER_EXHAUSTED,
+                               f"Station failover exceeded maximum {MAX_FAILOVER_HOPS} hops: {chain}")
+
+        state = states.get(target)
+        if not state:
+            # Only the locked branch view can supply a valid next hop. Looking
+            # up the owner distinguishes a foreign target from a missing one.
+            owner = frappe.db.get_value("URY Production Unit", target, "branch")
+            if owner and owner != doc.branch:
+                raise RoutingError(ROUTING_FAILOVER_BRANCH_MISMATCH,
+                                   f"Failover station {target} belongs to branch {owner}, not {doc.branch}")
+            raise RoutingError(ROUTING_NOT_CONFIGURED, f"No failover station {target} in branch {doc.branch}")
+        path.append(target)
+        target = state.get("custom_failover_production_unit") or state.get("custom_backup_production_unit")
+
+
 def stash_station(doc):
+    """Lock the edit, stash affected routes, and return the branch view for checking any failover link."""
     old = doc.get_doc_before_save()
     doc.flags.routing_items = {}
     doc.flags.station_routes = []
     groups = {r.item_group for r in doc.item_groups if r.item_group}
     previous = {r.item_group for r in old.item_groups if r.item_group} if old else set()
+    target = _station_target(doc)
     if old and (old.branch == doc.branch and previous == groups and cint(old.enabled) == cint(doc.enabled)
-                and _station_target(old) == _station_target(doc)):
+                and not target and not _station_target(old)):
         return
     _begin_station_edit(doc.name, [old.branch, doc.branch] if old else [doc.branch])
+    branch_view = _branch_station_view(doc.branch) if target else None
     if old:
-        loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != _station_target(doc))
+        loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != target)
         if previous - groups or old.branch != doc.branch or loses_station:
-            view = _branch_station_view(old.branch)
+            view = branch_view if old.branch == doc.branch and branch_view else _branch_station_view(old.branch)
             doc.flags.station_routes = list(_affected_station_routes(old.branch, doc.name, view))
 
     added = groups - previous if old and old.branch == doc.branch else groups
     if added and not cint(doc.enabled):
-        _stash_added_station_groups(doc, added)
+        _stash_added_station_groups(doc, added, branch_view)
+    return branch_view
 
 
 def _stash_live(doc, candidates):
