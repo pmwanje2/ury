@@ -24,7 +24,9 @@ class MenuReportTests(unittest.TestCase):
             self.assertEqual(doctype, "URY Menu")
             if filters.get("branch", self.owner) != self.owner:
                 return []
-            return [{"name": "Brunch", "branch": self.owner, "enabled": 1}]
+            alternatives = kwargs["or_filters"]
+            return ["Brunch"] if (alternatives["branch"] == self.owner
+                                  or "Brunch" in alternatives.get("name", ["in", []])[1]) else []
 
         self.frappe.get_list.side_effect = visible
         self.frappe.get_all.return_value = [

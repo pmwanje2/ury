@@ -1,10 +1,12 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import en from "../i18n/locales/en.json";
 import POSOpeningScreen from "./POSOpeningScreen";
 import { createPOSOpening, getPOSOpeningContext, getPOSOpeningKitchenRouting } from "../lib/pos-opening-api";
 
 vi.mock("../i18n", () => ({
-  t: (key: string) => key,
+  t: (key: string) => ["common.dismiss", "pos_opening.routing_guidance"].includes(key)
+    ? key.split(".").reduce((v: any, part) => v?.[part], en) : key,
 }));
 
 let mockUser: any = { name: "user1", full_name: "Test User", roles: ["URY Cashier"] };
@@ -25,7 +27,7 @@ vi.mock("../lib/pos-opening-api", () => ({
 vi.mock("@ury/ui", () => ({
   Button: ({ children, ...props }: any) => <button {...props}>{children}</button>,
   Badge: ({ children }: any) => <span>{children}</span>,
-  Select: ({ children, ...props }: any) => <select {...props}>{children}</select>,
+  Select: ({ children, onValueChange, ...props }: any) => <select {...props} onChange={event => onValueChange(event.target.value)}>{children}</select>,
   SelectItem: ({ children, value }: any) => <option value={value}>{children}</option>,
   Spinner: ({ message }: any) => <div>{message}</div>,
   Dialog: ({ open, children }: any) => (open ? <div>{children}</div> : null),
@@ -113,6 +115,33 @@ describe("POSOpeningScreen", () => {
     expect(banner).toHaveTextContent("Breakfast");
     expect(banner).toHaveTextContent("Unrouted Menu Items");
     expect(view.getByRole("button", {name: "pos_opening.open_session"})).toBeEnabled();
+  });
+
+  it("offers manager guidance and lets the cashier dismiss the warning for the current outlet", async () => {
+    const profiles = [{name: "East Till"}, {name: "West Till"}];
+    function mockOutlet(profile: {name: string}) {
+      vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({
+        company: "Co", selected_profile: profile.name, allowed_profiles: profiles,
+        payment_modes: [{mode_of_payment: "Cash", opening_amount: 10}],
+        branch: profile.name, restaurant: "Cafe", user: "cashier", daily_close_pending: false,
+        multi_cashier: {enabled: false, main_cashier_open: false, main_cashier_configured: false},
+        permissions: {create: true, submit: true},
+      });
+      vi.mocked(getPOSOpeningKitchenRouting).mockResolvedValueOnce({
+        status: "ok", unrouted_count: 1, report: null,
+        items: [{item_name: profile.name + " dish", item_group: "Food", reason_code: null}],
+      });
+    }
+    mockOutlet(profiles[0]);
+    const view = render(<POSOpeningScreen />);
+    const banner = await view.findByRole("status");
+    expect(banner).toHaveTextContent(/ask a manager.*kitchen station/i);
+    fireEvent.click(view.getByRole("button", {name: /dismiss/i}));
+    expect(view.queryByRole("status")).toBeNull();
+    expect(view.getByRole("button", {name: "pos_opening.open_session"})).toBeEnabled();
+    mockOutlet(profiles[1]);
+    fireEvent.change(view.getByRole("combobox"), {target: {value: "West Till"}});
+    expect(await view.findByRole("status")).toHaveTextContent("West Till dish");
   });
 
   it("blocks opening an audited date", async () => {
