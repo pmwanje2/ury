@@ -18,6 +18,9 @@ class URYMenu(Document):
             if not d.rate:
                 d.rate = frappe.db.get_value("Item", d.item, "standard_rate")
 
+        from ury.ury.api.ury_kot_routing_coverage import validate_menu
+
+        validate_menu(self)
         self.notify_newly_blocked_items()
 
     def notify_newly_blocked_items(self):

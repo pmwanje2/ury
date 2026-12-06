@@ -14,7 +14,8 @@
   "sales_plan_rules_column",
   "sales_plan_backward_guard",
   "advanced_section",
-  "production_job_stale_minutes"
+  "production_job_stale_minutes",
+  "unrouted_menu_item_guard"
  ],
  "fields": [
   {
@@ -84,6 +85,13 @@
    "fieldname": "production_job_stale_minutes",
    "fieldtype": "Int",
    "label": "Production Job Stale (minutes)"
+  },
+  {
+   "fieldname": "unrouted_menu_item_guard",
+   "fieldtype": "Select",
+   "label": "Unrouted Menu Item Guard",
+   "options": "Block\nWarn",
+   "default": "Block"
   }
  ],
  "index_web_pages_for_search": 1,

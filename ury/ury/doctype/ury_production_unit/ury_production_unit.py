@@ -6,9 +6,9 @@ from frappe import _
 from frappe.model.document import Document
 
 from ury.brand import coded_message
-from .station_scope import station_company, prune_station_shares, transaction_scope
 from ury.ury.api.ury_kot_routing import RoutingError, validate_failover_chain
 
+from .station_scope import prune_station_shares, station_company, transaction_scope
 
 _DEVICE_SETTINGS_SAVE = object()
 
@@ -26,6 +26,9 @@ class URYProductionUnit(Document):
             frappe.throw(_("Station sharing requires a user in the owning branch and company."), frappe.PermissionError)
 
     def on_update(self):
+        from ury.ury.api.ury_kot_routing_coverage import check_stashed
+
+        check_stashed(self)
         if self.has_value_changed("branch") or self.has_value_changed("company"):
             prune_station_shares([self.name])
 
@@ -66,6 +69,9 @@ class URYProductionUnit(Document):
                     frappe.ValidationError,
                 )
 
+        from ury.ury.api.ury_kot_routing_coverage import stash_station
+
+        stash_station(self)
         timeout = self.get("custom_heartbeat_timeout_seconds")
         if timeout is not None and timeout != "":
             try:

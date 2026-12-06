@@ -380,7 +380,14 @@ doc_events = {
         },
     "Item": {
         "validate": "ury.ury.hooks.ury_item.validate",
-        "on_update": "ury.ury.hooks.ury_item.on_update"
+        "on_update": [
+            "ury.ury.api.ury_kot_routing_coverage.check_stashed",
+            "ury.ury.hooks.ury_item.on_update",
+        ],
+    },
+    "Item Group": {
+        "validate": "ury.ury.api.ury_kot_routing_coverage.stash_item_group",
+        "on_update": "ury.ury.api.ury_kot_routing_coverage.check_stashed",
     },
     "POS Opening Entry": {
         "validate":[
