@@ -189,16 +189,46 @@ def _station_target(unit):
     return getattr(unit, "custom_failover_production_unit", None) or getattr(unit, "custom_backup_production_unit", None)
 
 
+def _subtree_groups(name, lft, rgt):
+    groups = {name}
+    if valid_item_group_bounds(lft, rgt):
+        descendants = frappe.get_all(
+            "Item Group", filters=[["lft", ">=", lft], ["rgt", ">", 0], ["rgt", "<=", rgt]],
+            fields=["name", "lft", "rgt"],
+        )
+        groups.update(row["name"] for row in descendants if valid_item_group_bounds(row["lft"], row["rgt"]))
+    return groups
+
+
+def _stash_added_station_groups(doc, added):
+    live = live_menu_items(doc.branch)
+    if not live:
+        return
+    groups = set(added)
+    for row in frappe.get_all("Item Group", filters={"name": ["in", sorted(added)]}, fields=["name", "lft", "rgt"]):
+        groups.update(_subtree_groups(row["name"], row["lft"], row["rgt"]))
+    candidates = frappe.get_all("Item", filters={"name": ["in", live], "item_group": ["in", sorted(groups)]}, pluck="name")
+    # These items can switch away from another station when a nearer mapping is saved.
+    rows = routing_status(doc.branch, candidates)
+    doc.flags.routing_items.setdefault(doc.branch, set()).update(
+        r["item_code"] for r in rows if r["routed"] and r["tier"] == "item_group"
+    )
+
+
 def stash_station(doc):
     old = doc.get_doc_before_save()
     doc.flags.routing_items = {}
-    if not old:
-        return
-    removed = {r.item_group for r in old.item_groups} - {r.item_group for r in doc.item_groups}
-    loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != _station_target(doc))
-    if removed or old.branch != doc.branch or loses_station:
-        rows = routing_status(old.branch, live_menu_items(old.branch), through_station=doc.name)
-        doc.flags.routing_items[old.branch] = [r["item_code"] for r in rows if r["routed"]]
+    groups = {r.item_group for r in doc.item_groups if r.item_group}
+    previous = {r.item_group for r in old.item_groups if r.item_group} if old else set()
+    if old:
+        loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != _station_target(doc))
+        if previous - groups or old.branch != doc.branch or loses_station:
+            rows = routing_status(old.branch, live_menu_items(old.branch), through_station=doc.name)
+            doc.flags.routing_items[old.branch] = {r["item_code"] for r in rows if r["routed"]}
+
+    added = groups - previous if old and old.branch == doc.branch else groups
+    if added and not cint(doc.enabled):
+        _stash_added_station_groups(doc, added)
 
 
 def _stash_live(doc, candidates):
@@ -221,14 +251,7 @@ def stash_item_group(doc, method=None):
     doc.flags.routing_items = {}
     old = doc.get_doc_before_save()
     if old and old.parent_item_group != doc.parent_item_group:
-        groups = {doc.name}
-        lft, rgt = getattr(old, "lft", None), getattr(old, "rgt", None)
-        if valid_item_group_bounds(lft, rgt):
-            descendants = frappe.get_all(
-                "Item Group", filters=[["lft", ">=", lft], ["rgt", ">", 0], ["rgt", "<=", rgt]],
-                fields=["name", "lft", "rgt"],
-            )
-            groups.update(row["name"] for row in descendants if valid_item_group_bounds(row["lft"], row["rgt"]))
+        groups = _subtree_groups(doc.name, getattr(old, "lft", None), getattr(old, "rgt", None))
         items = frappe.get_all("Item", filters={"item_group": ["in", sorted(groups)]}, pluck="name")
         _stash_live(doc, set(items))
 
