@@ -382,7 +382,7 @@ def before_cutover(doc, cutoff):
 def _match_rank(row, event, cutoff):
 	if row["void_type"] != event["void_type"]:
 		return 0
-	shared = {k for k in ("item_code", "line_key", "invoice_item", "kot", "authorisation_log")
+	shared = {k for k in ("item_code", "line_key", "parent_line_key", "invoice_item", "kot", "authorisation_log")
 			  if row.get(k) and event.get(k)}
 	conflicts = {k for k in shared if row[k] != event[k]}
 	if "line_key" in shared and "line_key" not in conflicts:
@@ -392,6 +392,7 @@ def _match_rank(row, event, cutoff):
 	if any(row.get(k) is not None and event.get(k) is not None and flt(row[k]) != flt(event[k])
 		   for k in ("qty_before", "qty_after", "qty_voided")):
 		return 0
+	# The same recorded ticket identifies the operation even if its Version was saved after cutover.
 	if "kot" in shared:
 		return 3
 	when, other = row.get("event_time"), event.get("event_time")
@@ -405,19 +406,12 @@ def _match_rank(row, event, cutoff):
 	return int(seconds <= 5)
 
 
-def _ticket_match_rank(ticket, version, cutoff):
-	# A ticket can corroborate a Version only within the same replay period.
-	if _before(ticket.get("event_time"), cutoff) != _before(version.get("event_time"), cutoff):
-		return 0
-	return _match_rank(ticket, version, cutoff)
-
-
-def _pair_lines(rows, events, cutoff=None, *, match_rank=_match_rank):
+def _pair_lines(rows, events, cutoff=None):
 	"""Match operation references first, then exact times, then unique nearby evidence."""
 	ranks = defaultdict(list)
 	for i, row in enumerate(rows):
 		for j, event in enumerate(events):
-			rank = match_rank(row, event, cutoff)
+			rank = _match_rank(row, event, cutoff)
 			if rank:
 				ranks[rank].append((i, j))
 	paired = {}
@@ -440,7 +434,7 @@ def _unkeyed_ticket_overlap(tickets, versions, paired, cutoff):
 	for i, ticket in enumerate(tickets):
 		if i in paired or ticket.get("line_key") or not ticket.get("qty_voided"):
 			continue
-		candidates = [j for j in available if _ticket_match_rank(ticket, versions[j], cutoff)]
+		candidates = [j for j in available if _match_rank(ticket, versions[j], cutoff)]
 		# Multiple identical children from the same change are interchangeable for
 		# counting. Separate changes near the ticket do not establish that overlap.
 		if len({versions[j]["event_time"] for j in candidates}) == 1:
@@ -479,7 +473,7 @@ def reconstructed_lines(headers, scope, cutoff, recorded=None):
 	# Include ledger evidence outside the selected business dates when matching.
 	if recorded is None:
 		recorded = _group("POS Void Event", "invoice", names,
-						  ["event_time", "void_type", "item_code", "invoice_item", "line_key", "kot",
+						  ["event_time", "void_type", "item_code", "invoice_item", "line_key", "parent_line_key", "kot",
 						   "authorisation_log", "qty_before", "qty_after", "qty_voided"])
 	versions = _group("Version", "docname", names, ["data", "creation", "owner"],
 					  {"ref_doctype": "POS Invoice"}, order_by="creation desc")
@@ -615,7 +609,7 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 				reason_code=kot.get("custom_void_reason_code"), reason_text=kot.get("comments"),
 				waste_stock_entry=kot.get("custom_waste_stock_entry"),
 			))
-	paired = _pair_lines(ticket_lines, result, cutoff, match_rank=_ticket_match_rank)
+	paired = _pair_lines(ticket_lines, result, cutoff)
 	overlap = _unkeyed_ticket_overlap(ticket_lines, result, paired, cutoff)
 	for i, ticket in enumerate(ticket_lines):
 		if i in paired:
@@ -624,6 +618,8 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 						if ticket[k]})
 		elif i not in overlap and ticket["void_type"] == "Item Void" and flt(ticket["qty_voided"]) > 0:
 			result.append(ticket)
+	claimed_logs = {event["authorisation_log"] for event in recorded if event.get("authorisation_log")}
+	unclaimed_logs = [log for log in logs if log.name not in claimed_logs]
 	for row in result:
 		when = row.get("event_time")
 		if not when:
@@ -633,7 +629,7 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 			return time and _before(time, cutoff) == _before(when, cutoff) and abs(_seconds_between(time, when)) <= 5
 
 		matches = []
-		for log in logs:
+		for log in unclaimed_logs:
 			claim = _decoded(log.get("claim_values"))
 			codes = {claim.get("item_code")}
 			for field in ("reductions", "lines"):
