@@ -1,6 +1,7 @@
 """Replay submitted kitchen quantities in issue order, preserving ticket ownership."""
 
 import json
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -89,10 +90,10 @@ CANCELLATION_WINDOW = """
 def _cancellation_scope(branch, params):
     from ury.ury.report_api.void_scope import report_scope
 
-    if not isinstance(branch, str) or not branch:
-        import frappe
-        frappe.throw("Branch required")
+    if isinstance(branch, str):
+        branch = branch.strip() or None
     scope = report_scope(branch)
+    params["branches"] = tuple(scope["branch"][1])
     if "pos_profile" in scope:
         params["allowed_profiles"] = tuple(scope["pos_profile"][1])
         return "b.pos_profile IN %(allowed_profiles)s" if params["allowed_profiles"] else "1=0"
@@ -111,6 +112,23 @@ def pending_cancellation_items(frappe, branch, date):
     """, params)[0][0]
 
 
+def _cancellation_dates(frappe, filters):
+    start = filters.get("from_date") or filters.get("start_date")
+    end = filters.get("to_date") or filters.get("end_date")
+    if not start and not end:
+        from frappe.utils import nowdate
+
+        start = end = nowdate()
+    try:
+        start = date.fromisoformat(str(start))
+        end = date.fromisoformat(str(end))
+    except ValueError:
+        frappe.throw("Enter both From Date and To Date as valid dates (YYYY-MM-DD).")
+    if start > end:
+        frappe.throw("From Date must be on or before To Date.")
+    filters.update(start_date=start.isoformat(), end_date=end.isoformat())
+
+
 def run_ticket_report(name, filters):
     """Run a standard report with its native column, filter and read-only SQL handling."""
     import frappe
@@ -119,7 +137,10 @@ def run_ticket_report(name, filters):
     filters = dict(filters or {})
     if name == "Cancelled KOT's":
         condition = _cancellation_scope(filters.get("branch"), filters)
-        if "{cancellation_scope}" not in report.query:
+        if not filters["branches"]:
+            return [report.get_columns() or [], []]
+        _cancellation_dates(frappe, filters)
+        if "{cancellation_scope}" not in report.query or "%(branch)s" in report.query:
             frappe.throw("Migrate the Cancelled KOT report to apply the current outlet filters.")
         report.query = report.query.replace("{cancellation_scope}", condition)
     report.query, params = ticket_owner_query(frappe, report.query, filters)
