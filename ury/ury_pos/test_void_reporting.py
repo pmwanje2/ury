@@ -319,6 +319,44 @@ class TestVoidReportingReview(unittest.TestCase):
                 if ticket_count == 1:
                     self.assertFalse(any(r.get("kot") for r in rows))
 
+    def test_canonical_void_owns_approval_logged_before_cutover(self):
+        self.near_cutover()
+        early = self.removed("05:59:58", "child", "tea")
+        restored = dict(docname="A", owner="C", creation="2026-01-01 05:59:59",
+                        data={"added": early["data"]["removed"]})
+        self.versions = [restored, early]
+        late = "2026-01-01 06:00:01"
+        self.events = [dict(invoice="A", event_time=late, void_type="Item Void", item_code="Tea",
+                            invoice_item="child", line_key="tea", qty_voided=1, authorisation_log="LOG")]
+        self.evidence["POS Authorisation Log"] = [
+            dict(reference_name="A", name="LOG", event_time=restored["creation"], privilege="void_sent_item",
+                 claim_values={"item_code": "Tea"}, approver="M", requester="C")
+        ]
+        rows, _, _ = self.read()
+        self.assertCountEqual([(r["event_time"], r.get("authorisation_log")) for r in rows],
+                              [(early["creation"], None), (late, "LOG")])
+
+    def test_ticket_and_version_share_one_explicit_canonical_kot_across_cutover(self):
+        self.near_cutover()
+        removal = self.removed("06:00:01", "child-B", "line-B")
+        self.versions = [removal]
+        self.ticket("K-B", "05:59:58")
+        self.events = [dict(invoice="A", event_time=removal["creation"], void_type="Item Void", item_code="Tea",
+                            line_key="line-B", qty_voided=1, voided_amount=5, kot="K-B")]
+        rows, _, _ = self.read()
+        self.assertEqual(rows, self.events)
+
+    def test_modifier_removals_under_distinct_parents_do_not_pair(self):
+        self.near_cutover()
+        removal = self.removed("05:59:57", "modifier-B")
+        removal["data"]["removed"][0][1]["custom_parent_line_key"] = "parent-B"
+        self.versions = [removal]
+        self.ticket("K-A", "05:59:58")
+        self.evidence["URY KOT Items"][0]["parent_line_key"] = "parent-A"
+        rows, _, _ = self.read()
+        self.assertCountEqual([(r["parent_line_key"], r.get("kot"), r.get("invoice_item")) for r in rows],
+                              [("parent-A", "K-A", None), ("parent-B", None, "modifier-B")])
+
     def test_role_scoped_reader(self):
         for role in ["Accounts Manager", "Accounts User", "Auditor", "System Manager", "Manager", "URY Admin", "URY Manager"]:
             with self.subTest(role=role):
