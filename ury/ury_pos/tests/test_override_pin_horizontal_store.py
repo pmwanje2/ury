@@ -76,6 +76,14 @@ class TestHorizontalStore(unittest.TestCase):
             self.assertFalse(self.proof)
             password.assert_not_called()
 
+    def test_missing_floor_reauth_descriptor_fails_closed(self):
+        self.frappe.db.get_single_value.return_value = 1
+        self.case.descriptor["purpose"] = "other"
+        self.assertFalse(self.api.my_pin_status()["can_manage_here"])
+        with self.assertRaisesRegex(fixture.Invalid, "URY-PIN-STEPUP-REQUIRED"):
+            self.api.set_my_pin(pin_secret="3579")
+        self.assertFalse(self.pins)
+
     def test_zero_enrolled_managers(self):
         self.frappe.session.user = "cashier@example.test"
         self.assertEqual(self.api.list_approvers("Main Till", "void_sent_item"), [])

@@ -6,7 +6,7 @@ Model (Simphony): each role has explicit `may_perform` (act alone) and
 `privilege_group` (0-3). Native Frappe DocPerms remain the hard ceiling.
 
 Storage & Security Invariants (R2):
-- Approval PINs live exclusively in Frappe's `__Auth` table via
+- Standalone approval PINs live in Frappe's `__Auth` table via
   `frappe.utils.password.update_password` / `check_password`
   (`doctype="POS Override PIN"`, `fieldname="pin_hash"`), never on `User`.
 - Password re-entry in `set_my_pin` catches `frappe.AuthenticationError` and
@@ -545,7 +545,7 @@ def _db_failed_password_count(user: str, lock_minutes: int) -> int:
 class _PinInput:
     """Keep credential values out of frame-local representations in error reports."""
 
-    __slots__ = ("pin", "password", "legacy_wire_pin")
+    __slots__ = ("legacy_wire_pin", "password", "pin")
 
     def __init__(self, pin, password=None, *, legacy_wire_pin: bool = False):
         self.pin = pin
@@ -568,6 +568,7 @@ _PIN_PROVIDER_CODES = {
     "SITEOPS-DOA-ROLE": "POS-AUTH-NOT-ELIGIBLE",
     "SITEOPS-DOA-LIMIT": "POS-AUTH-NOT-ELIGIBLE",
     "SITEOPS-DOA-LOCKED": "POS-AUTH-LOCKED",
+    "no Floor PIN enrolled": "POS-AUTH-NO-PIN",
     "SITEOPS-DOA-PIN": "POS-AUTH-PIN",
     "PIN_LOCKED": "POS-AUTH-LOCKED",
     "PIN_NOT_SET": "POS-AUTH-NO-PIN",
@@ -1555,7 +1556,16 @@ def list_approvers(
     pct = _parse_optional_number(percent)
 
     use_external = _external_pin_verifier() is not None
-    enrolled_users = _external_enrolled_users(profile) if use_external else _users_with_override_pin()
+    enrolled_users = _external_enrolled_users(profile) if use_external else None
+    if _uses_floor_contract() and _floor_authority_script():
+        filters = {"parenttype": "SiteOps Floor PIN", "defkey": "siteops_floor_pin_hash", "defvalue": ["!=", ""]}
+        users = frappe.get_all("DefaultValue", filters=filters, pluck="parent")
+        filters.update(defkey="siteops_floor_pin_must_reset", defvalue="1")
+        resets = frappe.get_all("DefaultValue", filters=filters, pluck="parent")
+        floor_users = {u.casefold() for u in users} - {u.casefold() for u in resets}
+        enrolled_users = floor_users if enrolled_users is None else floor_users & enrolled_users
+    elif not use_external:
+        enrolled_users = set() if _floor_management_installed() else _users_with_override_pin()
 
     candidates = frappe.get_all(
         "User",
@@ -1579,6 +1589,7 @@ def list_approvers(
         if uid.casefold() in owners and not _allows_check_owner_self_approval(privilege, rules, pct):
             continue
         result.append({"user": uid, "full_name": row.get("full_name") or _get_fullname(uid) or uid})
+    frappe.response["approver_status"] = "available" if result else "no_eligible_approvers"
     return result
 
 
@@ -1604,6 +1615,25 @@ def _verify_approver_pin(approver: str, credentials: _PinInput, profile, **conte
             return False, "POS-AUTH-UNAVAILABLE"
         return (True, None) if bool(outcome) else (False, "POS-AUTH-PIN")
 
+    authority = _floor_authority_script()
+    if authority:
+        if not isinstance(credentials.pin, str) or not PIN_PATTERN.fullmatch(credentials.pin):
+            return False, "POS-AUTH-PIN"
+        try:
+            outcome = _floor_rpc(authority, form={
+                "approver": approver, "pin": credentials.pin, "company": profile.company,
+                "currency": company_currency_for(profile.company, frappe),
+                "role_field": "custom_floor_override_approver_roles",
+                "max_amount_field": "custom_floor_override_max_amount",
+                "nonce": secrets.token_hex(16), "reason": context["action"], **context,
+            })
+        except Exception as error:
+            return False, _pin_provider_exception_code(error)
+        if cint(outcome.get("ok")) == 1 and (outcome.get("approver") or approver) == approver:
+            return True, None
+        return False, "POS-AUTH-UNAVAILABLE"
+    if _floor_management_installed():
+        return False, "POS-AUTH-UNAVAILABLE"
     if not _has_override_pin(approver):
         return False, "POS-AUTH-NO-PIN"
     if not isinstance(credentials.pin, str) or not PIN_PATTERN.fullmatch(credentials.pin):
@@ -2459,9 +2489,11 @@ def _is_floor_pin_policy_error(error):
     ))
 
 
-def _floor_rpc(script, credentials=None):
+def _floor_rpc(script, credentials=None, *, form=None):
     outer = frappe.local.form_dict
-    child = frappe._dict()
+    child = frappe._dict(form or {})
+    if form is not None:
+        form.clear()
     if credentials is not None:
         child["pin"] = credentials.pin
         if credentials.password:
@@ -2490,6 +2522,8 @@ def _floor_rpc(script, credentials=None):
         frappe.response.pop("message", None)
         if previous_message is not absent:
             frappe.response["message"] = previous_message
+    if form is not None:
+        _refuse(code, "Floor PIN approval was refused.", frappe.ValidationError)
     if code == "POS-AUTH-PIN-WEAK":
         _refuse(code, "Choose a PIN of 4 to 8 digits. Avoid repeated digits and predictable patterns.", frappe.ValidationError)
     if code == "POS-AUTH-REAUTH":
@@ -2497,22 +2531,41 @@ def _floor_rpc(script, credentials=None):
     _refuse_pin_provider_unavailable()
 
 
+def _floor_authority_script():
+    return _floor_script("siteops_doa.verify_floor_authority") or _floor_script("siteops_doa.verify_floor_pin")
+
+
+def _floor_status_script():
+    return _floor_script("siteops_doa.my_floor_pin_status")
+
+
+def _floor_management_installed():
+    return _floor_status_script() or _floor_script("siteops_doa.set_my_floor_pin")
+
+
+def _uses_floor_contract():
+    return _pin_hook_path("pos_override_pin_verifier") in (None, "kamra.authz.verify_pos_override_pin")
+
+
 def _floor_enrollment():
-    # Only Kamra's approval verifier delegates to these SiteOps scripts.
-    # Other providers own their enrollment through their companion manager.
-    if _pin_hook_path("pos_override_pin_verifier") != "kamra.authz.verify_pos_override_pin":
+    if not _uses_floor_contract():
         return None, None
-    _external_pin_verifier()  # A configured but unresolvable verifier cannot enroll.
-    script = _floor_script("siteops_doa.my_floor_pin_status")
+    _external_pin_verifier()
+    script = _floor_status_script()
     if script is None:
+        if _floor_authority_script() or _floor_script("siteops_doa.set_my_floor_pin"):
+            _refuse_pin_provider_unavailable()
         return None, None
     state = _floor_rpc(script)
     if state.get("store") != "siteops_floor_pin":
-        return None, None
-    # Kamra falls back to its cashier store when neither authority RPC is enabled.
-    if not (_floor_script("siteops_doa.verify_floor_authority") or _floor_script("siteops_doa.verify_floor_pin")):
+        _refuse_pin_provider_unavailable()
+    if not _floor_authority_script():
         return state, None
     return state, _floor_script("siteops_doa.set_my_floor_pin")
+
+
+def _central_login_enabled():
+    return bool(cint(frappe.db.get_single_value("System Settings", "disable_user_pass_login")))
 
 
 def _floor_reauth():
@@ -2520,7 +2573,7 @@ def _floor_reauth():
     if isinstance(hooks, str):
         hooks = [hooks]
     if not isinstance(hooks, (list, tuple)):
-        return {"mode": "password"}
+        hooks = []
     for path in hooks:
         if not isinstance(path, str) or "." not in path or not all(part.isidentifier() for part in path.split(".")):
             continue
@@ -2534,7 +2587,7 @@ def _floor_reauth():
                 and descriptor["label"].strip() and isinstance(descriptor.get("start"), str)
                 and re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+", descriptor["start"])):
             return {key: descriptor[key] for key in ("mode", "start", "purpose", "label")}
-    return {"mode": "password"}
+    return {"mode": "unavailable" if _central_login_enabled() else "password"}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -2544,21 +2597,23 @@ def my_pin_status() -> dict[str, Any]:
         _refuse("POS-AUTH-NOT-ELIGIBLE", "Approval PINs are for named staff accounts in interactive sessions.", frappe.PermissionError)
     state, setter = _floor_enrollment()
     if state is not None:
+        reauth = _floor_reauth() if setter else {"mode": "unavailable"}
         return {
             **{key: bool(state.get(key)) for key in ("has_pin", "must_reset", "locked")},
             "external_verifier": True,
-            "can_manage_here": setter is not None,
+            "can_manage_here": reauth["mode"] != "unavailable",
             "can_manage_staff_pins": _external_pin_manager() is not None,
-            "reauth": _floor_reauth() if setter else {"mode": "unavailable"},
+            "reauth": reauth,
         }
+    password_enabled = not _central_login_enabled()
     manager = _external_pin_manager()
     if manager is not None:
         return {
             **_external_pin_status(manager, user),
             "external_verifier": True,
-            "can_manage_here": True,
+            "can_manage_here": password_enabled,
             "can_manage_staff_pins": True,
-            "reauth": {"mode": "password"},
+            "reauth": {"mode": "password" if password_enabled else "unavailable"},
         }
     if _external_pin_verifier() is not None:
         return {"has_pin": True, "external_verifier": True, "can_manage_here": False, "can_manage_staff_pins": False}
@@ -2567,9 +2622,9 @@ def my_pin_status() -> dict[str, Any]:
         "must_reset": False,
         "locked": False,
         "external_verifier": False,
-        "can_manage_here": True,
+        "can_manage_here": password_enabled,
         "can_manage_staff_pins": True,
-        "reauth": {"mode": "password"},
+        "reauth": {"mode": "password" if password_enabled else "unavailable"},
     }
 
 
@@ -2648,7 +2703,11 @@ def set_my_pin(*, credentials: _PinInput) -> dict[str, Any]:
             or (state is None and manager is None and _external_pin_verifier() is not None)):
         _refuse_external_pin_management()
     pw_tracker = None
-    if setter is None or _floor_reauth()["mode"] == "password" or credentials.password:
+    if _central_login_enabled():
+        if credentials.password or setter is None or _floor_reauth()["mode"] != "identity_provider":
+            _refuse("URY-PIN-STEPUP-REQUIRED", "Confirm your identity to set a floor PIN.", frappe.ValidationError)
+        # The SiteOps setter consumes the floor_pin proof bound to this session.
+    elif setter is None or _floor_reauth()["mode"] == "password" or credentials.password:
         pw_tracker, pw_lock_min = _verify_enrollment_password(user, credentials)
 
     if not isinstance(credentials.pin, str) or not PIN_PATTERN.fullmatch(credentials.pin):
@@ -2710,7 +2769,7 @@ def _can_manage_outlet_pins(caller: str, profile) -> bool:
 
 def _staff_pin_manager():
     manager = _external_pin_manager()
-    if manager is None and _external_pin_verifier() is not None:
+    if manager is None and (_external_pin_verifier() or _floor_management_installed() or _floor_authority_script()):
         _refuse_external_pin_management()
     return manager
 

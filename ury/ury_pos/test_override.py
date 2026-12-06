@@ -13,13 +13,13 @@ Tests the fixed shared contract + Amendment 1 + R2 security fixes in `ury/ury_po
 
 import hashlib
 import importlib.util
-from inspect import signature
 import json
 import re
 import secrets
 import sys
 import unittest
 from datetime import datetime, timedelta
+from inspect import signature
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -647,6 +647,7 @@ class TestOverrideContract(unittest.TestCase):
             return True
 
         self.frappe.get_roles.side_effect = get_roles
+        self.frappe.db.get_single_value.return_value = 0
         self.frappe.db.exists.side_effect = db_exists
         self.frappe.db.get_value.side_effect = db_get_value
         self.frappe.db.set_value.side_effect = db_set_value
@@ -1149,25 +1150,15 @@ class TestOverrideContract(unittest.TestCase):
         self.hooks["approval_pin_reauth"] = [None, "bad//path", "missing.provider", "example.descriptor"]
         self.hooks["__attr__:example.descriptor"] = lambda: self.descriptor
 
-    def test_rotation_without_verifier_changes_the_pin_used_for_approval(self):
-        api = self.api()
+    def test_siteops_rotation_without_kamra_keeps_local_hash_untouched(self):
         manager = "manager@example.test"
         self.enroll(manager, "2468")
+        old_hash = self.store.get_auth_hash("POS Override PIN", manager, "pin_hash")
         setter = MagicMock(side_effect=lambda: self.frappe.response.update(message={"ok": True}))
         self.install_horizontal_store(setter, verifier=False)
-
-        self.assertTrue(api.set_my_pin("secret-pass-1", "3579")["ok"])
-        self.frappe.session.user = "cashier@example.test"
-
-        def approve(pin):
-            return api.authorise("Main Till", "void_sent_item", manager, pin, "POS Invoice", "POS-INV-100",
-                                 {"qty": 1, "reason": "Guest changed mind"})
-
-        self.assertEqual(approve("3579")["approver"], manager)
-        self.refused("POS-AUTH-PIN", Invalid, lambda: approve("2468"))
-        setter.assert_not_called()
-        self.frappe.session.user = manager
-        self.assertEqual(api.my_pin_status()["reauth"], {"mode": "password"})
+        self.assertTrue(self.api().set_my_pin("secret-pass-1", "3579")["ok"])
+        setter.assert_called_once()
+        self.assertEqual(self.store.get_auth_hash("POS Override PIN", manager, "pin_hash"), old_hash)
 
     def test_unrelated_verifier_does_not_enroll_in_horizontal_store(self):
         setter = MagicMock(side_effect=lambda: self.frappe.response.update(message={"ok": True}))
