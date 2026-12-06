@@ -76,6 +76,7 @@ function callDouble({ html = "<div>Kitchen ticket</div>", signature = "signed" }
     calls,
     get: async (method, args) => {
       calls.push({ method, args });
+      if (method === "maximus_core.output.api.is_dispatched") return { message: { dispatched: false } };
       if (method === "frappe.www.printview.get_html_and_style") return { message: { html } };
       if (method === "ury.ury.api.ury_print.qz_certificate") return { message: "-----BEGIN CERTIFICATE-----\ndGVzdA==\n-----END CERTIFICATE-----" };
       return { message: {} };
@@ -623,6 +624,7 @@ test("permission-checked rendering includes the selected format and its CSS", as
   const call = callDouble();
   call.get = async (method, args) => {
     call.calls.push({ method, args });
+    if (method === "maximus_core.output.api.is_dispatched") return { message: { dispatched: false } };
     return { message: { html: "<div>Ticket</div>", style: ".ticket { color: black; }" } };
   };
   const { printer, qz } = await makePrinter({ call });

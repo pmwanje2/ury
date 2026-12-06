@@ -59,14 +59,25 @@ export function createStationPrinter({
     commandMode: "standard",
   };
   const persisted = read("settings", null);
-  let settings = {
-    ...defaults,
-    ...(serverSettings && typeof serverSettings === "object" ? serverSettings : {}),
-    ...(persisted && typeof persisted === "object" ? persisted : {}),
-  };
-  if (settings.enabled && !settings.enabledAt) {
-    settings.enabledAt = new Date(now()).toISOString();
+  let settings = { ...defaults, ...persisted };
+  let serverAllowsQz = true;
+  const qzEnabled = () => settings.enabled && serverAllowsQz;
+
+  function hydrateFromServer(remote) {
+    if (remote && typeof remote === "object") {
+      const outputQueue = remote.output_queue || remote.custom_output_queue || remote.outputQueue || "";
+      const enabled = !!remote.enabled && !outputQueue;
+      serverAllowsQz = enabled;
+      settings = {
+        ...defaults, ...remote, outputQueue, enabled,
+        enabledAt: enabled ? (remote.enabledAt || (settings.enabled && settings.enabledAt) || new Date(now()).toISOString()) : null,
+      };
+    }
+    return { ...settings };
   }
+  hydrateFromServer(serverSettings);
+  if (settings.enabled && !settings.enabledAt) settings.enabledAt = new Date(now()).toISOString();
+
   const printed = new Set(read("printed", []));
   const attempted = new Set();
   const failures = new Map();
@@ -126,17 +137,19 @@ export function createStationPrinter({
         }
       }
       signal.throwIfAborted();
+      if (!qzEnabled()) return { printed: false };
       startPrinting();
       onConnected?.();
       await bridge.print(bridge.configs.create(target), [
         { type: "raw", format: "html", flavor: "plain", data, options: { language: "ESCPOS", pageWidth: settings.pageWidth, ...image } },
         { type: "raw", format: "command", flavor: "plain", data: "\n\n\n\x1dV\x00" },
       ]);
+      return { printed: true };
     }, signal);
   }
 
   async function process(kot, { retry = false } = {}) {
-    if (!settings.enabled || kot.production !== production || !kot.name || printed.has(kot.name) || pending.has(kot.name)) return { printed: false };
+    if (!qzEnabled() || kot.production !== production || !kot.name || printed.has(kot.name) || pending.has(kot.name)) return { printed: false };
     const created = new Date(String(kot.creation).replace(" ", "T")).getTime();
     if (!Number.isFinite(created) || created < new Date(settings.enabledAt).getTime()) return { printed: false };
     if (attempted.has(kot.name) && !retry) return { printed: false };
@@ -146,42 +159,58 @@ export function createStationPrinter({
 
     let code = "RENDER_FAILED";
     let renderedData = "";
-    let bridgeInstance = null;
+    let primaryConnected = false;
+
+    async function attempt(target, signal, startPrinting) {
+      if (!qzEnabled()) return { printed: false };
+      code = "DISPATCH_CHECK_FAILED";
+      const method = "maximus_core.output.api.is_dispatched";
+      let dispatched;
+      try {
+        const { message } = await call.get(method, { reference_doctype: "URY KOT", name: kot.name });
+        if (message?.dispatched == null) throw Error("Missing dispatch status");
+        dispatched = message.dispatched;
+      } catch (error) {
+        const detail = [error?.exc_type, error?.exception, error?.message].join(" ");
+        const missing = (error?.httpStatus ?? error?.response?.status ?? error?.status) === 404 ||
+          /DoesNotExistError|method not found|App maximus_core is not installed|No module named ['"]maximus_core|has no attribute ['"]is_dispatched/i.test(detail);
+        if (!missing) throw error;
+      }
+      signal.throwIfAborted();
+      if (dispatched) return { printed: false, cloudOwned: true };
+      if (!qzEnabled()) return { printed: false };
+      code = "QZ_UNAVAILABLE";
+      const bridge = await getQz();
+      return sendToTarget(bridge, target, renderedData, signal, startPrinting, () => { primaryConnected = true; });
+    }
 
     const job = async (signal, startPrinting) => {
       const { message } = await call.get("frappe.www.printview.get_html_and_style", {
         doc: "URY KOT", name: kot.name, print_format: settings.printFormat,
       });
       if (!message?.html) throw Error("RENDER_FAILED");
-      code = "QZ_UNAVAILABLE";
       signal.throwIfAborted();
-      const bridge = await getQz();
       renderedData = `${message.style ? `<style>${message.style}</style>` : ""}${message.html}`;
       // QZ resolves a name to an OS print queue (USB or installed network printer); host is a raw socket.
       const target = settings.printer || { host: settings.host, port: Number(settings.port) };
-      await sendToTarget(bridge, target, renderedData, signal, startPrinting, () => { bridgeInstance = bridge; });
+      return attempt(target, signal, startPrinting);
     };
 
     let outcome;
     let failoverLabel = "";
     try {
-      await withQzDeadline(job);
-      printed.add(kot.name);
-      storage.setItem(`${prefix}:printed`, JSON.stringify([...printed]));
-      failures.delete(kot.name);
-      outcome = { printed: true };
+      outcome = await withQzDeadline(job);
     } catch (error) {
       code = printFailureCode(error, code);
       // Both printers share the site's signer, so a refusal cannot fail over.
       const backup = code === "QZ_SIGNING_REFUSED" ? null : resolveBackupTarget(settings);
-      if (backup && renderedData && bridgeInstance) {
+      if (backup && primaryConnected) {
         try {
-          await withQzDeadline((signal, startPrinting) => sendToTarget(bridgeInstance, backup.target, renderedData, signal, startPrinting));
-          printed.add(kot.name);
-          storage.setItem(`${prefix}:printed`, JSON.stringify([...printed]));
-          failures.delete(kot.name);
-          failoverLabel = backup.label;
-          outcome = { printed: true, failoverUsed: true, backupTarget: backup.label };
+          outcome = await withQzDeadline((signal, startPrinting) => attempt(backup.target, signal, startPrinting));
+          if (outcome.printed) {
+            failoverLabel = backup.label;
+            outcome = { printed: true, failoverUsed: true, backupTarget: backup.label };
+          }
         } catch (backupError) {
           failures.set(kot.name, kot);
           outcome = { printed: false, code: printFailureCode(backupError, code) };
@@ -191,9 +220,16 @@ export function createStationPrinter({
         outcome = { printed: false, code };
       }
     } finally {
+      if (outcome?.printed || outcome?.cloudOwned) {
+        printed.add(kot.name);
+        try { storage.setItem(`${prefix}:printed`, JSON.stringify([...printed])); }
+        catch { /* The in-memory set still fences repeats for this session. */ }
+      }
+      if (!outcome?.code) failures.delete(kot.name);
       pending.delete(kot.name);
       notify();
     }
+    if (!outcome.printed && !outcome.code) return outcome;
     const logMessage = outcome.printed
       ? (failoverLabel ? `[KOT-FAILOVER-PRINTED] ${failoverLabel}` : `[KOT-PRINTED] ${production}`)
       : `[KOT-PRINT-FAILED] ${outcome.code}`;
@@ -203,31 +239,7 @@ export function createStationPrinter({
 
   return {
     get settings() { return { ...settings }; },
-    hydrateFromServer(remote) {
-      if (!remote || typeof remote !== "object") return { ...settings };
-      const localStored = read("settings", null);
-      if (localStored) {
-        // Only backfill server backup target when local storage has neither backup queue nor backup host.
-        const hasLocalBackup = Boolean(
-          String(settings.backupPrinter ?? "").trim() || String(settings.backupHost ?? "").trim(),
-        );
-        if (!hasLocalBackup) {
-          settings = {
-            ...settings,
-            backupPrinter: String(remote.backupPrinter ?? "").trim(),
-            backupHost: String(remote.backupHost ?? "").trim(),
-            backupPort: Number(remote.backupPort) || 9100,
-          };
-        }
-        return { ...settings };
-      }
-      settings = {
-        ...defaults,
-        ...remote,
-        enabledAt: remote.enabled ? (remote.enabledAt || new Date(now()).toISOString()) : null,
-      };
-      return { ...settings };
-    },
+    hydrateFromServer,
     configure(next) {
       const printer = String(next.printer ?? "").trim();
       const host = String(next.host ?? "").trim();

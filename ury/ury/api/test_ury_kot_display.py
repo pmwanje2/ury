@@ -224,7 +224,10 @@ class TestLegacyStationSettings(FrappeTestCase):
 
     def test_legacy_command_mode_is_read_as_standard(self):
         from ury.ury.api import ury_kot_display as api
-        with patch.object(frappe.db, "get_value", return_value={"custom_command_mode": "old-driver"}):
+        with patch.object(frappe, "get_meta") as meta, patch.object(
+            frappe.db, "get_value", return_value={"custom_command_mode": "old-driver"}
+        ):
+            meta.return_value.has_field.return_value = False
             self.assertEqual(api._extract_station_device_config("Kitchen")["commandMode"], "standard")
 
     def test_optional_output_queue_controls_station_printing(self):

@@ -770,6 +770,8 @@ def _extract_station_device_config(production_unit):
         "custom_heartbeat_timeout_seconds",
         "custom_last_heartbeat",
     ]
+    if frappe.get_meta("URY Production Unit").has_field("custom_output_queue"):
+        fields.append("custom_output_queue")
     try:
         row = frappe.db.get_value("URY Production Unit", production_unit, fields, as_dict=True)
     except TypeError:
@@ -795,6 +797,7 @@ def _extract_station_device_config(production_unit):
                 return {"printer": "", "host": host_part, "port": int(port_part)}
         return {"printer": value, "host": "", "port": 9100}
 
+    output_queue = row.get("custom_output_queue") or ""
     primary_target = _split_target(primary)
     backup_target = _split_target(backup)
     return {
@@ -802,7 +805,8 @@ def _extract_station_device_config(production_unit):
         "is_expo": bool(_cint(row.get("custom_is_expo"))),
         "device_mode": device_mode,
         "printer_transport": transport,
-        "enabled": device_mode in ("Network Printer", "KDS + Auto Print") and bool(primary),
+        "output_queue": output_queue,
+        "enabled": not output_queue and device_mode in ("Network Printer", "KDS + Auto Print") and bool(primary),
         "printer": primary_target["printer"],
         "host": primary_target["host"],
         "port": primary_target["port"],
