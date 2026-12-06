@@ -600,6 +600,12 @@ class TestStationTransactions(FrappeTestCase):
                 real_frappe.db.delete(doctype, {"name": name})
             real_frappe.db.commit()
 
+    def create_destination(self):
+        self.destination = self.branch + " West"
+        self.insert("Branch", self.destination, branch=self.destination, company=self.company)
+        self.insert("URY Production Department", self.destination, branch=self.destination, company=self.company)
+        real_frappe.db.commit()
+
     def mutate(self, index, operation):
         name = self.stations[index]
         if operation == "delete":
@@ -608,6 +614,9 @@ class TestStationTransactions(FrappeTestCase):
             doc = real_frappe.get_doc("URY Production Unit", name)
             if operation == "disable":
                 doc.enabled = 0
+            elif operation == "move":
+                doc.branch = self.destination
+                doc.department = self.destination
             elif operation == "link":
                 doc.custom_failover_production_unit = self.stations[1 - index]
             else:
@@ -653,6 +662,8 @@ class TestStationTransactions(FrappeTestCase):
         from ury.ury.api import ury_kot_routing_coverage as coverage
 
         initial = self.initial_routes(operation)
+        if operation == "link_move":
+            self.create_destination()
         site = real_frappe.local.site
         sites_path = str(Path(real_frappe.local.sites_path).resolve())
         barrier = Barrier(2, timeout=15)
@@ -672,10 +683,13 @@ class TestStationTransactions(FrappeTestCase):
                 real_frappe.db.rollback()
                 self.assertCountEqual(resolve_production_units(self.branch, self.company, self.branch), initial)
                 try:
-                    self.mutate(index, operation)
+                    action = ("link", "move")[index] if operation == "link_move" else operation
+                    self.mutate(index, action)
                 except real_frappe.ValidationError as exc:
                     real_frappe.db.rollback()
-                    code = "ROUTING-FAILOVER-CYCLE" if operation == "link" else "MENU-ITEM-NO-STATION"
+                    code = {"link": "ROUTING-FAILOVER-CYCLE", "link_move": "ROUTING-FAILOVER-BRANCH-MISMATCH"}.get(
+                        operation, "MENU-ITEM-NO-STATION"
+                    )
                     self.assertIn(code, str(exc))
                     return "blocked"
                 real_frappe.db.commit()
@@ -701,6 +715,14 @@ class TestStationTransactions(FrappeTestCase):
         self.assertGreaterEqual(len(connection_ids), 2)
         self.assertFalse(open_ids.intersection(connection_ids), "worker or coverage reader still connected")
         real_frappe.db.rollback()
+        if operation == "link_move":
+            self.assertCountEqual(results, ["committed", "blocked"])
+            primary, backup = self.stations
+            target = real_frappe.db.get_value("URY Production Unit", primary, "custom_failover_production_unit")
+            owner = real_frappe.db.get_value("URY Production Unit", backup, "branch")
+            self.assertEqual((target or None, owner), (backup, self.branch) if results[0] == "committed"
+                             else (None, self.destination))
+            return
         if operation == "link":
             links = {name: real_frappe.db.get_value("URY Production Unit", name, "custom_failover_production_unit")
                      for name in self.stations}
@@ -777,3 +799,69 @@ class TestStationTransactions(FrappeTestCase):
         self.mutate(0, "link")
         with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-FAILOVER-CYCLE"):
             self.mutate(1, "link")
+
+    def check_referenced_backup_move(self, mode):
+        self.create_destination()
+        self.mutate(0, "link")
+        real_frappe.db.commit()
+        real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", mode)
+        with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-FAILOVER-BRANCH-MISMATCH"):
+            self.mutate(1, "move")
+        self.assertEqual(real_frappe.db.get_value("URY Production Unit", self.stations[1], "branch"), self.branch)
+
+    def test_move_referenced_backup_block(self):
+        self.check_referenced_backup_move("Block")
+
+    def test_move_referenced_backup_warn(self):
+        self.check_referenced_backup_move("Warn")
+
+    def test_link_after_committed_move_reports_current_owner(self):
+        self.create_destination()
+        with self.primary_connection(), self.secondary_connection():
+            real_frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            real_frappe.db.rollback()
+            self.assertEqual(real_frappe.db.get_value("URY Production Unit", self.stations[1], "branch"), self.branch)
+            with self.primary_connection():
+                self.mutate(1, "move")
+                real_frappe.db.commit()
+            with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-FAILOVER-BRANCH-MISMATCH"):
+                self.mutate(0, "link")
+
+    def test_simultaneous_link_and_move_block(self):
+        self.check_simultaneous("link_move", "Block")
+
+    def test_simultaneous_link_and_move_warn(self):
+        self.check_simultaneous("link_move", "Warn")
+
+    def test_move_sees_uncommitted_incoming_link(self):
+        self.create_destination()
+        self.mutate(0, "link")
+        with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-FAILOVER-BRANCH-MISMATCH"):
+            self.mutate(1, "move")
+
+    def test_move_after_uncommitted_unlink(self):
+        self.create_destination()
+        self.mutate(0, "link")
+        real_frappe.db.commit()
+        primary = real_frappe.get_doc("URY Production Unit", self.stations[0])
+        primary.custom_failover_production_unit = None
+        primary.save(ignore_version=True)
+        self.mutate(1, "move")
+        self.assertEqual(real_frappe.db.get_value("URY Production Unit", self.stations[1], "branch"), self.destination)
+
+    def test_link_after_uncommitted_move_reports_pending_owner(self):
+        self.create_destination()
+        self.mutate(1, "move")
+        with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-FAILOVER-BRANCH-MISMATCH"):
+            self.mutate(0, "link")
+
+    def test_deleted_target_in_stale_snapshot_reports_missing(self):
+        with self.primary_connection(), self.secondary_connection():
+            real_frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            real_frappe.db.rollback()
+            self.assertEqual(real_frappe.db.get_value("URY Production Unit", self.stations[1], "branch"), self.branch)
+            with self.primary_connection():
+                self.mutate(1, "delete")
+                real_frappe.db.commit()
+            with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-NOT-CONFIGURED"):
+                self.mutate(0, "link")
