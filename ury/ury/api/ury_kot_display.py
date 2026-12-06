@@ -1,6 +1,7 @@
 import json
 from collections import OrderedDict
 from datetime import timedelta
+from hashlib import sha256
 from math import isfinite
 
 import frappe
@@ -925,9 +926,7 @@ def get_station_device_config(production_unit):
     return _extract_station_device_config(production_unit)
 
 
-# Private DefaultValue namespace. The key is the station name, never a global or user default.
-_STATION_REVISION_PARENT = "__ury_station_save_revisions"
-_MAX_STATION_SESSIONS = 32
+_LEGACY_STATION_REVISION_PARENT = "__ury_station_save_revisions"
 
 
 def _station_save_revision(session_id, revision):
@@ -965,7 +964,13 @@ def save_station_device_config(production_unit, config, client_session_id=None, 
     except frappe.QueryDeadlockError as exc:
         # MariaDB snapshot isolation aborts an old reader with ER_CHECKREAD (1020)
         # when this row changed. Retry the initial lock once in a fresh transaction.
-        prior_work = frappe.db.transaction_writes or len(frappe.db.before_commit) or len(frappe.db.after_commit)
+        prior_work = (
+            frappe.db.transaction_writes
+            or len(frappe.db.before_commit)
+            or len(frappe.db.after_commit)
+            or len(getattr(frappe.db, "before_rollback", ()))
+            or len(getattr(frappe.db, "after_rollback", ()))
+        )
         if revision is None or prior_work or getattr(exc.__cause__, "args", ())[:1] != (1020,):
             raise
         frappe.db.rollback()
@@ -986,12 +991,19 @@ def save_station_device_config(production_unit, config, client_session_id=None, 
 
     if revision is not None:
         # The station lock also serializes the first write, when no revision row exists yet.
-        value = frappe.db.get_value(
-            "DefaultValue", {"parent": _STATION_REVISION_PARENT, "defkey": unit_doc.name},
-            "defvalue", for_update=True,
+        revision_parent = "__ury_station_save_rev:" + sha256(unit_doc.name.encode()).hexdigest()
+        revision_key = sha256(client_session_id.encode()).hexdigest()
+        last_revision = frappe.db.get_value(
+            "DefaultValue", {"parent": revision_parent, "defkey": revision_key}, "defvalue", for_update=True,
         )
-        revisions = json.loads(value) if value is not None else {}
-        if revision <= revisions.get(client_session_id, 0):
+        if last_revision is None:
+            # Honor pre-upgrade sessions until their next accepted save creates an individual row.
+            legacy = frappe.db.get_value(
+                "DefaultValue", {"parent": _LEGACY_STATION_REVISION_PARENT, "defkey": unit_doc.name},
+                "defvalue", for_update=True,
+            )
+            last_revision = json.loads(legacy).get(client_session_id, 0) if legacy else 0
+        if revision <= int(last_revision):
             return {**_station_device_config(unit_doc.name, unit_doc.as_dict()), "superseded": True}
 
     printer = str(config.get("printer") or "").strip()
@@ -1036,11 +1048,7 @@ def save_station_device_config(production_unit, config, client_session_id=None, 
         unit_doc.custom_device_mode = "KDS Display"
     unit_doc.save_device_settings()
     if revision is not None:
-        revisions.pop(client_session_id, None)
-        revisions[client_session_id] = revision
-        if len(revisions) > _MAX_STATION_SESSIONS:
-            del revisions[next(iter(revisions))]
-        frappe.db.set_default(unit_doc.name, json.dumps(revisions), parent=_STATION_REVISION_PARENT)
+        frappe.db.set_default(revision_key, str(revision), parent=revision_parent)
     return _extract_station_device_config(production_unit)
 
 
