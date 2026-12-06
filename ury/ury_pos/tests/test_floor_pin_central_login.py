@@ -81,3 +81,37 @@ class TestCentralLogin(FloorPinTestCase):
 		self.assertTrue(self.floor._enabled(self.profile))
 		self.assertEqual(self.floor._device()[0], self.profile)
 		self.assertEqual(self.floor.get_floor_pad()["social_logins"], [])
+
+	def test_signed_in_stale_unpair_expires_cookie_audits_and_logs_out(self):
+		self.frappe.has_permission.side_effect = lambda *args: False
+		for central, profile_pin in ((1, 1), (0, 0)):
+			with self.subTest(central=central, profile_pin=profile_pin):
+				self.frappe.get_system_settings.side_effect = None
+				self.frappe.get_system_settings.return_value = central
+				self.profile.custom_floor_pin_login = profile_pin
+				user = self.frappe.session.user
+				self.frappe.local.cookie_manager.set_cookie.reset_mock()
+				self.frappe.local.login_manager.logout.reset_mock()
+				self.audit.reset_mock()
+				self.floor.unpair_device(expected_user=user)
+				self.frappe.local.cookie_manager.set_cookie.assert_called_once_with(
+					"ury_floor_device", "", max_age=0, httponly=True, secure=True, samesite="Strict")
+				self.frappe.local.login_manager.logout.assert_called_once_with()
+				self.audit.assert_called_once_with(f"Floor tablet unpaired by {user}", user, operation="Logout")
+
+	def test_manager_can_revoke_legacy_pin_in_central_mode(self):
+		result = self.floor.revoke_pin(self.user, self.profile.name)
+		self.assertTrue(result["revoked"])
+		self.frappe.db.set_value.assert_called_once_with(
+			"User", self.user, "custom_floor_pin_hash", None, update_modified=False)
+
+	def test_string_switch_controls_floor_pin(self):
+		self.frappe.get_system_settings.side_effect = None
+		for value, enabled in (("0", False), ("1", True)):
+			with self.subTest(value=value):
+				self.frappe.get_system_settings.return_value = value
+				self.assertIs(self.floor._central_login_enabled(), enabled)
+				self.assertEqual(bool(self.floor._device()), not enabled)
+
+	def test_manager_cannot_pair_device_in_central_mode(self):
+		self.refused("URY_FLOOR_PIN_CENTRAL", Invalid, lambda: self.floor.pair_device(self.profile.name, "Tablet"))
