@@ -3,8 +3,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import AuthGuard from '../src/components/AuthGuard';
 import FloorPinPad from '../src/components/FloorPinPad';
 import { startFloorSso } from '../src/lib/floor-session';
-import mosaicLogin from '../../mosaic/src/views/Login.vue?raw';
-import uryposLogin from '../../urypos/src/components/Login.vue?raw';
 
 const state = vi.hoisted(() => ({
   user: null as null | { name: string; roles: string[] },
@@ -38,6 +36,7 @@ it.each(['signed out', 'cold boot', 'logout failed', 'passwordOnly', 'paired ope
   'offers one central sign-in action when %s', async mode => {
     window.floor_pad = {
       central_login: mode !== 'boot flag', paired: mode.startsWith('paired') || mode === 'cold boot',
+      social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
       till_open: mode !== 'paired closed', idp_logout_url: null, auth_method: 'pin',
     };
     vi.stubGlobal('frappe', { boot: { central_login: mode === 'boot flag' } });
@@ -57,9 +56,24 @@ it.each(['signed out', 'cold boot', 'logout failed', 'passwordOnly', 'paired ope
   },
 );
 
-it.each([['mosaic', mosaicLogin], ['urypos', uryposLogin]])(
-  '%s guards its form and sends central sign-in to the site login', (_, source) => {
-    expect(source).toContain('v-if="!centralLogin"');
-    expect(source).toMatch(/if \(this\.centralLogin\)[\s\S]*?window\.location\.replace\(["']\/login["']\)/);
+it.each([{ social_logins: [] }, { social_logins: [{ name: 'other', provider_name: 'Other' }] }, {}])(
+  'disables central sign-in when the provider is unavailable (%j)', async ({ social_logins }) => {
+    window.floor_pad = { central_login: true, social_logins, paired: false, till_open: false, idp_logout_url: null };
+    const { container } = render(<FloorPinPad />);
+    const button = screen.getByRole('button', { name: 'Sign in with MAX\\MUS' });
+    expect(button).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent(/unavailable/i);
+    expect(container.querySelector('input')).toBeNull();
+    fireEvent.click(button);
+    expect(startFloorSso).not.toHaveBeenCalled();
+  },
+);
+
+it.each([undefined, {}, { paired: false, till_open: false }, { central_login: false, policy_error: true }])(
+  'retries instead of offering credentials for unknown policy (%j)', async pad => {
+    vi.stubGlobal('floor_pad', pad);
+    const { container } = render(<AuthGuard><main>Workspace</main></AuthGuard>);
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(container.querySelector('input')).toBeNull();
   },
 );

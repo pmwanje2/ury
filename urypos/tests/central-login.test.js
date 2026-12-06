@@ -8,9 +8,15 @@ afterEach(() => vi.unstubAllGlobals());
 
 it.each([['URY POS', UryposLogin], ['Mosaic', MosaicLogin]])(
   '%s redirects only when central login is enabled', (_, component) => {
-    for (const central_login of [true, false]) {
+    for (const [boot, redirect] of [
+      [{ central_login: true }, true], [{ central_login: 1 }, true], [{ central_login: '1' }, true],
+      [{ disable_user_pass_login: '1' }, true], [{}, true], [{ central_login: null }, true],
+      [{ central_login: 'invalid' }, true], [{ central_login: false, disable_user_pass_login: 1 }, true],
+      [{ central_login: false }, false], [{ central_login: 0 }, false], [{ central_login: '0' }, false],
+      [{ disable_user_pass_login: 0 }, false],
+    ]) {
       const replace = vi.fn();
-      vi.stubGlobal('window', { frappe: { boot: { central_login } }, location: { replace } });
+      vi.stubGlobal('window', { frappe: { boot }, location: { replace } });
       const host = document.createElement('div');
       const app = createApp(component);
       app.provide('$auth', {});
@@ -18,8 +24,10 @@ it.each([['URY POS', UryposLogin], ['Mosaic', MosaicLogin]])(
       app.config.globalProperties.$route = { query: {} };
       app.mount(host);
       try {
-        expect(host.querySelectorAll('input')).toHaveLength(central_login ? 0 : 2);
-        if (central_login) expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+        expect(host.querySelectorAll('input')).toHaveLength(redirect ? 0 : 2);
+        if (redirect) expect(replace).toHaveBeenCalledExactlyOnceWith(
+          '/login?redirect-to=' + encodeURIComponent(_ === 'Mosaic' ? '/mosaic' : '/urypos'),
+        );
         else expect(replace).not.toHaveBeenCalled();
       } finally {
         app.unmount();

@@ -2,6 +2,8 @@
 
 import importlib
 import json
+import os
+from contextlib import chdir
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -117,6 +119,7 @@ class TestPosFloorPad(unittest.TestCase):
             patch.object(floor_pin.frappe, "request", request),
             patch.object(floor_pin.frappe, "form_dict", params),
             patch.object(floor_pin, "_device", return_value=device),
+            patch.object(floor_pin.frappe, "get_system_settings", return_value=0),
         ):
             floor_pin.check_social_callback_context()
 
@@ -238,12 +241,61 @@ class TestPosFloorPad(unittest.TestCase):
         ):
             result = controller.get_context(context)
 
+            with patch.object(controller, "get_floor_pad", side_effect=RuntimeError("policy unavailable")):
+                failed = controller.get_context({})
+                self.assertIs(failed["floor_pad"]["policy_error"], True)
+
         self.assertEqual(json.loads(json.loads(context["boot"]))["disable_user_pass_login"], 1)
         self.assertIs(result, context)
         self.assertEqual(context["floor_pad"], {"paired": True, "till_open": True})
         self.assertEqual(set(context["floor_pad"]), {"paired", "till_open"})
         self.assertNotRegex(json.dumps(context["floor_pad"]).lower(), r"pin|hash|device[_ ]?id")
         self.assertEqual(context["csrf_token"], "session-token")
+
+
+@unittest.skipUnless(os.environ.get("URY_TEST_SITE"), "requires a disposable URY bench site")
+class TestPairedCentralSso(unittest.TestCase):
+    def test_paired_guest_starts_maximus_with_open_or_closed_till(self):
+        from urllib.parse import parse_qs, urlsplit
+        from ury.ury_pos import floor_pin
+        from ury.www.pos import start_floor_sso
+
+        self.enterContext(chdir(os.environ["FRAPPE_SITES_PATH"]))
+        frappe.init(site=os.environ["URY_TEST_SITE"], sites_path=os.environ["FRAPPE_SITES_PATH"])
+        self.addCleanup(frappe.destroy)
+        frappe.connect()
+        self.addCleanup(frappe.db.rollback)
+        frappe.set_user("Guest")
+        frappe.local.session.data = frappe._dict(csrf_token="test-session")
+        frappe.local.request_ip = "127.0.0.1"
+        profile = frappe.get_doc({"doctype": "POS Profile", "name": "U2 Test Terminal",
+                                 "custom_floor_pin_login": 1})
+        profile.db_insert()
+        key = frappe.get_doc({"doctype": "Social Login Key", "name": "maximus",
+                             "social_login_provider": "Custom", "enable_social_login": 1,
+                             "client_id": "test-client", "authorize_url": "https://id.test/authorize"})
+        key.db_insert()
+        frappe.conf.maximus_login = {"client_id": "test-client", "client_secret": "fixture",
+                                     "redirect_uri": "https://pos.test/callback"}
+        payload = f"v1|{profile.name}|0123456789abcdef|0|test"
+        signature = floor_pin._digest("ury-floor-device-v1", payload)
+        frappe.local.request = Request.from_values(method="POST", headers={
+            "Cookie": f"ury_floor_device={payload}|{signature}"})
+        self.assertEqual(floor_pin._device()[0].name, profile.name)
+        frappe.db.set_single_value("System Settings", "disable_user_pass_login", 1)
+        frappe.local.system_settings = frappe.get_doc("System Settings")
+        for till_open in (False, True):
+            with self.subTest(till_open=till_open):
+                if till_open:
+                    frappe.get_doc({"doctype": "POS Opening Entry", "name": "U2 Test Opening",
+                                    "status": "Open", "docstatus": 1, "pos_profile": profile.name}).db_insert()
+                self.assertEqual(floor_pin._till_open(profile), till_open)
+                self.assertTrue(floor_pin.get_floor_pad()["central_login"])
+                result = start_floor_sso("maximus")
+                auth = urlsplit(result["auth_url"])
+                self.assertEqual(auth.hostname, "id.test")
+                state = parse_qs(auth.query)["state"][0]
+                self.assertEqual(frappe.cache.get_value(f"ury_floor_sso_state:{state}"), {"provider": "maximus"})
 
 
 if __name__ == "__main__":
