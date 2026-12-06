@@ -93,7 +93,11 @@ def _sign_in_refused(code, message):
 
 
 def _central_login_enabled():
-	return bool(frappe.get_system_settings("disable_user_pass_login"))
+	value = frappe.get_system_settings("disable_user_pass_login")
+	try:
+		return int(value) == 1
+	except (ValueError, TypeError, OverflowError):
+		return False
 
 
 def _enabled(profile):
@@ -401,6 +405,8 @@ def pair_device(pos_profile, label):
 	profile = frappe.get_doc("POS Profile", pos_profile)
 	if not frappe.has_permission("POS Profile", "write", profile):
 		_not_permitted("This tablet cannot be paired.")
+	if _central_login_enabled():
+		_refuse("URY_FLOOR_PIN_CENTRAL", CENTRAL_MESSAGE, frappe.ValidationError)
 	if not _enabled(profile):
 		_login_disabled("Floor PIN sign-in is off for this POS Profile.")
 	label = (label or "").strip()
@@ -437,13 +443,13 @@ def _unpair_device(expected_user, pin):
 	if not cookies.get(DEVICE_COOKIE):
 		return
 	if _central_login_enabled():
-		return _clear_pairing_cookies(cookies)
+		return _finish_unpair(cookies, user)
 	pairing = _signed_pairing()
 	device = None
 	if pairing:
 		paired_device, current_epoch = pairing
 		if not _enabled(paired_device[0]):
-			return _clear_pairing_cookies(cookies)
+			return _finish_unpair(cookies, user)
 		if current_epoch:
 			device = paired_device
 	actor = user
@@ -461,13 +467,14 @@ def _unpair_device(expected_user, pin):
 		for name in frappe.get_list("POS Profile", pluck="name", limit_page_length=0)
 	):
 		_not_permitted("This tablet cannot be unpaired.")
-	add_authentication_log(f"Floor tablet unpaired{detail} by {escape(actor)}", actor, operation="Logout")
-	if user != "Guest":
+	_finish_unpair(cookies, actor, detail)
+
+
+def _finish_unpair(cookies, actor, detail=""):
+	if actor != "Guest":
+		add_authentication_log(f"Floor tablet unpaired{detail} by {escape(actor)}", actor, operation="Logout")
+	if frappe.session.user != "Guest":
 		frappe.local.login_manager.logout()
-	_clear_pairing_cookies(cookies)
-
-
-def _clear_pairing_cookies(cookies):
 	for key in (DEVICE_COOKIE, "__Host-ury-social-cookie-check"):
 		if key in cookies:
 			frappe.local.cookie_manager.set_cookie(
@@ -475,7 +482,7 @@ def _clear_pairing_cookies(cookies):
 			)
 
 
-def _managed_profile(pos_profile):
+def _managed_profile(pos_profile, *, require_enabled=True):
 	if not isinstance(pos_profile, str) or not pos_profile.strip():
 		_not_permitted("Select a POS Profile you manage.")
 	try:
@@ -484,7 +491,7 @@ def _managed_profile(pos_profile):
 		_not_permitted("Select a POS Profile you manage.")
 	if not frappe.has_permission("POS Profile", "write", profile):
 		_not_permitted("Select a POS Profile you manage.")
-	if not _enabled(profile):
+	if require_enabled and not _enabled(profile):
 		_login_disabled("Floor PIN sign-in is off for this POS Profile.")
 	return profile
 
@@ -496,7 +503,7 @@ def _require_eligible(user, profile):
 
 @frappe.whitelist(methods=["POST"])
 def revoke_pin(user, pos_profile):
-	profile = _managed_profile(pos_profile)
+	profile = _managed_profile(pos_profile, require_enabled=not _central_login_enabled())
 	# A disabled or promoted waiter may still hold a previously issued PIN.
 	if not _in_outlet_scope(user, profile):
 		_refuse("URY_FLOOR_PIN_TARGET_INELIGIBLE", "This user is outside this outlet.", frappe.ValidationError)
