@@ -757,7 +757,7 @@ test.each([
 test.each([
   ["cloud-owned", { dispatched: 1 }, 0],
   ["unclaimed", { dispatched: false }, 1],
-  ["legacy site", Object.assign(Error("Method not found"), { httpStatus: 404 }), 1],
+  ["legacy site", Object.assign(Error("No module named 'maximus_core'"), { httpStatus: 404 }), 1],
   ["network failure", Error("Network Error"), 0],
 ])("%s checks ownership before QZ", async (_, response, prints) => {
   const call = callDouble();
@@ -771,7 +771,8 @@ test.each([
   const { printer, qz } = await makePrinter({ call, serverSettings: settings() });
   await printer.process(ticket("KOT-7"));
   await printer.process(ticket("KOT-7"));
-  assert.deepEqual(ownership.mock.calls, [[{ reference_doctype: "URY KOT", name: "KOT-7" }]]);
+  assert.equal(ownership.mock.calls.length, prints ? 2 : 1);
+  for (const [args] of ownership.mock.calls) assert.deepEqual(args, { reference_doctype: "URY KOT", name: "KOT-7" });
   assert.equal(qz.calls.prints.length, prints);
 });
 
@@ -788,4 +789,85 @@ test("a cloud takeover after a primary failure fences the backup printer", async
   await printer.process(ticket("FAILOVER"));
   assert.equal(qz.calls.prints.length, 1);
   assert.deepEqual(printer.failed(), []);
+});
+
+const dispatchMethod = "maximus_core.output.api.is_dispatched";
+const missingCommand = "Failed to get method for command " + dispatchMethod;
+const serverMessages = JSON.stringify([
+  "App maximus_core is not installed", missingCommand + " with App maximus_core is not installed",
+].map(message => JSON.stringify({ message, as_table: false, title: "Message", indicator: "red", raise_exception: 1 })));
+
+test.each([
+  ["disposable-site 417", { httpStatus: 417, exc_type: "ValidationError", _server_messages: serverMessages }, true],
+  ["raw server message", { _server_messages: missingCommand }, true],
+  ["missing attribute", { exception: "AttributeError: module 'maximus_core.output.api' has no attribute 'is_dispatched'" }, true],
+  ["generic 404", { httpStatus: 404, message: "Not Found" }, false],
+  ["missing mapping", { httpStatus: 500, exc_type: "DoesNotExistError", exception: "Station mapping does not exist" }, false],
+  ["different command", { httpStatus: 417, _server_messages: missingCommand + "_v2" }, false],
+  ["different module", { exception: "module 'another_app' has no attribute 'is_dispatched'" }, false],
+])("%s during ownership lookup", async (_, error, legacy) => {
+  const call = callDouble();
+  const get = call.get;
+  call.get = (method, args) => method === dispatchMethod ? Promise.reject(error) : get(method, args);
+  const { printer, qz } = await makePrinter({ call });
+  const result = await printer.process(ticket("LOOKUP"));
+  assert.deepEqual(result, legacy ? { printed: true } : { printed: false, code: "DISPATCH_CHECK_FAILED" });
+  assert.equal(qz.calls.prints.length, legacy ? 1 : 0);
+  assert.deepEqual(printer.failed(), legacy ? [] : ["LOOKUP"]);
+});
+
+test("cloud ownership acquired during certificate retrieval fences the connected printer", async () => {
+  const call = callDouble();
+  const get = call.get;
+  let release;
+  let dispatched = false;
+  call.get = async (method, args) => {
+    if (method === dispatchMethod) return { message: { dispatched } };
+    if (method.endsWith("qz_certificate")) await new Promise(resolve => { release = resolve; });
+    return get(method, args);
+  };
+  const { printer, qz } = await makePrinter({ call, qzDouble: qzDouble({ active: false }) });
+  const job = printer.process(ticket("CONNECTING"));
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function");
+  dispatched = true;
+  release();
+  assert.deepEqual(await job, { printed: false, cloudOwned: true });
+  assert.equal(qz.calls.prints.length, 0);
+  assert.deepEqual(printer.failed(), []);
+});
+
+function managerStation(printer, serverDeviceConfig, call) {
+  const component = componentDefinition();
+  const vm = {
+    ...component.data(), production: "Kitchen", loggeduser: "Administrator",
+    stationPrinter: printer, serverDeviceConfig, call, canManagePrintSettings: true,
+  };
+  for (const [name, method] of Object.entries(component.methods)) vm[name] = method.bind(vm);
+  return vm;
+}
+
+test("a settings save disables the active printer and the next ticket without a snapshot", async () => {
+  const saved = settings({ enabled: false, output_queue: "KITCHEN-Q" });
+  const { printer, qz } = await makePrinter({ serverSettings: settings() });
+  const vm = managerStation(printer, settings(), { post: async () => ({ message: saved }) });
+  vm.stationSettings = settings({ enabled: false });
+  await vm.savePrintSettings();
+  await vm.printKot(ticket("NEXT"));
+  assert.equal(qz.calls.prints.length, 0);
+  assert.deepEqual(vm.serverDeviceConfig, saved);
+  assert.equal(vm.stationPrinter.settings.outputQueue, "KITCHEN-Q");
+});
+
+test("cloud settings dialog skips discovery and direct discovery never touches QZ", async () => {
+  const config = settings({ output_queue: "KITCHEN-Q" });
+  const { printer, qz } = await makePrinter({ serverSettings: config, qzDouble: qzDouble({ active: false }) });
+  const list = vi.spyOn(printer, "listPrinters");
+  const vm = managerStation(printer, config, callDouble());
+  await vm.openPrintSettings();
+  assert.equal(vm.showPrintSettings, true);
+  assert.equal(list.mock.calls.length, 0);
+  assert.deepEqual(await printer.listPrinters(), []);
+  assert.equal(qz.calls.connected, undefined);
+  assert.deepEqual(qz.calls.finds, []);
 });
