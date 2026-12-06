@@ -62,6 +62,59 @@ class RoutingError(Exception):
         super().__init__(message or reason_code)
 
 
+def routing_staff_message(exc, *, item_name=None, item_group=None, branch=None, station=None):
+    from frappe.utils import escape_html
+
+    from ury.brand import coded_message
+
+    context = getattr(exc, "context", None) or {}
+    item = escape_html(str(item_name or context.get("item_name") or context.get("item_code") or "This item"))
+    reason = getattr(exc, "reason_code", None) or ""
+    if reason == ROUTING_AMBIGUOUS:
+        return coded_message("KOT-ROUTE-CONFLICT", frappe._(
+            "{0} was not sent. Multiple routing rules match {0}, so nothing in this "
+            "send went to the kitchen. Ask a manager to fix the routing rules, then send again."
+        ).format(item))
+    if reason in (DEPARTMENT_DISABLED, "DEPARTMENT_OFF"):
+        return coded_message("KOT-DEPARTMENT-OFF", frappe._(
+            "{0} was not sent. The kitchen department is off, so nothing in this send went to "
+            "the kitchen. Ask a manager to switch the department on, then send again."
+        ).format(item))
+    backup_failed = context.get("backup_route_failed") or reason.startswith(("ROUTING_FAILOVER_", "FAILOVER_"))
+    if reason == PRODUCTION_UNIT_DISABLED or backup_failed:
+        station = escape_html(str(station or context.get("station") or context.get("production_unit") or "assigned"))
+        if backup_failed:
+            return coded_message("KOT-STATION-OFFLINE", frappe._(
+                "{0} was not sent. The {1} station is off and its backup route could not be used, so nothing "
+                "in this send went to the kitchen. Ask a manager to switch {1} on or fix its backup station "
+                "setup, then send again."
+            ).format(item, station))
+        return coded_message("KOT-STATION-OFFLINE", frappe._(
+            "{0} was not sent. The {1} station is off and has no backup station, so nothing in this "
+            "send went to the kitchen. Ask a manager to switch {1} on or set a backup station, then send again."
+        ).format(item, station))
+    branch = escape_html(str(branch or context.get("branch") or "this branch"))
+    if context.get("no_branch_stations"):
+        return coded_message("KOT-NO-STATION", frappe._(
+            "No kitchen stations are set up for {0}, so nothing in this send went to the kitchen. "
+            "Ask a manager to set up kitchen stations for {0}, then send again."
+        ).format(branch))
+    group = escape_html(str(item_group or context.get("item_group") or "this item group"))
+    return coded_message("KOT-NO-STATION", frappe._(
+        "{0} was not sent. No kitchen station is set up for {1} at {2}, so nothing in this send went "
+        "to the kitchen. Remove {0} to send the rest, or ask a manager to add {1} to a kitchen station, "
+        "then send again."
+    ).format(item, group, branch))
+
+
+def routing_guest_message():
+    from ury.brand import coded_message
+
+    return coded_message("KOT-NOT-SENT", frappe._(
+        "We couldn't send your order to the kitchen. Please ask a member of staff."
+    ))
+
+
 def resolve_production_units(
     item_code,
     company,
@@ -82,10 +135,15 @@ def resolve_production_units(
         item_code, company, branch, department, production_policy, service_context,
         pos_profile, order_type, room,
     )
-    return list(dict.fromkeys(
-        _resolve_unit_with_failover(unit, branch=branch, item_code=item_code, group_fallback=tier == "item_group")
-        for unit in units
-    ))
+    try:
+        return list(dict.fromkeys(
+            _resolve_unit_with_failover(unit, branch=branch, item_code=item_code) for unit in units
+        ))
+    except RoutingError as exc:
+        # The matched ancestor can differ from the item's own group in staff messages.
+        if tier == "item_group" and exc.context.get("item_group") is None:
+            exc.context["item_group"] = frappe.db.get_value("Item", item_code, "item_group")
+        raise
 
 
 def resolve_configured_units(
@@ -133,6 +191,7 @@ def resolve_configured_units(
                 f"Multiple active production configuration records match "
                 f"item {item_code} for branch {branch}: "
                 f"{[m['name'] for m in exact_matches]}",
+                item_code=item_code, branch=branch,
             )
         units = _resolve_from_exact_match(
             exact_matches[0], production_policy=production_policy, branch=branch, item_code=item_code
@@ -257,6 +316,7 @@ def _resolve_routing_override(item_code, branch, pos_profile=None, order_type=No
             ROUTING_AMBIGUOUS,
             f"Multiple routing overrides match item {item_code} in branch {branch} "
             f"with equal specificity and priority: {[r.get('name') for r in tied]}",
+            item_code=item_code, branch=branch,
         )
     return best_row.get("target_production_unit")
 
@@ -271,7 +331,7 @@ def _resolve_from_exact_match(config_row, production_policy=None, branch=None, i
     if not production_unit and policy == DIRECT_RETAIL_POLICY:
         return []
 
-    _assert_department_enabled(department)
+    _assert_department_enabled(department, item_code=item_code)
 
     if not production_unit:
         raise RoutingError(
@@ -370,7 +430,7 @@ def _nearest_mapped_group(item_group, units_by_group):
     return [], None
 
 
-def _assert_department_enabled(department):
+def _assert_department_enabled(department, item_code=None):
     if not department:
         return
     if not frappe.db.exists("DocType", PRODUCTION_DEPARTMENT_DOCTYPE):
@@ -381,7 +441,7 @@ def _assert_department_enabled(department):
     enabled = frappe.db.get_value(PRODUCTION_DEPARTMENT_DOCTYPE, department, "enabled")
     if enabled is not None and not enabled:
         raise RoutingError(
-            DEPARTMENT_DISABLED, f"Production department {department} is disabled"
+            DEPARTMENT_DISABLED, f"Production department {department} is disabled", item_code=item_code
         )
 
 
@@ -437,19 +497,20 @@ def _get_unit_failover_state(production_unit, fieldnames):
     }
 
 
-def _resolve_unit_with_failover(production_unit, branch=None, item_code=None, group_fallback=False):
+def _resolve_unit_with_failover(production_unit, branch=None, item_code=None, item_group=None):
     """Verify a production unit is healthy or traverse its cycle-safe failover chain."""
     fieldnames = _doctype_fieldnames(PRODUCTION_UNIT_DOCTYPE)
     visited = []
+    context = {"item_code": item_code, "item_group": item_group, "branch": branch}
     current = production_unit
 
     while True:
+        context["production_unit"] = current
         if not frappe.db.exists(PRODUCTION_UNIT_DOCTYPE, current):
-            item_group = frappe.db.get_value("Item", item_code, "item_group") if group_fallback else None
             raise RoutingError(
                 ROUTING_NOT_CONFIGURED,
                 f"Configured production station {current} does not exist",
-                production_unit=current, item_code=item_code, item_group=item_group, branch=branch,
+                **context,
             )
 
         visited.append(current)
@@ -477,10 +538,11 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None, gr
                 if is_disabled
                 else f"Production station {current} is offline or in failover without a failover target"
             )
-            item_group = frappe.db.get_value("Item", item_code, "item_group") if item_code else None
+            if item_code and item_group is None:
+                context["item_group"] = frappe.db.get_value("Item", item_code, "item_group")
             raise RoutingError(
                 PRODUCTION_UNIT_DISABLED, reason,
-                production_unit=current, item_code=item_code, item_group=item_group, branch=branch,
+                **context,
             )
 
         if next_unit in visited:
@@ -488,6 +550,7 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None, gr
             raise RoutingError(
                 ROUTING_FAILOVER_CYCLE,
                 f"Circular station failover detected: {chain}",
+                **context,
             )
 
         if len(visited) > MAX_FAILOVER_HOPS:
@@ -495,6 +558,7 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None, gr
             raise RoutingError(
                 ROUTING_FAILOVER_EXHAUSTED,
                 f"Station failover exceeded maximum {MAX_FAILOVER_HOPS} hops: {chain}",
+                **context,
             )
 
         if branch:
@@ -503,8 +567,11 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None, gr
                 raise RoutingError(
                     ROUTING_FAILOVER_BRANCH_MISMATCH,
                     f"Failover station {next_unit} belongs to branch {target_branch}, not {branch}",
+                    **context,
                 )
 
+        context["station"] = production_unit
+        context["backup_route_failed"] = True
         current = next_unit
 
 

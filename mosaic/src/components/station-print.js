@@ -59,14 +59,26 @@ export function createStationPrinter({
     commandMode: "standard",
   };
   const persisted = read("settings", null);
-  let settings = {
-    ...defaults,
-    ...(serverSettings && typeof serverSettings === "object" ? serverSettings : {}),
-    ...(persisted && typeof persisted === "object" ? persisted : {}),
-  };
-  if (settings.enabled && !settings.enabledAt) {
-    settings.enabledAt = new Date(now()).toISOString();
+  let settings = { ...defaults, ...persisted };
+  let serverAllowsQz = true;
+  settings.outputQueue = settings.output_queue || settings.custom_output_queue || settings.outputQueue || "";
+  const qzEnabled = () => settings.enabled && serverAllowsQz && !settings.outputQueue;
+
+  function hydrateFromServer(remote) {
+    if (remote && typeof remote === "object") {
+      const outputQueue = remote.output_queue || remote.custom_output_queue || remote.outputQueue || "";
+      const enabled = !!remote.enabled && !outputQueue;
+      serverAllowsQz = enabled;
+      settings = {
+        ...defaults, ...remote, outputQueue, enabled,
+        enabledAt: enabled ? (remote.enabledAt || (settings.enabled && settings.enabledAt) || new Date(now()).toISOString()) : null,
+      };
+    }
+    return { ...settings };
   }
+  hydrateFromServer(serverSettings);
+  if (settings.enabled && !settings.enabledAt) settings.enabledAt = new Date(now()).toISOString();
+
   const printed = new Set(read("printed", []));
   const attempted = new Set();
   const failures = new Map();
@@ -112,7 +124,7 @@ export function createStationPrinter({
     }
   }
 
-  function sendToTarget(bridge, target, data, signal, startPrinting, onConnected) {
+  function sendToTarget(bridge, target, data, signal, startPrinting, checkDispatched, onConnected) {
     // QZ rasterises raw HTML at pageWidth dots (without it the ticket is an 8-dot blank strip). Double density
     // prints one dot per column; QZ's single-density default prints each column twice and cuts the ticket in half.
     // Raster mode is for generic ESC/POS clones that mishandle ESC * images: QZ sends GS v 0 instead.
@@ -126,17 +138,22 @@ export function createStationPrinter({
         }
       }
       signal.throwIfAborted();
+      if (!qzEnabled()) return { printed: false };
+      if (await checkDispatched()) return { printed: false, cloudOwned: true };
+      signal.throwIfAborted();
+      if (!qzEnabled()) return { printed: false };
       startPrinting();
       onConnected?.();
       await bridge.print(bridge.configs.create(target), [
         { type: "raw", format: "html", flavor: "plain", data, options: { language: "ESCPOS", pageWidth: settings.pageWidth, ...image } },
         { type: "raw", format: "command", flavor: "plain", data: "\n\n\n\x1dV\x00" },
       ]);
+      return { printed: true };
     }, signal);
   }
 
   async function process(kot, { retry = false } = {}) {
-    if (!settings.enabled || kot.production !== production || !kot.name || printed.has(kot.name) || pending.has(kot.name)) return { printed: false };
+    if (!qzEnabled() || kot.production !== production || !kot.name || printed.has(kot.name) || pending.has(kot.name)) return { printed: false };
     const created = new Date(String(kot.creation).replace(" ", "T")).getTime();
     if (!Number.isFinite(created) || created < new Date(settings.enabledAt).getTime()) return { printed: false };
     if (attempted.has(kot.name) && !retry) return { printed: false };
@@ -146,42 +163,60 @@ export function createStationPrinter({
 
     let code = "RENDER_FAILED";
     let renderedData = "";
-    let bridgeInstance = null;
+    let primaryConnected = false;
+
+    async function checkDispatched() {
+      try {
+        const { message } = await call.get("ury.ury.api.ury_kot_display.is_cloud_output_dispatched", {
+          name: kot.name, production_unit: production,
+        });
+        if (typeof message?.cloud_output_installed !== "boolean" || typeof message.dispatched !== "boolean" ||
+            (!message.cloud_output_installed && message.dispatched)) throw Error("Invalid dispatch status");
+        return message.dispatched;
+      } catch (error) {
+        code = "DISPATCH_CHECK_FAILED";
+        throw error;
+      }
+    }
+
+    async function attempt(target, signal, startPrinting) {
+      if (!qzEnabled()) return { printed: false };
+      const dispatched = await checkDispatched();
+      signal.throwIfAborted();
+      if (dispatched) return { printed: false, cloudOwned: true };
+      if (!qzEnabled()) return { printed: false };
+      code = "QZ_UNAVAILABLE";
+      const bridge = await getQz();
+      return sendToTarget(bridge, target, renderedData, signal, startPrinting, checkDispatched, () => { primaryConnected = true; });
+    }
 
     const job = async (signal, startPrinting) => {
       const { message } = await call.get("frappe.www.printview.get_html_and_style", {
         doc: "URY KOT", name: kot.name, print_format: settings.printFormat,
       });
       if (!message?.html) throw Error("RENDER_FAILED");
-      code = "QZ_UNAVAILABLE";
       signal.throwIfAborted();
-      const bridge = await getQz();
       renderedData = `${message.style ? `<style>${message.style}</style>` : ""}${message.html}`;
       // QZ resolves a name to an OS print queue (USB or installed network printer); host is a raw socket.
       const target = settings.printer || { host: settings.host, port: Number(settings.port) };
-      await sendToTarget(bridge, target, renderedData, signal, startPrinting, () => { bridgeInstance = bridge; });
+      return attempt(target, signal, startPrinting);
     };
 
     let outcome;
     let failoverLabel = "";
     try {
-      await withQzDeadline(job);
-      printed.add(kot.name);
-      storage.setItem(`${prefix}:printed`, JSON.stringify([...printed]));
-      failures.delete(kot.name);
-      outcome = { printed: true };
+      outcome = await withQzDeadline(job);
     } catch (error) {
       code = printFailureCode(error, code);
       // Both printers share the site's signer, so a refusal cannot fail over.
       const backup = code === "QZ_SIGNING_REFUSED" ? null : resolveBackupTarget(settings);
-      if (backup && renderedData && bridgeInstance) {
+      if (backup && primaryConnected) {
         try {
-          await withQzDeadline((signal, startPrinting) => sendToTarget(bridgeInstance, backup.target, renderedData, signal, startPrinting));
-          printed.add(kot.name);
-          storage.setItem(`${prefix}:printed`, JSON.stringify([...printed]));
-          failures.delete(kot.name);
-          failoverLabel = backup.label;
-          outcome = { printed: true, failoverUsed: true, backupTarget: backup.label };
+          outcome = await withQzDeadline((signal, startPrinting) => attempt(backup.target, signal, startPrinting));
+          if (outcome.printed) {
+            failoverLabel = backup.label;
+            outcome = { printed: true, failoverUsed: true, backupTarget: backup.label };
+          }
         } catch (backupError) {
           failures.set(kot.name, kot);
           outcome = { printed: false, code: printFailureCode(backupError, code) };
@@ -191,9 +226,16 @@ export function createStationPrinter({
         outcome = { printed: false, code };
       }
     } finally {
+      if (outcome?.printed || outcome?.cloudOwned) {
+        printed.add(kot.name);
+        try { storage.setItem(`${prefix}:printed`, JSON.stringify([...printed])); }
+        catch { /* The in-memory set still fences repeats for this session. */ }
+      }
+      if (!outcome?.code) failures.delete(kot.name);
       pending.delete(kot.name);
       notify();
     }
+    if (!outcome.printed && !outcome.code) return outcome;
     const logMessage = outcome.printed
       ? (failoverLabel ? `[KOT-FAILOVER-PRINTED] ${failoverLabel}` : `[KOT-PRINTED] ${production}`)
       : `[KOT-PRINT-FAILED] ${outcome.code}`;
@@ -203,31 +245,7 @@ export function createStationPrinter({
 
   return {
     get settings() { return { ...settings }; },
-    hydrateFromServer(remote) {
-      if (!remote || typeof remote !== "object") return { ...settings };
-      const localStored = read("settings", null);
-      if (localStored) {
-        // Only backfill server backup target when local storage has neither backup queue nor backup host.
-        const hasLocalBackup = Boolean(
-          String(settings.backupPrinter ?? "").trim() || String(settings.backupHost ?? "").trim(),
-        );
-        if (!hasLocalBackup) {
-          settings = {
-            ...settings,
-            backupPrinter: String(remote.backupPrinter ?? "").trim(),
-            backupHost: String(remote.backupHost ?? "").trim(),
-            backupPort: Number(remote.backupPort) || 9100,
-          };
-        }
-        return { ...settings };
-      }
-      settings = {
-        ...defaults,
-        ...remote,
-        enabledAt: remote.enabled ? (remote.enabledAt || new Date(now()).toISOString()) : null,
-      };
-      return { ...settings };
-    },
+    hydrateFromServer,
     configure(next) {
       const printer = String(next.printer ?? "").trim();
       const host = String(next.host ?? "").trim();
@@ -248,6 +266,7 @@ export function createStationPrinter({
       if (next.enabled && (!next.printFormat?.trim() || (host && !validPort))) throw Error(printer ? "Enter a print format." : "Enter a printer host, port (1–65535), and print format.");
       const enabledAt = next.enabled && !settings.enabled ? new Date(now()).toISOString() : settings.enabledAt;
       settings = {
+        outputQueue: settings.outputQueue,
         enabled: !!next.enabled,
         enabledAt,
         printer,
@@ -265,11 +284,14 @@ export function createStationPrinter({
     },
     publicCertificate,
     async listPrinters() {
+      if (settings.outputQueue) return [];
       return withQzDeadline(async (signal, startLookup) => {
         const bridge = await getQz();
         return runSignedQz(bridge, postSignature, async () => {
+          if (settings.outputQueue) return [];
           await connectQz(bridge, publicCertificate, undefined, signal);
           signal.throwIfAborted();
+          if (settings.outputQueue) return [];
           startLookup();
           return bridge.printers.find();
         }, signal);

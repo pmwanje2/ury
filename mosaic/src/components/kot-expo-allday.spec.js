@@ -305,6 +305,7 @@ describe("G28: Station backup printer failover & server-synced device config", (
     const comments = [];
     const call = {
       get: async (method) => {
+        if (method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched") return { message: { cloud_output_installed: true, dispatched: false } };
         if (method === "frappe.www.printview.get_html_and_style") return { message: { html: "<div>Ticket</div>" } };
         if (method === "ury.ury.api.ury_print.qz_certificate") return { message: "-----BEGIN CERTIFICATE-----\nTEST" };
         return { message: {} };

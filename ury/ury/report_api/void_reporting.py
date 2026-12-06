@@ -44,48 +44,6 @@ def check_row(doc, rows):
                 cancelled_value=sum(flt(r.get("voided_amount")) for r in lines) if lines else doc.get("grand_total"))
 
 
-def _group(doctype, parent, names, fields, filters=None, **kwargs):
-    rows = frappe.get_all(doctype, filters={**(filters or {}), parent: ["in", names]},
-                          fields=fields if fields == ["*"] else [parent, *fields], **kwargs) if names else []
-    groups = defaultdict(list)
-    for row in rows:
-        groups[row[parent]].append(row)
-    return groups
-
-
-def _legacy_rows(headers, scope):
-    if not headers:
-        return []
-    names = [doc.name for doc in headers]
-    # Even canonical rows outside this date range suppress legacy replay.
-    recorded = set(frappe.get_all("POS Void Event", filters={"invoice": ["in", names]}, pluck="invoice"))
-    candidates = [doc for doc in headers if doc.name not in recorded]
-    names = [doc.name for doc in candidates]
-    versions = _group("Version", "docname", names, ["data", "creation", "owner"],
-                      {"ref_doctype": "POS Invoice"}, order_by="creation desc")
-    logs = _group("POS Authorisation Log", "reference_name", names,
-                  ["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
-                  {"reference_doctype": "POS Invoice", "outcome": "Consumed",
-                   "privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]]})
-    kot_scope = {key: value for key, value in scope.items() if key != "company"}
-    tickets = _group("URY KOT", "invoice", names,
-                     ["name", "creation", "type", "comments", "custom_void_reason_code", "custom_waste_stock_entry"],
-                     dict(kot_scope, type=["in", ["Cancelled", "Partially cancelled"]]))
-    signalled = [doc for doc in candidates if doc.docstatus == 2 or doc.name in versions
-                 or doc.name in logs or doc.name in tickets]
-    items = _group("POS Invoice Item", "parent", [doc.name for doc in signalled], ["*"],
-                   {"parenttype": "POS Invoice", "parentfield": "items"})
-    ticket_items = _group("URY KOT Items", "parent", [k.name for batch in tickets.values() for k in batch],
-                          ["*"], {"parenttype": "URY KOT", "parentfield": "kot_items"})
-    result = []
-    for doc in signalled:
-        doc["items"] = items[doc.name]
-        for row in void_events.replay_legacy_lines(doc, versions[doc.name], logs[doc.name], tickets[doc.name], ticket_items):
-            row["restaurant_table"] = doc.restaurant_table
-            result.append(row)
-    return result
-
-
 def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False):
     scope = report_scope(branch, profile, legacy_manager=True)
     if not scope["branch"][1]:
@@ -116,14 +74,14 @@ def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False):
     for date_filter in dates_filters:
         for doc in frappe.get_all("POS Invoice", fields=fields, filters={**header_scope, **date_filter}, limit_page_length=0):
             lines = by_invoice[doc.name]
-            if reconstruct and not lines and void_events.before_cutover(doc, cutoff):
+            if reconstruct and void_events.before_cutover(doc, cutoff):
                 historical.append(doc)
             if void_events.cancelled_check(doc, any(r["void_type"] == "Cancelled Check" for r in lines)):
                 checks.append(check_row(doc, lines))
             elif doc.docstatus == 1 and not doc.is_return:
                 gross += flt(doc.grand_total)
     if historical:
-        rows.extend(_legacy_rows(historical, scope))
+        rows.extend(void_events.reconstructed_lines(historical, scope, cutoff))
     return rows, checks, gross
 
 
@@ -172,15 +130,19 @@ def report(start_date, end_date, branch=None, page=1, page_size=50, tab="cancell
 
 
 def day_summary(branch, date):
-    rows, checks, gross = _read(date, date, branch, None, reconstruct=False)
+    rows, checks, gross = _read(date, date, branch, None, reconstruct=True)
+    rows = [r for r in rows if r["void_type"] != "Cancelled Check" or r.get("source") != "Legacy Reconstructed"]
     summary = summarize(rows, gross)
-    # Headers retain the cancelled value on checks discarded before ledger cutover.
-    recorded = {r["invoice"] for r in rows if r["void_type"] == "Cancelled Check"}
+    # Replace each cancelled check's ledger subtotal with its tax- and discount-inclusive header.
+    recorded = defaultdict(float)
+    for row in rows:
+        if row["void_type"] == "Cancelled Check":
+            recorded[row["invoice"]] += 0 if row.get("in_sales_ledger") else flt(row.get("voided_amount"))
     for check in checks:
         if check["invoice"] not in recorded:
             summary["cancelled_check_count"] += 1
             summary["count"] += 1
-            summary["total_void_value"] += check["amount"]
+        summary["total_void_value"] += check["amount"] - recorded[check["invoice"]]
     return dict(summary, business_date=str(date))
 
 

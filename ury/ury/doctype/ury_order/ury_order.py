@@ -5842,6 +5842,21 @@ def sync_order(
             # See sa-post-373-review-fixes Blocker 2.
             error_msg = f"KOT Creation Failed: {str(e)}"
             frappe.log_error(error_msg, "KOT Error")
+            if getattr(e, "reason_code", None):
+                from ury.ury.api.ury_kot_routing import routing_staff_message
+
+                context = getattr(e, "context", None) or {}
+                code = context.get("item_code")
+                row = next((row for row in invoice.items if code and row.item_code == code), None)
+                name = context.get("item_name") or getattr(row, "item_name", None)
+                group = context.get("item_group") or getattr(row, "item_group", None)
+                if code and (not name or not group):
+                    details = frappe.db.get_value("Item", code, ["item_name", "item_group"], as_dict=True) or {}
+                    name = name or details.get("item_name")
+                    group = group or details.get("item_group")
+                frappe.throw(routing_staff_message(
+                    e, item_name=name, item_group=group, branch=context.get("branch") or invoice.branch,
+                ))
             frappe.throw(_("Failed to create kitchen order ticket(s) for this order: {0}").format(str(e)))
 
     waste_entry = None

@@ -76,6 +76,7 @@ function callDouble({ html = "<div>Kitchen ticket</div>", signature = "signed" }
     calls,
     get: async (method, args) => {
       calls.push({ method, args });
+      if (method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched") return { message: { cloud_output_installed: true, dispatched: false } };
       if (method === "frappe.www.printview.get_html_and_style") return { message: { html } };
       if (method === "ury.ury.api.ury_print.qz_certificate") return { message: "-----BEGIN CERTIFICATE-----\ndGVzdA==\n-----END CERTIFICATE-----" };
       return { message: {} };
@@ -623,6 +624,7 @@ test("permission-checked rendering includes the selected format and its CSS", as
   const call = callDouble();
   call.get = async (method, args) => {
     call.calls.push({ method, args });
+    if (method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched") return { message: { cloud_output_installed: true, dispatched: false } };
     return { message: { html: "<div>Ticket</div>", style: ".ticket { color: black; }" } };
   };
   const { printer, qz } = await makePrinter({ call });
@@ -658,14 +660,14 @@ test("the HTML raw element asks QZ for double-density ESC/POS images so an 80 mm
   assert.equal(qz.calls.prints[0].data[0].options.dotDensity, "double");
 });
 
-test("G28: hydrateFromServer never merges remote backupHost onto a local backupPrinter, and settings dialog exposes backup host/port", async () => {
+test("G28: hydrateFromServer replaces the local backup target with the server backup target, and settings dialog exposes backup host/port", async () => {
   const device = storage({
     "ury:mosaic:station-print:Kitchen:settings": JSON.stringify(settings({ backupPrinter: "LOCAL-BAK", backupHost: "" })),
   });
   const { printer } = await makePrinter({ storage: device });
   const hydrated = printer.hydrateFromServer({ backupPrinter: "", backupHost: "192.0.2.55", backupPort: 9100 });
-  assert.equal(hydrated.backupPrinter, "LOCAL-BAK");
-  assert.equal(hydrated.backupHost, "");
+  assert.equal(hydrated.backupPrinter, "");
+  assert.equal(hydrated.backupHost, "192.0.2.55");
 
   const htmlWithNetBackup = await renderSettings(
     settings({ printer: "KITCHEN-RAW", host: "", backupPrinter: "", backupHost: "192.0.2.55", backupPort: 9101 }),
@@ -730,4 +732,304 @@ test("invalid site certificate reports QZ_CERT_ERROR before opening a socket", a
     ? Promise.resolve({ message: null }) : original(method, args);
   const { printer } = await makePrinter({ call, qzDouble: qzDouble({ active: false }) });
   assert.equal((await printer.process(ticket("BAD-CERT"))).code, "QZ_CERT_ERROR");
+});
+
+test.each([
+  { enabled: false },
+  { enabled: true, output_queue: "KITCHEN-Q" },
+  { enabled: true, custom_output_queue: "KITCHEN-Q" },
+])("server cutover settings %j suppress stale QZ configuration even offline", async serverSettings => {
+  const device = storage({
+    "ury:mosaic:station-print:Kitchen:settings": JSON.stringify(settings({ printer: "KOT Printer" })),
+  });
+  const call = callDouble();
+  const get = call.get;
+  call.get = (method, args) => {
+    if (method.endsWith("is_cloud_output_dispatched")) throw Error("offline");
+    return get(method, args);
+  };
+  const { printer, qz } = await makePrinter({ storage: device, call, serverSettings });
+  await printer.process(ticket("CUTOVER"));
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(printer.settings.enabled, false);
+});
+
+test.each([
+  ["cloud-owned", { cloud_output_installed: true, dispatched: true }, 0],
+  ["unclaimed", { cloud_output_installed: true, dispatched: false }, 1],
+  ["legacy site", { cloud_output_installed: false, dispatched: false }, 1],
+  ["network failure", Error("Network Error"), 0],
+])("%s checks ownership before QZ", async (_, response, prints) => {
+  const call = callDouble();
+  const get = call.get;
+  const ownership = vi.fn(async () => {
+    if (response instanceof Error) throw response;
+    return { message: response };
+  });
+  call.get = (method, args) => method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched"
+    ? ownership(args) : get(method, args);
+  const { printer, qz } = await makePrinter({ call, serverSettings: settings() });
+  await printer.process(ticket("KOT-7"));
+  await printer.process(ticket("KOT-7"));
+  assert.equal(ownership.mock.calls.length, prints ? 2 : 1);
+  for (const [args] of ownership.mock.calls) assert.deepEqual(args, { name: "KOT-7", production_unit: "Kitchen" });
+  assert.equal(qz.calls.prints.length, prints);
+});
+
+test("a cloud takeover after a primary failure fences the backup printer", async () => {
+  const call = callDouble();
+  const get = call.get;
+  let claimed = false;
+  call.get = (method, args) => method.endsWith("is_cloud_output_dispatched")
+    ? { message: { cloud_output_installed: true, dispatched: claimed } } : get(method, args);
+  const { printer, qz } = await makePrinter({
+    call, serverSettings: settings({ backupPrinter: "Backup" }),
+    qzDouble: qzDouble({ print: async () => { claimed = true; throw Error("offline"); } }),
+  });
+  await printer.process(ticket("FAILOVER"));
+  assert.equal(qz.calls.prints.length, 1);
+  assert.deepEqual(printer.failed(), []);
+});
+
+const dispatchMethod = "ury.ury.api.ury_kot_display.is_cloud_output_dispatched";
+test.each([
+  ["HTTP 417", Error("Failed to get method for command maximus_core.output.api.is_dispatched")],
+  ["HTTP 404", Error("App maximus_core is not installed")],
+  ["HTTP 500", Error("cannot import name 'boom' from 'other_pkg'")],
+  ["missing installed flag", { dispatched: false }],
+  ["missing dispatch flag", { cloud_output_installed: false }],
+  ["non-boolean installed flag", { cloud_output_installed: 1, dispatched: false }],
+  ["non-boolean dispatch flag", { cloud_output_installed: true, dispatched: 0 }],
+  ["inconsistent legacy status", { cloud_output_installed: false, dispatched: true }],
+])("%s from the URY probe keeps the ticket retryable", async (label, response) => {
+  const call = callDouble();
+  const get = call.get;
+  call.get = (method, args) => {
+    if (method !== dispatchMethod) return get(method, args);
+    if (response instanceof Error) throw Object.assign(response, { httpStatus: Number(label.slice(5)) });
+    return { message: response };
+  };
+  const { printer, qz } = await makePrinter({ call });
+  assert.deepEqual(await printer.process(ticket("LOOKUP")), { printed: false, code: "DISPATCH_CHECK_FAILED" });
+  assert.equal(qz.calls.prints.length, 0);
+  assert.deepEqual(printer.failed(), ["LOOKUP"]);
+});
+
+test("cloud ownership acquired during certificate retrieval fences the connected printer", async () => {
+  const call = callDouble();
+  const get = call.get;
+  let release;
+  let dispatched = false;
+  call.get = async (method, args) => {
+    if (method === dispatchMethod) return { message: { cloud_output_installed: true, dispatched } };
+    if (method.endsWith("qz_certificate")) await new Promise(resolve => { release = resolve; });
+    return get(method, args);
+  };
+  const { printer, qz } = await makePrinter({ call, qzDouble: qzDouble({ active: false }) });
+  const job = printer.process(ticket("CONNECTING"));
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function");
+  dispatched = true;
+  release();
+  assert.deepEqual(await job, { printed: false, cloudOwned: true });
+  assert.equal(qz.calls.prints.length, 0);
+  assert.deepEqual(printer.failed(), []);
+});
+
+function managerStation(printer, serverDeviceConfig, call) {
+  const component = componentDefinition();
+  const vm = {
+    ...component.data(), production: "Kitchen", loggeduser: "Administrator",
+    stationPrinter: printer, serverDeviceConfig, call, canManagePrintSettings: true,
+  };
+  for (const [name, method] of Object.entries(component.methods)) vm[name] = method.bind(vm);
+  return vm;
+}
+
+test("a settings save disables the active printer and the next ticket without a snapshot", async () => {
+  const saved = settings({ enabled: false, output_queue: "KITCHEN-Q" });
+  const { printer, qz } = await makePrinter({ serverSettings: settings() });
+  const vm = managerStation(printer, settings(), { post: async () => ({ message: saved }) });
+  vm.stationSettings = settings({ enabled: false });
+  await vm.savePrintSettings();
+  await vm.printKot(ticket("NEXT"));
+  assert.equal(qz.calls.prints.length, 0);
+  assert.deepEqual(vm.serverDeviceConfig, saved);
+  assert.equal(vm.stationPrinter.settings.outputQueue, "KITCHEN-Q");
+});
+
+test("cloud settings dialog skips discovery and direct discovery never touches QZ", async () => {
+  const config = settings({ output_queue: "KITCHEN-Q" });
+  const { printer, qz } = await makePrinter({ serverSettings: config, qzDouble: qzDouble({ active: false }) });
+  const list = vi.spyOn(printer, "listPrinters");
+  const vm = managerStation(printer, config, callDouble());
+  await vm.openPrintSettings();
+  assert.equal(vm.showPrintSettings, true);
+  assert.equal(list.mock.calls.length, 0);
+  assert.deepEqual(await printer.listPrinters(), []);
+  assert.equal(qz.calls.connected, undefined);
+  assert.deepEqual(qz.calls.finds, []);
+});
+
+test("late enable response cannot undo a newer disable for the same station", async () => {
+  const { printer, qz } = await makePrinter({ serverSettings: settings() });
+  let releaseEnable;
+  const slowEnable = new Promise(resolve => { releaseEnable = resolve; });
+  const vm = managerStation(printer, settings(), {
+    post: async (_method, { config }) => {
+      const saved = JSON.parse(config);
+      if (saved.enabled) await slowEnable;
+      return { message: saved };
+    },
+  });
+  vm.stationSettings = settings();
+  const enable = vm.savePrintSettings();
+  vm.stationSettings = settings({ enabled: false });
+  const disable = vm.savePrintSettings();
+  await new Promise(setImmediate);
+  releaseEnable();
+  await Promise.all([enable, disable]);
+  assert.equal(vm.serverDeviceConfig.enabled, false);
+  await vm.printKot(ticket("AFTER-SAVES"));
+  assert.equal(qz.calls.prints.length, 0);
+});
+
+test("a submitted disable fences tickets through stale snapshots and superseded save responses", async () => {
+  const enabled = settings();
+  const disabled = settings({ enabled: false });
+  const { printer, qz } = await makePrinter({ serverSettings: enabled, now: () => Date.parse(enabled.enabledAt) });
+  const replies = [];
+  const vm = managerStation(printer, enabled, {
+    post: () => new Promise(resolve => replies.push(resolve)),
+    get: async () => ({ message: { KOT: [], station_device_config: enabled } }),
+  });
+  vm.masonryLoading = () => {};
+  vm.stationSettings = enabled;
+  const enable = vm.savePrintSettings();
+  vm.stationSettings = disabled;
+  const disable = vm.savePrintSettings();
+
+  await vm.printKot(ticket("JUST-SUBMITTED"));
+  await vm.fetchKOT();
+  await vm.printKot(ticket("STALE-SNAPSHOT"));
+  replies[0]({ message: enabled });
+  await enable;
+  await vm.printKot(ticket("SUPERSEDED-ENABLE"));
+  const enabledWhilePending = printer.settings.enabled;
+  await new Promise(setImmediate);
+  replies[1]({ message: disabled });
+  await disable;
+
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(enabledWhilePending, false);
+  assert.equal(vm.serverDeviceConfig.enabled, false);
+});
+
+test.each([false, true])("station saves reach the server in order even when enable fails=%s", async failEnable => {
+  const enabled = settings();
+  const { printer, qz } = await makePrinter({ serverSettings: enabled, now: () => Date.parse(enabled.enabledAt) });
+  let releaseEnable;
+  const networkDelay = new Promise(resolve => { releaseEnable = resolve; });
+  let persisted = enabled;
+  const submissions = [];
+  const writes = [];
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const vm = managerStation(printer, enabled, {
+    post: async (_method, { config }) => {
+      const submitted = JSON.parse(config);
+      submissions.push(submitted.enabled);
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        if (submitted.enabled) {
+          await networkDelay;
+          if (failEnable) throw Error("Enable request failed");
+        }
+        persisted = submitted;
+        writes.push(persisted.enabled);
+        return { message: persisted };
+      } finally {
+        inFlight--;
+      }
+    },
+    get: async () => ({ message: { KOT: [], station_device_config: persisted } }),
+  });
+  vm.masonryLoading = () => {};
+  vm.stationSettings = enabled;
+  const first = vm.savePrintSettings();
+  vm.stationSettings = settings({ enabled: false });
+  const second = vm.savePrintSettings();
+  await new Promise(setImmediate);
+  const startedBeforeEnableSettled = [...submissions];
+  releaseEnable();
+  await Promise.all([first, second]);
+
+  await vm.fetchKOT();
+  await vm.printKot(ticket("AFTER-SERVER-REFRESH"));
+  assert.deepEqual({
+    startedBeforeEnableSettled, peakInFlight, submissions, writes, persisted: persisted.enabled,
+    refreshed: vm.serverDeviceConfig.enabled, prints: qz.calls.prints.length,
+  }, {
+    startedBeforeEnableSettled: [true], peakInFlight: 1, submissions: [true, false],
+    writes: failEnable ? [false] : [true, false], persisted: false, refreshed: false, prints: 0,
+  });
+});
+
+test("an accepted Enable that disconnects before commit cannot undo the acknowledged Disable", async () => {
+  const enabled = settings();
+  const disabled = settings({ enabled: false });
+  const { printer, qz } = await makePrinter({ serverSettings: enabled, now: () => Date.parse(enabled.enabledAt) });
+  let persisted = enabled;
+  const revisions = new Map();
+  const received = [];
+  let finishEnable;
+  function commit({ config, client_session_id, save_revision }) {
+    if (client_session_id && save_revision <= (revisions.get(client_session_id) ?? 0)) {
+      return { ...persisted, superseded: true };
+    }
+    revisions.set(client_session_id, save_revision);
+    persisted = JSON.parse(config);
+    return persisted;
+  }
+  const vm = managerStation(printer, enabled, {
+    post: async (_method, args) => {
+      received.push(args);
+      if (received.length === 1) {
+        finishEnable = () => commit(args);
+        throw Error("Connection lost after request reached worker");
+      }
+      return { message: commit(args) };
+    },
+    get: async () => ({ message: { KOT: [], station_device_config: persisted } }),
+  });
+  vm.masonryLoading = () => {};
+  vm.stationSettings = enabled;
+  const enable = vm.savePrintSettings();
+  vm.stationSettings = disabled;
+  const disable = vm.savePrintSettings();
+  await Promise.all([enable, disable]);
+  const late = finishEnable();
+  await vm.fetchKOT();
+  await vm.printKot(ticket("AFTER-LATE-COMMIT"));
+
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(late.superseded, true);
+  assert.equal(persisted.enabled, false);
+  assert.equal(vm.serverDeviceConfig.enabled, false);
+  assert.deepEqual(received.map(request => request.save_revision), [1, 2]);
+  assert.ok(typeof received[0].client_session_id === "string" && received[0].client_session_id.length);
+  assert.equal(received[1].client_session_id, received[0].client_session_id);
+});
+
+test("a superseded save reply cannot re-enable this editor", async () => {
+  const { printer, qz } = await makePrinter({ serverSettings: settings() });
+  const vm = managerStation(printer, settings(), {
+    post: async () => ({ message: { ...settings(), superseded: true } }),
+  });
+  vm.stationSettings = settings({ enabled: false });
+  await vm.savePrintSettings();
+  await vm.printKot(ticket("SUPERSEDED-REPLY"));
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(vm.serverDeviceConfig.enabled, false);
 });

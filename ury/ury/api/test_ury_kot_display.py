@@ -224,5 +224,155 @@ class TestLegacyStationSettings(FrappeTestCase):
 
     def test_legacy_command_mode_is_read_as_standard(self):
         from ury.ury.api import ury_kot_display as api
-        with patch.object(frappe.db, "get_value", return_value={"custom_command_mode": "old-driver"}):
+        with patch.object(frappe, "get_meta") as meta, patch.object(
+            frappe.db, "get_value", return_value={"custom_command_mode": "old-driver"}
+        ):
+            meta.return_value.has_field.return_value = False
             self.assertEqual(api._extract_station_device_config("Kitchen")["commandMode"], "standard")
+
+    def test_optional_output_queue_controls_station_printing(self):
+        from ury.ury.api import ury_kot_display as api
+
+        for installed, queue in [(False, ""), (True, ""), (True, "KITCHEN-Q")]:
+            with self.subTest(installed=installed, queue=queue), patch.object(frappe, "get_meta") as meta:
+                meta.return_value.has_field.return_value = installed
+                row = {"custom_device_mode": "Network Printer", "custom_primary_printer": "KOT Printer"}
+                if installed:
+                    row["custom_output_queue"] = queue
+                with patch.object(frappe.db, "get_value", return_value=row) as read:
+                    config = api._extract_station_device_config("Kitchen")
+                self.assertEqual("custom_output_queue" in read.call_args.args[2], installed)
+                self.assertEqual(config["output_queue"], queue)
+                self.assertEqual(config["enabled"], not queue)
+
+    def test_disabling_network_printer_returns_disabled_station(self):
+        from ury.ury.api import ury_kot_display as api
+
+        unit = frappe.get_doc({
+            "doctype": "URY Production Unit", "name": "Kitchen", "branch": "East",
+            "production": "Kitchen", "custom_device_mode": "Network Printer",
+            "custom_primary_printer": "Kitchen RAW",
+        })
+        with (
+            patch.object(frappe, "request", None),
+            patch.object(frappe, "get_doc", return_value=unit),
+            patch.object(api, "_require_station_scope"),
+            patch.object(frappe, "has_permission", return_value=True),
+            patch.object(api, "is_kitchen_admin", return_value=True),
+            patch.object(unit, "save_device_settings") as save,
+            patch.object(frappe, "get_meta"),
+            patch.object(frappe.db, "get_value", side_effect=lambda *args, **kwargs: unit.as_dict()),
+        ):
+            result = api.save_station_device_config("Kitchen", {"enabled": False, "printer": "Kitchen RAW"})
+        save.assert_called_once()
+        self.assertIs(result["enabled"], False)
+        self.assertEqual(result["device_mode"], "KDS Display")
+
+    def _revision_station(self):
+        from hashlib import sha256
+
+        station = "SaveFence-" + frappe.generate_hash(length=16)
+        branch = frappe.get_doc({"doctype": "Branch", "name": station, "branch": station, "company": station})
+        unit = frappe.get_doc({
+            "doctype": "URY Production Unit", "name": station, "production": station, "branch": station,
+            "custom_device_mode": "Network Printer", "custom_primary_printer": "Kitchen RAW",
+        })
+
+        def cleanup():
+            frappe.db.rollback()
+            parent = "__ury_station_save_rev:" + sha256(station.encode()).hexdigest()
+            frappe.db.delete("DefaultValue", {"parent": parent})
+            frappe.db.delete("DefaultValue", {"parent": "__ury_station_save_revisions", "defkey": station})
+            frappe.db.delete("URY Production Unit", {"name": station})
+            frappe.db.delete("Branch", {"name": station})
+            frappe.db.commit()
+
+        self.addCleanup(cleanup)
+        branch.db_insert()
+        unit.db_insert()
+        return station
+
+    def test_committed_disable_supersedes_delayed_enable_under_station_lock(self):
+        from ury.ury.api import ury_kot_display as api
+
+        station = self._revision_station()
+
+        def save(enabled, revision):
+            return frappe.call(
+                api.save_station_device_config, production_unit=station, client_session_id="S1",
+                save_revision=revision, config={"enabled": enabled, "printer": "Kitchen RAW", "printFormat": "KOT"},
+            )
+
+        with patch.object(frappe, "request", None):
+            disabled = save(False, 2)
+            self.assertIs(disabled["enabled"], False)
+            frappe.db.commit()
+            with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
+                late = save(True, 1)
+            self.assertIs(late.get("superseded"), True)
+            self.assertIs(late["enabled"], False)
+            queries = [str(c.args[0]).upper() for c in sql.call_args_list if c.args]
+            self.assertTrue(any("TABURY PRODUCTION UNIT" in q and "FOR UPDATE" in q for q in queries))
+            self.assertFalse(any(q.lstrip().startswith(("INSERT ", "UPDATE ", "DELETE ")) for q in queries))
+            self.assertIs(save(True, 2).get("superseded"), True)
+            frappe.db.commit()
+            self.assertEqual(api.get_station_device_config(station), disabled)
+            self.assertNotIn("S1", str(disabled))
+
+    def test_disable_revision_survives_33_intervening_editors(self):
+        from ury.ury.api import ury_kot_display as api
+
+        station = self._revision_station()
+        disabled = {"enabled": False, "printer": "Kitchen RAW", "printFormat": "KOT"}
+        with patch.object(frappe, "request", None):
+            api.save_station_device_config(station, disabled, "S1", 2)
+            frappe.db.commit()
+            for i in range(33):
+                api.save_station_device_config(station, disabled, f"other-{i}", 1)
+                frappe.db.commit()
+            late = api.save_station_device_config(station, {**disabled, "enabled": True}, "S1", 1)
+            frappe.db.commit()
+        self.assertIs(late.get("superseded"), True)
+        self.assertIs(late["enabled"], False)
+        self.assertIs(api.get_station_device_config(station)["enabled"], False)
+
+    def test_pre_upgrade_revision_remains_effective(self):
+        from ury.ury.api import ury_kot_display as api
+
+        station = self._revision_station()
+        frappe.db.set_default(station, '{"S1":2}', parent="__ury_station_save_revisions")
+        frappe.db.commit()
+        disabled = {"enabled": False, "printer": "Kitchen RAW", "printFormat": "KOT"}
+        with patch.object(frappe, "request", None):
+            api.save_station_device_config(station, disabled, "new-editor", 1)
+            late = api.save_station_device_config(station, {**disabled, "enabled": True}, "S1", 1)
+        self.assertIs(late.get("superseded"), True)
+        self.assertIs(late["enabled"], False)
+
+    def test_checkread_propagates_with_enclosing_rollback_callbacks(self):
+        from frappe.utils import CallbackManager
+
+        from ury.ury.api import ury_kot_display as api
+
+        conflict = frappe.QueryDeadlockError()
+        conflict.__cause__ = Exception(1020, "Record has changed since last read")
+        for hook in ("before_rollback", "after_rollback"):
+            callback = MagicMock()
+            callbacks = CallbackManager()
+            callbacks.add(callback)
+            with (
+                self.subTest(hook=hook),
+                patch.object(frappe, "request", None),
+                patch.object(frappe, "get_doc", side_effect=conflict) as lock,
+                patch.object(frappe.db, "transaction_writes", 0),
+                patch.object(frappe.db, "before_commit", CallbackManager()),
+                patch.object(frappe.db, "after_commit", CallbackManager()),
+                patch.object(frappe.db, hook, callbacks),
+                patch.object(frappe.db, "rollback", side_effect=callbacks.run) as rollback,
+            ):
+                with self.assertRaises(frappe.QueryDeadlockError) as raised:
+                    api.save_station_device_config("Kitchen", {"enabled": False}, "S1", 1)
+                self.assertIs(raised.exception, conflict)
+                rollback.assert_not_called()
+                callback.assert_not_called()
+                lock.assert_called_once()

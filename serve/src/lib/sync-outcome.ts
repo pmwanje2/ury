@@ -42,8 +42,17 @@ export function classifySyncThrownError(error: unknown): {
   kind: 'failure' | 'uncertain'
   message: string
 } {
-  const message = apiErrorMessage(error, 'Send result unclear. Do not resend until verified.')
-  if (/Failed to create kitchen order ticket/i.test(message) || /KOT Creation Failed/i.test(message)) {
+  const codedRefusal = /\[[A-Z][A-Z0-9]{1,9}-KOT-(NO-STATION|STATION-OFFLINE|ROUTE-CONFLICT|DEPARTMENT-OFF|NOT-SENT)\]/
+  const message = apiErrorMessage(
+    typeof error === 'string' ? { message: error } : error,
+    'Send result unclear. Do not resend until verified.',
+    codedRefusal,
+  )
+  if (
+    codedRefusal.test(message) ||
+    /Failed to create kitchen order ticket/i.test(message) ||
+    /KOT Creation Failed/i.test(message)
+  ) {
     return {
       kind: 'failure',
       message:

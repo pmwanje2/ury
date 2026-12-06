@@ -1,6 +1,7 @@
 """Replay submitted kitchen quantities in issue order, preserving ticket ownership."""
 
 import json
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ def ticket_owner_query(frappe, query, filters=None, *, invoices=None):
 # KOT timestamps are local to the branch. A ticket at the next cutoff belongs
 # to the following service day, including on branches that close after midnight.
 CANCELLATION_WINDOW = """
-    b.branch = %(branch)s AND b.docstatus = 1
+    b.branch IN %(branches)s AND b.docstatus = 1
     AND b.type IN ('Cancelled', 'Partially cancelled')
     AND TIMESTAMP(b.date, b.time) >= TIMESTAMP(%(start_date)s) + INTERVAL COALESCE(rs.hours, 0) HOUR
     AND TIMESTAMP(b.date, b.time) < TIMESTAMP(%(end_date)s) + INTERVAL 1 DAY + INTERVAL COALESCE(rs.hours, 0) HOUR
@@ -89,10 +90,10 @@ CANCELLATION_WINDOW = """
 def _cancellation_scope(branch, params):
     from ury.ury.report_api.void_scope import report_scope
 
-    if not isinstance(branch, str) or not branch:
-        import frappe
-        frappe.throw("Branch required")
+    if isinstance(branch, str):
+        branch = branch.strip() or None
     scope = report_scope(branch)
+    params["branches"] = tuple(scope["branch"][1])
     if "pos_profile" in scope:
         params["allowed_profiles"] = tuple(scope["pos_profile"][1])
         return "b.pos_profile IN %(allowed_profiles)s" if params["allowed_profiles"] else "1=0"
@@ -100,8 +101,10 @@ def _cancellation_scope(branch, params):
 
 
 def pending_cancellation_items(frappe, branch, date):
-    params = {"branch": branch, "start_date": date, "end_date": date}
+    params = {"start_date": date, "end_date": date}
     profile_filter = _cancellation_scope(branch, params)
+    if not params["branches"]:
+        return 0
     return frappe.db.sql(f"""
         SELECT COUNT(*)
         FROM `tabURY KOT` b
@@ -109,6 +112,23 @@ def pending_cancellation_items(frappe, branch, date):
         LEFT JOIN `tabURY Report Settings` rs ON rs.branch=b.branch
         WHERE {CANCELLATION_WINDOW} AND {profile_filter} AND i.disposition='Pending'
     """, params)[0][0]
+
+
+def _cancellation_dates(frappe, filters):
+    start = filters.get("from_date") or filters.get("start_date")
+    end = filters.get("to_date") or filters.get("end_date")
+    if not start and not end:
+        from frappe.utils import nowdate
+
+        start = end = nowdate()
+    try:
+        start = date.fromisoformat(str(start))
+        end = date.fromisoformat(str(end))
+    except ValueError:
+        frappe.throw("Enter both From Date and To Date as valid dates (YYYY-MM-DD).")
+    if start > end:
+        frappe.throw("From Date must be on or before To Date.")
+    filters.update(start_date=start.isoformat(), end_date=end.isoformat())
 
 
 def run_ticket_report(name, filters):
@@ -119,7 +139,10 @@ def run_ticket_report(name, filters):
     filters = dict(filters or {})
     if name == "Cancelled KOT's":
         condition = _cancellation_scope(filters.get("branch"), filters)
-        if "{cancellation_scope}" not in report.query:
+        if not filters["branches"]:
+            return [report.get_columns() or [], []]
+        _cancellation_dates(frappe, filters)
+        if "{cancellation_scope}" not in report.query or "%(branch)s" in report.query:
             frappe.throw("Migrate the Cancelled KOT report to apply the current outlet filters.")
         report.query = report.query.replace("{cancellation_scope}", condition)
     report.query, params = ticket_owner_query(frappe, report.query, filters)
