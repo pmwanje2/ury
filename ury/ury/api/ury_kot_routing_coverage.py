@@ -8,7 +8,11 @@ from frappe.utils import cint
 
 from ury.brand import coded_message
 from ury.ury.api.ury_kot_routing import (
+    MAX_FAILOVER_HOPS,
     PRODUCTION_UNIT_DISABLED,
+    ROUTING_FAILOVER_BRANCH_MISMATCH,
+    ROUTING_FAILOVER_CYCLE,
+    ROUTING_FAILOVER_EXHAUSTED,
     ROUTING_NOT_CONFIGURED,
     RoutingError,
     resolve_configured_units,
@@ -29,10 +33,36 @@ def live_menu_items(branch):
     return sorted(codes)
 
 
-def routing_status(branch, item_codes):
-    """Return one configuration diagnostic per kitchen item, omitting direct retail."""
+def _configured_station_path(unit, branch, states):
+    """Follow disabled stations only. Heartbeat and manual failover are runtime decisions."""
+    path = set()
+    while unit:
+        if unit in path:
+            raise RoutingError(ROUTING_FAILOVER_CYCLE)
+        if len(path) > MAX_FAILOVER_HOPS:
+            raise RoutingError(ROUTING_FAILOVER_EXHAUSTED)
+        path.add(unit)
+        if unit not in states:
+            fields = ["enabled", "branch", "custom_failover_production_unit"]
+            if frappe.get_meta("URY Production Unit").has_field("custom_backup_production_unit"):
+                fields.append("custom_backup_production_unit")
+            states[unit] = frappe.db.get_value("URY Production Unit", unit, fields, as_dict=True)
+        state = states[unit]
+        if not state:
+            raise RoutingError(ROUTING_NOT_CONFIGURED)
+        if state["branch"] != branch:
+            raise RoutingError(ROUTING_FAILOVER_BRANCH_MISMATCH)
+        if cint(state["enabled"]):
+            return path
+        unit = state.get("custom_failover_production_unit") or state.get("custom_backup_production_unit")
+    raise RoutingError(PRODUCTION_UNIT_DISABLED)
+
+
+def routing_status(branch, item_codes, *, through_station=None):
+    """Report configured kitchen routes, optionally selecting working paths through a station."""
     company = frappe.db.get_value("Branch", branch, "company")
     result = []
+    states = {}
     for code in sorted(set(item_codes)):
         row = dict(item_code=code, item_group=frappe.db.get_value("Item", code, "item_group"),
                    routed=False, tier=None, matched_group=None, units=[], reason_code=None)
@@ -41,16 +71,15 @@ def routing_status(branch, item_codes):
             row.update(tier=tier, matched_group=group, units=units)
             if tier == "direct_retail":
                 continue
+            path = set()
             for unit in units:
-                state = frappe.db.get_value("URY Production Unit", unit, [
-                    "enabled", "branch", "custom_failover_production_unit",
-                ], as_dict=True)
-                if not state or state["branch"] != branch:
-                    raise RoutingError(ROUTING_NOT_CONFIGURED)
-                if not cint(state["enabled"]) and not state.get("custom_failover_production_unit"):
-                    raise RoutingError(PRODUCTION_UNIT_DISABLED)
+                path.update(_configured_station_path(unit, branch, states))
+            if through_station and through_station not in path:
+                continue
             row["routed"] = bool(units)
         except RoutingError as exc:
+            if through_station:
+                continue
             row["reason_code"] = exc.reason_code
         result.append(row)
     return result
@@ -127,8 +156,37 @@ def _serving_branches(menu, *, enabled=None):
     return branches - {None, ""}
 
 
+def _restaurant_menus(doc):
+    menus = {doc.get("active_menu")}
+    for flag, table in (("room_wise_menu", "menu_for_room"), ("order_type_wise_menu", "order_type_menu")):
+        if cint(doc.get(flag)):
+            menus.update(row.menu for row in doc.get(table) or [])
+    menus.update(row.menu for row in doc.get("custom_serving_periods") or [] if cint(row.enabled))
+    return {menu for menu in menus if menu}
+
+
+def validate_restaurant(doc):
+    menus = _restaurant_menus(doc)
+    if not menus:
+        return
+    old = doc.get_doc_before_save()
+    if old and old.branch == doc.branch:
+        menus -= _restaurant_menus(old)
+    if menus:
+        enabled = frappe.get_all("URY Menu", filters={"name": ["in", sorted(menus)], "enabled": 1}, pluck="name")
+        if enabled:
+            codes = frappe.get_all("URY Menu Item", filters={
+                "parenttype": "URY Menu", "parent": ["in", enabled], "disabled": 0,
+            }, pluck="item")
+            enforce(doc.branch, codes)
+
+
 def check_branch_coverage(branch):
     enforce(branch, live_menu_items(branch))
+
+
+def _station_target(unit):
+    return getattr(unit, "custom_failover_production_unit", None) or getattr(unit, "custom_backup_production_unit", None)
 
 
 def stash_station(doc):
@@ -137,11 +195,10 @@ def stash_station(doc):
     if not old:
         return
     removed = {r.item_group for r in old.item_groups} - {r.item_group for r in doc.item_groups}
-    disabled = (not doc.enabled and not getattr(doc, "custom_failover_production_unit", None)
-                and (old.enabled or getattr(old, "custom_failover_production_unit", None)))
-    if removed or old.branch != doc.branch or disabled:
-        rows = routing_status(old.branch, live_menu_items(old.branch))
-        doc.flags.routing_items[old.branch] = [r["item_code"] for r in rows if r["routed"] and doc.name in r["units"]]
+    loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != _station_target(doc))
+    if removed or old.branch != doc.branch or loses_station:
+        rows = routing_status(old.branch, live_menu_items(old.branch), through_station=doc.name)
+        doc.flags.routing_items[old.branch] = [r["item_code"] for r in rows if r["routed"]]
 
 
 def _stash_live(doc, candidates):
@@ -164,11 +221,15 @@ def stash_item_group(doc, method=None):
     doc.flags.routing_items = {}
     old = doc.get_doc_before_save()
     if old and old.parent_item_group != doc.parent_item_group:
-        groups = [doc.name]
+        groups = {doc.name}
         lft, rgt = getattr(old, "lft", None), getattr(old, "rgt", None)
         if valid_item_group_bounds(lft, rgt):
-            groups = frappe.get_all("Item Group", filters={"lft": [">=", lft], "rgt": ["<=", rgt]}, pluck="name")
-        items = frappe.get_all("Item", filters={"item_group": ["in", groups]}, pluck="name")
+            descendants = frappe.get_all(
+                "Item Group", filters=[["lft", ">=", lft], ["rgt", ">", 0], ["rgt", "<=", rgt]],
+                fields=["name", "lft", "rgt"],
+            )
+            groups.update(row["name"] for row in descendants if valid_item_group_bounds(row["lft"], row["rgt"]))
+        items = frappe.get_all("Item", filters={"item_group": ["in", sorted(groups)]}, pluck="name")
         _stash_live(doc, set(items))
 
 

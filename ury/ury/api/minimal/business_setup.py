@@ -470,7 +470,8 @@ def _run_configure_data(data, results, user):
 
     # 5c. PASS 2: Create URY Menu DocType record with the items
     menu_name = "Default Menu"
-    if menu_items_table and not frappe.db.exists("URY Menu", menu_name):
+    creating_menu = bool(menu_items_table) and not frappe.db.exists("URY Menu", menu_name)
+    if creating_menu:
         menu_doc = frappe.get_doc({
             "doctype": "URY Menu",
             "name": menu_name,
@@ -482,11 +483,6 @@ def _run_configure_data(data, results, user):
         menu_doc.insert()
         results["menu"] = menu_doc.name
 
-        # Link menu to restaurant
-        rest_doc = frappe.get_doc("URY Restaurant", restaurant_name)
-        rest_doc.check_permission("write")
-        rest_doc.active_menu = menu_name
-        rest_doc.save()
     elif frappe.db.exists("URY Menu", menu_name):
         results["menu"] = menu_name
 
@@ -735,6 +731,12 @@ def _run_configure_data(data, results, user):
         results["pos_profile_error"] = str(e)
 
     from ury.ury.api.ury_kot_routing_coverage import check_branch_coverage
+
+    if creating_menu:
+        rest_doc = frappe.get_doc("URY Restaurant", restaurant_name)
+        rest_doc.check_permission("write")
+        rest_doc.active_menu = menu_name
+        rest_doc.save()
 
     check_branch_coverage(branch_name)
     settings = frappe.get_doc("System Settings")

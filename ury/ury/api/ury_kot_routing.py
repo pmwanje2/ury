@@ -370,13 +370,13 @@ def _legacy_item_group_fallback(item_group, branch):
 
     ancestors = frappe.get_all(
         "Item Group",
-        filters={"lft": ["<", lft], "rgt": [">", rgt]},
+        filters=[["lft", ">", 0], ["lft", "<", lft], ["rgt", ">", rgt]],
         order_by="lft desc",
-        pluck="name",
+        fields=["name", "lft", "rgt"],
     )
     for ancestor in ancestors:
-        if ancestor in units_by_group:
-            return units_by_group[ancestor], ancestor
+        if valid_item_group_bounds(ancestor["lft"], ancestor["rgt"]) and ancestor["name"] in units_by_group:
+            return units_by_group[ancestor["name"]], ancestor["name"]
     return [], None
 
 
