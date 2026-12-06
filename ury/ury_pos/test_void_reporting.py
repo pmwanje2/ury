@@ -410,6 +410,61 @@ class TestVoidReportingReview(unittest.TestCase):
                     self.assertCountEqual([(r.get("invoice_item"), r.get("parent_line_key"), r["voided_amount"])
                                            for r in rows], [("B", "parent-B", 5), (None, other, None)])
 
+    def approval_for_z(self):
+        self.near_cutover()
+        removal = self.removed("05:59:58", "Z", "z")
+        self.versions = [removal]
+        log = dict(reference_name="A", name="LOG-Z", event_time=removal["creation"],
+                   privilege="void_sent_item", approver="M", requester="C")
+        self.evidence["POS Authorisation Log"] = [log]
+        return log
+
+    def test_approval_rejects_contradictory_reduction_quantities(self):
+        log = self.approval_for_z()
+        for quantities, approved in [
+            (dict(before_qty=4, after_qty=0, delta=4), False),
+            (dict(old_qty=4), False), (dict(new_qty=1), False),
+            (dict(qty_before=4), False), (dict(qty_after=1), False),
+            (dict(from_qty=4), False), (dict(to_qty=1), False),
+            (dict(qty=2), False), (dict(void_qty=2), False), (dict(delta=-2), False),
+            (dict(previous_qty=1, new_qty=0, delta=-1), True),
+            (dict(qty=1.0000005), True), (dict(qty=1.000002), False),
+        ]:
+            with self.subTest(quantities=quantities):
+                log["claim_values"] = dict(pos_invoice_item="Z", **quantities)
+                rows, _, _ = self.read()
+                row, = rows
+                self.assertEqual((row.get("authorisation_log"), row.get("approved_by")),
+                                 ("LOG-Z", "M") if approved else (None, None))
+
+    def test_items_claim_checks_child_line_and_reduction(self):
+        log = self.approval_for_z()
+        self.versions.append(self.removed("05:59:56", "Y", "y"))
+        entry = dict(item_row_name="Z", line_key="z", item_code="Tea", from_qty=1, to_qty=0, delta=-1)
+        for changes, approved in [({}, True), (dict(from_qty=4), False), (dict(delta=-4), False),
+                                  (dict(item_row_name="Y"), False)]:
+            with self.subTest(changes=changes):
+                log["claim_values"] = {"items": [dict(entry, **changes)]}
+                rows, _, _ = self.read()
+                self.assertCountEqual([row["invoice_item"] for row in rows], ["Y", "Z"])
+                self.assertEqual([(r["invoice_item"], r.get("approved_by")) for r in rows
+                                  if r.get("authorisation_log") == "LOG-Z"], [("Z", "M")] if approved else [])
+
+    def test_explicit_kot_can_reroute_coverage_to_constrained_parent(self):
+        self.near_cutover()
+        for qty in (1, 0.375):
+            for ticket_parents in ((None, "P"), ("P", None)):
+                for event_parents in ((None, "Q"), ("Q", None)):
+                    with self.subTest(qty=qty, tickets=ticket_parents, events=event_parents):
+                        self.ticket("K", "05:59:58", count=2)
+                        for item, parent in zip(self.evidence["URY KOT Items"], ticket_parents, strict=True):
+                            item.update(parent_line_key=parent, cancelled_qty=qty)
+                        self.events = [dict(invoice="A", kot="K", event_time="2026-01-01 06:00:01",
+                                            item_code="Tea", void_type="Item Void", parent_line_key=parent,
+                                            qty_voided=qty, voided_amount=5 * qty) for parent in event_parents]
+                        rows, _, _ = self.read()
+                        self.assertEqual(rows, self.events)
+
     def test_role_scoped_reader(self):
         for role in ["Accounts Manager", "Accounts User", "Auditor", "System Manager", "Manager", "URY Admin", "URY Manager"]:
             with self.subTest(role=role):
