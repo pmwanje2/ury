@@ -190,3 +190,16 @@ class TestHorizontalStore(unittest.TestCase):
         self.api.set_my_pin("secret-pass-1", "3579")
         self.assertEqual(self.pins, {self.manager: "3579"})
         manager.assert_not_called()
+
+    def test_invalid_store_refuses_status_and_enrollment_without_delegation(self):
+        manager = self.install_legacy_kamra()
+        setter = self.api._floor_script("siteops_doa.set_my_floor_pin").execute_method
+        status = self.api._floor_status_script()
+        for state in ({}, {"store": None}, {"store": ""}, {"store": "unknown_store"}):
+            status.execute_method.side_effect = lambda state=state: self.frappe.response.update(message=state)
+            for endpoint, args in ((self.api.my_pin_status, ()), (self.api.set_my_pin, ("secret-pass-1", "3579"))):
+                with self.subTest(state=state, endpoint=endpoint.__name__):
+                    with self.assertRaisesRegex(fixture.Invalid, "POS-AUTH-UNAVAILABLE"):
+                        endpoint(*args)
+                    manager.assert_not_called()
+                    setter.assert_not_called()
