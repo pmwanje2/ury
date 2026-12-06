@@ -33,6 +33,8 @@ const capture = () => cashierOutbox(state.posProfile, state.user).capture({
 }, 10);
 
 beforeEach(() => {
+  vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: false });
+  vi.stubGlobal('frappe', { boot: { disable_user_pass_login: 0 } });
   document.cookie = 'user_id=' + encodeURIComponent(state.user.name) + '; Path=/';
   sessionStorage.clear();
   localStorage.clear();

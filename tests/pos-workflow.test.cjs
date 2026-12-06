@@ -36,6 +36,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.tests.unit.test_action_session_actor',
       'ury.tests.unit.test_wastage_session_actor',
       'ury.ury.api.test_ury_kot_notes',
+      'ury.ury.api.test_kot_routing_hierarchy',
       'ury.ury.api.test_ury_hold_fire',
       'ury.ury.api.test_ury_table_bookings',
       'ury.ury.doctype.ury_order.test_split_bill_release',

@@ -57,8 +57,8 @@ class RoutingError(Exception):
     """
 
     def __init__(self, reason_code, message=None, **context):
-        self.context = dict(context)
         self.reason_code = reason_code
+        self.context = dict(context)
         super().__init__(message or reason_code)
 
 
@@ -127,11 +127,14 @@ def resolve_production_units(
     empty list for direct-retail items without explicit routing configuration.
     """
     if not item_code:
-        raise RoutingError(ROUTING_NOT_CONFIGURED, "item_code is required to resolve routing")
+        raise RoutingError(
+            ROUTING_NOT_CONFIGURED, "item_code is required to resolve routing",
+            item_code=item_code, item_group=None, branch=branch,
+        )
     if not company or not branch:
         raise RoutingError(
             ROUTING_NOT_CONFIGURED, "company and branch scope are required to resolve routing",
-            item_code=item_code, branch=branch,
+            item_code=item_code, item_group=None, branch=branch,
         )
 
     override_unit = _resolve_routing_override(
@@ -171,19 +174,20 @@ def resolve_production_units(
     if production_policy == DIRECT_RETAIL_POLICY:
         return []
 
-    fallback_units = _legacy_item_group_fallback(item_code, branch)
+    item_group = frappe.db.get_value("Item", item_code, "item_group")
+    fallback_units = _legacy_item_group_fallback(item_group, branch)
     if not fallback_units:
         raise RoutingError(
             ROUTING_NOT_CONFIGURED,
             f"No exact mapping and no Item Group match found for item "
             f"{item_code} in branch {branch}; routing cannot be determined for "
             f"this controlled item.",
-            item_code=item_code, branch=branch,
+            item_code=item_code, item_group=item_group, branch=branch,
         )
 
     resolved = []
     for unit in fallback_units:
-        healthy = _resolve_unit_with_failover(unit, branch=branch, item_code=item_code)
+        healthy = _resolve_unit_with_failover(unit, branch=branch, item_code=item_code, item_group=item_group)
         if healthy not in resolved:
             resolved.append(healthy)
     return resolved
@@ -307,7 +311,9 @@ def _resolve_from_exact_match(config_row, production_policy=None, branch=None, i
         raise RoutingError(
             ROUTING_NOT_CONFIGURED,
             f"Production configuration {config_row.get('name')} has no production_unit set",
-            item_code=item_code, branch=branch,
+            item_code=item_code,
+            item_group=frappe.db.get_value("Item", item_code, "item_group") if item_code else None,
+            branch=branch,
         )
 
     resolved_unit = _resolve_unit_with_failover(production_unit, branch=branch, item_code=item_code)
@@ -347,19 +353,17 @@ def _get_exact_mappings(item_code, company, branch, department, production_polic
     )
 
 
-def _legacy_item_group_fallback(item_code, branch):
-    """Read-only branch-scoped `URY Production Unit.item_groups` matching."""
+def _legacy_item_group_fallback(item_group, branch):
+    """Return all branch stations mapped to the nearest configured Item Group."""
+    if not item_group:
+        return []
     productions = frappe.db.get_all(
         PRODUCTION_UNIT_DOCTYPE, filters={"branch": branch}, fields=["name"]
     )
     if not productions:
         return []
 
-    item_group = frappe.db.get_value("Item", item_code, "item_group")
-    if not item_group:
-        return []
-
-    matched_units = []
+    units_by_group = {}
     for production in productions:
         production_item_groups_list = frappe.get_all(
             PRODUCTION_ITEM_GROUPS_DOCTYPE,
@@ -370,13 +374,30 @@ def _legacy_item_group_fallback(item_code, branch):
             },
             order_by="idx",
         )
-        production_item_groups = [
-            row.item_group for row in production_item_groups_list
-        ]
-        if item_group in production_item_groups:
-            matched_units.append(production.name)
+        for group in {row.item_group for row in production_item_groups_list}:
+            units_by_group.setdefault(group, []).append(production.name)
 
-    return matched_units
+    if item_group in units_by_group:
+        return units_by_group[item_group]
+
+    bounds = frappe.db.get_value("Item Group", item_group, ["lft", "rgt"], as_dict=True)
+    if not isinstance(bounds, dict):
+        return []
+    lft, rgt = bounds.get("lft"), bounds.get("rgt")
+    # Booleans are int subclasses but cannot be nested-set positions.
+    if type(lft) is not int or type(rgt) is not int or not 0 < lft < rgt:
+        return []
+
+    ancestors = frappe.get_all(
+        "Item Group",
+        filters={"lft": ["<", lft], "rgt": [">", rgt]},
+        order_by="lft desc",
+        pluck="name",
+    )
+    for ancestor in ancestors:
+        if ancestor in units_by_group:
+            return units_by_group[ancestor]
+    return []
 
 
 def _assert_department_enabled(department, item_code=None):
@@ -446,14 +467,15 @@ def _get_unit_failover_state(production_unit, fieldnames):
     }
 
 
-def _resolve_unit_with_failover(production_unit, branch=None, item_code=None):
+def _resolve_unit_with_failover(production_unit, branch=None, item_code=None, item_group=None):
     """Verify a production unit is healthy or traverse its cycle-safe failover chain."""
     fieldnames = _doctype_fieldnames(PRODUCTION_UNIT_DOCTYPE)
     visited = []
-    context = {"item_code": item_code, "branch": branch, "station": production_unit}
+    context = {"item_code": item_code, "item_group": item_group, "branch": branch}
     current = production_unit
 
     while True:
+        context["production_unit"] = current
         if not frappe.db.exists(PRODUCTION_UNIT_DOCTYPE, current):
             raise RoutingError(
                 ROUTING_NOT_CONFIGURED,
@@ -486,10 +508,15 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None):
                 if is_disabled
                 else f"Production station {current} is offline or in failover without a failover target"
             )
-            raise RoutingError(PRODUCTION_UNIT_DISABLED, reason, **context)
+            if item_code and item_group is None:
+                context["item_group"] = frappe.db.get_value("Item", item_code, "item_group")
+            raise RoutingError(
+                PRODUCTION_UNIT_DISABLED, reason,
+                **context,
+            )
 
         if next_unit in visited:
-            chain = " -> ".join(visited + [next_unit])
+            chain = " -> ".join([*visited, next_unit])
             raise RoutingError(
                 ROUTING_FAILOVER_CYCLE,
                 f"Circular station failover detected: {chain}",
@@ -497,7 +524,7 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None):
             )
 
         if len(visited) > MAX_FAILOVER_HOPS:
-            chain = " -> ".join(visited + [next_unit])
+            chain = " -> ".join([*visited, next_unit])
             raise RoutingError(
                 ROUTING_FAILOVER_EXHAUSTED,
                 f"Station failover exceeded maximum {MAX_FAILOVER_HOPS} hops: {chain}",
@@ -513,6 +540,7 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None):
                     **context,
                 )
 
+        context["station"] = production_unit
         context["backup_route_failed"] = True
         current = next_unit
 
@@ -533,6 +561,7 @@ def validate_failover_chain(unit_name, failover_target, branch=None):
         raise RoutingError(
             ROUTING_NOT_CONFIGURED,
             f"Failover station {failover_target} does not exist",
+            item_code=None, item_group=None, branch=branch,
         )
 
     if branch:
@@ -548,13 +577,13 @@ def validate_failover_chain(unit_name, failover_target, branch=None):
     fieldnames = _doctype_fieldnames(PRODUCTION_UNIT_DOCTYPE)
     while current:
         if current in visited:
-            chain = " -> ".join(visited + [current])
+            chain = " -> ".join([*visited, current])
             raise RoutingError(
                 ROUTING_FAILOVER_CYCLE,
                 f"Circular station failover detected: {chain}",
             )
         if len(visited) > MAX_FAILOVER_HOPS:
-            chain = " -> ".join(visited + [current])
+            chain = " -> ".join([*visited, current])
             raise RoutingError(
                 ROUTING_FAILOVER_EXHAUSTED,
                 f"Station failover exceeded maximum {MAX_FAILOVER_HOPS} hops: {chain}",

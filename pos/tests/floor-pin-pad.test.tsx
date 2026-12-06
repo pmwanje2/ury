@@ -103,7 +103,7 @@ beforeEach(async () => {
   boundary.callPost.mockReset();
   localStorage.clear();
   sessionStorage.clear();
-  vi.stubGlobal('frappe', { boot: { receipt_copy_session: 'current' } });
+  vi.stubGlobal('frappe', { boot: { receipt_copy_session: 'current', disable_user_pass_login: 0 } });
   boundary.state.user = null;
   boundary.state.posProfile = null;
   boundary.state.hasAccess = true;

@@ -1093,6 +1093,9 @@
     "till_not_open": "La caisse n’est pas ouverte. Demandez au caissier de l’ouvrir."
   },
   "floor_pin": {
+    "policy_unavailable": "Les paramètres de connexion sont indisponibles.",
+    "provider_unavailable": "La connexion avec MAX\\MUS est indisponible.",
+    "central_prompt": "Utilisez votre compte professionnel pour continuer.",
     "enter_staff_pin": "Saisissez votre code PIN personnel",
     "offline_notice": "Hors connexion. Reconnectez-vous avant de prendre des commandes.",
     "title": "Connexion du personnel",

@@ -5,6 +5,7 @@ applyDocumentLocale();
 import { createApp, reactive } from "vue";
 import App from "./App.vue";
 
+import { isNavigationFailure } from 'vue-router';
 import router from './router';
 
 const app = createApp(App);
@@ -31,9 +32,7 @@ const auth = reactive({
 });
 app.provide("$auth", auth);
 
-// Configure route gaurds
-router.beforeEach(async (to, from, next) => {
-	next();
+// A guest redirected by the router must never mount the dashboard or start its requests.
+router.isReady().then(() => app.mount("#app")).catch(error => {
+  if (!isNavigationFailure(error)) throw error;
 });
-
-app.mount("#app");

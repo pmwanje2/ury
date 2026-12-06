@@ -21,7 +21,7 @@
       window.app_name = {{ app_name | default('') | tojson }};
       window.brand_source_url = {{ brand_source_url | default('') | tojson }};
       frappe.boot = JSON.parse({{ boot | safe }});
-      window.floor_pad = {{ floor_pad | default({'paired': false, 'till_open': false, 'idp_logout_url': none}) | tojson }};
+      window.floor_pad = {{ floor_pad | default({'policy_error': true}) | tojson }};
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
