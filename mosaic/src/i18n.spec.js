@@ -21,7 +21,7 @@ describe("i18n", () => {
     expect(t("Serve")).toBe("Serve");
     expect(t("No active orders for {0}", "Bar")).toBe("No active orders for Bar");
     expect(isRTL).toBe(false);
-    expect(en).toEqual({});
+    for (const [key, value] of Object.entries(en)) expect(value).toBe(key);
   });
 
   it("translates and flips direction for Arabic", async () => {
@@ -57,5 +57,22 @@ describe("i18n", () => {
     const ProductionCard = (await import("./components/production/ProductionCard.vue")).default;
     const w = mount(ProductionCard, { props: { title: "Kitchen" }, global: { plugins: [plugin] } });
     expect(w.text()).toContain(ar["Production Unit"]);
+  });
+});
+
+describe("cloud print translations", () => {
+  const catalogs = import.meta.glob("./locales/*.json", { eager: true, import: "default" });
+  it.each(Object.entries(catalogs))("ships every queue and reprint label in %s", (path, catalog) => {
+    const keys = [
+      "Cloud Print: {0}", "Online", "Offline", "Paused", "Missing", "Print Attention ({0})",
+      "Queued", "Leased", "Printing", "Printed", "Unconfirmed", "Failed", "Dead Letter", "Redirected", "Cancelled",
+      "Reprint", "Confirm the printer has finished and cleared. Physically check for printed copies before reprinting.",
+      "Could not confirm the reprint. Check the printer before trying again.",
+    ];
+    for (const key of keys) {
+      expect(catalog[key]?.trim(), key).toBeTruthy();
+      if (!path.endsWith("/en.json")) expect(catalog[key], key).not.toBe(key);
+      expect(catalog[key].match(/\{\d+\}/g), key).toEqual(key.match(/\{\d+\}/g));
+    }
   });
 });

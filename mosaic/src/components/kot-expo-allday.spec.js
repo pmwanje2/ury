@@ -369,7 +369,7 @@ describe("4-locale i18n parity for Mosaic (en/fr/es/ar)", () => {
     expect(existsSync(esPath), "mosaic/src/locales/es.json missing").toBe(true);
     const frLocale = JSON.parse(readFileSync(frPath, "utf8"));
     const esLocale = JSON.parse(readFileSync(esPath, "utf8"));
-    expect(enLocale).toEqual({});
+    for (const [key, value] of Object.entries(enLocale)) expect(value).toBe(key);
 
     const newKeys = [
       "All-Day",
@@ -437,6 +437,28 @@ describe("cloud output station", () => {
         confirmed_physical_check: true, request_id: expect.stringMatching(/^[a-f0-9-]{32,36}$/i),
       });
     } finally { confirm.mockRestore(); }
+  });
+
+  it.each([false, true])("scopes the confirmation token after an ambiguous failure (%s)", async (loseResponse) => {
+    await mountBoard();
+    const item = { item_name: "item1", reprint_allowed: true };
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const post = vi.spyOn(wrapper.vm.call, "post").mockResolvedValue({ message: { item: "child" } });
+    if (loseResponse) post.mockRejectedValueOnce(new TypeError("Network error"));
+    try {
+      await wrapper.vm.reprintDelivery(item);
+      await wrapper.vm.reprintDelivery(item);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(post).toHaveBeenCalledTimes(2);
+      const [first, second] = post.mock.calls.map(([, args]) => args.request_id);
+      expect(first).toMatch(/^[a-f0-9-]{32,36}$/i);
+      expect(second).toMatch(/^[a-f0-9-]{32,36}$/i);
+      if (loseResponse) expect(second).toBe(first);
+      else expect(second).not.toBe(first);
+    } finally {
+      post.mockRestore();
+      confirm.mockRestore();
+    }
   });
 
   it("omits Reprint for an in-flight delivery", async () => {

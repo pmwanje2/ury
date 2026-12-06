@@ -20,6 +20,7 @@ class TestStationOutput(TestCase):
         self.api.request.method = "POST"
         self.api.has_permission.return_value = True
         self.api.db.exists.return_value = True
+        self.api.utils.get_system_timezone.return_value = "America/New_York"
         self.now = datetime(2026, 12, 6, 10)
         self.api.utils.now_datetime.return_value = self.now
         self.queue = frappe._dict(status="Active", last_heartbeat_at=self.now, heartbeat_timeout_seconds=60,
@@ -60,6 +61,25 @@ class TestStationOutput(TestCase):
             self.queue.update(status=status, last_heartbeat_at=self.now - timedelta(seconds=age))
             result = display.get_station_output_queue_status("Kitchen")
             self.assertEqual((result["queue_status"], result["agent_online"]), (status, online))
+
+    def assert_heartbeat_online(self, heartbeat, now, expected):
+        self.queue.last_heartbeat_at = heartbeat
+        self.api.utils.now_datetime.return_value = now
+        result = display.get_station_output_queue_status("Kitchen")
+        self.assertEqual(result["agent_online"], expected)
+
+    def test_spring_forward_heartbeat(self):
+        self.assert_heartbeat_online(datetime(2026, 3, 8, 1, 59, 50), datetime(2026, 3, 8, 3, 0, 10), True)
+
+    def test_fall_back_heartbeat(self):
+        now = datetime(2026, 11, 1, 1, 0, 10, fold=1)
+        self.assert_heartbeat_online(datetime(2026, 11, 1, 1, 59, 50), now, True)
+        # With no saved offset S2 interprets ambiguous wall times as the first occurrence.
+        self.assert_heartbeat_online(datetime(2026, 11, 1, 1, 0, 0), now, False)
+
+    def test_aware_heartbeat_preserves_its_offset(self):
+        heartbeat = datetime.fromisoformat("2026-11-01T01:00:00-05:00")
+        self.assert_heartbeat_online(heartbeat, datetime(2026, 11, 1, 1, 0, 10, fold=1), True)
 
     def test_legacy_and_missing_doctypes(self):
         self.station.custom_output_queue = ""
