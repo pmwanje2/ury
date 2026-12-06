@@ -3,6 +3,7 @@
 import json
 import math
 from collections import Counter, defaultdict
+from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -392,18 +393,19 @@ def _match_rank(row, event, cutoff):
 	if any(row.get(k) is not None and event.get(k) is not None and flt(row[k]) != flt(event[k])
 		   for k in ("qty_before", "qty_after", "qty_voided")):
 		return 0
-	# The same recorded ticket identifies the operation even if its Version was saved after cutover.
+	identity_matches = len(shared.intersection(("invoice_item", "line_key", "parent_line_key")))
+	# The same recorded ticket identifies the operation even across cutover.
 	if "kot" in shared:
-		return 3
+		return (3, identity_matches)
 	when, other = row.get("event_time"), event.get("event_time")
 	if not when or not other or _before(when, cutoff) != _before(other, cutoff):
 		return 0
 	if "authorisation_log" in shared:
-		return 3
+		return (3, identity_matches)
 	seconds = abs(_seconds_between(when, other))
-	if seconds == 0:
-		return 2
-	return int(seconds <= 5)
+	if seconds <= 5:
+		return (2 if seconds == 0 else 1, identity_matches)
+	return 0
 
 
 def _pair_lines(rows, events, cutoff=None):
@@ -427,20 +429,104 @@ def _pair_lines(rows, events, cutoff=None):
 	return paired
 
 
-def _unkeyed_ticket_overlap(tickets, versions, paired, cutoff):
+def _unkeyed_ticket_overlap(tickets, versions, cutoff):
 	"""Count corroborating ticket quantities without attributing them to a particular child."""
-	available = set(range(len(versions))) - set(paired.values())
+	available = set(range(len(versions)))
 	overlap = set()
-	for i, ticket in enumerate(tickets):
-		if i in paired or ticket.get("line_key") or not ticket.get("qty_voided"):
+	# Parent-specific tickets get first choice of corroborating Version rows.
+	for i in sorted(range(len(tickets)), key=lambda i: (
+		not tickets[i].get("parent_line_key"), tickets[i].get("parent_line_key") or "", tickets[i]["kot"]
+	)):
+		ticket = tickets[i]
+		if ticket.get("line_key") or not ticket.get("qty_voided"):
 			continue
 		candidates = [j for j in available if _match_rank(ticket, versions[j], cutoff)]
 		# Multiple identical children from the same change are interchangeable for
 		# counting. Separate changes near the ticket do not establish that overlap.
 		if len({versions[j]["event_time"] for j in candidates}) == 1:
-			available.remove(candidates[0])
+			version = max(candidates, key=lambda j: (
+				_match_rank(ticket, versions[j], cutoff), versions[j].get("invoice_item") or ""
+			))
+			available.remove(version)
 			overlap.add(i)
 	return overlap
+
+
+def _uncovered_ticket_items(tickets, operations):
+	"""Subtract explicit ticket quantities once, reserving exact line matches first."""
+	quantities = [Decimal(str(flt(event.get("qty_voided")))) for event in operations]
+	by_ticket = defaultdict(list)
+	for j, event in enumerate(operations):
+		if event.get("kot") and quantities[j] > 0:
+			by_ticket[event["kot"], event.get("item_code"), event["void_type"]].append(j)
+
+	def identity(row):
+		return tuple(row.get(k) or "" for k in ("line_key", "parent_line_key"))
+
+	remaining = [Decimal(str(flt(ticket["qty_voided"]))) for ticket in tickets]
+	edges = []
+	for i, ticket in enumerate(tickets):
+		if remaining[i] <= 0 or not ticket["item_code"]:
+			continue
+		for j in by_ticket[ticket["kot"], ticket["item_code"], ticket["void_type"]]:
+			keys = list(zip(identity(ticket), identity(operations[j]), strict=True))
+			if any(a and b and a != b for a, b in keys):
+				continue
+			exact = sum(bool(a and a == b) for a, b in keys)
+			priority = (-exact, remaining[i] != quantities[j], identity(ticket), identity(operations[j]),
+			            remaining[i], quantities[j])
+			edges.append((priority, i, j))
+	for _, i, j in sorted(edges):
+		covered = min(remaining[i], quantities[j])
+		remaining[i] -= covered
+		quantities[j] -= covered
+	return [dict(ticket, qty_voided=float(qty)) for ticket, qty in zip(tickets, remaining, strict=True)
+	        if ticket["void_type"] == "Item Void" and qty > 0]
+
+
+_CLAIM_FIELDS = (
+	("pos_invoice_item", "invoice_item"), ("item_row_name", "invoice_item"),
+	("line_key", "line_key"), ("reservation_line_key", "line_key"), ("item_code", "item_code"),
+)
+
+
+def _claim_identity(claim):
+	return [(field, claim[key]) for key, field in _CLAIM_FIELDS if claim.get(key)]
+
+
+def _infer_approvals(rows, logs, recorded, cutoff):
+	claimed = {event.get("authorisation_log") for event in recorded}
+	candidates = defaultdict(dict)
+	for log in logs:
+		if log.name in claimed or not log.event_time:
+			continue
+		claim = _decoded(log.get("claim_values"))
+		entries = [entry for field in ("reductions", "lines") if isinstance(claim.get(field), list)
+		           for entry in claim[field] if isinstance(entry, dict)]
+		header_identity = _claim_identity(claim)
+		check_wide = log.privilege == "cancel_check" and not entries and not header_identity
+		for entry in entries or [{}]:
+			identity = header_identity + _claim_identity(entry)
+			matches = []
+			for i, row in enumerate(rows):
+				when = row.get("event_time")
+				if not when or _before(when, cutoff) != _before(log.event_time, cutoff):
+					continue
+				if abs(_seconds_between(log.event_time, when)) > 5:
+					continue
+				if (log.privilege == "cancel_check") != (row["void_type"] == "Cancelled Check"):
+					continue
+				if check_wide or (identity and all(row.get(field) == value for field, value in identity)):
+					matches.append(i)
+			# One line claim cannot establish which of two matching reductions was approved.
+			if check_wide or len(matches) == 1:
+				for i in matches:
+					candidates[i][log.name] = log
+	for i, matches in candidates.items():
+		if len(matches) == 1:
+			log = next(iter(matches.values()))
+			rows[i].update(authorisation_log=log.name, requested_by=log.requester, approved_by=log.approver,
+			               reason_text=rows[i].get("reason_text") or log.reason)
 
 
 def cancelled_check(doc, recorded, cutoff=None):
@@ -499,11 +585,8 @@ def reconstructed_lines(headers, scope, cutoff, recorded=None):
 			recorded=ledger, cutoff=cutoff,
 			items=doc.get("items") if doc.get("items") is not None else items[doc.name],
 		)
-		# Include post-cutover Versions in matching: they may be the true counterpart
-		# of a recorded event close to a separate, pre-cutover reduction.
-		paired = _pair_lines(replay, ledger, cutoff)
-		for index, row in enumerate(replay):
-			if index not in paired and _before(row.get("event_time"), cutoff):
+		for row in replay:
+			if _before(row.get("event_time"), cutoff):
 				result.append(dict(row, restaurant_table=doc.get("restaurant_table")))
 	return result
 
@@ -591,9 +674,11 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 	# Resolve Version-to-ledger links before using ticket proximity. A Version
 	# already linked to K-B cannot also supply value or child identity for K-A.
 	for version_index, ledger_index in _pair_lines(result, recorded, cutoff).items():
-		kot = recorded[ledger_index].get("kot")
-		if kot:
-			result[version_index]["kot"] = kot
+		row = result[version_index]
+		event = recorded[ledger_index]
+		for field in ("kot", "parent_line_key", "line_key", "invoice_item"):
+			if not row.get(field) and event.get(field):
+				row[field] = event[field]
 	# A ticket item is evidence for one Version line. Older tickets can supply
 	# context without a cancelled quantity, but cannot independently prove a loss.
 	ticket_lines = []
@@ -610,45 +695,27 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None
 				waste_stock_entry=kot.get("custom_waste_stock_entry"),
 			))
 	paired = _pair_lines(ticket_lines, result, cutoff)
-	overlap = _unkeyed_ticket_overlap(ticket_lines, result, paired, cutoff)
-	for i, ticket in enumerate(ticket_lines):
-		if i in paired:
-			row = result[paired[i]]
-			row.update({k: ticket[k] for k in ("kot", "reason_code", "reason_text", "waste_stock_entry")
-						if ticket[k]})
-		elif i not in overlap and ticket["void_type"] == "Item Void" and flt(ticket["qty_voided"]) > 0:
-			result.append(ticket)
-	claimed_logs = {event["authorisation_log"] for event in recorded if event.get("authorisation_log")}
-	unclaimed_logs = [log for log in logs if log.name not in claimed_logs]
-	for row in result:
-		when = row.get("event_time")
-		if not when:
-			continue
+	for i, j in paired.items():
+		ticket = ticket_lines[i]
+		for field in ("parent_line_key", "line_key"):
+			if not result[j].get(field) and ticket.get(field):
+				result[j][field] = ticket[field]
+		result[j].update({k: ticket[k] for k in ("kot", "reason_code", "reason_text", "waste_stock_entry")
+		                  if ticket[k]})
 
-		def nearby(time):
-			return time and _before(time, cutoff) == _before(when, cutoff) and abs(_seconds_between(time, when)) <= 5
-
-		matches = []
-		for log in unclaimed_logs:
-			claim = _decoded(log.get("claim_values"))
-			codes = {claim.get("item_code")}
-			for field in ("reductions", "lines"):
-				entries = claim.get(field)
-				if isinstance(entries, list):
-					codes.update(entry.get("item_code") for entry in entries if isinstance(entry, dict))
-
-			cancel = row["void_type"] == "Cancelled Check" and log.privilege == "cancel_check"
-			if nearby(log.event_time) and (cancel or row.get("item_code") and row["item_code"] in codes):
-				matches.append(log)
-		if len(matches) == 1:
-			log = matches[0]
-			row.update(
-				authorisation_log=log.name,
-				requested_by=log.requester,
-				approved_by=log.approver,
-				reason_text=row.get("reason_text") or log.reason,
-			)
-	return result
+	# A Version and its canonical row represent one operation's worth of KOT coverage.
+	paired = _pair_lines(result, recorded, cutoff)
+	used = set(paired.values())
+	unmatched_events = [event for j, event in enumerate(recorded) if j not in used]
+	tickets_left = _uncovered_ticket_items(ticket_lines, [*result, *unmatched_events])
+	unlinked = [row for row in result if not row.get("kot")]
+	overlap = _unkeyed_ticket_overlap(tickets_left, unlinked, cutoff)
+	tickets_left = [ticket for i, ticket in enumerate(tickets_left) if i not in overlap]
+	# Ledger entries without a ticket reference can still match by line and time.
+	paired_tickets = _pair_lines(tickets_left, [event for event in unmatched_events if not event.get("kot")], cutoff)
+	_infer_approvals([*result, *tickets_left], logs, recorded, cutoff)
+	return ([row for i, row in enumerate(result) if i not in paired]
+	        + [row for i, row in enumerate(tickets_left) if i not in paired_tickets])
 
 
 def check_lines_by_invoice(docs):
