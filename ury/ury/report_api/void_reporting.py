@@ -4,7 +4,7 @@ from datetime import time, timedelta
 from urllib.parse import urlencode
 
 import frappe
-from frappe.utils import flt, get_datetime
+from frappe.utils import flt
 
 from ury.ury.report_api.utils import validate_date_range
 from ury.ury_pos import void_events
@@ -44,79 +44,6 @@ def check_row(doc, rows):
                 cancelled_value=sum(flt(r.get("voided_amount")) for r in lines) if lines else doc.get("grand_total"))
 
 
-def _group(doctype, parent, names, fields, filters=None, **kwargs):
-    rows = frappe.get_all(doctype, filters={**(filters or {}), parent: ["in", names]},
-                          fields=fields if fields == ["*"] else [parent, *fields], **kwargs) if names else []
-    groups = defaultdict(list)
-    for row in rows:
-        groups[row[parent]].append(row)
-    return groups
-
-
-def _same_void(row, event):
-    """Match one ledger entry to one piece of historical evidence for this invoice."""
-    if row["void_type"] != event["void_type"]:
-        return False
-    for field in ("item_code", "line_key"):
-        if row.get(field) and event.get(field) and row[field] != event[field]:
-            return False
-    if not any(row.get(k) and row[k] == event.get(k) for k in ("item_code", "line_key", "invoice_item")):
-        return False
-    if any(row.get(k) is not None and event.get(k) is not None and flt(row[k]) != flt(event[k])
-           for k in ("qty_before", "qty_after", "qty_voided")):
-        return False
-    if row.get("kot") and event.get("kot"):
-        return row["kot"] == event["kot"]
-    if row.get("authorisation_log") and event.get("authorisation_log"):
-        return row["authorisation_log"] == event["authorisation_log"]
-    # Version and ledger timestamps can differ within one save (as with KOT replay).
-    return bool(row.get("event_time") and event.get("event_time") and
-                abs((get_datetime(row["event_time"]) - get_datetime(event["event_time"])).total_seconds()) <= 5)
-
-
-def _legacy_rows(headers, scope, cutoff):
-    if not headers:
-        return []
-    names = [doc.name for doc in headers]
-    # Include ledger evidence outside the selected business dates when matching.
-    recorded = _group("POS Void Event", "invoice", names,
-                      ["event_time", "void_type", "item_code", "invoice_item", "line_key", "kot",
-                       "authorisation_log", "qty_before", "qty_after", "qty_voided"])
-    candidates = [doc for doc in headers if cutoff or doc.name not in recorded]
-    names = [doc.name for doc in candidates]
-    versions = _group("Version", "docname", names, ["data", "creation", "owner"],
-                      {"ref_doctype": "POS Invoice"}, order_by="creation desc")
-    logs = _group("POS Authorisation Log", "reference_name", names,
-                  ["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
-                  {"reference_doctype": "POS Invoice", "outcome": "Consumed",
-                   "privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]]})
-    kot_scope = {key: value for key, value in scope.items() if key != "company"}
-    tickets = _group("URY KOT", "invoice", names,
-                     ["name", "creation", "type", "comments", "custom_void_reason_code", "custom_waste_stock_entry"],
-                     dict(kot_scope, type=["in", ["Cancelled", "Partially cancelled"]]))
-    signalled = [doc for doc in candidates if doc.docstatus == 2 or doc.name in versions
-                 or doc.name in logs or doc.name in tickets]
-    items = _group("POS Invoice Item", "parent", [doc.name for doc in signalled], ["*"],
-                   {"parenttype": "POS Invoice", "parentfield": "items"})
-    ticket_items = _group("URY KOT Items", "parent", [k.name for batch in tickets.values() for k in batch],
-                          ["*"], {"parenttype": "URY KOT", "parentfield": "kot_items"})
-    cutoff_time = get_datetime(cutoff) if cutoff else None
-    result = []
-    for doc in signalled:
-        doc["items"] = items[doc.name]
-        for row in void_events.replay_legacy_lines(doc, versions[doc.name], logs[doc.name], tickets[doc.name], ticket_items):
-            if cutoff_time and (not row.get("event_time") or get_datetime(row["event_time"]) >= cutoff_time):
-                continue
-            matches = recorded[doc.name]
-            match = next((i for i, event in enumerate(matches) if _same_void(row, event)), None)
-            if match is not None:
-                matches.pop(match)
-                continue
-            row["restaurant_table"] = doc.restaurant_table
-            result.append(row)
-    return result
-
-
 def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False):
     scope = report_scope(branch, profile, legacy_manager=True)
     if not scope["branch"][1]:
@@ -154,7 +81,7 @@ def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False):
             elif doc.docstatus == 1 and not doc.is_return:
                 gross += flt(doc.grand_total)
     if historical:
-        rows.extend(_legacy_rows(historical, scope, cutoff))
+        rows.extend(void_events.reconstructed_lines(historical, scope, cutoff))
     return rows, checks, gross
 
 
@@ -204,6 +131,7 @@ def report(start_date, end_date, branch=None, page=1, page_size=50, tab="cancell
 
 def day_summary(branch, date):
     rows, checks, gross = _read(date, date, branch, None, reconstruct=True)
+    rows = [r for r in rows if r["void_type"] != "Cancelled Check" or r.get("source") != "Legacy Reconstructed"]
     summary = summarize(rows, gross)
     # Headers retain the cancelled value on checks discarded before ledger cutover.
     recorded = {r["invoice"] for r in rows if r["void_type"] == "Cancelled Check"}
