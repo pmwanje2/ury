@@ -46,6 +46,7 @@ vi.mock("frappe-js-sdk", () => ({
             server.kotListCalls += 1;
             return {
               message: {
+                ...server.cloudProjection,
                 Branch: "Branch A",
                 kot_alert_time: 9999,
                 audio_alert: 0,
@@ -113,6 +114,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-11-24T14:00:00"));
   vi.stubGlobal("fetch", async () => ({ json: async () => ({ message: { site_name: "test" } }) }));
   vi.stubGlobal("Audio", class { play() { return Promise.resolve(); } });
+  server.cloudProjection = {};
   server.kots = [];
   server.isExpo = false;
   server.recallWindowMinutes = 15;
@@ -390,5 +392,60 @@ describe("4-locale i18n parity for Mosaic (en/fr/es/ar)", () => {
         expect(catalog[key], `${name} missing existing key "${key}"`).toBeTruthy();
       }
     }
+  });
+});
+
+describe("cloud output station", () => {
+  const projection = (status, online, attention) => ({
+    queue_status: { queue: "Kitchen queue", queue_status: status, agent_online: online, needs_attention: attention },
+    delivery_by_kot: { "KOT-1": { item_name: "item1", status: "DEAD_LETTER", reprint_allowed: true } },
+  });
+
+  it.each([
+    ["Active", true, 0, "Cloud Print: Online"],
+    ["Active", false, 0, "Cloud Print: Offline"],
+    ["Paused", false, 0, "Cloud Print: Paused"],
+    ["Active", true, 3, "Print Attention (3)"],
+  ])("shows %s heartbeat %s attention %i", async (status, online, attention, label) => {
+    server.stationDeviceConfig = { output_queue: "Kitchen queue" };
+    server.cloudProjection = projection(status, online, attention);
+    server.kots = [makeKot()];
+    await mountBoard();
+    expect(wrapper.text()).toContain(label);
+    expect(wrapper.text()).toContain("Dead Letter");
+    expect(server.posts.filter(p => p.method.endsWith("reprint_kot_output_item"))).toEqual([]);
+  });
+
+  it("requires a physical check and posts once for a double click", async () => {
+    server.stationDeviceConfig = { output_queue: "Kitchen queue" };
+    server.cloudProjection = projection("Active", true, 1);
+    server.kots = [makeKot()];
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    try {
+      await mountBoard();
+      const button = wrapper.findAll("button").find(b => b.text() === "Reprint");
+      const posts = () => server.posts.filter(p => p.method.endsWith("reprint_kot_output_item"));
+      await button.trigger("click");
+      expect(confirm.mock.calls[0][0]).toMatch(/printer.*(finished|cleared).*physically check.*copies/i);
+      expect(posts()).toHaveLength(0);
+      button.element.click();
+      button.element.click();
+      await flushPromises();
+      expect(posts()).toHaveLength(1);
+      expect(posts()[0].args).toMatchObject({
+        production_unit: "Kitchen", output_queue_item: "item1",
+        confirmed_physical_check: true, request_id: expect.stringMatching(/^[a-f0-9-]{32,36}$/i),
+      });
+    } finally { confirm.mockRestore(); }
+  });
+
+  it("omits Reprint for an in-flight delivery", async () => {
+    server.stationDeviceConfig = { output_queue: "Kitchen queue" };
+    server.cloudProjection = projection("Active", true, 0);
+    server.cloudProjection.delivery_by_kot["KOT-1"] = { item_name: "item1", status: "PRINTING", reprint_allowed: false };
+    server.kots = [makeKot()];
+    await mountBoard();
+    expect(wrapper.text()).toContain("Printing");
+    expect(wrapper.findAll("button").some(b => b.text() === "Reprint")).toBe(false);
   });
 });
