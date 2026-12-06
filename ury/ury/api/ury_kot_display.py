@@ -852,11 +852,7 @@ def get_production_units(company=None, branch=None):
     return result
 
 
-@frappe.whitelist()
-def get_station_device_config(production_unit):
-    """Return server-stored order device & backup printer settings for a Production Unit."""
-    if not production_unit:
-        return None
+def _readable_station(production_unit):
     unit_doc = frappe.get_doc("URY Production Unit", production_unit)
     _require_station_scope(unit_doc)
     if not frappe.has_permission("URY Production Unit", "read", doc=unit_doc):
@@ -870,6 +866,55 @@ def get_station_device_config(production_unit):
             coded_message("KOT-DEVICE-OTHER-BRANCH", _("Cannot read station settings for another branch.")),
             frappe.PermissionError,
         )
+    return unit_doc
+
+
+@frappe.whitelist(methods=["GET"])
+def is_cloud_output_dispatched(name: str, production_unit: str):
+    """Report whether the optional cloud output service has claimed this station ticket."""
+    import importlib.util
+
+    station = _readable_station(production_unit)
+    kot = frappe.get_doc("URY KOT", name)
+    if (
+        kot.production != station.name
+        or kot.branch != station.branch
+        or not frappe.has_permission("URY KOT", "read", doc=kot)
+    ):
+        frappe.throw(_("You do not have permission to view this kitchen ticket."), frappe.PermissionError)
+
+    legacy = {"cloud_output_installed": False, "dispatched": False}
+    if "maximus_core" not in frappe.get_installed_apps():
+        return legacy
+
+    module_name = "maximus_core.output.api"
+    try:
+        spec = importlib.util.find_spec(module_name)
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"maximus_core", "maximus_core.output", module_name}:
+            raise
+        return legacy
+    if spec is None:
+        return legacy
+    module = importlib.import_module(module_name)
+    check = getattr(module, "is_dispatched", None)
+    if check is None:
+        return legacy
+
+    dispatched = check("URY KOT", kot.name, station.name)
+    if isinstance(dispatched, dict):
+        dispatched = dispatched["dispatched"]
+    if not isinstance(dispatched, bool):
+        raise ValueError("Invalid cloud dispatch status")
+    return {"cloud_output_installed": True, "dispatched": dispatched}
+
+
+@frappe.whitelist()
+def get_station_device_config(production_unit):
+    """Return server-stored order device & backup printer settings for a Production Unit."""
+    if not production_unit:
+        return None
+    _readable_station(production_unit)
     return _extract_station_device_config(production_unit)
 
 

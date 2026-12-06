@@ -35,32 +35,6 @@ function printFailureCode(error, fallback) {
   return fallback;
 }
 
-const dispatchMethod = "maximus_core.output.api.is_dispatched";
-
-function decodeMessage(value) {
-  if (typeof value !== "string") return value;
-  try { return JSON.parse(value); } catch { return value; }
-}
-
-function missingDispatchMethod(error) {
-  const payload = error?.response?.data ?? error;
-  const messages = decodeMessage(payload?._server_messages);
-  const details = [payload?.exception, payload?.message];
-  for (const entry of Array.isArray(messages) ? messages : [messages]) {
-    const decoded = decodeMessage(entry);
-    details.push(decoded?.message ?? decoded);
-  }
-  return details.some(detail => {
-    if (typeof detail !== "string") return false;
-    if (/Failed to get method for command maximus_core\.output\.api\.is_dispatched(?:\s|$)/i.test(detail)) return true;
-    if (/No module named ['"]maximus_core(?:\.output(?:\.api)?)?['"]|App maximus_core is not installed\b/i.test(detail)) return true;
-    const attribute = detail.match(/module ['"]([^'"]+)['"] has no attribute ['"]([^'"]+)['"]/i);
-    if (!attribute) return false;
-    const missingPath = attribute[1] + "." + attribute[2];
-    return missingPath === dispatchMethod || dispatchMethod.startsWith(missingPath + ".");
-  });
-}
-
 export function createStationPrinter({
   production, user, call, storage = globalThis.localStorage, qz,
   now = Date.now, onChange = () => {},
@@ -193,11 +167,13 @@ export function createStationPrinter({
 
     async function checkDispatched() {
       try {
-        const { message } = await call.get(dispatchMethod, { reference_doctype: "URY KOT", name: kot.name });
-        if (message?.dispatched == null) throw Error("Missing dispatch status");
-        return Boolean(message.dispatched);
+        const { message } = await call.get("ury.ury.api.ury_kot_display.is_cloud_output_dispatched", {
+          name: kot.name, production_unit: production,
+        });
+        if (typeof message?.cloud_output_installed !== "boolean" || typeof message.dispatched !== "boolean" ||
+            (!message.cloud_output_installed && message.dispatched)) throw Error("Invalid dispatch status");
+        return message.dispatched;
       } catch (error) {
-        if (missingDispatchMethod(error)) return false;
         code = "DISPATCH_CHECK_FAILED";
         throw error;
       }

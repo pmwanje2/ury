@@ -720,7 +720,8 @@ export default {
       allDayExpanded: true,
       bumpingExpo: {},
       serverDeviceConfig: null,
-      stationSaveRevision: 0,
+      stationSaveCounter: 0,
+      appliedStationSaveRevision: 0,
       heartbeatInterval: null,
     };
   },
@@ -818,12 +819,15 @@ export default {
         this.showPrintSettings = false;
         if (this.call && typeof this.call.post === "function" && this.production) {
           const printer = this.stationPrinter;
+          const production = this.production;
+          const saveRevision = ++this.stationSaveCounter;
           return this.call.post("ury.ury.api.ury_kot_display.save_station_device_config", {
             production_unit: this.production,
             config: JSON.stringify(this.stationSettings),
           }).then(({ message }) => {
-            if (printer === this.stationPrinter && message && typeof message.enabled === "boolean") {
-              this.stationSaveRevision++;
+            if (printer === this.stationPrinter && production === this.production &&
+                saveRevision > this.appliedStationSaveRevision && typeof message?.enabled === "boolean") {
+              this.appliedStationSaveRevision = saveRevision;
               this.serverDeviceConfig = message;
               this.stationSettings = printer.hydrateFromServer(message);
             }
@@ -999,7 +1003,7 @@ export default {
       }
     },
     fetchKOT(resync = false) {
-      const stationSaveRevision = this.stationSaveRevision;
+      const stationSaveRevision = this.appliedStationSaveRevision;
       const generation = this.resyncGeneration;
       return new Promise((resolve, reject) => {
         try {
@@ -1027,7 +1031,7 @@ export default {
               if (this.isExpo) void this.fetchHeldKitchenItems();
               else this.heldFireRows = [];
               // A save completed during this snapshot owns the station configuration.
-              if (result.message.station_device_config && stationSaveRevision === this.stationSaveRevision) {
+              if (result.message.station_device_config && stationSaveRevision === this.appliedStationSaveRevision) {
                 this.serverDeviceConfig = result.message.station_device_config;
                 if (this.stationPrinter && typeof this.stationPrinter.hydrateFromServer === "function") {
                   this.stationSettings = this.stationPrinter.hydrateFromServer(this.serverDeviceConfig);
