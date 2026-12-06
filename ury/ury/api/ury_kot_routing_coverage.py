@@ -84,7 +84,7 @@ def _begin_station_edit(name, branches):
     names.add(name)
 
 
-def _branch_station_view(branch):
+def _branch_station_view(branch, *, failover_target=None):
     """Combine committed peer routes with this writer's own station rows.
 
     The branch lock is held through commit. The reader takes one nonlocking
@@ -103,14 +103,45 @@ def _branch_station_view(branch):
     """
     if frappe.db.db_type == "postgres":
         sql = sql.replace("`", '"')
-    with closing(frappe.db.get_connection()) as reader, closing(reader.cursor()) as cursor:
-        cursor.execute("START TRANSACTION READ ONLY")
-        cursor.execute(sql, (branch,))
-        committed = cursor.fetchall()
-        reader.rollback()
-
     local = frappe.db.sql(sql, (branch,))
-    edited = getattr(frappe.db, "_ury_edited_stations", ())
+    edited = getattr(frappe.db, "_ury_edited_stations", set())
+    with closing(frappe.db.get_connection()) as reader, closing(reader.cursor()) as cursor:
+        if failover_target and frappe.db.db_type == "postgres":
+            cursor.execute("START TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        else:
+            if failover_target:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            cursor.execute("START TRANSACTION READ ONLY")
+        cursor.execute(sql, (branch,))
+        states, groups = _merge_station_rows(branch, cursor.fetchall(), local, edited)
+        if failover_target:
+            _read_foreign_failover_owners(cursor, states, branch, failover_target, edited)
+        reader.rollback()
+    return states, groups
+
+
+def _read_foreign_failover_owners(cursor, states, branch, proposed_target, edited):
+    # A missing hop can be a deleted station or a station in another branch.
+    # Resolve its owner in the same snapshot used for the rest of the chain.
+    targets = {proposed_target}
+    targets.update(state["custom_failover_production_unit"] or state["custom_backup_production_unit"]
+                   for state in states.values() if state)
+    missing = tuple(sorted(name for name in targets if name and not states.get(name)))
+    if not missing:
+        return
+    placeholders = ", ".join(["%s"] * len(missing))
+    table = '"tabURY Production Unit"' if frappe.db.db_type == "postgres" else "`tabURY Production Unit`"
+    sql = f"SELECT name, branch FROM {table} WHERE name IN ({placeholders})"
+    cursor.execute(sql, missing)
+    owners = {name: owner for name, owner in cursor.fetchall() if name not in edited}
+    if edited.intersection(missing):
+        owners.update((name, owner) for name, owner in frappe.db.sql(sql, missing) if name in edited)
+    for name, owner in owners.items():
+        if owner and owner != branch:
+            states[name] = {"branch": owner}
+
+
+def _merge_station_rows(branch, committed, local, edited):
     if committed:
         rows = [r for r in committed if r[0] not in edited]
         rows.extend(r for r in local if r[0] in edited)
@@ -368,13 +399,10 @@ def validate_station_edit(doc):
 
         state = states.get(target)
         if not state:
-            # Only the locked branch view can supply a valid next hop. Looking
-            # up the owner distinguishes a foreign target from a missing one.
-            owner = frappe.db.get_value("URY Production Unit", target, "branch")
-            if owner and owner != doc.branch:
-                raise RoutingError(ROUTING_FAILOVER_BRANCH_MISMATCH,
-                                   f"Failover station {target} belongs to branch {owner}, not {doc.branch}")
             raise RoutingError(ROUTING_NOT_CONFIGURED, f"No failover station {target} in branch {doc.branch}")
+        if state["branch"] != doc.branch:
+            raise RoutingError(ROUTING_FAILOVER_BRANCH_MISMATCH,
+                               f"Failover station {target} belongs to branch {state['branch']}, not {doc.branch}")
         path.append(target)
         target = state.get("custom_failover_production_unit") or state.get("custom_backup_production_unit")
 
@@ -391,11 +419,18 @@ def stash_station(doc):
                 and not target and not _station_target(old)):
         return
     _begin_station_edit(doc.name, [old.branch, doc.branch] if old else [doc.branch])
-    branch_view = _branch_station_view(doc.branch) if target else None
+    branch_view = _branch_station_view(doc.branch, failover_target=target) if target else None
     if old:
         loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != target)
         if previous - groups or old.branch != doc.branch or loses_station:
             view = branch_view if old.branch == doc.branch and branch_view else _branch_station_view(old.branch)
+            if old.branch != doc.branch:
+                for source, state in view[0].items():
+                    if state and cint(state["enabled"]) and (
+                        state["custom_failover_production_unit"] or state["custom_backup_production_unit"]
+                    ) == doc.name:
+                        raise RoutingError(ROUTING_FAILOVER_BRANCH_MISMATCH,
+                                           f"Station {source} in branch {old.branch} uses {doc.name} as its failover")
             doc.flags.station_routes = list(_affected_station_routes(old.branch, doc.name, view))
 
     added = groups - previous if old and old.branch == doc.branch else groups
