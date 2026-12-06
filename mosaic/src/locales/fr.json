@@ -98,5 +98,21 @@
   "Backup printer port": "Port de l'imprimante de secours",
   "None": "Aucun",
   "Recall is available for {0} minutes after serving.": "Le rappel est disponible pendant {0} minutes après le service.",
-  "Could not bump order {0}. Please try again.": "Impossible de valider la commande {0}. Veuillez réessayer."
+  "Could not bump order {0}. Please try again.": "Impossible de valider la commande {0}. Veuillez réessayer.",
+  "Cloud Print: {0}": "Impression cloud : {0}",
+  "Online": "En ligne",
+  "Offline": "Hors ligne",
+  "Paused": "En pause",
+  "Missing": "File introuvable",
+  "Print Attention ({0})": "Impressions à vérifier ({0})",
+  "Leased": "Réservé pour impression",
+  "Printing": "Impression en cours",
+  "Printed": "Imprimé",
+  "Unconfirmed": "Impression non confirmée",
+  "Failed": "Échec de l’impression",
+  "Dead Letter": "Échec définitif",
+  "Redirected": "Redirigé",
+  "Reprint": "Réimprimer",
+  "Confirm the printer has finished and cleared. Physically check for printed copies before reprinting.": "Confirmez que l’imprimante a terminé et que sa file d’attente est vide. Avant de réimprimer, vérifiez sur place si des exemplaires sont déjà sortis.",
+  "Could not confirm the reprint. Check the printer before trying again.": "Impossible de confirmer la réimpression. Vérifiez l’imprimante avant de réessayer."
 }

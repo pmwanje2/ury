@@ -98,5 +98,21 @@
   "Backup printer port": "منفذ الطابعة الاحتياطية",
   "None": "لا يوجد",
   "Recall is available for {0} minutes after serving.": "يمكن استرجاع التذكرة خلال {0} دقيقة بعد التقديم.",
-  "Could not bump order {0}. Please try again.": "تعذّر تسليم الطلب {0}. حاول مرة أخرى."
+  "Could not bump order {0}. Please try again.": "تعذّر تسليم الطلب {0}. حاول مرة أخرى.",
+  "Cloud Print: {0}": "الطباعة السحابية: {0}",
+  "Online": "متصلة",
+  "Offline": "غير متصلة",
+  "Paused": "متوقفة مؤقتًا",
+  "Missing": "قائمة الانتظار غير موجودة",
+  "Print Attention ({0})": "مهام طباعة تتطلب التدخل ({0})",
+  "Leased": "محجوز للطباعة",
+  "Printing": "جارٍ الطبع",
+  "Printed": "تمت الطباعة",
+  "Unconfirmed": "الطباعة غير مؤكدة",
+  "Failed": "فشلت الطباعة",
+  "Dead Letter": "توقفت محاولات الطباعة",
+  "Redirected": "أُعيد توجيهه",
+  "Reprint": "إعادة الطباعة",
+  "Confirm the printer has finished and cleared. Physically check for printed copies before reprinting.": "تأكد من أن الطابعة انتهت من الطباعة وأن قائمة الانتظار فارغة. تحقق بنفسك عند الطابعة من وجود نسخ مطبوعة قبل إعادة الطباعة.",
+  "Could not confirm the reprint. Check the printer before trying again.": "تعذّر تأكيد إعادة الطباعة. تحقق من الطابعة قبل المحاولة مرة أخرى."
 }

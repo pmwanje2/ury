@@ -1,1 +1,20 @@
-{}
+{
+  "Cloud Print: {0}": "Cloud Print: {0}",
+  "Online": "Online",
+  "Offline": "Offline",
+  "Paused": "Paused",
+  "Missing": "Missing",
+  "Print Attention ({0})": "Print Attention ({0})",
+  "Queued": "Queued",
+  "Leased": "Leased",
+  "Printing": "Printing",
+  "Printed": "Printed",
+  "Unconfirmed": "Unconfirmed",
+  "Failed": "Failed",
+  "Dead Letter": "Dead Letter",
+  "Redirected": "Redirected",
+  "Cancelled": "Cancelled",
+  "Reprint": "Reprint",
+  "Confirm the printer has finished and cleared. Physically check for printed copies before reprinting.": "Confirm the printer has finished and cleared. Physically check for printed copies before reprinting.",
+  "Could not confirm the reprint. Check the printer before trying again.": "Could not confirm the reprint. Check the printer before trying again."
+}

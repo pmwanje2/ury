@@ -809,6 +809,7 @@ export default {
           production_unit: this.production, output_queue_item: name, confirmed_physical_check: true,
           request_id: this.reprintTokens.get(name),
         });
+        this.reprintTokens.delete(name);
         await this.refreshQueueStatus();
       } catch {
         this.actionError = t("Could not confirm the reprint. Check the printer before trying again.");
