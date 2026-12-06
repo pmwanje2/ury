@@ -608,17 +608,29 @@ class TestStationTransactions(FrappeTestCase):
             doc = real_frappe.get_doc("URY Production Unit", name)
             if operation == "disable":
                 doc.enabled = 0
+            elif operation == "link":
                 doc.custom_failover_production_unit = self.stations[1 - index]
             else:
                 doc.set("item_groups", [])
             doc.save(ignore_version=True)
 
+    def initial_routes(self, operation):
+        if operation != "disable":
+            return self.stations
+        # Either disabled station is harmless on its own. Disabling both loses the one-way route.
+        primary, backup = self.stations
+        real_frappe.db.delete("URY Production Item Groups", {"parent": backup, "parenttype": "URY Production Unit"})
+        real_frappe.db.set_value("URY Production Unit", primary, "custom_failover_production_unit", backup)
+        real_frappe.db.commit()
+        return [primary]
+
     def check_overlap(self, operation):
+        initial = self.initial_routes(operation)
         # B establishes its consistent read before A changes the first station and commits.
         with self.primary_connection(), self.secondary_connection():
             real_frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             real_frappe.db.rollback()
-            self.assertCountEqual(resolve_production_units(self.branch, self.company, self.branch), self.stations)
+            self.assertCountEqual(resolve_production_units(self.branch, self.company, self.branch), initial)
             with self.primary_connection():
                 self.mutate(0, operation)
                 real_frappe.db.commit()
@@ -640,6 +652,7 @@ class TestStationTransactions(FrappeTestCase):
     def check_simultaneous(self, operation, mode):
         from ury.ury.api import ury_kot_routing_coverage as coverage
 
+        initial = self.initial_routes(operation)
         site = real_frappe.local.site
         sites_path = str(Path(real_frappe.local.sites_path).resolve())
         barrier = Barrier(2, timeout=15)
@@ -657,12 +670,13 @@ class TestStationTransactions(FrappeTestCase):
                 real_frappe.connect()
                 real_frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 real_frappe.db.rollback()
-                self.assertCountEqual(resolve_production_units(self.branch, self.company, self.branch), self.stations)
+                self.assertCountEqual(resolve_production_units(self.branch, self.company, self.branch), initial)
                 try:
                     self.mutate(index, operation)
                 except real_frappe.ValidationError as exc:
                     real_frappe.db.rollback()
-                    self.assertIn("MENU-ITEM-NO-STATION", str(exc))
+                    code = "ROUTING-FAILOVER-CYCLE" if operation == "link" else "MENU-ITEM-NO-STATION"
+                    self.assertIn(code, str(exc))
                     return "blocked"
                 real_frappe.db.commit()
                 warnings = [m for m in real_frappe.local.message_log if m.get("indicator") == "orange"
@@ -686,8 +700,16 @@ class TestStationTransactions(FrappeTestCase):
         open_ids = {row["Id"] for row in real_frappe.db.sql("SHOW PROCESSLIST", as_dict=True)}
         self.assertGreaterEqual(len(connection_ids), 2)
         self.assertFalse(open_ids.intersection(connection_ids), "worker or coverage reader still connected")
-        self.assertCountEqual(results, ["committed", "blocked" if mode == "Block" else "warned"])
         real_frappe.db.rollback()
+        if operation == "link":
+            links = {name: real_frappe.db.get_value("URY Production Unit", name, "custom_failover_production_unit")
+                     for name in self.stations}
+            self.assertCountEqual(results, ["committed", "blocked"], f"Persisted failover links: {links}")
+            winner = results.index("committed")
+            self.assertEqual(links[self.stations[winner]], self.stations[1 - winner])
+            self.assertFalse(links[self.stations[1 - winner]])
+            return
+        self.assertCountEqual(results, ["committed", "blocked" if mode == "Block" else "warned"])
         if mode == "Block":
             winner = results.index("committed")
             self.assertEqual(resolve_production_units(self.branch, self.company, self.branch), [self.stations[1 - winner]])
@@ -744,3 +766,14 @@ class TestStationTransactions(FrappeTestCase):
         first.save(ignore_version=True)
         self.mutate(1, "delete")
         self.assertEqual(resolve_production_units(self.branch, self.company, self.branch), [self.stations[0]])
+
+    def test_simultaneous_reciprocal_links_block(self):
+        self.check_simultaneous("link", "Block")
+
+    def test_simultaneous_reciprocal_links_warn(self):
+        self.check_simultaneous("link", "Warn")
+
+    def test_reciprocal_link_sees_uncommitted_peer_edit(self):
+        self.mutate(0, "link")
+        with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-FAILOVER-CYCLE"):
+            self.mutate(1, "link")
