@@ -711,7 +711,7 @@ class TestProcessItemsForKot(FrappeTestCase):
 
         order_items = self._make_order_items([("ITEM-1", "Item 1")])
 
-        with self.assertRaises(real_frappe.ValidationError):
+        with self.assertRaises(RoutingError) as caught:
             process_items_for_kot(
                 invoice_id="INV-001",
                 customer="John Doe",
@@ -722,6 +722,8 @@ class TestProcessItemsForKot(FrappeTestCase):
                 kot_naming_series="KOT-",
                 kot_type="New Order",
             )
+        self.assertEqual(caught.exception.reason_code, ROUTING_NOT_CONFIGURED)
+        self.assertEqual(caught.exception.context["item_code"], "ITEM-1")
 
 
 class TestProcessItemsForCancelKot(FrappeTestCase):
