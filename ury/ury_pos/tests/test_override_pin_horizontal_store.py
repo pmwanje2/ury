@@ -154,3 +154,39 @@ class TestHorizontalStore(unittest.TestCase):
             with self.subTest(disabled=disabled):
                 self.frappe.db.get_singles_dict.return_value = {"disable_user_pass_login": disabled}
                 self.assertTrue(self.api.set_my_pin("secret-pass-1", "3579")["ok"])
+
+    def test_indeterminate_policy_refuses_passwordless_enrollment_before_setter(self):
+        setter = self.api._floor_script("siteops_doa.set_my_floor_pin").execute_method
+        for settings in ({}, {"disable_user_pass_login": None}, {"disable_user_pass_login": ""},
+                         {"disable_user_pass_login": "invalid"}, RuntimeError("unreadable")):
+            with self.subTest(settings=settings):
+                self.frappe.db.get_singles_dict.side_effect = [settings]
+                with self.assertRaisesRegex(fixture.Invalid, "URY-PIN-STEPUP-REQUIRED"):
+                    self.api.set_my_pin(pin_secret="3579")
+                setter.assert_not_called()
+
+    def test_direct_listing_excludes_tracker_and_database_lockouts(self):
+        self.pins[self.manager] = "3579"
+        self.frappe.session.user = "cashier@example.test"
+        for allowed, failures in ((False, 0), (True, 5), (True, 4)):
+            tracker = Mock()
+            tracker.is_user_allowed.return_value = allowed
+            with self.subTest(allowed=allowed, failures=failures), (
+                patch.object(self.api, "_pin_tracker", return_value=(tracker, 5, 15))
+            ), patch.object(self.api, "_db_failed_pin_count", return_value=failures) as db_count:
+                rows = self.api.list_approvers("Main Till", "void_sent_item")
+                eligible = allowed and failures < 5
+                self.assertEqual([row["user"] for row in rows], [self.manager] if eligible else [])
+                self.assertEqual(self.frappe.response["approver_status"],
+                                 "available" if eligible else "no_eligible_approvers")
+                if allowed:
+                    db_count.assert_called_once_with(self.manager, "Main Till", 15)
+
+    def test_horizontal_status_uses_returned_store_despite_legacy_comment(self):
+        manager = self.install_legacy_kamra()
+        status = self.api._floor_status_script()
+        status.script = "# Migrated from Cashier PIN"
+        self.assertFalse(self.api.my_pin_status()["has_pin"])
+        self.api.set_my_pin("secret-pass-1", "3579")
+        self.assertEqual(self.pins, {self.manager: "3579"})
+        manager.assert_not_called()
