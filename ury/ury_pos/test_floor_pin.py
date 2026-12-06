@@ -40,7 +40,7 @@ class Doc(dict):
 	__setattr__ = dict.__setitem__
 
 
-class TestFloorPin(unittest.TestCase):
+class FloorPinTestCase(unittest.TestCase):
 	def setUp(self):
 		self.clock = datetime(2026, 10, 15, 8, tzinfo=timezone.utc)
 		self.counts = {}
@@ -69,6 +69,7 @@ class TestFloorPin(unittest.TestCase):
 			raise (exc or Invalid)(message)
 
 		self.frappe = MagicMock()
+		self.frappe.get_system_settings.return_value = 0
 		self.frappe.whitelist.side_effect = lambda **kw: lambda fn: fn
 		self.frappe.throw.side_effect = throw
 		self.frappe._.side_effect = lambda text, *args, **kwargs: text
@@ -147,6 +148,8 @@ class TestFloorPin(unittest.TestCase):
 	def fields(self):
 		return {f["name"]: f for f in json.loads((ROOT / "ury/fixtures/custom_field.json").read_text())}
 
+
+class TestFloorPin(FloorPinTestCase):
 	# Fixtures and hooks
 
 	def test_fixture_declares_user_floor_pin_hash_unique_hidden_no_copy(self):
