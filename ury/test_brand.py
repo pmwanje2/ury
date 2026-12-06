@@ -117,7 +117,7 @@ class TestSiteBrand(unittest.TestCase):
             "frappe.utils.telemetry": telemetry,
             "frappe.website.doctype.website_theme.website_theme": theme_module,
         }))
-        for name in ["ury.brand", *(f"ury.www.{page}" for page in PAGES)]:
+        for name in ["ury.brand", "ury.login_policy", *(f"ury.www.{page}" for page in PAGES)]:
             sys.modules.pop(name, None)
 
     def brand_module(self):

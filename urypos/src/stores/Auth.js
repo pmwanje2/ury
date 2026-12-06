@@ -1,3 +1,4 @@
+import { centralLoginPolicy } from '../../../packages/core/src/login-policy';
 import { logout } from '../../../packages/core/src/logout.js';
 import { defineStore } from "pinia";
 import { useTableStore } from "./Table.js";
@@ -37,7 +38,9 @@ export const useAuthStore = defineStore("auth", {
     menu: useMenuStore(),
     table: useTableStore(),
     invoiceData: useInvoiceDataStore(),
-    userAuth: localStorage.getItem("userAuth"),
+    userAuth: centralLoginPolicy(window.frappe?.boot) === false
+      ? localStorage.getItem("userAuth")
+      : window.frappe?.boot?.authenticated === true,
   }),
   getters: {
     isAuthenticated(state) {

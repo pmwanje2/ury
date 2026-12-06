@@ -208,11 +208,10 @@ class TestPosFloorPad(unittest.TestCase):
         controller = importlib.import_module("ury.www.pos")
         self.assertIn("@rate_limit(limit=20, seconds=60)", inspect.getsource(controller.start_floor_sso))
 
-    def test_pos_template_defaults_to_unpaired_without_floor_context(self):
+    def test_pos_template_defaults_to_unknown_without_floor_context(self):
         html = _render()
         self.assertIn("window.floor_pad", html)
-        self.assertIn('"paired": false', html)
-        self.assertIn('"till_open": false', html)
+        self.assertIn('"policy_error": true', html)
         self.assertNotRegex(html.lower(), r'"(?:pin|hash|device[_ ]?id)"\s*:')
 
     def test_pos_template_exposes_floor_pad_context(self):
@@ -256,7 +255,7 @@ class TestPosFloorPad(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("URY_TEST_SITE"), "requires a disposable URY bench site")
 class TestPairedCentralSso(unittest.TestCase):
     def test_paired_guest_starts_maximus_with_open_or_closed_till(self):
-        from urllib.parse import parse_qs, urlsplit
+        from urllib.parse import parse_qs, quote, urlsplit
         from ury.ury_pos import floor_pin
         from ury.www.pos import start_floor_sso
 
@@ -280,7 +279,7 @@ class TestPairedCentralSso(unittest.TestCase):
         payload = f"v1|{profile.name}|0123456789abcdef|0|test"
         signature = floor_pin._digest("ury-floor-device-v1", payload)
         frappe.local.request = Request.from_values(method="POST", headers={
-            "Cookie": f"ury_floor_device={payload}|{signature}"})
+            "Cookie": "ury_floor_device=" + quote(f"{payload}|{signature}", safe="")})
         self.assertEqual(floor_pin._device()[0].name, profile.name)
         frappe.db.set_single_value("System Settings", "disable_user_pass_login", 1)
         frappe.local.system_settings = frappe.get_doc("System Settings")

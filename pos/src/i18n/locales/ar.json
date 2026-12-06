@@ -1300,6 +1300,8 @@
     "acknowledged": "تم الاستلام"
   },
   "floor_pin": {
+    "policy_unavailable": "تعذّر تحميل إعدادات تسجيل الدخول.",
+    "provider_unavailable": "تسجيل الدخول باستخدام MAX\\MUS غير متاح حاليًا.",
     "central_prompt": "استخدم حساب الموظف للمتابعة.",
     "enter_staff_pin": "أدخل رمز PIN الخاص بك",
     "offline_notice": "لا يوجد اتصال. سجّل الدخول مجددًا قبل تلقي الطلبات.",

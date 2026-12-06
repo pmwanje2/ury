@@ -25,8 +25,17 @@ async function signedIn(expectedUser: string | undefined, recovery: boolean, gen
   window.location.replace('/pos');
 }
 
+export function LoginPolicyRetry() {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 p-4">
+      <p role="status">{t('floor_pin.policy_unavailable')}</p>
+      <Button size="lg" onClick={() => window.location.reload()}>{t('common.retry')}</Button>
+    </div>
+  );
+}
+
 export default function FloorPinPad({ offline = false, usernameOnly = false, recoveryOwner, guestSignIn = false }: { guestSignIn?: boolean; offline?: boolean; usernameOnly?: boolean; recoveryOwner?: string }) {
-  const { central_login, min_length: minLength = 4, max_length: maxLength = 4, social_logins = [], paired, till_open } = getFloorPad();
+  const { central_login, policy_error, min_length: minLength = 4, max_length: maxLength = 4, social_logins = [], paired, till_open } = getFloorPad();
   const [logoutState, setLogoutState] = useState(pendingIdpLogout);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -173,12 +182,15 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
     }
   };
 
+  if (policy_error) return <LoginPolicyRetry />;
+
   if (central_login) {
+    const available = Array.isArray(social_logins) && social_logins.some(provider => provider?.name === 'maximus');
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-50 p-4">
         <div className="w-full max-w-sm space-y-5 rounded-lg bg-white p-6 text-center shadow-md">
-          <p role="status">{error || t(recoveryOwner ? 'floor_pin.owner_required' : 'floor_pin.central_prompt')}</p>
-          <Button type="button" size="lg" className="min-h-12 w-full" disabled={busy}
+          <p role="status">{!available ? t('floor_pin.provider_unavailable') : error || t(recoveryOwner ? 'floor_pin.owner_required' : 'floor_pin.central_prompt')}</p>
+          <Button type="button" size="lg" className="min-h-12 w-full" disabled={busy || !available}
             onClick={() => signInWithProvider('maximus')}>
             {t('floor_pin.provider', { name: 'MAX\\MUS' })}
           </Button>

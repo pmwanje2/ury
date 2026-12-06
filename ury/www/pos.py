@@ -9,6 +9,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils.telemetry import capture
 
 from ury.brand import get_brand, get_brand_context, get_theme_context, json_for_script
+from ury.login_policy import central_login_policy
 from ury.ury_pos.floor_pin import PAIRED_SSO_REFUSAL, _device, floor_oauth_client_id, get_floor_pad, https_provider_url
 
 no_cache = 1
@@ -82,14 +83,17 @@ def get_context(context):
 
 	# Bind reloadable copy requests to this login without storing a session secret in the browser queue.
 	boot["receipt_copy_session"] = _receipt_copy_session(csrf_token)
-	boot["disable_user_pass_login"] = frappe.utils.cint(frappe.get_system_settings("disable_user_pass_login"))
+	boot["disable_user_pass_login"] = central_login_policy()
 	boot["ury_brand"] = context["brand"]
 	boot_json = json.dumps(json_for_script(boot))
 
 	context.update(
 		{"build_version": frappe.utils.get_build_version(), "boot": boot_json, "csrf_token": csrf_token}
 	)
-	context["floor_pad"] = get_floor_pad()
+	try:
+		context["floor_pad"] = get_floor_pad() if boot["disable_user_pass_login"] is not None else {"policy_error": True}
+	except Exception:
+		context["floor_pad"] = {"policy_error": True}
 	return context
 
 

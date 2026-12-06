@@ -107,6 +107,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: false });
   window.Element.prototype.scrollIntoView = () => {};
   vi.stubGlobal('indexedDB', new IDBFactory());
   hits = [];

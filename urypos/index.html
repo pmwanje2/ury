@@ -15,7 +15,8 @@
       window.csrf_token = '{{ csrf_token }}';
       if (!window.frappe) window.frappe = {};
       if (!window.frappe.boot) window.frappe.boot = {};
-      window.frappe.boot.central_login = {{ central_login | default(false) | tojson }};
+      window.frappe.boot.central_login = {{ central_login | default(none) | tojson }};
+      window.frappe.boot.authenticated = {{ authenticated | default(false) | tojson }};
       window.frappe.boot.ury_brand = {{ brand_json | default('null') | safe }};
     </script>
 <script type="module" src="/src/main.js"></script>

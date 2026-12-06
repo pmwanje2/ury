@@ -101,17 +101,18 @@
 </template>
 
 <script>
+import { centralLoginPolicy } from "../../../packages/core/src/login-policy";
 import { resolveBrand } from "../../../packages/core/src/brand.ts";
 import { useAuthStore } from "@/stores/Auth.js";
 
 export default {
   computed: {
     centralLogin() {
-      return window.frappe?.boot?.central_login === true;
+      return centralLoginPolicy(window.frappe?.boot) !== false;
     },
   },
   created() {
-    if (this.centralLogin) window.location.replace("/login");
+    if (this.centralLogin) window.location.replace("/login?redirect-to=%2Furypos");
   },
   setup() {
     const auth = useAuthStore();

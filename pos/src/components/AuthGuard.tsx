@@ -5,7 +5,7 @@ import { Button } from '@ury/ui';
 import { Spinner } from '@ury/ui';
 import { RefreshCw } from 'lucide-react';
 import { t } from '../i18n'
-import FloorPinPad from './FloorPinPad';
+import FloorPinPad, { LoginPolicyRetry } from './FloorPinPad';
 import OutboxPanel from './OutboxPanel';
 import { assertOutboxEmpty, onOutboxMembershipChange, queuedProfilesFor, type OfflineProfile, type OfflineUser } from '../offline/outbox';
 import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedTabUser, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation } from '../lib/floor-tab';
@@ -427,5 +427,6 @@ function SsoReturn() {
 
 export default function PosAuthGuard({ children }: Props) {
   const [returning] = useState(() => new URLSearchParams(window.location.search).get('sso_login') === '1');
+  if (getFloorPad().policy_error) return <LoginPolicyRetry />;
   return returning ? <SsoReturn /> : <AuthGuard>{children}</AuthGuard>;
 }

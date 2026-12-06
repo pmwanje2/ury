@@ -22,7 +22,7 @@ describe('POS outlet configuration', () => {
 
   it('lets staff finish a variable-length floor PIN explicitly', async () => {
     Object.defineProperty(window, 'floor_pad', {
-      configurable: true, value: { paired: true, till_open: true, min_length: 5, max_length: 6 },
+      configurable: true, value: { central_login: false, paired: true, till_open: true, min_length: 5, max_length: 6 },
     });
     let siblingGeneration = '';
     vi.mocked(call.post).mockImplementationOnce(async () => {

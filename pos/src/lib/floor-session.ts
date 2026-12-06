@@ -1,4 +1,5 @@
 import { admittedFloorRequestUser } from '@ury/core/floor-request';
+import { centralLoginPolicy } from '../../../packages/core/src/login-policy';
 import { v4 as uuid } from 'uuid';
 import { readGeneration, writeGeneration, readLogoutMarker, readLogoutOwner, writeLogoutMarker } from './logout-store';
 import { hasWebLocks, queuedOrderOwner, withEmptyOutbox, withOutboxLogin } from '../offline/outbox';
@@ -17,6 +18,7 @@ const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customer
 
 export interface FloorPadContext {
   central_login?: boolean;
+  policy_error?: boolean;
   idp_logout_url: string | null;
   social_logins?: Array<{ name: string; provider_name: string }>;
   social_provider?: string | null;
@@ -50,9 +52,13 @@ export function getFloorPad(): FloorPadContext {
   const pad = typeof window === 'undefined' ? undefined : window.floor_pad;
   const boot = typeof window === 'undefined' ? undefined :
     (window as Window & { frappe?: { boot?: { central_login?: boolean; disable_user_pass_login?: number | boolean } } }).frappe?.boot;
-  const central_login = pad?.central_login === true || boot?.central_login === true ||
-    boot?.disable_user_pass_login === 1 || boot?.disable_user_pass_login === true;
-  return { paired: false, till_open: false, ...pad, central_login, idp_logout_url: pad?.idp_logout_url ?? null };
+  const policy = centralLoginPolicy(boot, pad?.central_login);
+  return {
+    paired: false, till_open: false, ...pad, central_login: policy === true,
+    policy_error: !!pad?.policy_error || policy === null ||
+      typeof pad?.paired !== 'boolean' || typeof pad?.till_open !== 'boolean',
+    idp_logout_url: pad?.idp_logout_url ?? null,
+  };
 }
 
 const IDP_LOGOUT_STATE = 'ury_floor_idp_logout_state';
