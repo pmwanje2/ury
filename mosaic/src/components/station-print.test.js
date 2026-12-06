@@ -889,3 +889,33 @@ test("late enable response cannot undo a newer disable for the same station", as
   await vm.printKot(ticket("AFTER-SAVES"));
   assert.equal(qz.calls.prints.length, 0);
 });
+
+test("a submitted disable fences tickets through stale snapshots and superseded save responses", async () => {
+  const enabled = settings();
+  const disabled = settings({ enabled: false });
+  const { printer, qz } = await makePrinter({ serverSettings: enabled, now: () => Date.parse(enabled.enabledAt) });
+  const replies = [];
+  const vm = managerStation(printer, enabled, {
+    post: () => new Promise(resolve => replies.push(resolve)),
+    get: async () => ({ message: { KOT: [], station_device_config: enabled } }),
+  });
+  vm.masonryLoading = () => {};
+  vm.stationSettings = enabled;
+  const enable = vm.savePrintSettings();
+  vm.stationSettings = disabled;
+  const disable = vm.savePrintSettings();
+
+  await vm.printKot(ticket("JUST-SUBMITTED"));
+  await vm.fetchKOT();
+  await vm.printKot(ticket("STALE-SNAPSHOT"));
+  replies[0]({ message: enabled });
+  await enable;
+  await vm.printKot(ticket("SUPERSEDED-ENABLE"));
+  const enabledWhilePending = printer.settings.enabled;
+  replies[1]({ message: disabled });
+  await disable;
+
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(enabledWhilePending, false);
+  assert.equal(vm.serverDeviceConfig.enabled, false);
+});

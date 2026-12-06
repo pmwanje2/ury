@@ -1,6 +1,7 @@
+import importlib.util
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import frappe
 
@@ -66,12 +67,14 @@ class TestStationDispatch(TestCase):
 					)
 				method.assert_called_once_with("URY KOT", "KOT-7", "Kitchen")
 
-	def test_guest_denied_by_frappe(self):
+	@patch("importlib.util.find_spec", wraps=importlib.util.find_spec)
+	def test_guest_denied_by_frappe(self, find_spec):
 		with patch.dict(frappe.local.session, user="Guest"), self.assertRaises(frappe.PermissionError):
 			frappe.is_whitelisted(display.is_cloud_output_dispatched)
-		self.installed.assert_not_called()
+		self.assertNotIn(call("maximus_core.output.api"), find_spec.call_args_list)
 
-	def test_ticket_and_station_access_checked_before_dispatch(self):
+	@patch("importlib.util.find_spec", wraps=importlib.util.find_spec)
+	def test_ticket_and_station_access_checked_before_dispatch(self, find_spec):
 		self.kot.production = "Another Kitchen"
 		with self.assertRaises(frappe.PermissionError):
 			self.probe()
@@ -79,4 +82,4 @@ class TestStationDispatch(TestCase):
 		self.scope.side_effect = frappe.PermissionError()
 		with self.assertRaises(frappe.PermissionError):
 			self.probe()
-		self.installed.assert_not_called()
+		self.assertNotIn(call("maximus_core.output.api"), find_spec.call_args_list)

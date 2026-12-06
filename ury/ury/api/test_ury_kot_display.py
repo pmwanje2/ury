@@ -244,3 +244,26 @@ class TestLegacyStationSettings(FrappeTestCase):
                 self.assertEqual("custom_output_queue" in read.call_args.args[2], installed)
                 self.assertEqual(config["output_queue"], queue)
                 self.assertEqual(config["enabled"], not queue)
+
+    def test_disabling_network_printer_returns_disabled_station(self):
+        from ury.ury.api import ury_kot_display as api
+
+        unit = frappe.get_doc({
+            "doctype": "URY Production Unit", "name": "Kitchen", "branch": "East",
+            "production": "Kitchen", "custom_device_mode": "Network Printer",
+            "custom_primary_printer": "Kitchen RAW",
+        })
+        with (
+            patch.object(frappe, "request", None),
+            patch.object(frappe, "get_doc", return_value=unit),
+            patch.object(api, "_require_station_scope"),
+            patch.object(frappe, "has_permission", return_value=True),
+            patch.object(api, "is_kitchen_admin", return_value=True),
+            patch.object(unit, "save_device_settings") as save,
+            patch.object(frappe, "get_meta"),
+            patch.object(frappe.db, "get_value", side_effect=lambda *args, **kwargs: unit.as_dict()),
+        ):
+            result = api.save_station_device_config("Kitchen", {"enabled": False, "printer": "Kitchen RAW"})
+        save.assert_called_once()
+        self.assertIs(result["enabled"], False)
+        self.assertEqual(result["device_mode"], "KDS Display")
