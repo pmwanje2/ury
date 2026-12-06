@@ -500,6 +500,7 @@ def process_items_for_kot(
             ROUTING_NOT_CONFIGURED,
             _("Configure a kitchen station for POS Profile {0}.").format(pos_profile.name),
             item_code=code,
+            no_branch_stations=True,
             item_name=item.get("item_name"),
             item_group=frappe.db.get_value("Item", code, "item_group") if code else None,
             branch=pos_profile.branch,
