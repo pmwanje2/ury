@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -633,3 +636,111 @@ class TestStationTransactions(FrappeTestCase):
 
     def test_overlapping_unmappings(self):
         self.check_overlap("unmap")
+
+    def check_simultaneous(self, operation, mode):
+        from ury.ury.api import ury_kot_routing_coverage as coverage
+
+        site = real_frappe.local.site
+        sites_path = str(Path(real_frappe.local.sites_path).resolve())
+        barrier = Barrier(2, timeout=15)
+        hook = "check_station_deletion" if operation == "delete" else "stash_station"
+        guard = getattr(coverage, hook)
+
+        def meet_at_guard(doc):
+            # Frappe has locked each worker's own document before entering this hook.
+            barrier.wait()
+            return guard(doc)
+
+        def worker(index):
+            real_frappe.init(site, sites_path=sites_path)
+            try:
+                real_frappe.connect()
+                real_frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                real_frappe.db.rollback()
+                self.assertCountEqual(resolve_production_units(self.branch, self.company, self.branch), self.stations)
+                try:
+                    self.mutate(index, operation)
+                except real_frappe.ValidationError as exc:
+                    real_frappe.db.rollback()
+                    self.assertIn("MENU-ITEM-NO-STATION", str(exc))
+                    return "blocked"
+                real_frappe.db.commit()
+                warnings = [m for m in real_frappe.local.message_log if m.get("indicator") == "orange"
+                            and "MENU-ITEM-NO-STATION" in m.get("message", "")]
+                return "warned" if warnings else "committed"
+            finally:
+                real_frappe.destroy()
+
+        db_class = type(real_frappe.local.db)
+        connect = db_class.get_connection
+        connection_ids = []
+
+        def track_connection(db):
+            conn = connect(db)
+            connection_ids.append(conn.thread_id())
+            return conn
+
+        with (patch.object(db_class, "get_connection", track_connection), patch.object(coverage, hook, meet_at_guard), patch.object(coverage, "guard_mode", return_value=mode),
+              ThreadPoolExecutor(max_workers=2) as pool):
+            results = list(pool.map(worker, (0, 1)))
+        open_ids = {row["Id"] for row in real_frappe.db.sql("SHOW PROCESSLIST", as_dict=True)}
+        self.assertGreaterEqual(len(connection_ids), 2)
+        self.assertFalse(open_ids.intersection(connection_ids), "worker or coverage reader still connected")
+        self.assertCountEqual(results, ["committed", "blocked" if mode == "Block" else "warned"])
+        real_frappe.db.rollback()
+        if mode == "Block":
+            winner = results.index("committed")
+            self.assertEqual(resolve_production_units(self.branch, self.company, self.branch), [self.stations[1 - winner]])
+
+    def test_simultaneous_deletes_block(self):
+        self.check_simultaneous("delete", "Block")
+
+    def test_simultaneous_disables_block(self):
+        self.check_simultaneous("disable", "Block")
+
+    def test_simultaneous_unmappings_block(self):
+        self.check_simultaneous("unmap", "Block")
+
+    def test_simultaneous_deletes_warn(self):
+        self.check_simultaneous("delete", "Warn")
+
+    def test_simultaneous_disables_warn(self):
+        self.check_simultaneous("disable", "Warn")
+
+    def test_simultaneous_unmappings_warn(self):
+        self.check_simultaneous("unmap", "Warn")
+
+    def test_prior_uncommitted_deletion_is_visible(self):
+        self.mutate(0, "delete")
+        with self.assertRaisesRegex(real_frappe.ValidationError, "MENU-ITEM-NO-STATION"):
+            self.mutate(1, "delete")
+
+    def test_prior_uncommitted_unmapping_is_visible(self):
+        self.mutate(0, "unmap")
+        with self.assertRaisesRegex(real_frappe.ValidationError, "MENU-ITEM-NO-STATION"):
+            self.mutate(1, "delete")
+
+    def test_prior_uncommitted_insert_can_cover_both_deletes(self):
+        doc = real_frappe.new_doc("URY Production Unit")
+        doc.update(dict(production=self.branch + " C", enabled=1, branch=self.branch, department=self.branch))
+        doc.append("item_groups", {"item_group": self.group})
+        doc.insert()
+        self.mutate(0, "delete")
+        self.mutate(1, "delete")
+        self.assertEqual(resolve_production_units(self.branch, self.company, self.branch), [doc.name])
+
+    def test_rolled_back_unmapping_does_not_hide_station(self):
+        real_frappe.db.savepoint("before_station_edit")
+        self.mutate(0, "unmap")
+        real_frappe.db.rollback(save_point="before_station_edit")
+        self.mutate(1, "delete")
+        self.assertEqual(resolve_production_units(self.branch, self.company, self.branch), [self.stations[0]])
+
+    def test_prior_uncommitted_reenable_restores_coverage(self):
+        real_frappe.db.set_value("URY Production Unit", self.stations[0], "enabled", 0)
+        real_frappe.db.commit()
+        first = real_frappe.get_doc("URY Production Unit", self.stations[0])
+        first.enabled = 1
+        first.save(ignore_version=True)
+        self.mutate(1, "delete")
+        self.assertEqual(resolve_production_units(self.branch, self.company, self.branch), [self.stations[0]])
