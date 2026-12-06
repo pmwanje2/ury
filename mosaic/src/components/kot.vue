@@ -720,7 +720,8 @@ export default {
       allDayExpanded: true,
       bumpingExpo: {},
       serverDeviceConfig: null,
-      stationSaveCounter: 0,
+      latestSubmittedSaveRevision: 0,
+      pendingDisableStation: null,
       appliedStationSaveRevision: 0,
       heartbeatInterval: null,
     };
@@ -809,6 +810,14 @@ export default {
         this.stationSettings.backupHost = "";
       }
     },
+    applyStationDeviceConfig(config) {
+      this.serverDeviceConfig = this.pendingDisableStation === this.production
+        ? { ...config, enabled: false }
+        : config;
+      if (this.stationPrinter?.hydrateFromServer) {
+        this.stationSettings = this.stationPrinter.hydrateFromServer(this.serverDeviceConfig);
+      }
+    },
     savePrintSettings() {
       if (!this.canManagePrintSettings) return;
       try {
@@ -820,18 +829,27 @@ export default {
         if (this.call && typeof this.call.post === "function" && this.production) {
           const printer = this.stationPrinter;
           const production = this.production;
-          const saveRevision = ++this.stationSaveCounter;
+          const config = JSON.stringify(this.stationSettings);
+          const saveRevision = ++this.latestSubmittedSaveRevision;
+          const isCurrentSave = () => printer === this.stationPrinter && production === this.production &&
+            saveRevision === this.latestSubmittedSaveRevision;
+
+          if (!next.enabled) {
+            this.pendingDisableStation = production;
+            this.applyStationDeviceConfig(this.serverDeviceConfig || this.stationSettings);
+          }
           return this.call.post("ury.ury.api.ury_kot_display.save_station_device_config", {
-            production_unit: this.production,
-            config: JSON.stringify(this.stationSettings),
+            production_unit: production, config,
           }).then(({ message }) => {
-            if (printer === this.stationPrinter && production === this.production &&
-                saveRevision > this.appliedStationSaveRevision && typeof message?.enabled === "boolean") {
-              this.appliedStationSaveRevision = saveRevision;
-              this.serverDeviceConfig = message;
-              this.stationSettings = printer.hydrateFromServer(message);
-            }
-          }).catch(error => { this.printError = kitchenErrorMessage(error, t("Settings saved on this device only.")); });
+            if (!isCurrentSave() || typeof message?.enabled !== "boolean") return;
+            this.appliedStationSaveRevision = saveRevision;
+            this.pendingDisableStation = null;
+            this.applyStationDeviceConfig(message);
+          }).catch(error => {
+            if (isCurrentSave()) this.printError = kitchenErrorMessage(error, t("Settings saved on this device only."));
+          }).finally(() => {
+            if (isCurrentSave()) this.pendingDisableStation = null;
+          });
         }
       } catch (error) {
         this.stationSettingsError = clientMessage(error.message || t("Could not load printer settings."));
@@ -1032,10 +1050,7 @@ export default {
               else this.heldFireRows = [];
               // A save completed during this snapshot owns the station configuration.
               if (result.message.station_device_config && stationSaveRevision === this.appliedStationSaveRevision) {
-                this.serverDeviceConfig = result.message.station_device_config;
-                if (this.stationPrinter && typeof this.stationPrinter.hydrateFromServer === "function") {
-                  this.stationSettings = this.stationPrinter.hydrateFromServer(this.serverDeviceConfig);
-                }
+                this.applyStationDeviceConfig(result.message.station_device_config);
               }
               this.kot_channel = `kot_update_${this.branch}_${this.production}`;
               this.kot_error_channel = `kot_error_${this.branch}_${this.production}`;

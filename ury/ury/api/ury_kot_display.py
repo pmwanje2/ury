@@ -752,6 +752,9 @@ def record_station_heartbeat(production_unit):
     return {"production_unit": production_unit, "last_heartbeat": str(now_dt)}
 
 
+_PRINT_ENABLED_DEVICE_MODES = ("Network Printer", "KDS + Auto Print")
+
+
 def _extract_station_device_config(production_unit):
     if not production_unit or not isinstance(production_unit, str):
         return None
@@ -806,7 +809,7 @@ def _extract_station_device_config(production_unit):
         "device_mode": device_mode,
         "printer_transport": transport,
         "output_queue": output_queue,
-        "enabled": not output_queue and device_mode in ("Network Printer", "KDS + Auto Print") and bool(primary),
+        "enabled": not output_queue and device_mode in _PRINT_ENABLED_DEVICE_MODES and bool(primary),
         "printer": primary_target["printer"],
         "host": primary_target["host"],
         "port": primary_target["port"],
@@ -987,7 +990,7 @@ def save_station_device_config(production_unit, config):
     if enabled:
         unit_doc.custom_device_mode = "KDS + Auto Print"
         unit_doc.custom_printer_transport = "QZ Tray"
-    elif getattr(unit_doc, "custom_device_mode", None) == "KDS + Auto Print":
+    elif getattr(unit_doc, "custom_device_mode", None) in _PRINT_ENABLED_DEVICE_MODES:
         unit_doc.custom_device_mode = "KDS Display"
     unit_doc.save_device_settings()
     return _extract_station_device_config(production_unit)
