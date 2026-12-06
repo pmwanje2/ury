@@ -260,6 +260,65 @@ class TestVoidReportingReview(unittest.TestCase):
         self.assertCountEqual([(r["invoice"], r.get("source")) for r in rows],
                               [("A", "Legacy Reconstructed")] * 2 + [("A", None)] * 2 + [("B", None)])
 
+    def ticket(self, name, time, count=1):
+        self.evidence["URY KOT"] = [dict(invoice="A", name=name, type="Partially cancelled",
+                                         creation="2026-01-01 " + time)]
+        self.evidence["URY KOT Items"] = [dict(parent=name, item="Tea", cancelled_qty=1) for _ in range(count)]
+
+    def test_later_approved_void_after_restore_preserves_earlier_removal(self):
+        self.near_cutover()
+        early = self.removed("05:59:58", "child", "tea")
+        restored = dict(docname="A", owner="C", creation="2026-01-01 05:59:59",
+                        data={"added": early["data"]["removed"]})
+        self.versions = [restored, early]
+        late = "2026-01-01 06:00:01"
+        self.events = [dict(invoice="A", event_time=late, void_type="Item Void", item_code="Tea",
+                            invoice_item="child", line_key="tea", qty_voided=1, authorisation_log="LOG")]
+        self.evidence["POS Authorisation Log"] = [dict(reference_name="A", name="LOG", event_time=late,
+            privilege="void_sent_item", claim_values={"item_code": "Tea"}, approver="M", requester="C")]
+        rows, _, _ = self.read()
+        self.assertCountEqual([(r["event_time"], r.get("authorisation_log")) for r in rows],
+                              [(early["creation"], None), (late, "LOG")])
+
+    def test_day_close_values_canonical_cancel_at_taxed_header_plus_prior_void(self):
+        self.near_cutover()
+        self.headers[0].update(docstatus=2, grand_total=110, posting_date="2026-01-01",
+                               modified="2026-01-01 07:00:00")
+        self.versions = [self.removed("05:30:00", "tea")]
+        self.events = [dict(invoice="A", event_time="2026-01-01 07:00:00", void_type="Cancelled Check",
+                            voided_amount=100, tax_amount=10, qty_voided=1)]
+        summary = self.service.day_summary("West", "2026-01-01")
+        self.assertEqual((summary["total_void_value"], summary["item_void_count"],
+                          summary["cancelled_check_count"], summary["count"]), (115, 1, 1, 2))
+
+    def test_unkeyed_ticket_preserves_unknown_value_and_separate_canonical_ticket(self):
+        self.near_cutover()
+        for when in ("06:00:01", "05:59:59"):
+            with self.subTest(version_time=when):
+                removal = self.removed(when, "child-B", "line-B")
+                self.versions = [removal]
+                self.ticket("K-A", "05:59:58")
+                self.events = [dict(invoice="A", event_time=removal["creation"], void_type="Item Void",
+                                    item_code="Tea", line_key="line-B", qty_voided=1, voided_amount=5, kot="K-B")]
+                rows, _, _ = self.read()
+                self.assertCountEqual([(r.get("line_key"), r["kot"], r.get("voided_amount")) for r in rows],
+                                      [(None, "K-A", None), ("line-B", "K-B", 5)])
+
+    def test_identical_unkeyed_ticket_items_overlap_two_version_children(self):
+        self.near_cutover()
+        removal = self.removed("05:30:00", "tea-1")
+        removal["data"]["removed"].extend(self.removed("05:30:00", "tea-2")["data"]["removed"])
+        self.versions = [removal]
+        for ticket_count in (1, 2, 3):
+            with self.subTest(ticket_count=ticket_count):
+                self.ticket("K", "05:30:01", count=ticket_count)
+                rows, _, _ = self.read()
+                self.assertCountEqual([(r.get("invoice_item"), r.get("voided_amount")) for r in rows],
+                                      [("tea-1", 5), ("tea-2", 5)] + [(None, None)] * max(ticket_count - 2, 0))
+
+                if ticket_count == 1:
+                    self.assertFalse(any(r.get("kot") for r in rows))
+
     def test_role_scoped_reader(self):
         for role in ["Accounts Manager", "Accounts User", "Auditor", "System Manager", "Manager", "URY Admin", "URY Manager"]:
             with self.subTest(role=role):
