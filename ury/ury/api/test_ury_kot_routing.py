@@ -284,7 +284,7 @@ class TestResolveProductionUnits(FrappeTestCase):
         self.assertEqual(ctx2.exception.reason_code, ROUTING_NOT_CONFIGURED)
 
 
-class TestDisabledStationGroupAddition(FrappeTestCase):
+class StationRoutingTestCase(FrappeTestCase):
     """Save a station against real menu rows and the same group tree used by KOT."""
 
     def setUp(self):
@@ -317,6 +317,8 @@ class TestDisabledStationGroupAddition(FrappeTestCase):
         fields.update(name=name, modified=real_frappe.utils.now())
         real_frappe.db.bulk_insert(doctype, list(fields), [tuple(fields.values())])
 
+
+class TestDisabledStationGroupAddition(StationRoutingTestCase):
     def add_mapping(self, group, target=None):
         self.assertEqual(resolve_production_units(self.item, self.company, self.branch), [self.kitchen])
         doc = real_frappe.get_doc("URY Production Unit", self.station)
@@ -375,3 +377,104 @@ class TestDisabledStationGroupAddition(FrappeTestCase):
 
     def test_warn_allows_working_backup_without_warning(self):
         self.check_working_backup("Warn")
+
+
+class TestStationOverrideAndDeletion(StationRoutingTestCase):
+    def route(self, **scope):
+        return resolve_production_units(self.item, self.company, self.branch, **scope)
+
+    def override(self, target, **scope):
+        self.insert("URY Routing Override", "_Test Scoped Route", active=1, priority=10,
+                    branch=self.branch, item=self.item, target_production_unit=target, **scope)
+        self.assertEqual(self.route(), [self.kitchen])
+        self.assertEqual(self.route(**scope), [target])
+
+    def disable(self, station, backup=None):
+        doc = real_frappe.get_doc("URY Production Unit", station)
+        doc.enabled = 0
+        doc.custom_failover_production_unit = backup
+        doc.save()
+
+    def check_guard(self, mode, action, loses_route=True):
+        real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", mode)
+        start = len(real_frappe.local.message_log)
+        if loses_route and mode == "Block":
+            with self.assertRaisesRegex(real_frappe.ValidationError, "MENU-ITEM-NO-STATION.*Breakfast Plate"):
+                action()
+        else:
+            action()
+            messages = [m for m in real_frappe.local.message_log[start:]
+                        if "MENU-ITEM-NO-STATION" in m.get("message", "")]
+            if loses_route:
+                self.assertTrue(any(m.get("indicator") == "orange" and self.item in m["message"] for m in messages))
+            else:
+                self.assertEqual(messages, [])
+
+    def test_block_disabling_delivery_override_station(self):
+        self.override(self.backup, order_type="Delivery")
+        self.check_guard("Block", lambda: self.disable(self.backup))
+
+    def test_warn_disabling_scoped_override_station(self):
+        scope = dict(room="Patio", pos_profile="Takeaway", order_type="Delivery")
+        self.override(self.backup, **scope)
+        self.check_guard("Warn", lambda: self.disable(self.backup))
+        self.assertEqual(self.route(), [self.kitchen])
+        with self.assertRaises(RoutingError) as error:
+            self.route(**scope)
+        self.assertEqual(error.exception.reason_code, PRODUCTION_UNIT_DISABLED)
+
+    def check_scoped_backup(self, mode):
+        self.override(self.backup, room="Patio")
+        self.check_guard(mode, lambda: self.disable(self.backup, self.kitchen), loses_route=False)
+        self.assertEqual(self.route(room="Patio"), [self.kitchen])
+
+    def test_block_allows_scoped_failover(self):
+        self.check_scoped_backup("Block")
+
+    def test_warn_allows_scoped_failover(self):
+        self.check_scoped_backup("Warn")
+
+    def test_block_changing_backup_of_scoped_override(self):
+        self.override(self.backup, pos_profile="Takeaway")
+        self.disable(self.backup, self.kitchen)
+        self.assertEqual(self.route(pos_profile="Takeaway"), [self.kitchen])
+        self.check_guard("Block", lambda: self.disable(self.backup, self.station))
+
+    def test_block_deleting_scoped_override_target(self):
+        self.override(self.backup, order_type="Delivery")
+        self.check_guard("Block", lambda: real_frappe.delete_doc("URY Production Unit", self.backup))
+        self.assertEqual(self.route(order_type="Delivery"), [self.backup])
+
+    def test_warn_deleting_scoped_override_target(self):
+        self.override(self.backup, order_type="Delivery")
+        # A forced delete bypasses Frappe's separate backlink restriction and still invokes on_trash.
+        self.check_guard("Warn", lambda: real_frappe.delete_doc("URY Production Unit", self.backup, force=True))
+        self.assertEqual(self.route(), [self.kitchen])
+        with self.assertRaises(RoutingError) as error:
+            self.route(order_type="Delivery")
+        self.assertEqual(error.exception.reason_code, ROUTING_NOT_CONFIGURED)
+
+    def test_block_deleting_only_group_station(self):
+        self.assertEqual(self.route(), [self.kitchen])
+        self.check_guard("Block", lambda: real_frappe.delete_doc("URY Production Unit", self.kitchen))
+        self.assertEqual(self.route(), [self.kitchen])
+
+    def test_warn_deleting_only_group_station(self):
+        self.assertEqual(self.route(), [self.kitchen])
+        self.check_guard("Warn", lambda: real_frappe.delete_doc("URY Production Unit", self.kitchen))
+        with self.assertRaises(RoutingError) as error:
+            self.route()
+        self.assertEqual(error.exception.reason_code, ROUTING_NOT_CONFIGURED)
+
+    def check_delete_with_remaining_mapping(self, mode, group):
+        self.insert("URY Production Item Groups", "_Test Second Mapping", parent=self.backup,
+                    parenttype="URY Production Unit", parentfield="item_groups", item_group=group)
+        self.assertIn(self.backup, self.route())
+        self.check_guard(mode, lambda: real_frappe.delete_doc("URY Production Unit", self.backup), loses_route=False)
+        self.assertEqual(self.route(), [self.kitchen])
+
+    def test_block_allows_deletion_with_parent_group_fallback(self):
+        self.check_delete_with_remaining_mapping("Block", self.eggs)
+
+    def test_warn_allows_deletion_with_other_station_on_same_group(self):
+        self.check_delete_with_remaining_mapping("Warn", self.food)
