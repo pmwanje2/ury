@@ -1,7 +1,9 @@
-from datetime import datetime, timedelta
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 import frappe
 
@@ -21,8 +23,9 @@ class TestStationOutput(TestCase):
         self.api.has_permission.return_value = True
         self.api.db.exists.return_value = True
         self.api.utils.get_system_timezone.return_value = "America/New_York"
-        self.now = datetime(2026, 12, 6, 10)
-        self.api.utils.now_datetime.return_value = self.now
+        self.clock = self.enterContext(patch.object(display, "datetime", create=True))
+        self.now = datetime(2026, 12, 6, 10, tzinfo=timezone.utc)
+        self.set_clock(self.now)
         self.queue = frappe._dict(status="Active", last_heartbeat_at=self.now, heartbeat_timeout_seconds=60,
                                   device_uri="private")
         self.item = frappe._dict(name="I", queue="Q", reference_doctype="URY KOT", reference_name="K",
@@ -56,30 +59,63 @@ class TestStationOutput(TestCase):
                          attempt_count=2, failure_code="paper_out", reprint_allowed=True))
         self.assertNotIn("private", str(result))
 
+    def set_clock(self, now_utc):
+        self.clock.now.return_value = now_utc
+        site_zone = ZoneInfo("America/New_York")
+        self.api.utils.now_datetime.return_value = now_utc.astimezone(site_zone).replace(tzinfo=None)
+
     def test_health(self):
         for status, age, online in [("Active", 10, True), ("Active", 61, False), ("Paused", 5, True)]:
             self.queue.update(status=status, last_heartbeat_at=self.now - timedelta(seconds=age))
             result = display.get_station_output_queue_status("Kitchen")
             self.assertEqual((result["queue_status"], result["agent_online"]), (status, online))
 
-    def assert_heartbeat_online(self, heartbeat, now, expected):
+    def assert_heartbeat_online(self, heartbeat, now_utc, expected):
         self.queue.last_heartbeat_at = heartbeat
-        self.api.utils.now_datetime.return_value = now
+        self.set_clock(now_utc)
         result = display.get_station_output_queue_status("Kitchen")
         self.assertEqual(result["agent_online"], expected)
 
-    def test_spring_forward_heartbeat(self):
-        self.assert_heartbeat_online(datetime(2026, 3, 8, 1, 59, 50), datetime(2026, 3, 8, 3, 0, 10), True)
+    def test_naive_utc_across_spring_forward(self):
+        # 01:59:50 EST to 03:00:10 EDT.
+        self.assert_heartbeat_online("2026-03-08 06:59:50", datetime(2026, 3, 8, 7, 0, 10, tzinfo=timezone.utc), True)
 
-    def test_fall_back_heartbeat(self):
-        now = datetime(2026, 11, 1, 1, 0, 10, fold=1)
-        self.assert_heartbeat_online(datetime(2026, 11, 1, 1, 59, 50), now, True)
-        # With no saved offset S2 interprets ambiguous wall times as the first occurrence.
-        self.assert_heartbeat_online(datetime(2026, 11, 1, 1, 0, 0), now, False)
+    def test_naive_utc_across_fall_back(self):
+        # First 01:59:50 (EDT) to second 01:00:10 (EST).
+        self.assert_heartbeat_online(datetime(2026, 11, 1, 5, 59, 50),
+                                     datetime(2026, 11, 1, 6, 0, 10, tzinfo=timezone.utc), True)
+
+    def test_naive_utc_during_second_fall_back_hour(self):
+        self.assert_heartbeat_online(datetime(2026, 11, 1, 6, 30),
+                                     datetime(2026, 11, 1, 6, 30, 10, tzinfo=timezone.utc), True)
+
+    def test_second_fall_back_hour_mariadb_datetime_round_trip(self):
+        db = getattr(frappe.local, "db", None)
+        if db is None or db.db_type != "mariadb":
+            self.skipTest("Requires an initialized MariaDB site")
+        # A connection-local table exercises the actual DATETIME encoder and decoder
+        # without requiring maximus_core or modifying the site's queue records.
+        written = datetime(2026, 11, 1, 6, 30)
+        with closing(db.get_connection()) as connection, closing(connection.cursor()) as cursor:
+            cursor.execute("CREATE TEMPORARY TABLE heartbeat_test (last_heartbeat_at DATETIME(6))")
+            cursor.execute("INSERT INTO heartbeat_test VALUES (%s)", (written,))
+            cursor.execute("SELECT last_heartbeat_at FROM heartbeat_test")
+            stored, = cursor.fetchone()
+        self.assertEqual(stored, written)
+        self.assertIsNone(stored.tzinfo)
+        self.assert_heartbeat_online(stored, datetime(2026, 11, 1, 6, 30, 10, tzinfo=timezone.utc), True)
+
+    def test_heartbeat_timeout_boundaries(self):
+        for age, expected in ((0, True), (59, True), (-1, False), (60, False), (61, False)):
+            with self.subTest(age=age):
+                stored = (self.now - timedelta(seconds=age)).replace(tzinfo=None)
+                self.assert_heartbeat_online(stored, self.now, expected)
 
     def test_aware_heartbeat_preserves_its_offset(self):
-        heartbeat = datetime.fromisoformat("2026-11-01T01:00:00-05:00")
-        self.assert_heartbeat_online(heartbeat, datetime(2026, 11, 1, 1, 0, 10, fold=1), True)
+        value = "2026-11-01T01:30:00-05:00"
+        for heartbeat in (value, datetime.fromisoformat(value)):
+            with self.subTest(heartbeat=heartbeat):
+                self.assert_heartbeat_online(heartbeat, datetime(2026, 11, 1, 6, 30, 10, tzinfo=timezone.utc), True)
 
     def test_legacy_and_missing_doctypes(self):
         self.station.custom_output_queue = ""
