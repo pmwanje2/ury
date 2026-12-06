@@ -33,6 +33,24 @@ class SettledBills(unittest.TestCase):
         self.assertTrue(callable(fn), f'Missing closed-bill API: {name}')
         return fn
 
+    def test_spanning_check_detail_and_settled_search(self):
+        from ury.ury_pos.void_events import get_check_void_lines
+
+        self.doc.creation = "2026-01-01 05:00:00"
+        self.f.db.get_default.return_value = "2026-01-01 06:00:00"
+        version = frappe._dict(docname=self.doc.name, owner="C", creation="2026-01-01 05:30:00",
+                               data={"removed": [["items", dict(name="row", item_code="Tea", qty=1, rate=5)]]})
+        event = frappe._dict(invoice=self.doc.name, void_type="Item Void", item_code="Soup",
+                             event_time="2026-01-01 07:00:00", voided_amount=10)
+        self.f.get_all.side_effect = lambda dt, **kw: {"Version": [version], "POS Void Event": [event]}.get(dt, [])
+        for endpoint, lines in (
+            ("check lines", get_check_void_lines(self.doc.name)),
+            ("closed check", api.get_closed_check(self.doc.name)["voided_items"]),
+            ("settled search", api.search_settled_bills()[0]["voided_items"]),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertCountEqual([row["item_code"] for row in lines], ["Tea", "Soup"])
+
     def test_previous_shift_and_on_account(self):
         rows = self.endpoint('search_settled_bills')(branch='West', date_from='2026-11-01',
             date_to='2026-11-07', bill_no='INV', table='1', pos_profile='Bar')

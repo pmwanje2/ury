@@ -138,6 +138,7 @@ class TestVoidReportingReview(unittest.TestCase):
         self.headers = []
         self.versions = []
         self.events = []
+        self.evidence = {}
         self.all = self.enterContext(patch.object(self.framework, "get_all", side_effect=self.fetch))
 
     def fetch(self, dt, filters=None, **kw):
@@ -145,7 +146,7 @@ class TestVoidReportingReview(unittest.TestCase):
         class Row(dict):
             __getattr__ = dict.get
         values = {"Branch": [dict(name="West", company="Co")], "Version": self.versions,
-                  "POS Invoice": self.headers}.get(dt, [])
+                  "POS Invoice": self.headers, **self.evidence}.get(dt, [])
         if dt == "POS Void Event":
             values = self.events
             if kw.get("pluck"):
@@ -190,6 +191,74 @@ class TestVoidReportingReview(unittest.TestCase):
         self.cutover_fixture()
         summary = self.service.day_summary("West", "2026-01-01")
         self.assertEqual((summary["count"], summary["total_void_value"]), (3, 15))
+
+    def near_cutover(self):
+        self.headers = [dict(name="A", creation="2026-01-01 05:00:00", docstatus=0)]
+        self.framework.db.get_default.return_value = "2026-01-01 06:00:00"
+
+    def removed(self, time, child, key=None):
+        item = dict(name=child, reservation_line_key=key, item_code="Tea", qty=1, rate=5)
+        return dict(docname="A", creation="2026-01-01 " + time, owner="C", data={"removed": [["items", item]]})
+
+    def test_cancelled_check_header_value_plus_earlier_reduction(self):
+        self.near_cutover()
+        self.headers[0].update(docstatus=2, modified="2026-01-01 05:40:00", grand_total=110,
+                               posting_date="2026-01-01")
+        self.versions = [self.removed("05:30:00", "old")]
+        self.evidence["POS Invoice Item"] = [dict(parent="A", name="sale", item_code="Cake", qty=1, rate=100)]
+        summary = self.service.day_summary("West", "2026-01-01")
+        self.assertEqual((summary["item_void_count"], summary["cancelled_check_count"],
+                          summary["total_void_value"]), (1, 1, 115))
+
+    def test_pre_cutover_ticket_survives_nearby_version_on_other_line(self):
+        self.near_cutover()
+        self.versions = [self.removed("06:00:01", "b", "line-B")]
+        self.evidence["URY KOT"] = [dict(invoice="A", name="K", type="Partially cancelled",
+                                         creation="2026-01-01 05:59:58")]
+        self.evidence["URY KOT Items"] = [dict(parent="K", item="Tea", reservation_line_key="line-A",
+                                               cancelled_qty=1)]
+        rows, _, _ = self.read()
+        self.assertEqual([(r["line_key"], r["kot"]) for r in rows], [("line-A", "K")])
+
+    def test_conflicting_child_ids_do_not_match_across_cutover(self):
+        self.near_cutover()
+        self.versions = [self.removed("05:59:58", "child-A")]
+        self.events = [dict(invoice="A", event_time="2026-01-01 06:00:01", void_type="Item Void",
+                            item_code="Tea", invoice_item="child-B", qty_voided=1)]
+        rows, _, _ = self.read()
+        self.assertCountEqual([r["invoice_item"] for r in rows], ["child-A", "child-B"])
+
+    def test_repeated_reduction_after_restore_matches_its_own_version(self):
+        self.near_cutover()
+        self.versions = [self.removed("06:00:01", "a", "line-A"),
+                         dict(docname="A", creation="2026-01-01 05:59:59", owner="C",
+                              data={"added": [["items", dict(name="a", item_code="Tea", qty=1)]]}),
+                         self.removed("05:59:58", "a", "line-A")]
+        self.events = [dict(invoice="A", event_time="2026-01-01 06:00:01", void_type="Item Void",
+                            item_code="Tea", line_key="line-A", qty_voided=1)]
+        rows, _, _ = self.read()
+        self.assertCountEqual([r["event_time"] for r in rows], ["2026-01-01 05:59:58", "2026-01-01 06:00:01"])
+
+    def test_site_time_and_offset_cutover_equality(self):
+        self.near_cutover()
+        self.framework.db.get_default.return_value = "2026-01-01 03:00:00+00:00"
+        self.versions = [self.removed("06:00:00", "boundary"), self.removed("05:59:00", "recorded"),
+                         self.removed("04:58:00+02:00", "earlier")]
+        self.events = [dict(invoice="A", event_time="2026-01-01 03:59:00+01:00", void_type="Item Void",
+                            item_code="Tea", invoice_item="recorded", qty_voided=1)]
+        rows, _, _ = self.read()
+        self.assertCountEqual([r["invoice_item"] for r in rows], ["recorded", "earlier"])
+        self.assertFalse(self.service.void_events.before_cutover({"creation": "2026-01-01 06:00:00"},
+                                                                self.framework.db.get_default.return_value))
+
+    def test_unset_cutover_merges_mixed_and_canonical_only_checks(self):
+        self.cutover_fixture()
+        self.framework.db.get_default.return_value = None
+        self.headers.append(dict(name="B", creation="2026-01-01", docstatus=0))
+        self.events.append(dict(invoice="B", void_type="Item Void", item_code="Cake", voided_amount=8))
+        rows, _, _ = self.read()
+        self.assertCountEqual([(r["invoice"], r.get("source")) for r in rows],
+                              [("A", "Legacy Reconstructed")] * 2 + [("A", None)] * 2 + [("B", None)])
 
     def test_role_scoped_reader(self):
         for role in ["Accounts Manager", "Accounts User", "Auditor", "System Manager", "Manager", "URY Admin", "URY Manager"]:
