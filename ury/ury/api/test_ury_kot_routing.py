@@ -282,3 +282,96 @@ class TestResolveProductionUnits(FrappeTestCase):
         with self.assertRaises(RoutingError) as ctx2:
             resolve_production_units(item_code="ITEM-1", company="URY Co", branch=None)
         self.assertEqual(ctx2.exception.reason_code, ROUTING_NOT_CONFIGURED)
+
+
+class TestDisabledStationGroupAddition(FrappeTestCase):
+    """Save a station against real menu rows and the same group tree used by KOT."""
+
+    def setUp(self):
+        super().setUp()
+        real_frappe.db.savepoint("station_group_addition")
+        self.addCleanup(real_frappe.db.rollback, save_point="station_group_addition")
+        self.company = real_frappe.db.get_value("Company", {}, "name")
+        self.branch = "_Test Group Addition"
+        self.food, self.breakfast, self.eggs = ("_Test Route Food", "_Test Route Breakfast", "_Test Route Eggs")
+        self.kitchen, self.station, self.backup = ("_Test Parent Kitchen", "_Test Closed Kitchen", "_Test Relief Kitchen")
+        self.insert("Branch", self.branch, branch=self.branch, company=self.company)
+        self.insert("URY Production Department", self.branch, branch=self.branch, company=self.company)
+        left = real_frappe.db.sql("select coalesce(max(rgt), 0) + 1 from `tabItem Group`")[0][0]
+        self.insert("Item Group", self.food, lft=left, rgt=left + 5)
+        self.insert("Item Group", self.breakfast, parent_item_group=self.food, lft=left + 1, rgt=left + 4)
+        self.insert("Item Group", self.eggs, parent_item_group=self.breakfast, lft=left + 2, rgt=left + 3)
+        self.item = "_Test Breakfast Plate"
+        self.insert("Item", self.item, item_code=self.item, item_group=self.eggs)
+        self.insert("URY Menu", self.branch, enabled=1, branch=self.branch)
+        self.insert("URY Menu Item", self.item, parent=self.branch, parenttype="URY Menu",
+                    parentfield="items", item=self.item, disabled=0)
+        for name in (self.kitchen, self.station, self.backup):
+            self.insert("URY Production Unit", name, production=name, enabled=int(name != self.station),
+                        branch=self.branch, department=self.branch)
+        self.insert("URY Production Item Groups", self.food, parent=self.kitchen,
+                    parenttype="URY Production Unit", parentfield="item_groups", item_group=self.food)
+
+    @staticmethod
+    def insert(doctype, name, **fields):
+        fields.update(name=name, modified=real_frappe.utils.now())
+        real_frappe.db.bulk_insert(doctype, list(fields), [tuple(fields.values())])
+
+    def add_mapping(self, group, target=None):
+        self.assertEqual(resolve_production_units(self.item, self.company, self.branch), [self.kitchen])
+        doc = real_frappe.get_doc("URY Production Unit", self.station)
+        if target:
+            # The failover is already configured before the mapping edit.
+            real_frappe.db.set_value(doc.doctype, doc.name, "custom_failover_production_unit", target)
+            doc.reload()
+        doc.append("item_groups", {"item_group": group})
+        doc.save()
+
+    def test_block_more_specific_mapping_without_failover(self):
+        real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", "Block")
+        with self.assertRaisesRegex(real_frappe.ValidationError, "MENU-ITEM-NO-STATION.*Breakfast Plate"):
+            self.add_mapping(self.eggs)
+
+    def test_block_more_specific_mapping_with_disabled_backup(self):
+        real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", "Block")
+        real_frappe.db.set_value("URY Production Unit", self.backup, "enabled", 0)
+        with self.assertRaisesRegex(real_frappe.ValidationError, "MENU-ITEM-NO-STATION.*Breakfast Plate"):
+            self.add_mapping(self.eggs, self.backup)
+
+    def test_cyclic_backup_is_rejected_on_station_save(self):
+        real_frappe.db.set_value("URY Production Unit", self.backup,
+                                 {"enabled": 0, "custom_failover_production_unit": self.station})
+        with self.assertRaisesRegex(real_frappe.ValidationError, "ROUTING-FAILOVER-CYCLE"):
+            self.add_mapping(self.eggs, self.backup)
+
+    def check_warning(self, target=None):
+        real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", "Warn")
+        start = len(real_frappe.local.message_log)
+        self.add_mapping(self.breakfast, target)
+        self.assertTrue(any(message.get("indicator") == "orange" and
+                            "MENU-ITEM-NO-STATION" in message.get("message", "")
+                            for message in real_frappe.local.message_log[start:]))
+        with self.assertRaises(RoutingError) as error:
+            resolve_production_units(self.item, self.company, self.branch)
+        self.assertEqual(error.exception.reason_code, PRODUCTION_UNIT_DISABLED)
+
+    def test_warn_nearer_mapping_without_failover(self):
+        self.check_warning()
+
+    def test_warn_nearer_mapping_with_disabled_backup(self):
+        real_frappe.db.set_value("URY Production Unit", self.backup, "enabled", 0)
+        self.check_warning(self.backup)
+
+    def check_working_backup(self, mode):
+        real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", mode)
+        start = len(real_frappe.local.message_log)
+        self.add_mapping(self.eggs, self.backup)
+        self.assertEqual(resolve_production_units(self.item, self.company, self.branch), [self.backup])
+        self.assertFalse(any("MENU-ITEM-NO-STATION" in message.get("message", "")
+                             for message in real_frappe.local.message_log[start:]))
+
+    def test_block_allows_working_backup(self):
+        self.check_working_backup("Block")
+
+    def test_warn_allows_working_backup_without_warning(self):
+        self.check_working_backup("Warn")
