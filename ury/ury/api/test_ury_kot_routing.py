@@ -1,4 +1,5 @@
 from unittest.mock import patch
+from uuid import uuid4
 
 import frappe as real_frappe
 from frappe.tests.utils import FrappeTestCase
@@ -478,3 +479,157 @@ class TestStationOverrideAndDeletion(StationRoutingTestCase):
 
     def test_warn_allows_deletion_with_other_station_on_same_group(self):
         self.check_delete_with_remaining_mapping("Warn", self.food)
+
+    def retail_config(self):
+        self.insert("URY Item Production Configuration", "_Test Retail Policy", active=1, item=self.item,
+                    branch=self.branch, production_policy="DIRECT_RETAIL")
+        self.assertEqual(self.route(), [])
+
+    def scoped_retail(self):
+        self.override(self.backup, order_type="Delivery")
+        self.retail_config()
+        self.assertEqual(self.route(order_type="Delivery"), [self.backup])
+
+    def test_block_disabling_explicit_retail_override(self):
+        self.scoped_retail()
+        self.check_guard("Block", lambda: self.disable(self.backup))
+
+    def test_warn_deleting_explicit_retail_override(self):
+        self.scoped_retail()
+        self.check_guard("Warn", lambda: real_frappe.delete_doc("URY Production Unit", self.backup, force=True))
+
+    def check_reenable(self, mode, retail=False):
+        self.insert("URY Routing Override", "_Test Closed Route", active=1, branch=self.branch,
+                    target_production_unit=self.station, item=self.item, order_type="Delivery")
+        if retail:
+            self.retail_config()
+        else:
+            self.assertEqual(self.route(), [self.kitchen])
+        with self.assertRaises(RoutingError) as error:
+            self.route(order_type="Delivery")
+        self.assertEqual(error.exception.reason_code, PRODUCTION_UNIT_DISABLED)
+        real_frappe.db.set_value("URY Menu", self.branch, "enabled", 0)
+        menu = real_frappe.get_doc("URY Menu", self.branch)
+        menu.enabled = 1
+        with patch.object(type(menu), "make_price_list"):
+            self.check_guard(mode, menu.save)
+
+    def test_block_reenable_with_broken_delivery(self):
+        self.check_reenable("Block")
+
+    def test_warn_reenable_with_broken_retail_delivery(self):
+        self.check_reenable("Warn", retail=True)
+
+    def test_unchanged_row_with_broken_delivery_warns_on_price_edit(self):
+        self.insert("URY Routing Override", "_Test Closed Route", active=1, branch=self.branch,
+                    target_production_unit=self.station, item=self.item, order_type="Delivery")
+        menu = real_frappe.get_doc("URY Menu", self.branch)
+        menu.items[0].rate = 55
+        real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", "Block")
+        start = len(real_frappe.local.message_log)
+        with patch.object(type(menu), "make_price_list"):
+            menu.save()
+        self.assertTrue(any(m.get("indicator") == "orange" and "MENU-ITEM-NO-STATION" in m["message"]
+                            for m in real_frappe.local.message_log[start:]))
+
+    def check_override_activation(self, mode):
+        self.retail_config()
+        self.insert("URY Routing Override", "_Test Closed Route", active=0, branch=self.branch,
+                    target_production_unit=self.station, item=self.item, order_type="Delivery")
+        override = real_frappe.get_doc("URY Routing Override", "_Test Closed Route")
+        override.active = 1
+        self.check_guard(mode, override.save)
+
+    def test_block_activate_broken_retail_override(self):
+        self.check_override_activation("Block")
+
+    def test_warn_activate_broken_retail_override(self):
+        self.check_override_activation("Warn")
+
+    def test_scoped_retail_with_working_backup(self):
+        self.scoped_retail()
+        self.check_guard("Block", lambda: self.disable(self.backup, self.kitchen), loses_route=False)
+        self.assertEqual(self.route(), [])
+        self.assertEqual(self.route(order_type="Delivery"), [self.kitchen])
+
+    def test_reenable_with_shadowed_group_override(self):
+        self.override(self.backup, order_type="Delivery")
+        self.insert("URY Routing Override", "_Test Shadowed Rule", active=1, branch=self.branch,
+                    target_production_unit=self.station, item_group=self.eggs, order_type="Delivery")
+        real_frappe.db.set_value("URY Menu", self.branch, "enabled", 0)
+        menu = real_frappe.get_doc("URY Menu", self.branch)
+        menu.enabled = 1
+        with patch.object(type(menu), "make_price_list"):
+            self.check_guard("Block", menu.save, loses_route=False)
+        self.assertEqual(self.route(order_type="Delivery"), [self.backup])
+
+
+class TestStationTransactions(FrappeTestCase):
+    def setUp(self):
+        super().setUp()
+        self.branch = f"_Test Station Transaction {uuid4().hex[:12]}"
+        self.company = real_frappe.db.get_value("Company", {}, "name")
+        self.group = real_frappe.db.get_value("Item Group", {}, "name")
+        self.stations = [self.branch + suffix for suffix in (" A", " B")]
+        self.records = []
+        self.addCleanup(self.clean_committed_records)
+        self.insert("Branch", self.branch, branch=self.branch, company=self.company)
+        self.insert("URY Production Department", self.branch, branch=self.branch, company=self.company)
+        self.insert("Item", self.branch, item_code=self.branch, item_group=self.group)
+        self.insert("URY Menu", self.branch, branch=self.branch, enabled=1)
+        self.insert("URY Menu Item", self.branch, parent=self.branch, parenttype="URY Menu",
+                    parentfield="items", item=self.branch, disabled=0)
+        for name in self.stations:
+            self.insert("URY Production Unit", name, production=name, enabled=1, branch=self.branch,
+                        department=self.branch)
+            self.insert("URY Production Item Groups", name, parent=name, parenttype="URY Production Unit",
+                        parentfield="item_groups", item_group=self.group)
+        real_frappe.db.commit()
+
+    def insert(self, doctype, name, **fields):
+        StationRoutingTestCase.insert(doctype, name, **fields)
+        self.records.append((doctype, name))
+
+    def clean_committed_records(self):
+        with self.primary_connection():
+            real_frappe.db.rollback()
+            for doctype, name in reversed(self.records):
+                real_frappe.db.delete(doctype, {"name": name})
+            real_frappe.db.commit()
+
+    def mutate(self, index, operation):
+        name = self.stations[index]
+        if operation == "delete":
+            real_frappe.delete_doc("URY Production Unit", name, delete_permanently=True)
+        else:
+            doc = real_frappe.get_doc("URY Production Unit", name)
+            if operation == "disable":
+                doc.enabled = 0
+                doc.custom_failover_production_unit = self.stations[1 - index]
+            else:
+                doc.set("item_groups", [])
+            doc.save(ignore_version=True)
+
+    def check_overlap(self, operation):
+        # B establishes its consistent read before A changes the first station and commits.
+        with self.primary_connection(), self.secondary_connection():
+            real_frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            real_frappe.db.rollback()
+            self.assertCountEqual(resolve_production_units(self.branch, self.company, self.branch), self.stations)
+            with self.primary_connection():
+                self.mutate(0, operation)
+                real_frappe.db.commit()
+            real_frappe.db.set_single_value("URY Production Settings", "unrouted_menu_item_guard", "Block")
+            with self.assertRaisesRegex(real_frappe.ValidationError, "MENU-ITEM-NO-STATION|ROUTING-FAILOVER-CYCLE"):
+                self.mutate(1, operation)
+            real_frappe.db.rollback()
+            self.assertEqual(resolve_production_units(self.branch, self.company, self.branch), [self.stations[1]])
+
+    def test_overlapping_deletes(self):
+        self.check_overlap("delete")
+
+    def test_overlapping_disables(self):
+        self.check_overlap("disable")
+
+    def test_overlapping_unmappings(self):
+        self.check_overlap("unmap")
