@@ -782,6 +782,10 @@ def _extract_station_device_config(production_unit):
     if not isinstance(row, dict):
         return None
 
+    return _station_device_config(production_unit, row)
+
+
+def _station_device_config(production_unit, row):
     primary = str(row.get("custom_primary_printer") or "").strip()
     backup = str(row.get("custom_backup_printer") or "").strip()
     transport = str(row.get("custom_printer_transport") or "None").strip()
@@ -921,8 +925,26 @@ def get_station_device_config(production_unit):
     return _extract_station_device_config(production_unit)
 
 
+# Private DefaultValue namespace. The key is the station name, never a global or user default.
+_STATION_REVISION_PARENT = "__ury_station_save_revisions"
+_MAX_STATION_SESSIONS = 32
+
+
+def _station_save_revision(session_id, revision):
+    if session_id is None and revision is None:
+        return None
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
+        frappe.throw(_("Invalid station save session."))
+    # Form submissions may encode an integer as text. Bound it to the browser's safe integer range.
+    if isinstance(revision, str) and revision.isascii() and revision.isdecimal() and len(revision) <= 16:
+        revision = int(revision)
+    if type(revision) is not int or not 1 <= revision <= 2**53 - 1:
+        frappe.throw(_("Invalid station save revision."))
+    return revision
+
+
 @frappe.whitelist(methods=["POST"])
-def save_station_device_config(production_unit, config):
+def save_station_device_config(production_unit, config, client_session_id=None, save_revision=None):
     """Persist unified station printer & backup printer config on `URY Production Unit`."""
     if frappe.request and frappe.request.method != "POST":
         frappe.throw(
@@ -937,7 +959,17 @@ def save_station_device_config(production_unit, config):
             frappe.ValidationError,
         )
 
-    unit_doc = frappe.get_doc("URY Production Unit", production_unit)
+    revision = _station_save_revision(client_session_id, save_revision)
+    try:
+        unit_doc = frappe.get_doc("URY Production Unit", production_unit, for_update=True)
+    except frappe.QueryDeadlockError as exc:
+        # MariaDB snapshot isolation aborts an old reader with ER_CHECKREAD (1020)
+        # when this row changed. Retry the initial lock once in a fresh transaction.
+        prior_work = frappe.db.transaction_writes or len(frappe.db.before_commit) or len(frappe.db.after_commit)
+        if revision is None or prior_work or getattr(exc.__cause__, "args", ())[:1] != (1020,):
+            raise
+        frappe.db.rollback()
+        unit_doc = frappe.get_doc("URY Production Unit", production_unit, for_update=True)
     _require_station_scope(unit_doc)
     if not frappe.has_permission("URY Production Unit", "write", doc=unit_doc):
         frappe.throw(
@@ -951,6 +983,16 @@ def save_station_device_config(production_unit, config):
             coded_message("KOT-DEVICE-OTHER-BRANCH", _("Cannot update station settings for another branch.")),
             frappe.PermissionError,
         )
+
+    if revision is not None:
+        # The station lock also serializes the first write, when no revision row exists yet.
+        value = frappe.db.get_value(
+            "DefaultValue", {"parent": _STATION_REVISION_PARENT, "defkey": unit_doc.name},
+            "defvalue", for_update=True,
+        )
+        revisions = json.loads(value) if value is not None else {}
+        if revision <= revisions.get(client_session_id, 0):
+            return {**_station_device_config(unit_doc.name, unit_doc.as_dict()), "superseded": True}
 
     printer = str(config.get("printer") or "").strip()
     host = str(config.get("host") or "").strip()
@@ -993,6 +1035,12 @@ def save_station_device_config(production_unit, config):
     elif getattr(unit_doc, "custom_device_mode", None) in _PRINT_ENABLED_DEVICE_MODES:
         unit_doc.custom_device_mode = "KDS Display"
     unit_doc.save_device_settings()
+    if revision is not None:
+        revisions.pop(client_session_id, None)
+        revisions[client_session_id] = revision
+        if len(revisions) > _MAX_STATION_SESSIONS:
+            del revisions[next(iter(revisions))]
+        frappe.db.set_default(unit_doc.name, json.dumps(revisions), parent=_STATION_REVISION_PARENT)
     return _extract_station_device_config(production_unit)
 
 
