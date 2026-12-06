@@ -27,20 +27,30 @@ def report_scope(branch=None, profile=None, *, legacy_manager=False):
             if relevant:
                 limits.append(set(relevant))
         allowed = set.intersection(*limits) if limits else None
-        if allowed is not None and (not allowed or (requested and requested not in allowed)):
+        if allowed is not None and requested and requested not in allowed:
+            frappe.throw("Outlet access required", frappe.PermissionError)
+        if field == "company" and allowed == set():
             frappe.throw("Outlet access required", frappe.PermissionError)
         if requested:
             scope[field] = requested
         elif allowed is not None:
             scope[field] = ["in", sorted(allowed)]
+
     branch_filters = {}
     if "branch" in scope:
         branch_filters["name"] = scope["branch"]
     if "company" in scope:
         branch_filters["company"] = scope["company"]
-    branches = frappe.get_all("Branch", filters=branch_filters, fields=["name", "company"])
-    if branch and not any(b.company for b in branches):
-        frappe.throw("Branch access required", frappe.PermissionError)
-    scope["branch"] = ["in", [b.name for b in branches if b.company]]
-    scope["company"] = ["in", sorted({b.company for b in branches if b.company})]
+    empty_scope = ["in", []] in scope.values()
+    branches = []
+    # An explicit branch must pass the company check even when no profiles overlap.
+    if branch or not empty_scope:
+        outlets = frappe.get_all("Branch", filters=branch_filters, fields=["name", "company"])
+        outlets = [outlet for outlet in outlets if outlet.company]
+        if branch and not outlets:
+            frappe.throw("Branch access required", frappe.PermissionError)
+        if not empty_scope:
+            branches = outlets
+    scope["branch"] = ["in", [b.name for b in branches]]
+    scope["company"] = ["in", sorted({b.company for b in branches})]
     return scope
