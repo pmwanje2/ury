@@ -46,7 +46,7 @@ class TestKOTRoutingHierarchy(unittest.TestCase):
         if dt == "URY Routing Override":
             return self.overrides
         if dt == "Item Group":
-            self.assertEqual(filters, {"lft": ["<", 4], "rgt": [">", 5]})
+            self.assertEqual(filters, {"lft": ["<", self.bounds["lft"]], "rgt": [">", self.bounds["rgt"]]})
             self.assertEqual(kwargs, {"order_by": "lft desc", "pluck": "name"})
             return self.ancestors
         self.assertEqual(dt, "URY Production Item Groups")
@@ -99,3 +99,25 @@ class TestKOTRoutingHierarchy(unittest.TestCase):
         self.overrides = [{"item_group": "Food", "target_production_unit": "Override station"}]
         self.units["Breakfast station"] = ["Breakfast"]
         self.assertEqual(self.resolve(), ["Breakfast station"])
+
+    def test_malformed_bounds_skip_ancestor_lookup(self):
+        for lft, rgt in ((8, 3), (0, 5), (False, True), (True, 5), (3, 3), ("4", 5), (4, 5.5)):
+            with self.subTest(lft=lft, rgt=rgt):
+                self.bounds = {"lft": lft, "rgt": rgt}
+                self.frappe.get_all.reset_mock()
+                with self.assertRaises(self.routing.RoutingError) as caught:
+                    self.resolve()
+                self.assertEqual(caught.exception.reason_code, "ROUTING_NOT_CONFIGURED")
+                self.assertEqual(caught.exception.context, {
+                    "item_code": "SKU", "item_group": "Breakfast", "branch": "Downtown",
+                })
+                self.assertFalse(any(c.args[0] == "Item Group" for c in self.frappe.get_all.call_args_list))
+
+    def test_incomplete_exact_mapping_includes_item_group(self):
+        with patch.object(self.routing, "_get_exact_mappings", return_value=[{"name": "CFG-1"}]):
+            with self.assertRaises(self.routing.RoutingError) as caught:
+                self.resolve()
+        self.assertEqual(caught.exception.reason_code, "ROUTING_NOT_CONFIGURED")
+        self.assertEqual(caught.exception.context, {
+            "item_code": "SKU", "item_group": "Breakfast", "branch": "Downtown",
+        })
