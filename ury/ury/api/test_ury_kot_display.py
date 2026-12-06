@@ -226,3 +226,18 @@ class TestLegacyStationSettings(FrappeTestCase):
         from ury.ury.api import ury_kot_display as api
         with patch.object(frappe.db, "get_value", return_value={"custom_command_mode": "old-driver"}):
             self.assertEqual(api._extract_station_device_config("Kitchen")["commandMode"], "standard")
+
+    def test_optional_output_queue_controls_station_printing(self):
+        from ury.ury.api import ury_kot_display as api
+
+        for installed, queue in [(False, ""), (True, ""), (True, "KITCHEN-Q")]:
+            with self.subTest(installed=installed, queue=queue), patch.object(frappe, "get_meta") as meta:
+                meta.return_value.has_field.return_value = installed
+                row = {"custom_device_mode": "Network Printer", "custom_primary_printer": "KOT Printer"}
+                if installed:
+                    row["custom_output_queue"] = queue
+                with patch.object(frappe.db, "get_value", return_value=row) as read:
+                    config = api._extract_station_device_config("Kitchen")
+                self.assertEqual("custom_output_queue" in read.call_args.args[2], installed)
+                self.assertEqual(config["output_queue"], queue)
+                self.assertEqual(config["enabled"], not queue)

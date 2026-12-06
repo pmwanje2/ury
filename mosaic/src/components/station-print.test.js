@@ -658,14 +658,14 @@ test("the HTML raw element asks QZ for double-density ESC/POS images so an 80 mm
   assert.equal(qz.calls.prints[0].data[0].options.dotDensity, "double");
 });
 
-test("G28: hydrateFromServer never merges remote backupHost onto a local backupPrinter, and settings dialog exposes backup host/port", async () => {
+test("G28: hydrateFromServer replaces the local backup target with the server backup target, and settings dialog exposes backup host/port", async () => {
   const device = storage({
     "ury:mosaic:station-print:Kitchen:settings": JSON.stringify(settings({ backupPrinter: "LOCAL-BAK", backupHost: "" })),
   });
   const { printer } = await makePrinter({ storage: device });
   const hydrated = printer.hydrateFromServer({ backupPrinter: "", backupHost: "192.0.2.55", backupPort: 9100 });
-  assert.equal(hydrated.backupPrinter, "LOCAL-BAK");
-  assert.equal(hydrated.backupHost, "");
+  assert.equal(hydrated.backupPrinter, "");
+  assert.equal(hydrated.backupHost, "192.0.2.55");
 
   const htmlWithNetBackup = await renderSettings(
     settings({ printer: "KITCHEN-RAW", host: "", backupPrinter: "", backupHost: "192.0.2.55", backupPort: 9101 }),
@@ -730,4 +730,60 @@ test("invalid site certificate reports QZ_CERT_ERROR before opening a socket", a
     ? Promise.resolve({ message: null }) : original(method, args);
   const { printer } = await makePrinter({ call, qzDouble: qzDouble({ active: false }) });
   assert.equal((await printer.process(ticket("BAD-CERT"))).code, "QZ_CERT_ERROR");
+});
+
+test.each([
+  { enabled: false },
+  { enabled: true, output_queue: "KITCHEN-Q" },
+  { enabled: true, custom_output_queue: "KITCHEN-Q" },
+])("server cutover settings %j suppress stale QZ configuration even offline", async serverSettings => {
+  const device = storage({
+    "ury:mosaic:station-print:Kitchen:settings": JSON.stringify(settings({ printer: "KOT Printer" })),
+  });
+  const call = callDouble();
+  const get = call.get;
+  call.get = (method, args) => {
+    if (method.endsWith("is_dispatched")) throw Error("offline");
+    return get(method, args);
+  };
+  const { printer, qz } = await makePrinter({ storage: device, call, serverSettings });
+  await printer.process(ticket("CUTOVER"));
+  assert.equal(qz.calls.prints.length, 0);
+  assert.equal(printer.settings.enabled, false);
+});
+
+test.each([
+  ["cloud-owned", { dispatched: 1 }, 0],
+  ["unclaimed", { dispatched: false }, 1],
+  ["legacy site", Object.assign(Error("Method not found"), { httpStatus: 404 }), 1],
+  ["network failure", Error("Network Error"), 0],
+])("%s checks ownership before QZ", async (_, response, prints) => {
+  const call = callDouble();
+  const get = call.get;
+  const ownership = vi.fn(async () => {
+    if (response instanceof Error) throw response;
+    return { message: response };
+  });
+  call.get = (method, args) => method === "maximus_core.output.api.is_dispatched"
+    ? ownership(args) : get(method, args);
+  const { printer, qz } = await makePrinter({ call, serverSettings: settings() });
+  await printer.process(ticket("KOT-7"));
+  await printer.process(ticket("KOT-7"));
+  assert.deepEqual(ownership.mock.calls, [[{ reference_doctype: "URY KOT", name: "KOT-7" }]]);
+  assert.equal(qz.calls.prints.length, prints);
+});
+
+test("a cloud takeover after a primary failure fences the backup printer", async () => {
+  const call = callDouble();
+  const get = call.get;
+  let claimed = false;
+  call.get = (method, args) => method.endsWith("is_dispatched")
+    ? { message: { dispatched: claimed } } : get(method, args);
+  const { printer, qz } = await makePrinter({
+    call, serverSettings: settings({ backupPrinter: "Backup" }),
+    qzDouble: qzDouble({ print: async () => { claimed = true; throw Error("offline"); } }),
+  });
+  await printer.process(ticket("FAILOVER"));
+  assert.equal(qz.calls.prints.length, 1);
+  assert.deepEqual(printer.failed(), []);
 });
