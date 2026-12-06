@@ -33,6 +33,24 @@ class SettledBills(unittest.TestCase):
         self.assertTrue(callable(fn), f'Missing closed-bill API: {name}')
         return fn
 
+    def test_spanning_check_detail_and_settled_search(self):
+        from ury.ury_pos.void_events import get_check_void_lines
+
+        self.doc.creation = "2026-01-01 05:00:00"
+        self.f.db.get_default.return_value = "2026-01-01 06:00:00"
+        version = frappe._dict(docname=self.doc.name, owner="C", creation="2026-01-01 05:30:00",
+                               data={"removed": [["items", dict(name="row", item_code="Tea", qty=1, rate=5)]]})
+        event = frappe._dict(invoice=self.doc.name, void_type="Item Void", item_code="Soup",
+                             event_time="2026-01-01 07:00:00", voided_amount=10)
+        self.f.get_all.side_effect = lambda dt, **kw: {"Version": [version], "POS Void Event": [event]}.get(dt, [])
+        for endpoint, lines in (
+            ("check lines", get_check_void_lines(self.doc.name)),
+            ("closed check", api.get_closed_check(self.doc.name)["voided_items"]),
+            ("settled search", api.search_settled_bills()[0]["voided_items"]),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertCountEqual([row["item_code"] for row in lines], ["Tea", "Soup"])
+
     def test_previous_shift_and_on_account(self):
         rows = self.endpoint('search_settled_bills')(branch='West', date_from='2026-11-01',
             date_to='2026-11-07', bill_no='INV', table='1', pos_profile='Bar')
@@ -345,20 +363,40 @@ class VoidRevision(unittest.TestCase):
             result = service.business_date_void_summary("West", "2026-12-02")
         self.assertEqual(result["cancelled_checks"], {"count": 3, "value": 110})
 
-    def test_page_batches_ledger_rows_and_only_reconstructs_historical_misses(self):
+    def test_page_batches_ledger_rows_and_replays_historical_checks_together(self):
         docs = [frappe._dict(self.doc, name=n, creation=when) for n, when in
                 [("OLD", "2026-11-01"), ("REC", "2026-11-01"), ("NEW", "2026-12-02")]]
         self.f.db.get_default.return_value = "2026-12-01"
         self.f.get_list.return_value = docs
         self.f.get_doc.side_effect = lambda dt, name, **kw: next(row for row in docs if row.name == name)
         canonical = frappe._dict(invoice="REC", void_type="Item Void", voided_amount=5)
-        self.f.get_all.return_value = [canonical]
-        with patch("ury.ury_pos.void_events.legacy_lines",return_value=[]) as legacy:
-            page = api.search_settled_bills()
+        self.f.get_all.side_effect = lambda dt, **kw: [canonical] if dt == "POS Void Event" else []
+        page = api.search_settled_bills()
         queries = [c for c in self.f.get_all.call_args_list if c.args == ("POS Void Event",)]
         self.assertEqual(len(queries), 1)
         self.assertEqual([r["void_count"] for r in page], [0,1,0])
-        legacy.assert_called_once_with(docs[0])
+        version_queries = [c for c in self.f.get_all.call_args_list if c.args == ("Version",)]
+        self.assertEqual([q.kwargs["filters"]["docname"] for q in version_queries], [["in", ["OLD", "REC"]]])
+
+    def test_single_historical_check_has_constant_ticket_reads(self):
+        from ury.ury_pos.void_events import check_lines_by_invoice
+
+        self.doc.creation = "2026-01-01 05:00:00"
+        self.f.db.get_default.return_value = "2026-01-01 06:00:00"
+        counts = []
+        for count in (1, 20):
+            tickets = [frappe._dict(invoice=self.doc.name, name=f"K-{i}", type="Partially cancelled",
+                                    creation="2026-01-01 05:30:00") for i in range(count)]
+            items = [frappe._dict(parent=t.name, item="Tea", cancelled_qty=1) for t in tickets]
+            self.f.get_doc.reset_mock()
+            self.f.get_all.reset_mock()
+            self.f.get_doc.side_effect = lambda dt, name: {"kot_items": [i for i in items if i.parent == name]}
+            self.f.get_all.side_effect = lambda dt, **kw: {"URY KOT": tickets, "URY KOT Items": items}.get(dt, [])
+            rows = check_lines_by_invoice([self.doc])[self.doc.name]
+            self.assertCountEqual([row["kot"] for row in rows], [t.name for t in tickets])
+            counts.append((self.f.get_all.call_count, self.f.get_doc.call_count))
+        self.assertEqual([docs for _, docs in counts], [0, 0])
+        self.assertEqual(counts[0], counts[1])
 
     def test_audit_copy_server_role_gate(self):
         for role in ["URY Cashier", "URY Captain", "Accounts User"]:

@@ -149,7 +149,7 @@ class TestVoidEvents(unittest.TestCase):
     def test_legacy_reconstruction(self):
         from ury.ury_pos.void_events import legacy_lines
         inv = self.h.add_invoice()
-        version = fixture.Doc(creation=inv.creation, owner="waiter1@example.test", data=json.dumps({
+        version = fixture.Doc(docname=inv.name, creation=inv.creation, owner="waiter1@example.test", data=json.dumps({
             "removed":[["items", {"name":"OLD","item_code":"SOUP","item_name":"Soup","rate":10,"qty":2}]],
             "row_changed":[]}))
         with patch.object(self.h.frappe, "get_all", side_effect=lambda dt, **kw: [version] if dt == "Version" else []):
@@ -157,12 +157,13 @@ class TestVoidEvents(unittest.TestCase):
         self.assertEqual((line["source"], line["item_name"], line["voided_amount"]),
                          ("Legacy Reconstructed", "Soup", 20))
         self.assertIsNone(line.get("approved_by"))
-        log = fixture.Doc(name="LOG-7",event_time=inv.creation,claim_values='{"item_code":"SOUP"}',
+        log = fixture.Doc(reference_name=inv.name, name="LOG-7",event_time=inv.creation,claim_values='{"item_code":"SOUP"}',
             privilege="void_sent_item",requester="waiter1@example.test",approver="manager",reason="Spill")
-        ticket = fixture.Doc(name="C-KOT",creation=inv.creation,type="Partially cancelled",
+        ticket = fixture.Doc(invoice=inv.name, name="C-KOT",creation=inv.creation,type="Partially cancelled",
             comments="Spill",custom_void_reason_code="WASTE",custom_waste_stock_entry="MAT-7",
-            kot_items=[fixture.Doc(item="SOUP")])
-        sources = {"Version":[version],"POS Authorisation Log":[log],"URY KOT":[ticket]}
+            kot_items=[fixture.Doc(parent="C-KOT", item="SOUP")])
+        sources = {"Version":[version],"POS Authorisation Log":[log],"URY KOT":[ticket],
+                   "URY KOT Items":ticket.kot_items}
         with patch.object(self.h.frappe,"get_all",side_effect=lambda dt,**kw:sources.get(dt,[])), patch.object(
             self.h.frappe,"get_doc",return_value=ticket):
             line, = legacy_lines(inv)
@@ -221,7 +222,7 @@ class TestVoidEvents(unittest.TestCase):
         from ury.ury_pos.void_events import legacy_lines
         invoice = self.h.add_invoice()
         for data in [None, [], 42, {"removed": [["items"], ["items", None]]}]:
-            version = fixture.Doc(creation=invoice.creation, owner="user", data=json.dumps(data))
+            version = fixture.Doc(docname=invoice.name, creation=invoice.creation, owner="user", data=json.dumps(data))
             with self.subTest(data=data), patch.object(self.h.frappe, "get_all",
                     side_effect=lambda dt, **kw: [version] if dt == "Version" else []):
                 self.assertEqual(legacy_lines(invoice), [])
@@ -233,7 +234,7 @@ class TestVoidEvents(unittest.TestCase):
             return ["items", dict(name=name, item_code="SOUP", qty=qty, rate=5)]
         for added, expected in [(2, 0), (1, 1)]:
             data = {"removed": [row("A", 1), row("B", 1)], "added": [row("C", added)]}
-            version = fixture.Doc(creation=invoice.creation, owner="user", data=json.dumps(data))
+            version = fixture.Doc(docname=invoice.name, creation=invoice.creation, owner="user", data=json.dumps(data))
             with self.subTest(added=added), patch.object(self.h.frappe, "get_all",
                     side_effect=lambda dt, **kw: [version] if dt == "Version" else []):
                 self.assertEqual(sum(r["qty_voided"] for r in legacy_lines(invoice)), expected)

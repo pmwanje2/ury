@@ -2,8 +2,10 @@
 
 import json
 import math
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from decimal import Decimal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import frappe
 from frappe.utils import cint, flt, now_datetime
@@ -357,12 +359,278 @@ def _version_items(data, field):
 	]
 
 
-def before_cutover(doc, cutoff):
-	from frappe.utils import get_datetime
+def _seconds_between(left, right):
+	from frappe.utils import get_datetime, get_system_timezone
 
-	return not cutoff or bool(
-		doc.get("creation") and get_datetime(doc.get("creation")) < get_datetime(cutoff)
-	)
+	left, right = get_datetime(left), get_datetime(right)
+	if left.tzinfo is None and right.tzinfo is None:
+		return (left - right).total_seconds()
+	if left.tzinfo is None:
+		left = left.replace(tzinfo=ZoneInfo(get_system_timezone()))
+	if right.tzinfo is None:
+		right = right.replace(tzinfo=ZoneInfo(get_system_timezone()))
+	return left.timestamp() - right.timestamp()
+
+
+def _before(value, cutoff):
+	return not cutoff or bool(value and _seconds_between(value, cutoff) < 0)
+
+
+def before_cutover(doc, cutoff):
+	return _before(doc.get("creation"), cutoff)
+
+
+def _match_rank(row, event, cutoff):
+	if row["void_type"] != event["void_type"]:
+		return 0
+	shared = {k for k in ("item_code", "line_key", "parent_line_key", "invoice_item", "kot", "authorisation_log")
+			  if row.get(k) and event.get(k)}
+	conflicts = {k for k in shared if row[k] != event[k]}
+	if "line_key" in shared and "line_key" not in conflicts:
+		conflicts.discard("invoice_item")  # sync_order may recreate the child under the same reservation.
+	if conflicts or not shared.intersection(("item_code", "line_key", "invoice_item")):
+		return 0
+	if any(row.get(k) is not None and event.get(k) is not None and flt(row[k]) != flt(event[k])
+		   for k in ("qty_before", "qty_after", "qty_voided")):
+		return 0
+	identity_matches = len(shared.intersection(("invoice_item", "line_key", "parent_line_key")))
+	# The same recorded ticket identifies the operation even across cutover.
+	if "kot" in shared:
+		return (3, identity_matches)
+	when, other = row.get("event_time"), event.get("event_time")
+	if not when or not other or _before(when, cutoff) != _before(other, cutoff):
+		return 0
+	if "authorisation_log" in shared:
+		return (3, identity_matches)
+	seconds = abs(_seconds_between(when, other))
+	if seconds <= 5:
+		return (2 if seconds == 0 else 1, identity_matches)
+	return 0
+
+
+def _pair_lines(rows, events, cutoff=None):
+	"""Match operation references first, then exact times, then unique nearby evidence."""
+	ranks = defaultdict(list)
+	for i, row in enumerate(rows):
+		for j, event in enumerate(events):
+			rank = _match_rank(row, event, cutoff)
+			if rank:
+				ranks[rank].append((i, j))
+	paired = {}
+	used = set()
+	for rank in sorted(ranks, reverse=True):
+		candidates = [(i, j) for i, j in ranks[rank] if i not in paired and j not in used]
+		left = Counter(i for i, j in candidates)
+		right = Counter(j for i, j in candidates)
+		for i, j in candidates:
+			if left[i] == right[j] == 1:
+				paired[i] = j
+				used.add(j)
+	return paired
+
+
+def _unkeyed_ticket_overlap(tickets, versions, cutoff):
+	"""Count corroborating ticket quantities without attributing them to a particular child."""
+	available = set(range(len(versions)))
+	overlap = set()
+	# Parent-specific tickets get first choice of corroborating Version rows.
+	for i in sorted(range(len(tickets)), key=lambda i: (
+		not tickets[i].get("parent_line_key"), tickets[i].get("parent_line_key") or "", tickets[i]["kot"]
+	)):
+		ticket = tickets[i]
+		if ticket.get("line_key") or not ticket.get("qty_voided"):
+			continue
+		candidates = [j for j in available if _match_rank(ticket, versions[j], cutoff)]
+		# Multiple identical children from the same change are interchangeable for
+		# counting. Separate changes near the ticket do not establish that overlap.
+		if len({versions[j]["event_time"] for j in candidates}) == 1:
+			version = max(candidates, key=lambda j: (
+				_match_rank(ticket, versions[j], cutoff), versions[j].get("invoice_item") or ""
+			))
+			available.remove(version)
+			overlap.add(i)
+	return overlap
+
+
+def _min_cost_max_flow(residual, costs, source, sink):
+	"""Augment to maximum coverage along the least-cost residual path each time."""
+	while True:
+		queue = deque([source])
+		queued = {source}
+		parent = {}
+		distance = {source: (0, 0)}
+		# Reverse edges refund the original cost, so a cheaper path may revisit a node.
+		while queue:
+			node = queue.popleft()
+			queued.remove(node)
+			for neighbor, capacity in residual[node].items():
+				if capacity <= 0 or neighbor == source:
+					continue
+				identity_cost, quantity_cost = costs[node, neighbor]
+				cost = (distance[node][0] + identity_cost, distance[node][1] + quantity_cost)
+				if neighbor in distance and distance[neighbor] <= cost:
+					continue
+				distance[neighbor] = cost
+				parent[neighbor] = node
+				if neighbor != sink and neighbor not in queued:
+					queue.append(neighbor)
+					queued.add(neighbor)
+		if sink not in parent:
+			return
+		path = []
+		node = sink
+		while node != source:
+			path.append((parent[node], node))
+			node = parent[node]
+		amount = min(residual[u][v] for u, v in path)
+		for u, v in path:
+			residual[u][v] -= amount
+			residual[v][u] += amount
+
+
+def _remaining_ticket_quantities(tickets, operations):
+	"""Maximum compatible coverage within one KOT, item code and void type."""
+	source, sink = -1, -2
+	residual = defaultdict(dict)
+	costs = {}
+
+	def connect(u, v, capacity, identity_cost=0, quantity_cost=0):
+		residual[u][v] = capacity
+		residual[v][u] = 0
+		costs[u, v] = (identity_cost, quantity_cost)
+		costs[v, u] = (-identity_cost, -quantity_cost)
+
+	def identity(row):
+		return tuple(row.get(k) or "" for k in ("line_key", "parent_line_key"))
+
+	operations = sorted(operations, key=lambda row: (identity(row), flt(row["qty_voided"])))
+	demand = [Decimal(str(flt(row["qty_voided"]))) for row in tickets]
+	supply = [Decimal(str(flt(row["qty_voided"]))) for row in operations]
+	# Order equally specific alternatives consistently when only partial coverage exists.
+	for i in sorted(range(len(tickets)), key=lambda i: (identity(tickets[i]), demand[i])):
+		connect(source, i, demand[i])
+	for j, qty in enumerate(supply, start=len(tickets)):
+		connect(j, sink, qty)
+
+	quantity_tolerance = Decimal("0.000001")
+	for i, ticket in enumerate(tickets):
+		for j, event in enumerate(operations):
+			keys = list(zip(identity(ticket), identity(event), strict=True))
+			if any(a and b and a != b for a, b in keys):
+				continue
+			# Among maximum flows, minimize missing identity matches first,
+			# then the quantity allocated between differently sized rows.
+			missing_keys = sum(not (a and a == b) for a, b in keys)
+			unequal_qty = abs(demand[i] - supply[j]) > quantity_tolerance
+			connect(i, len(tickets) + j, min(demand[i], supply[j]), missing_keys, int(unequal_qty))
+	_min_cost_max_flow(residual, costs, source, sink)
+	return [residual[source][i] for i in range(len(tickets))]
+
+
+def _uncovered_ticket_items(tickets, operations):
+	by_ticket = defaultdict(list)
+	for event in operations:
+		if event.get("kot") and event.get("item_code") and flt(event.get("qty_voided")) > 0:
+			by_ticket[event["kot"], event["item_code"], event["void_type"]].append(event)
+	children = defaultdict(list)
+	for ticket in tickets:
+		if ticket["void_type"] == "Item Void" and flt(ticket["qty_voided"]) > 0:
+			children[ticket["kot"], ticket["item_code"], ticket["void_type"]].append(ticket)
+	uncovered = []
+	for group, rows in children.items():
+		if group not in by_ticket:
+			uncovered.extend(rows)
+			continue
+		remaining = _remaining_ticket_quantities(rows, by_ticket[group])
+		uncovered.extend(dict(row, qty_voided=float(qty)) for row, qty in zip(rows, remaining, strict=True) if qty > 0)
+	return uncovered
+
+
+_CLAIM_FIELDS = (
+	("pos_invoice_item", "invoice_item"), ("item_row_name", "invoice_item"),
+	("line_key", "line_key"), ("reservation_line_key", "line_key"), ("item_code", "item_code"),
+)
+
+
+def _claim_identity(claim):
+	return [(field, claim[key]) for key, field in _CLAIM_FIELDS if claim.get(key)]
+
+
+_CLAIM_QUANTITIES = {
+	"qty_before": ("before_qty", "old_qty", "from_qty", "previous_qty", "qty_before"),
+	"qty_after": ("after_qty", "new_qty", "to_qty", "qty_after"),
+	"qty_voided": ("delta", "qty", "void_qty", "qty_voided"),
+}
+
+
+def _claim_quantities(entry):
+	"""Keep each supplied quantity constraint, including the reduction implied by its endpoints."""
+	quantities = defaultdict(list)
+	for field, aliases in _CLAIM_QUANTITIES.items():
+		for alias in aliases:
+			if entry.get(alias) in (None, ""):
+				continue
+			try:
+				value = float(entry[alias])
+			except (TypeError, ValueError, OverflowError):
+				return None
+			if not math.isfinite(value):
+				return None
+			quantities[field].append(abs(value) if alias == "delta" else value)
+	# KOT-only evidence may know the reduction but neither endpoint.
+	for before in quantities.get("qty_before", ()):
+		for after in quantities.get("qty_after", ()):
+			quantities["qty_voided"].append(before - after)
+	return quantities
+
+
+def _compatible_quantities(quantities, row):
+	return all(math.isclose(value, row[field], rel_tol=0, abs_tol=1e-6)
+	           for field, values in quantities.items() if row.get(field) is not None for value in values)
+
+
+def _infer_approvals(rows, logs, recorded, cutoff):
+	claimed = {event.get("authorisation_log") for event in recorded}
+	candidates = defaultdict(dict)
+	for log in logs:
+		if log.name in claimed or not log.event_time:
+			continue
+		claim = _decoded(log.get("claim_values"))
+		# Current sent-item claims prefer reductions, then items. Older clients used lines.
+		entries = claim.get("reductions") or claim.get("items") or claim.get("lines")
+		header_identity = _claim_identity(claim)
+		check_wide = log.privilege == "cancel_check" and not entries and not header_identity
+		if not isinstance(entries, list):
+			entries = [claim]
+		for entry in entries:
+			if not isinstance(entry, dict):
+				continue
+			identity = header_identity if entry is claim else header_identity + _claim_identity(entry)
+			quantities = _claim_quantities(entry)
+			if quantities is None:
+				continue
+			matches = []
+			for i, row in enumerate(rows):
+				when = row.get("event_time")
+				if not when or _before(when, cutoff) != _before(log.event_time, cutoff):
+					continue
+				if abs(_seconds_between(log.event_time, when)) > 5:
+					continue
+				if (log.privilege == "cancel_check") != (row["void_type"] == "Cancelled Check"):
+					continue
+				if not _compatible_quantities(quantities, row):
+					continue
+				if check_wide or (identity and all(row.get(field) == value for field, value in identity)):
+					matches.append(i)
+			# One line claim cannot establish which of two matching reductions was approved.
+			if check_wide or len(matches) == 1:
+				for i in matches:
+					candidates[i][log.name] = log
+	for i, matches in candidates.items():
+		if len(matches) == 1:
+			log = next(iter(matches.values()))
+			rows[i].update(authorisation_log=log.name, requested_by=log.requester, approved_by=log.approver,
+			               reason_text=rows[i].get("reason_text") or log.reason)
 
 
 def cancelled_check(doc, recorded, cutoff=None):
@@ -375,42 +643,63 @@ def cancelled_check(doc, recorded, cutoff=None):
 
 
 def legacy_lines(doc):
-	versions = frappe.get_all(
-		"Version",
-		filters={"ref_doctype": "POS Invoice", "docname": doc.name},
-		fields=["data", "creation", "owner"],
-		order_by="creation desc",
-	)
-	logs = frappe.get_all(
-		"POS Authorisation Log",
-		filters={
-			"reference_name": doc.name,
-			"reference_doctype": "POS Invoice",
-			"outcome": "Consumed",
-			"privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]],
-		},
-		fields=["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
-	)
-	tickets = frappe.get_all(
-		"URY KOT",
-		filters={"invoice": doc.name, "type": ["in", ["Cancelled", "Partially cancelled"]]},
-		fields=[
-			"name",
-			"creation",
-			"type",
-			"comments",
-			"custom_void_reason_code",
-			"custom_waste_stock_entry",
-		],
-	)
-	ticket_rows = {k.name: frappe.get_doc("URY KOT", k.name).get("kot_items") or [] for k in tickets}
-	return replay_legacy_lines(doc, versions, logs, tickets, ticket_rows)
+	return reconstructed_lines([doc], {}, cutoff=None, recorded={})
 
 
-def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows):
-	from frappe.utils import get_datetime
+def _group(doctype, parent, names, fields, filters=None, **kwargs):
+	rows = frappe.get_all(doctype, filters={**(filters or {}), parent: ["in", names]},
+						  fields=fields if fields == ["*"] else [parent, *fields], **kwargs) if names else []
+	groups = defaultdict(list)
+	for row in rows:
+		if row.get(parent) and ("name" not in fields or row.get("name")):
+			groups[row[parent]].append(row)
+	return groups
 
-	state = {r.get("name"): dict(r.as_dict() if callable(getattr(r, "as_dict", None)) else r) for r in doc.get("items") or []}
+
+def reconstructed_lines(headers, scope, cutoff, recorded=None):
+	if not headers:
+		return []
+	names = [doc.name for doc in headers]
+	# Include ledger evidence outside the selected business dates when matching.
+	if recorded is None:
+		recorded = _group("POS Void Event", "invoice", names,
+						  ["event_time", "void_type", "item_code", "invoice_item", "line_key", "parent_line_key", "kot",
+						   "authorisation_log", "qty_before", "qty_after", "qty_voided"])
+	versions = _group("Version", "docname", names, ["data", "creation", "owner"],
+					  {"ref_doctype": "POS Invoice"}, order_by="creation desc")
+	logs = _group("POS Authorisation Log", "reference_name", names,
+				  ["name", "event_time", "claim_values", "requester", "approver", "privilege", "reason"],
+				  {"reference_doctype": "POS Invoice", "outcome": "Consumed",
+				   "privilege": ["in", ["cancel_check", "void_sent_item", "reduce_sent_qty"]]})
+	kot_scope = {key: value for key, value in scope.items() if key != "company"}
+	tickets = _group("URY KOT", "invoice", names,
+					 ["name", "creation", "type", "comments", "custom_void_reason_code", "custom_waste_stock_entry"],
+					 dict(kot_scope, type=["in", ["Cancelled", "Partially cancelled"]]))
+	signalled = [doc for doc in headers if doc.docstatus == 2 or doc.name in versions
+				 or doc.name in logs or doc.name in tickets]
+	items = _group("POS Invoice Item", "parent", [doc.name for doc in signalled if doc.get("items") is None], ["*"],
+				   {"parenttype": "POS Invoice", "parentfield": "items"})
+	ticket_items = _group("URY KOT Items", "parent", [k.name for batch in tickets.values() for k in batch],
+						  ["*"], {"parenttype": "URY KOT", "parentfield": "kot_items"})
+	result = []
+	for doc in signalled:
+		ledger = recorded.get(doc.name, [])
+		replay = replay_legacy_lines(
+			doc, versions[doc.name], logs[doc.name], tickets[doc.name], ticket_items,
+			recorded=ledger, cutoff=cutoff,
+			items=doc.get("items") if doc.get("items") is not None else items[doc.name],
+		)
+		for row in replay:
+			if _before(row.get("event_time"), cutoff):
+				result.append(dict(row, restaurant_table=doc.get("restaurant_table")))
+	return result
+
+
+def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows, *, items=None, recorded=(), cutoff=None):
+	if items is None:
+		items = doc.get("items") or []
+
+	state = {r.get("name"): dict(r.as_dict() if callable(getattr(r, "as_dict", None)) else r) for r in items}
 	result = []
 	for version in versions:
 		data = _decoded(version.get("data"))
@@ -474,7 +763,7 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows):
 		for row in additions:
 			state.pop(row.get("name"), None)
 	if cancelled_check(doc, False):
-		for row in doc.get("items") or []:
+		for row in items:
 			if flt(row.get("qty")) > 0:
 				event = _legacy_row(
 					doc, row, flt(row.get("qty")), 0, doc.get("modified"), None, "Cancelled Check"
@@ -486,81 +775,51 @@ def replay_legacy_lines(doc, versions, logs, tickets, ticket_rows):
 						approved_by=doc.get("custom_return_approver"),
 					)
 				)
-	ticket_items = {name: {r.get("item") for r in rows} for name, rows in ticket_rows.items()}
+	# Resolve Version-to-ledger links before using ticket proximity. A Version
+	# already linked to K-B cannot also supply value or child identity for K-A.
+	for version_index, ledger_index in _pair_lines(result, recorded, cutoff).items():
+		row = result[version_index]
+		event = recorded[ledger_index]
+		for field in ("kot", "parent_line_key", "line_key", "invoice_item"):
+			if not row.get(field) and event.get(field):
+				row[field] = event[field]
+	# A ticket item is evidence for one Version line. Older tickets can supply
+	# context without a cancelled quantity, but cannot independently prove a loss.
+	ticket_lines = []
 	for kot in tickets:
-		if kot.type != "Partially cancelled":
-			continue
-		version_codes = {
-			r["item_code"]
-			for r in result
-			if r["void_type"] == "Item Void"
-			and r["event_time"]
-			and abs((get_datetime(r["event_time"]) - get_datetime(kot.creation)).total_seconds()) <= 5
-		}
 		for item in ticket_rows[kot.name]:
-			if item.get("item") in version_codes or flt(item.get("cancelled_qty")) <= 0:
-				continue
-			result.append(
-				dict(
-					invoice=doc.name,
-					void_type="Item Void",
-					source="Legacy Reconstructed",
-					event_time=kot.creation,
-					item_code=item.get("item"),
-					item_name=item.get("item_name"),
-					line_key=item.get("reservation_line_key"),
-					parent_line_key=item.get("parent_line_key"),
-					qty_before=None,
-					qty_after=None,
-					qty_voided=flt(item.get("cancelled_qty")),
-					unit_rate=None,
-					voided_amount=None,
-					kot=kot.name,
-					reason_code=kot.get("custom_void_reason_code"),
-					reason_text=kot.get("comments"),
-					waste_stock_entry=kot.get("custom_waste_stock_entry"),
-				)
-			)
-	for row in result:
-		when = row.get("event_time")
-		if not when:
-			continue
+			qty = flt(item.get("cancelled_qty"))
+			ticket_lines.append(dict(
+				invoice=doc.name, void_type="Item Void" if kot.type == "Partially cancelled" else "Cancelled Check",
+				source="Legacy Reconstructed", event_time=kot.creation, item_code=item.get("item"),
+				item_name=item.get("item_name"), line_key=item.get("reservation_line_key"),
+				parent_line_key=item.get("parent_line_key"), qty_before=None, qty_after=None,
+				qty_voided=qty or None, unit_rate=None, voided_amount=None, kot=kot.name,
+				reason_code=kot.get("custom_void_reason_code"), reason_text=kot.get("comments"),
+				waste_stock_entry=kot.get("custom_waste_stock_entry"),
+			))
+	paired = _pair_lines(ticket_lines, result, cutoff)
+	for i, j in paired.items():
+		ticket = ticket_lines[i]
+		for field in ("parent_line_key", "line_key"):
+			if not result[j].get(field) and ticket.get(field):
+				result[j][field] = ticket[field]
+		result[j].update({k: ticket[k] for k in ("kot", "reason_code", "reason_text", "waste_stock_entry")
+		                  if ticket[k]})
 
-		def nearby(time):
-			return time and abs((get_datetime(time) - get_datetime(when)).total_seconds()) <= 5
-
-		matches = []
-		for log in logs:
-			claim = _decoded(log.get("claim_values"))
-			codes = {claim.get("item_code")}
-			for field in ("reductions", "lines"):
-				entries = claim.get(field)
-				if isinstance(entries, list):
-					codes.update(entry.get("item_code") for entry in entries if isinstance(entry, dict))
-
-			cancel = row["void_type"] == "Cancelled Check" and log.privilege == "cancel_check"
-			if nearby(log.event_time) and (cancel or row.get("item_code") and row["item_code"] in codes):
-				matches.append(log)
-		if len(matches) == 1:
-			log = matches[0]
-			row.update(
-				authorisation_log=log.name,
-				requested_by=log.requester,
-				approved_by=log.approver,
-				reason_text=log.reason,
-			)
-		candidates = [
-			k for k in tickets if nearby(k.creation) and row.get("item_code") in ticket_items[k.name]
-		]
-		if len(candidates) == 1:
-			kot = candidates[0]
-			row.update(
-				kot=kot.name,
-				reason_code=kot.custom_void_reason_code,
-				reason_text=kot.comments or row.get("reason_text"),
-				waste_stock_entry=kot.custom_waste_stock_entry,
-			)
-	return result
+	# A Version and its canonical row represent one operation's worth of KOT coverage.
+	paired = _pair_lines(result, recorded, cutoff)
+	used = set(paired.values())
+	unmatched_events = [event for j, event in enumerate(recorded) if j not in used]
+	tickets_left = _uncovered_ticket_items(ticket_lines, [*result, *unmatched_events])
+	unlinked = [row for row in result if not row.get("kot")]
+	overlap = _unkeyed_ticket_overlap(tickets_left, unlinked, cutoff)
+	tickets_left = [ticket for i, ticket in enumerate(tickets_left) if i not in overlap]
+	# Ledger entries without a ticket reference can still match by line and time.
+	paired_tickets = _pair_lines(tickets_left, [event for event in unmatched_events if not event.get("kot")], cutoff)
+	_infer_approvals([*result, *tickets_left], logs, recorded, cutoff)
+	return ([row for i, row in enumerate(result) if i not in paired]
+	        + [row for i, row in enumerate(tickets_left) if i not in paired_tickets])
 
 
 def check_lines_by_invoice(docs):
@@ -575,11 +834,10 @@ def check_lines_by_invoice(docs):
 	)
 	for row in rows:
 		lines[row.get("invoice")].append(row)
-	missing = [doc for doc in docs if not lines[doc.name] and doc.get("creation")]
-	cutoff = frappe.db.get_default("ury_void_events_since") if missing else None
-	for doc in missing:
-		if before_cutover(doc, cutoff):
-			lines[doc.name] = legacy_lines(doc)
+	cutoff = frappe.db.get_default("ury_void_events_since")
+	historical = [doc for doc in docs if doc.get("creation") and before_cutover(doc, cutoff)]
+	for row in reconstructed_lines(historical, {}, cutoff, recorded=lines):
+		lines[row["invoice"]].append(row)
 	return lines
 
 
