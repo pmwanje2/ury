@@ -13,13 +13,13 @@ Tests the fixed shared contract + Amendment 1 + R2 security fixes in `ury/ury_po
 
 import hashlib
 import importlib.util
-from inspect import signature
 import json
 import re
 import secrets
 import sys
 import unittest
 from datetime import datetime, timedelta
+from inspect import signature
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -86,7 +86,12 @@ class AuthenticationFailed(Exception):
 
 
 class Doc(dict):
-    __getattr__ = dict.get
+    def __getattr__(self, name):
+        # Let deepcopy probe for optional pickle methods on Python 3.10.
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return self.get(name)
+
     __setattr__ = dict.__setitem__
 
 
@@ -400,7 +405,9 @@ class TestOverrideContract(unittest.TestCase):
             "frappe.core.doctype.user_permission": ModuleType("frappe.core.doctype.user_permission"),
             "frappe.core.doctype.user_permission.user_permission": user_perm_mod,
         }
-        self.enterContext(patch.dict(sys.modules, modules))
+        patcher = patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.module = None
 
     def _wire_frappe_db(self):
@@ -647,6 +654,8 @@ class TestOverrideContract(unittest.TestCase):
             return True
 
         self.frappe.get_roles.side_effect = get_roles
+        self.frappe.db.get_singles_dict.return_value = {"disable_user_pass_login": "0"}
+        self.frappe.db.get_single_value.return_value = 0
         self.frappe.db.exists.side_effect = db_exists
         self.frappe.db.get_value.side_effect = db_get_value
         self.frappe.db.set_value.side_effect = db_set_value
@@ -1149,25 +1158,15 @@ class TestOverrideContract(unittest.TestCase):
         self.hooks["approval_pin_reauth"] = [None, "bad//path", "missing.provider", "example.descriptor"]
         self.hooks["__attr__:example.descriptor"] = lambda: self.descriptor
 
-    def test_rotation_without_verifier_changes_the_pin_used_for_approval(self):
-        api = self.api()
+    def test_siteops_rotation_without_kamra_keeps_local_hash_untouched(self):
         manager = "manager@example.test"
         self.enroll(manager, "2468")
+        old_hash = self.store.get_auth_hash("POS Override PIN", manager, "pin_hash")
         setter = MagicMock(side_effect=lambda: self.frappe.response.update(message={"ok": True}))
         self.install_horizontal_store(setter, verifier=False)
-
-        self.assertTrue(api.set_my_pin("secret-pass-1", "3579")["ok"])
-        self.frappe.session.user = "cashier@example.test"
-
-        def approve(pin):
-            return api.authorise("Main Till", "void_sent_item", manager, pin, "POS Invoice", "POS-INV-100",
-                                 {"qty": 1, "reason": "Guest changed mind"})
-
-        self.assertEqual(approve("3579")["approver"], manager)
-        self.refused("POS-AUTH-PIN", Invalid, lambda: approve("2468"))
-        setter.assert_not_called()
-        self.frappe.session.user = manager
-        self.assertEqual(api.my_pin_status()["reauth"], {"mode": "password"})
+        self.assertTrue(self.api().set_my_pin("secret-pass-1", "3579")["ok"])
+        setter.assert_called_once()
+        self.assertEqual(self.store.get_auth_hash("POS Override PIN", manager, "pin_hash"), old_hash)
 
     def test_unrelated_verifier_does_not_enroll_in_horizontal_store(self):
         setter = MagicMock(side_effect=lambda: self.frappe.response.update(message={"ok": True}))
@@ -1499,7 +1498,9 @@ class TestOverrideContract(unittest.TestCase):
         till_controls.over_short_approval_context = lambda *args, **kwargs: (
             till_controls.over_short_approval_amount(*args, **kwargs), (("Cash", "UGX", -15000),),
         )
-        self.enterContext(patch.dict(sys.modules, {"ury.ury_pos.till_controls": till_controls}))
+        patcher = patch.dict(sys.modules, {"ury.ury_pos.till_controls": till_controls})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         issued = api.authorise("Main Till", "over_short_close", "manager@example.test", "1357",
                                "POS Opening Entry", reference, claim)
 
@@ -2318,8 +2319,11 @@ class TestOverrideContract(unittest.TestCase):
 
 
     def test_service_charge_change_tokens_price_zero_and_nonzero_overrides(self):
-        from ury.ury_pos.test_pricing_privileged_actions import FakeDoc
+        from ury.ury_pos.test_pricing_privileged_actions import FakeDict, FakeDoc
 
+        patcher = patch.object(FakeDict, "__getattr__", Doc.__getattr__)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         api = self.prepare_foreign_approval("service_charge_waive")
         invoice = FakeDoc(self.store.invoices["POS-INV-100"])
         invoice["taxes"] = [Doc(custom_pos_charge_kind="Service Charge", tax_amount=50)]
@@ -2368,8 +2372,11 @@ class TestOverrideContract(unittest.TestCase):
 
 
     def test_service_charge_token_uses_post_redistribution_charge(self):
-        from ury.ury_pos.test_pricing_privileged_actions import FlatGrandTotalDiscountInvoice
+        from ury.ury_pos.test_pricing_privileged_actions import FakeDict, FlatGrandTotalDiscountInvoice
 
+        patcher = patch.object(FakeDict, "__getattr__", Doc.__getattr__)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         api = self.prepare_foreign_approval("service_charge_waive")
         profile = self.store.profiles["Main Till"]
         profile.update(custom_service_charge_account="Service Charge - HC", custom_service_charge_rate=5)
