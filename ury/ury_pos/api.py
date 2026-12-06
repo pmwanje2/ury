@@ -2396,6 +2396,29 @@ def create_pos_opening_entry(pos_profile: str, company: str = None, balance_deta
     return opening.as_dict()
 
 
+def _opening_kitchen_routing(branch):
+    unknown = {"status": "unknown", "unrouted_count": 0, "items": [], "report": None}
+    if not branch:
+        return unknown
+    try:
+        from ury.ury.api.ury_kot_routing_coverage import live_menu_items, routing_status
+
+        gaps = [row for row in routing_status(branch, live_menu_items(branch)) if not row["routed"]]
+        samples = [{
+            "item_name": frappe.db.get_value("Item", row["item_code"], "item_name") or row["item_code"],
+            "item_group": row["item_group"],
+            "reason_code": row["reason_code"],
+        } for row in gaps[:5]]
+        report_name = "Unrouted Menu Items"
+        report = frappe.get_doc("Report", report_name)
+        permitted = not report.disabled and report.is_permitted() and frappe.has_permission("URY Menu", "report")
+        return {"status": "ok", "unrouted_count": len(gaps), "items": samples,
+                "report": report_name if permitted else None}
+    except Exception:
+        # Diagnostics are advisory, including during migrations or partial setup.
+        return unknown
+
+
 @frappe.whitelist()
 def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
     """Return the full context needed by the ORI native POS Opening screen.
@@ -2597,6 +2620,7 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         user_full_name = None
 
     meta = _profile_business_date_meta(pos_profile_name) if pos_profile_name else {}
+    branch = pos_profile_data.get("branch") if pos_profile_data else None
     return {
         "business_date_preview": meta.get("expected_business_date"),
         "expected_business_date": meta.get("expected_business_date"),
@@ -2609,7 +2633,8 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         "currency_symbol": currency_symbol,
         "allowed_profiles": allowed_profiles,
         "selected_profile": pos_profile_name,
-        "branch": pos_profile_data.get("branch") if pos_profile_data else None,
+        "branch": branch,
+        "kitchen_routing": _opening_kitchen_routing(branch),
         "restaurant": pos_profile_data.get("restaurant") if pos_profile_data else None,
         "payment_modes": payment_modes,
         "daily_close_pending": daily_close_pending,

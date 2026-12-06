@@ -1012,6 +1012,7 @@
     "back_to_dashboard": "Back to Dashboard"
   },
   "pos_opening": {
+    "unrouted_items": "menu items lack kitchen routing. You can still open this shift.",
     "close_shift": "Close this shift",
     "title": "Open POS Session",
     "subtitle": "Start a new POS session to begin taking orders",

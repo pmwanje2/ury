@@ -957,6 +957,7 @@
     "back_to_dashboard": "Volver al panel"
   },
   "pos_opening": {
+    "unrouted_items": "artículos del menú sin ruta a cocina. Puede abrir el turno.",
     "close_shift": "Cerrar este turno",
     "occupied_till_back_office": "{{profile}} está abierto a nombre de {{holder}} desde {{since}}. {{holder}} debe cerrar el turno, o un gerente puede cerrarlo desde el área administrativa.",
     "occupied_till": "{{profile}} está abierto a nombre de {{holder}} desde {{since}}. {{holder}} debe cerrar el turno, o un gerente puede cerrarlo aquí.",

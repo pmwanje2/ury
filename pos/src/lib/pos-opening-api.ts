@@ -52,6 +52,12 @@ export interface POSOpeningOccupiedEntry {
 }
 
 export interface POSOpeningContext {
+  kitchen_routing?: {
+    status: 'ok' | 'unknown';
+    unrouted_count: number;
+    items: { item_name: string; item_group: string | null; reason_code: string | null }[];
+    report: 'Unrouted Menu Items' | null;
+  };
   expected_business_date?: string;
   business_date_preview?: string;
   audit_overdue?: boolean;

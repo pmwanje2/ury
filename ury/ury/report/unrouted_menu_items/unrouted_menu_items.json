@@ -1,0 +1,40 @@
+{
+ "doctype": "Report",
+ "name": "Unrouted Menu Items",
+ "report_name": "Unrouted Menu Items",
+ "module": "URY",
+ "ref_doctype": "URY Menu",
+ "report_type": "Script Report",
+ "is_standard": "Yes",
+ "disabled": 0,
+ "prepared_report": 0,
+ "roles": [
+  {
+   "role": "Restaurant Manager"
+  },
+  {
+   "role": "Accounts Head"
+  },
+  {
+   "role": "Area Manager"
+  },
+  {
+   "role": "Director"
+  },
+  {
+   "role": "Chairman"
+  },
+  {
+   "role": "Restaurant Admin"
+  },
+  {
+   "role": "Accounts"
+  },
+  {
+   "role": "System Manager"
+  },
+  {
+   "role": "URY Manager"
+  }
+ ]
+}
