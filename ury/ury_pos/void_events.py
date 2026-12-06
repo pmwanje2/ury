@@ -452,17 +452,29 @@ def _unkeyed_ticket_overlap(tickets, versions, cutoff):
 	return overlap
 
 
-def _maximize_flow(residual, source, sink):
-	"""Edmonds-Karp: reverse edges allow an earlier allocation to be reassigned."""
+def _min_cost_max_flow(residual, costs, source, sink):
+	"""Augment to maximum coverage along the least-cost residual path each time."""
 	while True:
 		queue = deque([source])
-		parent = {source: None}
-		while queue and sink not in parent:
+		queued = {source}
+		parent = {}
+		distance = {source: (0, 0)}
+		# Reverse edges refund the original cost, so a cheaper path may revisit a node.
+		while queue:
 			node = queue.popleft()
+			queued.remove(node)
 			for neighbor, capacity in residual[node].items():
-				if capacity > 0 and neighbor not in parent:
-					parent[neighbor] = node
+				if capacity <= 0 or neighbor == source:
+					continue
+				identity_cost, quantity_cost = costs[node, neighbor]
+				cost = (distance[node][0] + identity_cost, distance[node][1] + quantity_cost)
+				if neighbor in distance and distance[neighbor] <= cost:
+					continue
+				distance[neighbor] = cost
+				parent[neighbor] = node
+				if neighbor != sink and neighbor not in queued:
 					queue.append(neighbor)
+					queued.add(neighbor)
 		if sink not in parent:
 			return
 		path = []
@@ -480,10 +492,13 @@ def _remaining_ticket_quantities(tickets, operations):
 	"""Maximum compatible coverage within one KOT, item code and void type."""
 	source, sink = -1, -2
 	residual = defaultdict(dict)
+	costs = {}
 
-	def connect(u, v, capacity):
+	def connect(u, v, capacity, identity_cost=0, quantity_cost=0):
 		residual[u][v] = capacity
 		residual[v][u] = 0
+		costs[u, v] = (identity_cost, quantity_cost)
+		costs[v, u] = (-identity_cost, -quantity_cost)
 
 	def identity(row):
 		return tuple(row.get(k) or "" for k in ("line_key", "parent_line_key"))
@@ -497,20 +512,18 @@ def _remaining_ticket_quantities(tickets, operations):
 	for j, qty in enumerate(supply, start=len(tickets)):
 		connect(j, sink, qty)
 
-	edges = defaultdict(list)
+	quantity_tolerance = Decimal("0.000001")
 	for i, ticket in enumerate(tickets):
 		for j, event in enumerate(operations):
 			keys = list(zip(identity(ticket), identity(event), strict=True))
 			if any(a and b and a != b for a, b in keys):
 				continue
-			exact = sum(bool(a and a == b) for a, b in keys)
-			edges[exact].append((i, j))
-	# Establish exact matches first. Each later pass retains the reverse edges,
-	# so it can reroute those matches if that increases total compatible coverage.
-	for exact in sorted(edges, reverse=True):
-		for i, j in edges[exact]:
-			connect(i, len(tickets) + j, min(demand[i], supply[j]))
-		_maximize_flow(residual, source, sink)
+			# Among maximum flows, minimize missing identity matches first,
+			# then the quantity allocated between differently sized rows.
+			missing_keys = sum(not (a and a == b) for a, b in keys)
+			unequal_qty = abs(demand[i] - supply[j]) > quantity_tolerance
+			connect(i, len(tickets) + j, min(demand[i], supply[j]), missing_keys, int(unequal_qty))
+	_min_cost_max_flow(residual, costs, source, sink)
 	return [residual[source][i] for i in range(len(tickets))]
 
 
