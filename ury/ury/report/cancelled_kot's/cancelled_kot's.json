@@ -18,21 +18,21 @@
    "fieldname": "start_date",
    "fieldtype": "Date",
    "label": "From Date",
-   "mandatory": 1,
+   "mandatory": 0,
    "wildcard_filter": 0
   },
   {
    "fieldname": "end_date",
    "fieldtype": "Date",
    "label": "To Date",
-   "mandatory": 1,
+   "mandatory": 0,
    "wildcard_filter": 0
   }
  ],
  "idx": 173,
  "is_standard": "Yes",
  "letter_head": null,
- "modified": "2026-12-06 00:00:00.000000",
+ "modified": "2026-12-06 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "URY",
  "name": "Cancelled KOT's",

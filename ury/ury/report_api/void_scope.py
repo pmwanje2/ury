@@ -27,12 +27,19 @@ def report_scope(branch=None, profile=None, *, legacy_manager=False):
             if relevant:
                 limits.append(set(relevant))
         allowed = set.intersection(*limits) if limits else None
+        if field == "branch" and not requested and allowed == set():
+            scope[field] = ["in", []]
+            continue
         if allowed is not None and (not allowed or (requested and requested not in allowed)):
             frappe.throw("Outlet access required", frappe.PermissionError)
         if requested:
             scope[field] = requested
         elif allowed is not None:
             scope[field] = ["in", sorted(allowed)]
+    if scope.get("branch") == ["in", []]:
+        scope["company"] = ["in", []]
+        return scope
+
     branch_filters = {}
     if "branch" in scope:
         branch_filters["name"] = scope["branch"]

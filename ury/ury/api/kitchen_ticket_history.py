@@ -80,7 +80,7 @@ def ticket_owner_query(frappe, query, filters=None, *, invoices=None):
 # KOT timestamps are local to the branch. A ticket at the next cutoff belongs
 # to the following service day, including on branches that close after midnight.
 CANCELLATION_WINDOW = """
-    b.branch = %(branch)s AND b.docstatus = 1
+    b.branch IN %(branches)s AND b.docstatus = 1
     AND b.type IN ('Cancelled', 'Partially cancelled')
     AND TIMESTAMP(b.date, b.time) >= TIMESTAMP(%(start_date)s) + INTERVAL COALESCE(rs.hours, 0) HOUR
     AND TIMESTAMP(b.date, b.time) < TIMESTAMP(%(end_date)s) + INTERVAL 1 DAY + INTERVAL COALESCE(rs.hours, 0) HOUR
@@ -101,8 +101,10 @@ def _cancellation_scope(branch, params):
 
 
 def pending_cancellation_items(frappe, branch, date):
-    params = {"branch": branch, "start_date": date, "end_date": date}
+    params = {"start_date": date, "end_date": date}
     profile_filter = _cancellation_scope(branch, params)
+    if not params["branches"]:
+        return 0
     return frappe.db.sql(f"""
         SELECT COUNT(*)
         FROM `tabURY KOT` b
