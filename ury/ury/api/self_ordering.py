@@ -876,7 +876,11 @@ def add_customer_items(session, items, tip=None):
             # Log for diagnostics, then re-raise so the whole confirm
             # request -- including the invoice.save() above -- rolls back.
             frappe.log_error(f"Self-order KOT creation failed: {e}", "KOT Error")
-            frappe.throw(_("Failed to create kitchen order ticket(s) for this order: {0}").format(str(e)))
+            if getattr(e, "reason_code", None):
+                from ury.ury.api.ury_kot_routing import routing_guest_message
+
+                frappe.throw(routing_guest_message())
+            frappe.throw(_("Failed to create kitchen order ticket(s) for this order. Please ask a member of staff."))
 
     return _sanitize_invoice_for_customer(invoice)
 
