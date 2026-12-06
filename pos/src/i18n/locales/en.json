@@ -1292,6 +1292,9 @@
     "acknowledged": "Acknowledged"
   },
   "floor_pin": {
+    "policy_unavailable": "Sign-in settings could not be loaded.",
+    "provider_unavailable": "MAX\\MUS sign-in is currently unavailable.",
+    "central_prompt": "Use your staff account to continue.",
     "offline_notice": "Offline: the connection is unavailable. Sign in again before taking orders.",
     "title": "Staff sign-in",
     "pin_prompt": "Enter your 4-digit PIN",

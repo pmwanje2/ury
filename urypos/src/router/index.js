@@ -6,7 +6,7 @@ import Customer from "../components/Customer.vue";
 import Menu from "../components/Menu.vue";
 import Cart from "../components/Cart.vue";
 import recentOrder from "../components/recentOrder.vue";
-import Login from "../components/Login.vue";
+import { loginReturnTarget } from "../../../packages/core/src/login-return";
 import posOpen from "../components/posOpening.vue";
 import posClose from "../components/posClosing.vue";
 
@@ -14,12 +14,8 @@ import posClose from "../components/posClosing.vue";
 
 const routes = [
   {
-    path: "/",
-    name: "Table",
-    component: Table,
-  },
-  {
     path: "/Table",
+    alias: "/",
     name: "Table",
     component: Table,
   },
@@ -62,9 +58,16 @@ export const router = createRouter({
   routes,
 });
 
-
+router.beforeEach(to => {
+  const authenticated = useAuthStore().userAuth;
+  const login = to.name === 'Login';
+  if (!authenticated && !login) {
+    const redirect = loginReturnTarget('/urypos', '/urypos' + to.fullPath);
+    return { name: 'Login', query: { redirect }, replace: true };
+  }
+  if (authenticated && login) {
+    return loginReturnTarget('/urypos', to.query.redirect).slice('/urypos'.length) || '/';
+  }
+});
 
 export default router;
-
-
-

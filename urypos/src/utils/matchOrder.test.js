@@ -3,11 +3,11 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 
 // Load the real store without a browser or its unrelated UI dependencies.
-// The extracted pure matcher resolves normally once the store imports it.
+// Keep the real pure utilities and stub the browser dependencies.
 const storeUrl = new URL("../stores/recentOrder.js", import.meta.url).href;
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL === storeUrl && specifier !== "../utils/matchOrder.js") {
+    if (context.parentURL === storeUrl && !specifier.startsWith("../utils/")) {
       const source = `
         export default {};
         export const defineStore = (_id, options) => options;
