@@ -465,6 +465,24 @@ class TestVoidReportingReview(unittest.TestCase):
                         rows, _, _ = self.read()
                         self.assertEqual(rows, self.events)
 
+    def test_canonical_void_covers_equal_quantity_kot_child_before_splitting(self):
+        self.near_cutover()
+        removal = self.removed("05:59:57", "tea-A")
+        removal["data"]["removed"].extend(self.removed("05:59:57", "tea-B")["data"]["removed"])
+        self.versions = [removal]
+        self.events = [dict(invoice="A", event_time="2026-01-01 06:00:01", void_type="Item Void",
+                            item_code="Tea", kot="K", qty_voided=2, voided_amount=10)]
+        for quantities in ((1, 1, 2), (2, 1, 1), (1, 2, 1)):
+            with self.subTest(quantities=quantities):
+                self.ticket("K", "05:59:58", count=3)
+                for item, qty in zip(self.evidence["URY KOT Items"], quantities, strict=True):
+                    item["cancelled_qty"] = qty
+                rows, _, _ = self.read()
+                self.assertEqual((len(rows), sum(row["qty_voided"] for row in rows)), (3, 4))
+                self.assertCountEqual([(r.get("invoice_item"), r["qty_voided"], r.get("source")) for r in rows],
+                                      [(None, 2, None), ("tea-A", 1, "Legacy Reconstructed"),
+                                       ("tea-B", 1, "Legacy Reconstructed")])
+
     def test_role_scoped_reader(self):
         for role in ["Accounts Manager", "Accounts User", "Auditor", "System Manager", "Manager", "URY Admin", "URY Manager"]:
             with self.subTest(role=role):
