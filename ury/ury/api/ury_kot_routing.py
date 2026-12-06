@@ -81,12 +81,12 @@ def resolve_production_units(
     if not item_code:
         raise RoutingError(
             ROUTING_NOT_CONFIGURED, "item_code is required to resolve routing",
-            item_code=item_code, branch=branch,
+            item_code=item_code, item_group=None, branch=branch,
         )
     if not company or not branch:
         raise RoutingError(
             ROUTING_NOT_CONFIGURED, "company and branch scope are required to resolve routing",
-            item_code=item_code, branch=branch,
+            item_code=item_code, item_group=None, branch=branch,
         )
 
     override_unit = _resolve_routing_override(
@@ -261,7 +261,9 @@ def _resolve_from_exact_match(config_row, production_policy=None, branch=None, i
         raise RoutingError(
             ROUTING_NOT_CONFIGURED,
             f"Production configuration {config_row.get('name')} has no production_unit set",
-            item_code=item_code, branch=branch,
+            item_code=item_code,
+            item_group=frappe.db.get_value("Item", item_code, "item_group") if item_code else None,
+            branch=branch,
         )
 
     resolved_unit = _resolve_unit_with_failover(production_unit, branch=branch, item_code=item_code)
@@ -329,16 +331,22 @@ def _legacy_item_group_fallback(item_group, branch):
         return units_by_group[item_group]
 
     bounds = frappe.db.get_value("Item Group", item_group, ["lft", "rgt"], as_dict=True)
-    if isinstance(bounds, dict) and bounds.get("lft") is not None and bounds.get("rgt") is not None:
-        ancestors = frappe.get_all(
-            "Item Group",
-            filters={"lft": ["<", bounds["lft"]], "rgt": [">", bounds["rgt"]]},
-            order_by="lft desc",
-            pluck="name",
-        )
-        for ancestor in ancestors:
-            if ancestor in units_by_group:
-                return units_by_group[ancestor]
+    if not isinstance(bounds, dict):
+        return []
+    lft, rgt = bounds.get("lft"), bounds.get("rgt")
+    # Booleans are int subclasses but cannot be nested-set positions.
+    if type(lft) is not int or type(rgt) is not int or not 0 < lft < rgt:
+        return []
+
+    ancestors = frappe.get_all(
+        "Item Group",
+        filters={"lft": ["<", lft], "rgt": [">", rgt]},
+        order_by="lft desc",
+        pluck="name",
+    )
+    for ancestor in ancestors:
+        if ancestor in units_by_group:
+            return units_by_group[ancestor]
     return []
 
 
@@ -496,6 +504,7 @@ def validate_failover_chain(unit_name, failover_target, branch=None):
         raise RoutingError(
             ROUTING_NOT_CONFIGURED,
             f"Failover station {failover_target} does not exist",
+            item_code=None, item_group=None, branch=branch,
         )
 
     if branch:
