@@ -87,3 +87,4 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_channel_checkout
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_modifiers_combos
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_modifier_routing
+          PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_routing_staff_message
