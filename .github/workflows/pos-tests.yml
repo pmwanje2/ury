@@ -91,3 +91,5 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_modifier_routing
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_routing_staff_message
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_routing_coverage
+          PYTHONPATH=.. python3 -m unittest ury.ury.report.unrouted_menu_items.test_unrouted_menu_items
+          PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_opening_kitchen_routing

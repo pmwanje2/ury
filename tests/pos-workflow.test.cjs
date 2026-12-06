@@ -78,6 +78,8 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.ury.api.test_kot_modifier_routing',
       'ury.ury.api.test_kot_routing_staff_message',
       'ury.ury.api.test_kot_routing_coverage',
+      'ury.ury.report.unrouted_menu_items.test_unrouted_menu_items',
+      'ury.ury_pos.test_opening_kitchen_routing',
     ].map(module => `PYTHONPATH=.. python3 -m unittest ${module}`).join('\n') + '\n',
   ]);
 });

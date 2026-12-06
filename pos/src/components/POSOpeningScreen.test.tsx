@@ -72,6 +72,31 @@ describe("POSOpeningScreen", () => {
     expect(container).toBeTruthy();
   });
 
+  it("shows routing gaps and keeps opening enabled", async () => {
+    vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({
+      company: "Test Co",
+      allowed_profiles: [{ name: "Profile 1" }],
+      selected_profile: "Profile 1",
+      payment_modes: [{mode_of_payment: "Cash", opening_amount: 50}],
+      kitchen_routing: { status: "ok", unrouted_count: 7, report: "Unrouted Menu Items",
+        items: [{item_name: "Eggs", item_group: "Breakfast", reason_code: "ROUTING_NOT_CONFIGURED"}] },
+      user: "test@example.com",
+      branch: "Main",
+      restaurant: "Rest",
+      daily_close_pending: false,
+      multi_cashier: { enabled: false, main_cashier_open: false, main_cashier_configured: false },
+      permissions: { create: true, submit: true },
+    });
+
+    const view = render(<POSOpeningScreen />);
+    const banner = await view.findByRole("status");
+    expect(banner).toHaveTextContent("7");
+    expect(banner).toHaveTextContent("Eggs");
+    expect(banner).toHaveTextContent("Breakfast");
+    expect(banner).toHaveTextContent("Unrouted Menu Items");
+    expect(view.getByRole("button", {name: "pos_opening.open_session"})).toBeEnabled();
+  });
+
   it("blocks opening an audited date", async () => {
     vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({
       company: "Test Co",
