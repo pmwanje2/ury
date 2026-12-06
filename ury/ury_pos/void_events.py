@@ -2,7 +2,7 @@
 
 import json
 import math
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -452,36 +452,85 @@ def _unkeyed_ticket_overlap(tickets, versions, cutoff):
 	return overlap
 
 
-def _uncovered_ticket_items(tickets, operations):
-	"""Subtract explicit ticket quantities once, reserving exact line matches first."""
-	quantities = [Decimal(str(flt(event.get("qty_voided")))) for event in operations]
-	by_ticket = defaultdict(list)
-	for j, event in enumerate(operations):
-		if event.get("kot") and quantities[j] > 0:
-			by_ticket[event["kot"], event.get("item_code"), event["void_type"]].append(j)
+def _maximize_flow(residual, source, sink):
+	"""Edmonds-Karp: reverse edges allow an earlier allocation to be reassigned."""
+	while True:
+		queue = deque([source])
+		parent = {source: None}
+		while queue and sink not in parent:
+			node = queue.popleft()
+			for neighbor, capacity in residual[node].items():
+				if capacity > 0 and neighbor not in parent:
+					parent[neighbor] = node
+					queue.append(neighbor)
+		if sink not in parent:
+			return
+		path = []
+		node = sink
+		while node != source:
+			path.append((parent[node], node))
+			node = parent[node]
+		amount = min(residual[u][v] for u, v in path)
+		for u, v in path:
+			residual[u][v] -= amount
+			residual[v][u] += amount
+
+
+def _remaining_ticket_quantities(tickets, operations):
+	"""Maximum compatible coverage within one KOT, item code and void type."""
+	source, sink = -1, -2
+	residual = defaultdict(dict)
+
+	def connect(u, v, capacity):
+		residual[u][v] = capacity
+		residual[v][u] = 0
 
 	def identity(row):
 		return tuple(row.get(k) or "" for k in ("line_key", "parent_line_key"))
 
-	remaining = [Decimal(str(flt(ticket["qty_voided"]))) for ticket in tickets]
-	edges = []
+	operations = sorted(operations, key=lambda row: (identity(row), flt(row["qty_voided"])))
+	demand = [Decimal(str(flt(row["qty_voided"]))) for row in tickets]
+	supply = [Decimal(str(flt(row["qty_voided"]))) for row in operations]
+	# Order equally specific alternatives consistently when only partial coverage exists.
+	for i in sorted(range(len(tickets)), key=lambda i: (identity(tickets[i]), demand[i])):
+		connect(source, i, demand[i])
+	for j, qty in enumerate(supply, start=len(tickets)):
+		connect(j, sink, qty)
+
+	edges = defaultdict(list)
 	for i, ticket in enumerate(tickets):
-		if remaining[i] <= 0 or not ticket["item_code"]:
-			continue
-		for j in by_ticket[ticket["kot"], ticket["item_code"], ticket["void_type"]]:
-			keys = list(zip(identity(ticket), identity(operations[j]), strict=True))
+		for j, event in enumerate(operations):
+			keys = list(zip(identity(ticket), identity(event), strict=True))
 			if any(a and b and a != b for a, b in keys):
 				continue
 			exact = sum(bool(a and a == b) for a, b in keys)
-			priority = (-exact, remaining[i] != quantities[j], identity(ticket), identity(operations[j]),
-			            remaining[i], quantities[j])
-			edges.append((priority, i, j))
-	for _, i, j in sorted(edges):
-		covered = min(remaining[i], quantities[j])
-		remaining[i] -= covered
-		quantities[j] -= covered
-	return [dict(ticket, qty_voided=float(qty)) for ticket, qty in zip(tickets, remaining, strict=True)
-	        if ticket["void_type"] == "Item Void" and qty > 0]
+			edges[exact].append((i, j))
+	# Establish exact matches first. Each later pass retains the reverse edges,
+	# so it can reroute those matches if that increases total compatible coverage.
+	for exact in sorted(edges, reverse=True):
+		for i, j in edges[exact]:
+			connect(i, len(tickets) + j, min(demand[i], supply[j]))
+		_maximize_flow(residual, source, sink)
+	return [residual[source][i] for i in range(len(tickets))]
+
+
+def _uncovered_ticket_items(tickets, operations):
+	by_ticket = defaultdict(list)
+	for event in operations:
+		if event.get("kot") and event.get("item_code") and flt(event.get("qty_voided")) > 0:
+			by_ticket[event["kot"], event["item_code"], event["void_type"]].append(event)
+	children = defaultdict(list)
+	for ticket in tickets:
+		if ticket["void_type"] == "Item Void" and flt(ticket["qty_voided"]) > 0:
+			children[ticket["kot"], ticket["item_code"], ticket["void_type"]].append(ticket)
+	uncovered = []
+	for group, rows in children.items():
+		if group not in by_ticket:
+			uncovered.extend(rows)
+			continue
+		remaining = _remaining_ticket_quantities(rows, by_ticket[group])
+		uncovered.extend(dict(row, qty_voided=float(qty)) for row, qty in zip(rows, remaining, strict=True) if qty > 0)
+	return uncovered
 
 
 _CLAIM_FIELDS = (
@@ -494,6 +543,39 @@ def _claim_identity(claim):
 	return [(field, claim[key]) for key, field in _CLAIM_FIELDS if claim.get(key)]
 
 
+_CLAIM_QUANTITIES = {
+	"qty_before": ("before_qty", "old_qty", "from_qty", "previous_qty", "qty_before"),
+	"qty_after": ("after_qty", "new_qty", "to_qty", "qty_after"),
+	"qty_voided": ("delta", "qty", "void_qty", "qty_voided"),
+}
+
+
+def _claim_quantities(entry):
+	"""Keep each supplied quantity constraint, including the reduction implied by its endpoints."""
+	quantities = defaultdict(list)
+	for field, aliases in _CLAIM_QUANTITIES.items():
+		for alias in aliases:
+			if entry.get(alias) in (None, ""):
+				continue
+			try:
+				value = float(entry[alias])
+			except (TypeError, ValueError, OverflowError):
+				return None
+			if not math.isfinite(value):
+				return None
+			quantities[field].append(abs(value) if alias == "delta" else value)
+	# KOT-only evidence may know the reduction but neither endpoint.
+	for before in quantities.get("qty_before", ()):
+		for after in quantities.get("qty_after", ()):
+			quantities["qty_voided"].append(before - after)
+	return quantities
+
+
+def _compatible_quantities(quantities, row):
+	return all(math.isclose(value, row[field], rel_tol=0, abs_tol=1e-6)
+	           for field, values in quantities.items() if row.get(field) is not None for value in values)
+
+
 def _infer_approvals(rows, logs, recorded, cutoff):
 	claimed = {event.get("authorisation_log") for event in recorded}
 	candidates = defaultdict(dict)
@@ -501,12 +583,19 @@ def _infer_approvals(rows, logs, recorded, cutoff):
 		if log.name in claimed or not log.event_time:
 			continue
 		claim = _decoded(log.get("claim_values"))
-		entries = [entry for field in ("reductions", "lines") if isinstance(claim.get(field), list)
-		           for entry in claim[field] if isinstance(entry, dict)]
+		# Current sent-item claims prefer reductions, then items. Older clients used lines.
+		entries = claim.get("reductions") or claim.get("items") or claim.get("lines")
 		header_identity = _claim_identity(claim)
 		check_wide = log.privilege == "cancel_check" and not entries and not header_identity
-		for entry in entries or [{}]:
-			identity = header_identity + _claim_identity(entry)
+		if not isinstance(entries, list):
+			entries = [claim]
+		for entry in entries:
+			if not isinstance(entry, dict):
+				continue
+			identity = header_identity if entry is claim else header_identity + _claim_identity(entry)
+			quantities = _claim_quantities(entry)
+			if quantities is None:
+				continue
 			matches = []
 			for i, row in enumerate(rows):
 				when = row.get("event_time")
@@ -515,6 +604,8 @@ def _infer_approvals(rows, logs, recorded, cutoff):
 				if abs(_seconds_between(log.event_time, when)) > 5:
 					continue
 				if (log.privilege == "cancel_check") != (row["void_type"] == "Cancelled Check"):
+					continue
+				if not _compatible_quantities(quantities, row):
 					continue
 				if check_wide or (identity and all(row.get(field) == value for field, value in identity)):
 					matches.append(i)
