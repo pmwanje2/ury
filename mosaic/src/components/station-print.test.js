@@ -76,7 +76,7 @@ function callDouble({ html = "<div>Kitchen ticket</div>", signature = "signed" }
     calls,
     get: async (method, args) => {
       calls.push({ method, args });
-      if (method === "maximus_core.output.api.is_dispatched") return { message: { dispatched: false } };
+      if (method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched") return { message: { cloud_output_installed: true, dispatched: false } };
       if (method === "frappe.www.printview.get_html_and_style") return { message: { html } };
       if (method === "ury.ury.api.ury_print.qz_certificate") return { message: "-----BEGIN CERTIFICATE-----\ndGVzdA==\n-----END CERTIFICATE-----" };
       return { message: {} };
@@ -624,7 +624,7 @@ test("permission-checked rendering includes the selected format and its CSS", as
   const call = callDouble();
   call.get = async (method, args) => {
     call.calls.push({ method, args });
-    if (method === "maximus_core.output.api.is_dispatched") return { message: { dispatched: false } };
+    if (method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched") return { message: { cloud_output_installed: true, dispatched: false } };
     return { message: { html: "<div>Ticket</div>", style: ".ticket { color: black; }" } };
   };
   const { printer, qz } = await makePrinter({ call });
@@ -745,7 +745,7 @@ test.each([
   const call = callDouble();
   const get = call.get;
   call.get = (method, args) => {
-    if (method.endsWith("is_dispatched")) throw Error("offline");
+    if (method.endsWith("is_cloud_output_dispatched")) throw Error("offline");
     return get(method, args);
   };
   const { printer, qz } = await makePrinter({ storage: device, call, serverSettings });
@@ -755,9 +755,9 @@ test.each([
 });
 
 test.each([
-  ["cloud-owned", { dispatched: 1 }, 0],
-  ["unclaimed", { dispatched: false }, 1],
-  ["legacy site", Object.assign(Error("No module named 'maximus_core'"), { httpStatus: 404 }), 1],
+  ["cloud-owned", { cloud_output_installed: true, dispatched: true }, 0],
+  ["unclaimed", { cloud_output_installed: true, dispatched: false }, 1],
+  ["legacy site", { cloud_output_installed: false, dispatched: false }, 1],
   ["network failure", Error("Network Error"), 0],
 ])("%s checks ownership before QZ", async (_, response, prints) => {
   const call = callDouble();
@@ -766,13 +766,13 @@ test.each([
     if (response instanceof Error) throw response;
     return { message: response };
   });
-  call.get = (method, args) => method === "maximus_core.output.api.is_dispatched"
+  call.get = (method, args) => method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched"
     ? ownership(args) : get(method, args);
   const { printer, qz } = await makePrinter({ call, serverSettings: settings() });
   await printer.process(ticket("KOT-7"));
   await printer.process(ticket("KOT-7"));
   assert.equal(ownership.mock.calls.length, prints ? 2 : 1);
-  for (const [args] of ownership.mock.calls) assert.deepEqual(args, { reference_doctype: "URY KOT", name: "KOT-7" });
+  for (const [args] of ownership.mock.calls) assert.deepEqual(args, { name: "KOT-7", production_unit: "Kitchen" });
   assert.equal(qz.calls.prints.length, prints);
 });
 
@@ -780,8 +780,8 @@ test("a cloud takeover after a primary failure fences the backup printer", async
   const call = callDouble();
   const get = call.get;
   let claimed = false;
-  call.get = (method, args) => method.endsWith("is_dispatched")
-    ? { message: { dispatched: claimed } } : get(method, args);
+  call.get = (method, args) => method.endsWith("is_cloud_output_dispatched")
+    ? { message: { cloud_output_installed: true, dispatched: claimed } } : get(method, args);
   const { printer, qz } = await makePrinter({
     call, serverSettings: settings({ backupPrinter: "Backup" }),
     qzDouble: qzDouble({ print: async () => { claimed = true; throw Error("offline"); } }),
@@ -791,29 +791,28 @@ test("a cloud takeover after a primary failure fences the backup printer", async
   assert.deepEqual(printer.failed(), []);
 });
 
-const dispatchMethod = "maximus_core.output.api.is_dispatched";
-const missingCommand = "Failed to get method for command " + dispatchMethod;
-const serverMessages = JSON.stringify([
-  "App maximus_core is not installed", missingCommand + " with App maximus_core is not installed",
-].map(message => JSON.stringify({ message, as_table: false, title: "Message", indicator: "red", raise_exception: 1 })));
-
+const dispatchMethod = "ury.ury.api.ury_kot_display.is_cloud_output_dispatched";
 test.each([
-  ["disposable-site 417", { httpStatus: 417, exc_type: "ValidationError", _server_messages: serverMessages }, true],
-  ["raw server message", { _server_messages: missingCommand }, true],
-  ["missing attribute", { exception: "AttributeError: module 'maximus_core.output.api' has no attribute 'is_dispatched'" }, true],
-  ["generic 404", { httpStatus: 404, message: "Not Found" }, false],
-  ["missing mapping", { httpStatus: 500, exc_type: "DoesNotExistError", exception: "Station mapping does not exist" }, false],
-  ["different command", { httpStatus: 417, _server_messages: missingCommand + "_v2" }, false],
-  ["different module", { exception: "module 'another_app' has no attribute 'is_dispatched'" }, false],
-])("%s during ownership lookup", async (_, error, legacy) => {
+  ["HTTP 417", Error("Failed to get method for command maximus_core.output.api.is_dispatched")],
+  ["HTTP 404", Error("App maximus_core is not installed")],
+  ["HTTP 500", Error("cannot import name 'boom' from 'other_pkg'")],
+  ["missing installed flag", { dispatched: false }],
+  ["missing dispatch flag", { cloud_output_installed: false }],
+  ["non-boolean installed flag", { cloud_output_installed: 1, dispatched: false }],
+  ["non-boolean dispatch flag", { cloud_output_installed: true, dispatched: 0 }],
+  ["inconsistent legacy status", { cloud_output_installed: false, dispatched: true }],
+])("%s from the URY probe keeps the ticket retryable", async (label, response) => {
   const call = callDouble();
   const get = call.get;
-  call.get = (method, args) => method === dispatchMethod ? Promise.reject(error) : get(method, args);
+  call.get = (method, args) => {
+    if (method !== dispatchMethod) return get(method, args);
+    if (response instanceof Error) throw Object.assign(response, { httpStatus: Number(label.slice(5)) });
+    return { message: response };
+  };
   const { printer, qz } = await makePrinter({ call });
-  const result = await printer.process(ticket("LOOKUP"));
-  assert.deepEqual(result, legacy ? { printed: true } : { printed: false, code: "DISPATCH_CHECK_FAILED" });
-  assert.equal(qz.calls.prints.length, legacy ? 1 : 0);
-  assert.deepEqual(printer.failed(), legacy ? [] : ["LOOKUP"]);
+  assert.deepEqual(await printer.process(ticket("LOOKUP")), { printed: false, code: "DISPATCH_CHECK_FAILED" });
+  assert.equal(qz.calls.prints.length, 0);
+  assert.deepEqual(printer.failed(), ["LOOKUP"]);
 });
 
 test("cloud ownership acquired during certificate retrieval fences the connected printer", async () => {
@@ -822,7 +821,7 @@ test("cloud ownership acquired during certificate retrieval fences the connected
   let release;
   let dispatched = false;
   call.get = async (method, args) => {
-    if (method === dispatchMethod) return { message: { dispatched } };
+    if (method === dispatchMethod) return { message: { cloud_output_installed: true, dispatched } };
     if (method.endsWith("qz_certificate")) await new Promise(resolve => { release = resolve; });
     return get(method, args);
   };
@@ -870,4 +869,23 @@ test("cloud settings dialog skips discovery and direct discovery never touches Q
   assert.deepEqual(await printer.listPrinters(), []);
   assert.equal(qz.calls.connected, undefined);
   assert.deepEqual(qz.calls.finds, []);
+});
+
+test("late enable response cannot undo a newer disable for the same station", async () => {
+  const { printer, qz } = await makePrinter({ serverSettings: settings() });
+  const replies = [];
+  const vm = managerStation(printer, settings(), {
+    post: () => new Promise(resolve => replies.push(resolve)),
+  });
+  vm.stationSettings = settings();
+  const enable = vm.savePrintSettings();
+  vm.stationSettings = settings({ enabled: false });
+  const disable = vm.savePrintSettings();
+  replies[1]({ message: settings({ enabled: false }) });
+  await disable;
+  replies[0]({ message: settings() });
+  await enable;
+  assert.equal(vm.serverDeviceConfig.enabled, false);
+  await vm.printKot(ticket("AFTER-SAVES"));
+  assert.equal(qz.calls.prints.length, 0);
 });

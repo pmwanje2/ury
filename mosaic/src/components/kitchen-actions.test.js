@@ -33,8 +33,8 @@ test("realtime QZ failure does not stop display updates and reconnect prints mis
   const printed = [];
   const stored = new Map();
   const call = {
-    get: async method => method === "maximus_core.output.api.is_dispatched"
-      ? { message: { dispatched: false } }
+    get: async method => method === "ury.ury.api.ury_kot_display.is_cloud_output_dispatched"
+      ? { message: { cloud_output_installed: true, dispatched: false } }
       : { message: { html: "<div>Ticket</div>" } },
     post: async () => ({}),
   };
