@@ -1,9 +1,8 @@
 import json
 from collections import OrderedDict
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from math import isfinite
-from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
@@ -952,11 +951,11 @@ def _latest_delivery(queue, names):
     return latest
 
 
-def _heartbeat_utc(value, site_zone):
-    # S2 stores site-local wall time in MariaDB. Use its first-occurrence
-    # convention for an ambiguous stored time; Frappe's clock retains fold.
+def _heartbeat_utc(value):
+    # Output Queue.last_heartbeat_at is a transport-owned UTC DATETIME.
+    # maximus_core.output.api._db_utc strips its timezone before storage.
     if value.tzinfo is None:
-        value = value.replace(tzinfo=site_zone)
+        return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
 
 
@@ -980,9 +979,7 @@ def _queue_projection(queue, kot_names):
         counts[row.status.lower()] = int(row.total)
     if doc.last_heartbeat_at:
         heartbeat = get_datetime(doc.last_heartbeat_at)
-        site_zone = ZoneInfo(frappe.utils.get_system_timezone())
-        now = _heartbeat_utc(frappe.utils.now_datetime(), site_zone)
-        age = (now - _heartbeat_utc(heartbeat, site_zone)).total_seconds()
+        age = (datetime.now(timezone.utc) - _heartbeat_utc(heartbeat)).total_seconds()
         result.update(last_heartbeat_at=heartbeat.isoformat(), agent_online=0 <= age < _cint(doc.heartbeat_timeout_seconds))
     result.update(queue_status=doc.status, needs_attention=counts["unconfirmed"] + counts["dead_letter"],
                   delivery_by_kot=_latest_delivery(queue, kot_names))
