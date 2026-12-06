@@ -1,0 +1,155 @@
+"""Setup coverage contracts, exercised without a site or installed Frappe."""
+import importlib
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as Doc
+from unittest.mock import MagicMock, patch
+
+
+class CoverageTests(unittest.TestCase):
+    def setUp(self):
+        self.f = MagicMock()
+        self.f.flags = {}
+        self.f.db.get_single_value.return_value = None
+        self.f.throw.side_effect = lambda msg: self.fail_guard(msg)
+        utils = MagicMock()
+        utils.cint.side_effect = lambda n: int(n or 0)
+        self.enter_patcher(patch.dict(sys.modules, {"frappe": self.f, "frappe.utils": utils}))
+        self.c = importlib.import_module("ury.ury.api.ury_kot_routing_coverage")
+        self.enter_patcher(patch.object(self.c, "frappe", self.f))
+        self.routed = False
+        self.live = ["Eggs"]
+        self.real_status = self.c.routing_status
+        self.status = self.enter_patcher(patch.object(self.c, "routing_status", side_effect=self.rows))
+        self.enter_patcher(patch.object(self.c, "live_menu_items", side_effect=lambda b: self.live))
+        self.f.get_all.return_value = ["East"]
+
+    def enter_patcher(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    @staticmethod
+    def fail_guard(msg):
+        raise ValueError(msg)
+
+    def rows(self, branch, codes):
+        return [dict(item_code=c, item_group="Breakfast", routed=self.routed,
+                     units=["Kitchen"] if self.routed else [], tier=None,
+                     matched_group=None, reason_code=None) for c in codes]
+
+    def doc(self, before=None, **fields):
+        return Doc(flags=Doc(), get_doc_before_save=lambda: before, **fields)
+
+    def menu(self, enabled=True, old=None):
+        return self.doc(old, branch="East", enabled=enabled,
+                        items=[Doc(name="row1", item="Eggs", disabled=0)])
+
+    def test_new_menu_row(self):
+        old = self.menu()
+        old.items = []
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION.*Breakfast.*Eggs"):
+            self.c.validate_menu(self.menu(old=old))
+
+    def test_disabled_menu(self):
+        self.c.validate_menu(self.menu(False))
+        self.status.assert_not_called()
+
+    def test_warn_mode(self):
+        self.f.db.get_single_value.return_value = "Warn"
+        self.c.validate_menu(self.menu())
+        self.assertEqual(self.f.msgprint.call_args.kwargs["indicator"], "orange")
+
+    def test_old_gap_allows_price_change(self):
+        self.c.validate_menu(self.menu(old=self.menu()))
+        self.assertEqual(self.f.msgprint.call_args.kwargs["indicator"], "orange")
+
+    def test_reenabled_menu(self):
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+            self.c.validate_menu(self.menu(old=self.menu(False)))
+
+    def station(self, old, new):
+        def unit(groups, before=None):
+            return self.doc(before, branch="East", name="Kitchen", enabled=1,
+                            item_groups=[Doc(item_group=g) for g in groups])
+        doc = unit(new, unit(old))
+        self.routed = True
+        self.c.stash_station(doc)
+        return doc
+
+    def test_remove_used_group(self):
+        doc = self.station(["Food"], [])
+        self.routed = False
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+            self.c.check_stashed(doc)
+
+    def test_remove_unused_group(self):
+        doc = self.station(["Food", "Unused"], ["Food"])
+        self.c.check_stashed(doc)
+
+    def test_add_group(self):
+        doc = self.station(["Food"], ["Food", "Unused"])
+        self.c.check_stashed(doc)
+        self.status.assert_not_called()
+
+    def item_change(self):
+        doc = self.doc(Doc(item_group="Food"), name="Eggs", item_group="Breakfast")
+        self.c.stash_item(doc)
+        self.c.check_stashed(doc)
+
+    def test_live_item_group_change(self):
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+            self.item_change()
+
+    def test_off_menu_item_change(self):
+        self.live = []
+        self.item_change()
+
+    def test_move_breakfast_subtree(self):
+        doc = self.doc(Doc(parent_item_group="Food", lft=2, rgt=5), name="Breakfast",
+                       parent_item_group="Menu")
+        self.f.get_all.side_effect = lambda dt, **kw: {
+            "Branch": ["East"], "Item Group": ["Breakfast"], "Item": ["Eggs"]}[dt]
+        self.routed = True
+        self.c.stash_item_group(doc)
+        self.routed = False
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+            self.c.check_stashed(doc)
+
+    def test_stale_station_is_configured(self):
+        with patch.object(self.c, "resolve_configured_units", return_value=(["Kitchen"], "item_group", "Food")):
+            self.f.db.get_value.side_effect = lambda dt, *args, **kw: {
+                "Item": "Breakfast", "Branch": "Co", "URY Production Unit":
+                dict(enabled=1, branch="East", custom_last_heartbeat=None, custom_failover_active=1)}[dt]
+            # Exercise the real projector without the menu test double.
+            result = self.real_status("East", ["Eggs"])
+            self.assertTrue(result[0]["routed"])
+            self.assertEqual(result[0]["matched_group"], "Food")
+
+    def test_direct_retail(self):
+        with patch.object(self.c, "resolve_configured_units", return_value=([], "direct_retail", None)):
+            rows = self.real_status("East", ["Bottle"])
+            self.assertFalse(any(not row["routed"] for row in rows))
+
+    def test_wizard_defers_until_stations_exist(self):
+        source = (Path(__file__).parent / "minimal/business_setup.py").read_text()
+        wizard = source.split("def _run_configure_data(")[1]
+        self.assertLess(wizard.index("skip_kitchen_routing_check"), wizard.index("menu_doc.insert()"))
+        self.assertLess(wizard.index("prod_doc.insert()"), wizard.index("check_branch_coverage("))
+        self.assertLess(wizard.index("check_branch_coverage("), wizard.rindex("frappe.db.commit()"))
+        menu = self.menu()
+        menu.flags.skip_kitchen_routing_check = True
+        self.c.validate_menu(menu)
+        self.routed = True
+        self.c.check_branch_coverage("East")
+        self.routed = False
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+            self.c.check_branch_coverage("East")
+
+    def test_migration_flags_and_data_import(self):
+        for flag in ("in_install", "in_migrate", "in_patch"):
+            self.f.flags = {flag: True}
+            self.assertEqual(self.c.guard_mode(), "Warn")
+        self.f.flags = {"in_import": True}
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+            self.c.validate_menu(self.menu())
