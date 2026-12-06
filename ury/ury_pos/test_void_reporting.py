@@ -137,6 +137,7 @@ class TestVoidReportingReview(unittest.TestCase):
         self.queries = []
         self.headers = []
         self.versions = []
+        self.events = []
         self.all = self.enterContext(patch.object(self.framework, "get_all", side_effect=self.fetch))
 
     def fetch(self, dt, filters=None, **kw):
@@ -145,10 +146,50 @@ class TestVoidReportingReview(unittest.TestCase):
             __getattr__ = dict.get
         values = {"Branch": [dict(name="West", company="Co")], "Version": self.versions,
                   "POS Invoice": self.headers}.get(dt, [])
+        if dt == "POS Void Event":
+            values = self.events
+            if kw.get("pluck"):
+                return [r[kw["pluck"]] for r in values]
         return [Row(r) for r in values]
 
     def read(self, branch="West", profile=None):
         return self.service._read("2026-01-01", "2026-01-01", branch, profile)
+
+    def cutover_fixture(self, creation="2026-01-01 05:00:00"):
+        cutoff = "2026-01-01 06:46:00"
+        self.framework.db.get_default.return_value = cutoff
+        self.headers = [dict(name="A", creation=creation, docstatus=0)]
+        times = ["2026-01-01 06:00:00", "2026-01-01 06:30:00", cutoff, "2026-01-01 07:00:00"]
+        for index, when in enumerate(times):
+            before = 5 - index
+            item = dict(name="row", item_code="Tea", reservation_line_key="tea", rate=5)
+            data = {"removed": [["items", dict(item, qty=before)]],
+                    "added": [["items", dict(item, qty=before - 1)]]}
+            self.versions.insert(0, dict(docname="A", creation=when, owner="C", data=json.dumps(data)))
+            if index in (1, 3):
+                self.events.append(dict(invoice="A", event_time=when, void_type="Item Void",
+                                        item_code="Tea", line_key="tea", qty_before=before,
+                                        qty_after=before - 1, qty_voided=1, voided_amount=5))
+        return times
+
+    def test_spanning_check_keeps_only_unrecorded_pre_cutover_reductions(self):
+        early, recorded, _, late = self.cutover_fixture()
+        result = self.service.report("2026-01-01", "2026-01-01", branch="West", tab="voided_items")
+        self.assertEqual([(r["event_time"], r["reconstructed"]) for r in result["rows"]],
+                         [(late, False), (recorded, False), (early, True)])
+
+    def test_check_created_at_cutover_reads_only_canonical_events(self):
+        self.cutover_fixture(creation="2026-01-01 06:46:00")
+        self.events = self.events[-1:]
+        self.versions = self.versions[:2]
+        rows, _, _ = self.read()
+        self.assertEqual(rows, self.events)
+        self.assertFalse(any(dt == "Version" for dt, _ in self.queries))
+
+    def test_cutover_day_summary_counts_each_void_once(self):
+        self.cutover_fixture()
+        summary = self.service.day_summary("West", "2026-01-01")
+        self.assertEqual((summary["count"], summary["total_void_value"]), (3, 15))
 
     def test_role_scoped_reader(self):
         for role in ["Accounts Manager", "Accounts User", "Auditor", "System Manager", "Manager", "URY Admin", "URY Manager"]:
