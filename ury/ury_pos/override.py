@@ -53,7 +53,7 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 from inspect import Parameter, signature
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import frappe
 from frappe.utils import cint, flt, get_datetime, now_datetime
@@ -433,6 +433,10 @@ def _pin_tracker(approver: str, profile) -> tuple[Any, int, int]:
         lock_interval=lock_minutes * 60,
     )
     return tracker, max_attempts, lock_minutes
+
+
+def _approver_pin_locked(approver, profile, tracker, max_attempts, lock_minutes):
+    return not tracker.is_user_allowed() or _db_failed_pin_count(approver, profile.name, lock_minutes) >= max_attempts
 
 
 def _session_tracker(requester: str, profile, max_attempts: int, lock_minutes: int) -> tuple[Any, int]:
@@ -1620,6 +1624,8 @@ def list_approvers(
             continue
         if uid.casefold() in owners and not _allows_check_owner_self_approval(privilege, rules, pct):
             continue
+        if floor_roles is not None and _approver_pin_locked(uid, profile, *_pin_tracker(uid, profile)):
+            continue
         result.append({"user": uid, "full_name": row.get("full_name") or _get_fullname(uid) or uid})
     frappe.response["approver_status"] = "available" if result else "no_eligible_approvers"
     return result
@@ -2074,7 +2080,7 @@ def authorise(
         )
 
     # P1 #8: Per-(approver, pos_profile) lockout checked in BOTH Redis AND MariaDB.
-    if not tracker.is_user_allowed() or _db_failed_pin_count(approver_user, profile.name, lock_minutes) >= max_attempts:
+    if _approver_pin_locked(approver_user, profile, tracker, max_attempts, lock_minutes):
         _write_log(
             requester=requester, approver=approver_user, privilege=privilege,
             pos_profile=profile.name, company=profile.company,
@@ -2178,11 +2184,7 @@ def authorise(
         tracker.add_failure_attempt()
         sess_tracker.add_failure_attempt()
 
-        approver_locked = (
-            not tracker.is_user_allowed()
-            or _db_failed_pin_count(approver_user, profile.name, lock_minutes) >= max_attempts
-        )
-        if approver_locked:
+        if _approver_pin_locked(approver_user, profile, tracker, max_attempts, lock_minutes):
             _write_log(
                 requester=requester, approver=approver_user, privilege=privilege,
                 pos_profile=profile.name, company=profile.company,
@@ -2584,9 +2586,9 @@ def _floor_enrollment():
         return None, None
     kamra = _external_pin_verifier() is not None
     script = _floor_status_script()
-    if kamra and (script is None or "Cashier PIN" in (script.script or "")):
-        return None, None
     if script is None:
+        if kamra:
+            return None, None
         if _floor_authority_script() or _floor_script("siteops_doa.set_my_floor_pin"):
             _refuse_pin_provider_unavailable()
         return None, None
@@ -2600,16 +2602,23 @@ def _floor_enrollment():
     return state, _floor_script("siteops_doa.set_my_floor_pin")
 
 
-def _central_login_enabled():
+def _central_login_policy() -> Literal["enabled", "disabled", "indeterminate"]:
     # Check-field coercion maps a missing or malformed setting to zero.
     try:
         raw = frappe.db.get_singles_dict("System Settings", cast=False).get("disable_user_pass_login")
     except Exception:
-        return True
-    return not (raw is False or (isinstance(raw, int) and raw == 0) or raw == "0")
+        return "indeterminate"
+    if isinstance(raw, (str, int)):
+        if raw in (1, "1"):
+            return "enabled"
+        if raw in (0, "0"):
+            return "disabled"
+    return "indeterminate"
 
 
-def _floor_reauth():
+def _floor_reauth(login_policy):
+    if login_policy == "indeterminate":
+        return {"mode": "unavailable"}
     hooks = frappe.get_hooks("approval_pin_reauth") or []
     if isinstance(hooks, str):
         hooks = [hooks]
@@ -2628,7 +2637,7 @@ def _floor_reauth():
                 and descriptor["label"].strip() and isinstance(descriptor.get("start"), str)
                 and re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+", descriptor["start"])):
             return {key: descriptor[key] for key in ("mode", "start", "purpose", "label")}
-    return {"mode": "unavailable" if _central_login_enabled() else "password"}
+    return {"mode": "password" if login_policy == "disabled" else "unavailable"}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -2636,9 +2645,10 @@ def my_pin_status() -> dict[str, Any]:
     user = frappe.session.user
     if not user or user in ("Administrator", "Guest") or _is_non_interactive_or_agent_session(user):
         _refuse("POS-AUTH-NOT-ELIGIBLE", "Approval PINs are for named staff accounts in interactive sessions.", frappe.PermissionError)
+    login_policy = _central_login_policy()
     state, setter = _floor_enrollment()
     if state is not None:
-        reauth = _floor_reauth() if setter else {"mode": "unavailable"}
+        reauth = _floor_reauth(login_policy) if setter else {"mode": "unavailable"}
         return {
             **{key: bool(state.get(key)) for key in ("has_pin", "must_reset", "locked")},
             "external_verifier": True,
@@ -2646,7 +2656,7 @@ def my_pin_status() -> dict[str, Any]:
             "can_manage_staff_pins": _external_pin_manager() is not None,
             "reauth": reauth,
         }
-    password_enabled = not _central_login_enabled()
+    password_enabled = login_policy == "disabled"
     manager = _external_pin_manager()
     if manager is not None:
         return {
@@ -2738,8 +2748,8 @@ def set_my_pin(*, credentials: _PinInput) -> dict[str, Any]:
         )
     if cint(frappe.db.get_value("User", user, "enabled")) != 1:
         _refuse("POS-AUTH-NOT-ELIGIBLE", "This account is disabled.", frappe.PermissionError)
-    central_login = _central_login_enabled()
-    if central_login and credentials.password:
+    login_policy = _central_login_policy()
+    if login_policy == "indeterminate" or (login_policy == "enabled" and credentials.password):
         _refuse("URY-PIN-STEPUP-REQUIRED", "Confirm your identity to set a floor PIN.", frappe.ValidationError)
     state, setter = _floor_enrollment()
     manager = _external_pin_manager() if state is None else None
@@ -2747,11 +2757,11 @@ def set_my_pin(*, credentials: _PinInput) -> dict[str, Any]:
             or (state is None and manager is None and _external_pin_verifier() is not None)):
         _refuse_external_pin_management()
     pw_tracker = None
-    if central_login:
-        if setter is None or _floor_reauth()["mode"] != "identity_provider":
+    if login_policy == "enabled":
+        if setter is None or _floor_reauth(login_policy)["mode"] != "identity_provider":
             _refuse("URY-PIN-STEPUP-REQUIRED", "Confirm your identity to set a floor PIN.", frappe.ValidationError)
         # The SiteOps setter consumes the floor_pin proof bound to this session.
-    elif setter is None or _floor_reauth()["mode"] == "password" or credentials.password:
+    elif setter is None or _floor_reauth(login_policy)["mode"] == "password" or credentials.password:
         pw_tracker, pw_lock_min = _verify_enrollment_password(user, credentials)
 
     if not isinstance(credentials.pin, str) or not PIN_PATTERN.fullmatch(credentials.pin):
