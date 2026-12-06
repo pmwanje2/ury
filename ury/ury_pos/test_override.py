@@ -400,7 +400,9 @@ class TestOverrideContract(unittest.TestCase):
             "frappe.core.doctype.user_permission": ModuleType("frappe.core.doctype.user_permission"),
             "frappe.core.doctype.user_permission.user_permission": user_perm_mod,
         }
-        self.enterContext(patch.dict(sys.modules, modules))
+        patcher = patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.module = None
 
     def _wire_frappe_db(self):
@@ -647,6 +649,7 @@ class TestOverrideContract(unittest.TestCase):
             return True
 
         self.frappe.get_roles.side_effect = get_roles
+        self.frappe.db.get_singles_dict.return_value = {"disable_user_pass_login": "0"}
         self.frappe.db.get_single_value.return_value = 0
         self.frappe.db.exists.side_effect = db_exists
         self.frappe.db.get_value.side_effect = db_get_value
@@ -1490,7 +1493,9 @@ class TestOverrideContract(unittest.TestCase):
         till_controls.over_short_approval_context = lambda *args, **kwargs: (
             till_controls.over_short_approval_amount(*args, **kwargs), (("Cash", "UGX", -15000),),
         )
-        self.enterContext(patch.dict(sys.modules, {"ury.ury_pos.till_controls": till_controls}))
+        patcher = patch.dict(sys.modules, {"ury.ury_pos.till_controls": till_controls})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         issued = api.authorise("Main Till", "over_short_close", "manager@example.test", "1357",
                                "POS Opening Entry", reference, claim)
 

@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ury.ury_pos import test_override as fixture
 
@@ -7,11 +7,14 @@ from ury.ury_pos import test_override as fixture
 class TestHorizontalStore(unittest.TestCase):
     def setUp(self):
         self.case = fixture.TestOverrideContract()
-        self.case.setUp()
         self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
         self.api = self.case.api()
         self.frappe = self.case.frappe
         self.manager = "manager@example.test"
+        self.case.store.approval_limits["Hotel Co"] = fixture.Doc(
+            custom_floor_override_approver_roles="URY Manager", custom_floor_override_max_amount=50
+        )
         self.pins = {}
         self.proof = False
 
@@ -64,6 +67,7 @@ class TestHorizontalStore(unittest.TestCase):
         self.assertEqual(self.api.authorise(*args, "3579", *ref)["approver"], self.manager)
 
     def test_central_enrollment_requires_proof(self):
+        self.frappe.db.get_singles_dict.return_value = {"disable_user_pass_login": "1"}
         self.frappe.db.get_single_value.return_value = 1
         with patch.object(self.api, "_check_password") as password:
             with self.assertRaisesRegex(fixture.Invalid, "URY-PIN-STEPUP-REQUIRED"):
@@ -77,6 +81,7 @@ class TestHorizontalStore(unittest.TestCase):
             password.assert_not_called()
 
     def test_missing_floor_reauth_descriptor_fails_closed(self):
+        self.frappe.db.get_singles_dict.return_value = {"disable_user_pass_login": "1"}
         self.frappe.db.get_single_value.return_value = 1
         self.case.descriptor["purpose"] = "other"
         self.assertFalse(self.api.my_pin_status()["can_manage_here"])
@@ -88,3 +93,56 @@ class TestHorizontalStore(unittest.TestCase):
         self.frappe.session.user = "cashier@example.test"
         self.assertEqual(self.api.list_approvers("Main Till", "void_sent_item"), [])
         self.assertEqual(self.frappe.response["approver_status"], "no_eligible_approvers")
+
+    def test_password_needs_explicit_raw_disabled_value(self):
+        raw = self.frappe.db.get_singles_dict
+        with patch.object(self.api, "_check_password") as password:
+            for settings in ({}, {"disable_user_pass_login": None}, {"disable_user_pass_login": ""},
+                             {"disable_user_pass_login": "invalid"}, {"disable_user_pass_login": "1"},
+                             RuntimeError("unreadable")):
+                with self.subTest(settings=settings):
+                    raw.side_effect = [settings]
+                    with self.assertRaisesRegex(fixture.Invalid, "URY-PIN-STEPUP-REQUIRED"):
+                        self.api.set_my_pin("secret-pass-1", "3579")
+                    password.assert_not_called()
+                    self.assertFalse(self.pins)
+
+    def test_floor_role_and_amount_filter_direct_candidates(self):
+        self.pins[self.manager] = "3579"
+        self.frappe.session.user = "cashier@example.test"
+        for roles, amount, eligible in (("Other Manager", 10, False), ("URY Manager", 51, False),
+                                        ("Other Manager,\nURY Manager", 50, True)):
+            with self.subTest(roles=roles, amount=amount):
+                self.case.store.approval_limits["Hotel Co"].custom_floor_override_approver_roles = roles
+                rows = self.api.list_approvers("Main Till", "void_sent_item", amount=amount)
+                self.assertEqual([row["user"] for row in rows], [self.manager] if eligible else [])
+                self.assertEqual(self.frappe.response["approver_status"],
+                                 "available" if eligible else "no_eligible_approvers")
+
+    def install_legacy_kamra(self):
+        manager = Mock(return_value={"has_pin": True})
+        self.case.install_external_pin_hooks(manager)
+        path = "kamra.authz.verify_pos_override_pin"
+        self.case.hooks["pos_override_pin_verifier"] = path
+        self.case.hooks[f"__attr__:{path}"] = Mock()
+        self.case.hooks["pos_override_pin_enrolled_users"] = "kamra.enrolled"
+        self.case.hooks["__attr__:kamra.enrolled"] = lambda: [self.manager]
+        return manager
+
+    def test_legacy_manager_owns_status_and_enrollment(self):
+        manager = self.install_legacy_kamra()
+        status = self.api._floor_status_script()
+        status.execute_method.side_effect = lambda: self.frappe.response.update(message={"store": "cashier_pin"})
+        for script in (None, status):
+            with self.subTest(script=script), patch.object(self.api, "_floor_status_script", return_value=script):
+                self.assertTrue(self.api.my_pin_status()["has_pin"])
+                self.api.set_my_pin("secret-pass-1", "3579")
+                manager.assert_called_with("set", user=self.manager, pin="3579")
+                self.assertFalse(self.pins)
+
+    def test_legacy_provider_candidates_survive_without_horizontal_hashes(self):
+        self.install_legacy_kamra()
+        self.frappe.session.user = "cashier@example.test"
+        with patch.object(self.api, "_floor_status_script", return_value=None):
+            rows = self.api.list_approvers("Main Till", "void_sent_item")
+        self.assertEqual([row["user"] for row in rows], [self.manager])
