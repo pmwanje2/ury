@@ -2397,6 +2397,38 @@ def create_pos_opening_entry(pos_profile: str, company: str = None, balance_deta
 
 
 @frappe.whitelist()
+def get_pos_opening_kitchen_routing(pos_profile: str) -> dict:
+    """Read advisory routing for an authorized outlet independently of opening the till."""
+    unknown = {"status": "unknown", "unrouted_count": 0, "items": [], "report": None}
+    try:
+        from ury.ury.api.ury_kot_routing_coverage import routing_status
+        from ury.ury.api.ury_menu_visibility import visible_served_menus
+        from ury.ury_pos.outlet_context import assert_outlet_access
+
+        branch = assert_outlet_access(pos_profile)["branch"]
+        if not branch:
+            return unknown
+        menus = visible_served_menus(branch)
+        codes = frappe.get_all("URY Menu Item", filters={
+            "parent": ["in", menus], "parenttype": "URY Menu", "parentfield": "items", "disabled": 0,
+        }, pluck="item") if menus else []
+        gaps = [row for row in routing_status(branch, codes) if not row["routed"]]
+        samples = [{
+            "item_name": frappe.db.get_value("Item", row["item_code"], "item_name") or row["item_code"],
+            "item_group": row["item_group"],
+            "reason_code": row["reason_code"],
+        } for row in gaps[:5]]
+        report_name = "Unrouted Menu Items"
+        report = frappe.get_doc("Report", report_name)
+        permitted = not report.disabled and report.is_permitted() and frappe.has_permission("URY Menu", "report")
+        return {"status": "ok", "unrouted_count": len(gaps), "items": samples,
+                "report": report_name if permitted else None}
+    except Exception:
+        # Diagnostics are advisory, including during migrations or partial setup.
+        return unknown
+
+
+@frappe.whitelist()
 def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
     """Return the full context needed by the ORI native POS Opening screen.
 
@@ -2597,6 +2629,7 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         user_full_name = None
 
     meta = _profile_business_date_meta(pos_profile_name) if pos_profile_name else {}
+    branch = pos_profile_data.get("branch") if pos_profile_data else None
     return {
         "business_date_preview": meta.get("expected_business_date"),
         "expected_business_date": meta.get("expected_business_date"),
@@ -2609,7 +2642,7 @@ def get_pos_opening_screen_data(pos_profile: str | None = None) -> dict:
         "currency_symbol": currency_symbol,
         "allowed_profiles": allowed_profiles,
         "selected_profile": pos_profile_name,
-        "branch": pos_profile_data.get("branch") if pos_profile_data else None,
+        "branch": branch,
         "restaurant": pos_profile_data.get("restaurant") if pos_profile_data else None,
         "payment_modes": payment_modes,
         "daily_close_pending": daily_close_pending,

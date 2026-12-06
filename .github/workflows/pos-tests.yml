@@ -32,7 +32,7 @@ jobs:
       - name: Check workflow contract
         run: node --test ../tests/pos-workflow.test.cjs
       - name: Run hermetic POS tests
-        run: npm test --offline -- ./tests/ --maxWorkers=1
+        run: npm test --offline -- ./tests/ src/components/POSOpeningScreen.test.tsx --maxWorkers=1
       # MenuItemCard and the other shared components are also rendered by serve.
       - name: Run shared UI component tests
         run: npm --prefix ../packages/ui test --offline -- --maxWorkers=1
@@ -91,3 +91,5 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_modifier_routing
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_routing_staff_message
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_routing_coverage
+          PYTHONPATH=.. python3 -m unittest ury.ury.report.unrouted_menu_items.test_unrouted_menu_items
+          PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_opening_kitchen_routing

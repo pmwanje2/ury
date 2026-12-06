@@ -883,6 +883,8 @@
     "back_to_dashboard": "Retour au tableau de bord"
   },
   "pos_opening": {
+    "routing_guidance": "Demandez à un responsable d’affecter ces articles à un poste de cuisine avant le service.",
+    "unrouted_items": "articles du menu sans routage en cuisine. Vous pouvez ouvrir le service.",
     "close_shift": "Clôturer cette session",
     "title": "Ouvrir la session PDV",
     "subtitle": "Démarrez une nouvelle session PDV pour commencer à prendre des commandes",
