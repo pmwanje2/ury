@@ -12,6 +12,7 @@ from ury.ury.api.ury_kot_routing import (
     ROUTING_NOT_CONFIGURED,
     RoutingError,
     resolve_configured_units,
+    valid_item_group_bounds,
 )
 
 
@@ -98,15 +99,25 @@ def validate_menu(doc):
             target.add(row.item)
     branches = {doc.branch}
     if old and getattr(doc, "name", None):
-        branches.update(_serving_branches(doc.name))
+        branches.update(_serving_branches(doc.name, enabled=doc.enabled))
     for branch in sorted(branches):
         enforce(branch, changed)
         enforce(branch, unchanged - changed, warn_only=True)
 
 
-def _serving_branches(menu):
+def _serving_branches(menu, *, enabled=None):
     """Include branches that select another branch's menu for live service."""
+    # During validate, use the pending menu state (including re-enabling a menu).
+    if enabled is None:
+        enabled = frappe.db.get_value("URY Menu", menu, "enabled")
+    if not cint(enabled):
+        return set()
     branches = set(frappe.get_all("URY Restaurant", filters={"active_menu": menu}, pluck="branch"))
+    periods = frappe.get_all("URY Restaurant Serving Period", filters={
+        "menu": menu, "parenttype": "URY Restaurant", "enabled": 1,
+    }, pluck="parent")
+    if periods:
+        branches.update(frappe.get_all("URY Restaurant", filters={"name": ["in", periods]}, pluck="branch"))
     for table, flag in (("Menu for Room", "room_wise_menu"), ("Order Type Menu", "order_type_wise_menu")):
         parents = frappe.get_all(table, filters={"menu": menu, "parenttype": "URY Restaurant"}, pluck="parent")
         if parents:
@@ -153,7 +164,10 @@ def stash_item_group(doc, method=None):
     doc.flags.routing_items = {}
     old = doc.get_doc_before_save()
     if old and old.parent_item_group != doc.parent_item_group:
-        groups = frappe.get_all("Item Group", filters={"lft": [">=", old.lft], "rgt": ["<=", old.rgt]}, pluck="name")
+        groups = [doc.name]
+        lft, rgt = getattr(old, "lft", None), getattr(old, "rgt", None)
+        if valid_item_group_bounds(lft, rgt):
+            groups = frappe.get_all("Item Group", filters={"lft": [">=", lft], "rgt": ["<=", rgt]}, pluck="name")
         items = frappe.get_all("Item", filters={"item_group": ["in", groups]}, pluck="name")
         _stash_live(doc, set(items))
 

@@ -185,6 +185,7 @@ class OperationalMenuTests(unittest.TestCase):
         self.f.db.get_single_value.return_value = "Block"
         self.f.throw.side_effect = lambda msg: CoverageTests.fail_guard(msg)
         modules = {"frappe": self.f, "frappe.utils": MagicMock()}
+        modules["frappe.utils"].cint.side_effect = lambda value: int(value or 0)
         for name in ("ury_bom_compiler", "ury_production_context", "ury_inventory_projection",
                      "ury_projection_service", "ury_sales_plan_commit", "ury_stock_policy", "ury_reservation_service"):
             modules["ury.ury.api." + name] = MagicMock()

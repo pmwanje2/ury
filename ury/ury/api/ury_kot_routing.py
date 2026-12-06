@@ -329,6 +329,11 @@ def _get_exact_mappings(item_code, company, branch, department, production_polic
     )
 
 
+def valid_item_group_bounds(lft, rgt):
+    # Booleans are int subclasses but cannot be nested-set positions.
+    return type(lft) is int and type(rgt) is int and 0 < lft < rgt
+
+
 def _legacy_item_group_fallback(item_group, branch):
     """Return all branch stations mapped to the nearest configured Item Group."""
     if not item_group:
@@ -360,8 +365,7 @@ def _legacy_item_group_fallback(item_group, branch):
     if not isinstance(bounds, dict):
         return [], None
     lft, rgt = bounds.get("lft"), bounds.get("rgt")
-    # Booleans are int subclasses but cannot be nested-set positions.
-    if type(lft) is not int or type(rgt) is not int or not 0 < lft < rgt:
+    if not valid_item_group_bounds(lft, rgt):
         return [], None
 
     ancestors = frappe.get_all(
