@@ -357,6 +357,59 @@ class TestVoidReportingReview(unittest.TestCase):
         self.assertCountEqual([(r["parent_line_key"], r.get("kot"), r.get("invoice_item")) for r in rows],
                               [("parent-A", "K-A", None), ("parent-B", None, "modifier-B")])
 
+    def test_single_line_approval_matches_only_its_claimed_removal(self):
+        self.near_cutover()
+        self.versions = [self.removed("05:59:58", "B", "b"), self.removed("05:59:56", "A", "a")]
+        log = dict(reference_name="A", name="APPROVE-B", event_time="2026-01-01 05:59:58",
+                   privilege="void_sent_item", approver="M", requester="C")
+        self.evidence["POS Authorisation Log"] = [log]
+        for claim, approved in [
+            (dict(pos_invoice_item="B", line_key="b"), ["B"]),
+            (dict(pos_invoice_item="B"), ["B"]),
+            (dict(line_key="b"), ["B"]),
+            (dict(pos_invoice_item="A", line_key="b"), []),
+            ({}, []),
+        ]:
+            with self.subTest(claim=claim):
+                log["claim_values"] = dict(item_code="Tea", **claim)
+                rows, _, _ = self.read()
+                self.assertCountEqual([r["invoice_item"] for r in rows], ["A", "B"])
+                self.assertCountEqual([(r["invoice_item"], r.get("approved_by")) for r in rows
+                                       if r.get("authorisation_log") == "APPROVE-B"], [(i, "M") for i in approved])
+
+    def test_explicit_kot_canonical_quantities_cover_unkeyed_children(self):
+        self.near_cutover()
+        self.events = [dict(invoice="A", invoice_item=child, kot="K", event_time="2026-01-01 06:00:01",
+                            item_code="Tea", void_type="Item Void", qty_voided=1, voided_amount=5)
+                       for child in ("B", "C")]
+        for quantities in ([1, 1], [1, 1, 1], [3]):
+            with self.subTest(quantities=quantities):
+                self.ticket("K", "05:59:58", count=len(quantities))
+                for item, qty in zip(self.evidence["URY KOT Items"], quantities, strict=True):
+                    item["cancelled_qty"] = qty
+                rows, _, _ = self.read()
+                expected = [("B", 1, 5), ("C", 1, 5)]
+                if sum(quantities) > 2:
+                    expected.append((None, 1, None))
+                self.assertCountEqual([(r.get("invoice_item"), r["qty_voided"], r["voided_amount"]) for r in rows],
+                                      expected)
+
+    def test_modifier_parent_coverage_is_independent_of_kot_child_order(self):
+        self.near_cutover()
+        self.versions = [self.removed("06:00:01", "B")]
+        self.events = [dict(invoice="A", invoice_item="B", parent_line_key="parent-B", kot="K",
+                            event_time="2026-01-01 06:00:01", item_code="Tea", void_type="Item Void",
+                            qty_voided=1, voided_amount=5)]
+        for other in ("parent-A", None):
+            for parents in ([other, "parent-B"], ["parent-B", other]):
+                with self.subTest(parents=parents):
+                    self.ticket("K", "05:59:58", count=2)
+                    for item, parent in zip(self.evidence["URY KOT Items"], parents, strict=True):
+                        item["parent_line_key"] = parent
+                    rows, _, _ = self.read()
+                    self.assertCountEqual([(r.get("invoice_item"), r.get("parent_line_key"), r["voided_amount"])
+                                           for r in rows], [("B", "parent-B", 5), (None, other, None)])
+
     def test_role_scoped_reader(self):
         for role in ["Accounts Manager", "Accounts User", "Auditor", "System Manager", "Manager", "URY Admin", "URY Manager"]:
             with self.subTest(role=role):
