@@ -67,3 +67,8 @@ class URYRoutingOverride(Document):
                     ),
                     frappe.ValidationError,
                 )
+
+    def on_update(self):
+        from ury.ury.api.ury_kot_routing_coverage import check_override
+
+        check_override(self)

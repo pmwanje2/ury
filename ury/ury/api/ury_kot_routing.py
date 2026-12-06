@@ -98,7 +98,7 @@ def resolve_configured_units(
     pos_profile=None,
     order_type=None,
     room=None,
-    *, skip_direct_retail=False,
+    *, skip_direct_retail=False, units_by_group=None,
 ):
     """Return configured units, routing tier and matched group before health checks."""
     if not item_code:
@@ -112,14 +112,6 @@ def resolve_configured_units(
             item_code=item_code, item_group=None, branch=branch,
         )
 
-    exact_matches = None
-    if skip_direct_retail:
-        exact_matches = _get_exact_mappings(
-            item_code, company, branch, department, production_policy, service_context
-        )
-        if exact_matches and all(row.get("production_policy") == DIRECT_RETAIL_POLICY for row in exact_matches):
-            return [], "direct_retail", None
-
     override_unit = _resolve_routing_override(
         item_code=item_code,
         branch=branch,
@@ -130,16 +122,11 @@ def resolve_configured_units(
     if override_unit:
         return [override_unit], "override", None
 
-    if exact_matches is None:
-        exact_matches = _get_exact_mappings(
-            item_code=item_code,
-            company=company,
-            branch=branch,
-            department=department,
-            production_policy=production_policy,
-            service_context=service_context,
-        )
+    exact_matches = _get_exact_mappings(item_code, company, branch, department, production_policy, service_context)
     if exact_matches:
+        if skip_direct_retail and all(row.get("production_policy") == DIRECT_RETAIL_POLICY
+                                      and not row.get("production_unit") for row in exact_matches):
+            return [], "direct_retail", None
         if len(exact_matches) > 1:
             raise RoutingError(
                 ROUTING_AMBIGUOUS,
@@ -158,7 +145,9 @@ def resolve_configured_units(
         return [], "direct_retail", None
 
     item_group = frappe.db.get_value("Item", item_code, "item_group")
-    fallback_units, group = _legacy_item_group_fallback(item_group, branch)
+    if units_by_group is None:
+        units_by_group = _branch_group_mappings(branch) if item_group else {}
+    fallback_units, group = _nearest_mapped_group(item_group, units_by_group)
     if not fallback_units:
         raise RoutingError(
             ROUTING_NOT_CONFIGURED,
@@ -334,15 +323,10 @@ def valid_item_group_bounds(lft, rgt):
     return type(lft) is int and type(rgt) is int and 0 < lft < rgt
 
 
-def _legacy_item_group_fallback(item_group, branch):
-    """Return all branch stations mapped to the nearest configured Item Group."""
-    if not item_group:
-        return [], None
+def _branch_group_mappings(branch):
     productions = frappe.db.get_all(
         PRODUCTION_UNIT_DOCTYPE, filters={"branch": branch}, fields=["name"]
     )
-    if not productions:
-        return [], None
 
     units_by_group = {}
     for production in productions:
@@ -358,6 +342,12 @@ def _legacy_item_group_fallback(item_group, branch):
         for group in {row.item_group for row in production_item_groups_list}:
             units_by_group.setdefault(group, []).append(production.name)
 
+    return units_by_group
+
+
+def _nearest_mapped_group(item_group, units_by_group):
+    if not item_group or not units_by_group:
+        return [], None
     if item_group in units_by_group:
         return units_by_group[item_group], item_group
 
