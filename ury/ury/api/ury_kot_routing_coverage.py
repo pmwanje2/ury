@@ -1,6 +1,7 @@
 """Kitchen routing completeness at setup time, independent of station health."""
 
 from collections import defaultdict
+from contextlib import closing
 from html import escape
 
 import frappe
@@ -37,7 +38,7 @@ def live_menu_items(branch):
     return sorted(codes)
 
 
-def _configured_station_path(unit, branch, states, *, for_update=False, snapshot_isolation=False):
+def _configured_station_path(unit, branch, states):
     """Follow disabled stations only. Heartbeat and manual failover are runtime decisions."""
     path = set()
     while unit:
@@ -50,13 +51,7 @@ def _configured_station_path(unit, branch, states, *, for_update=False, snapshot
             fields = ["enabled", "branch", "custom_failover_production_unit"]
             if frappe.get_meta("URY Production Unit").has_field("custom_backup_production_unit"):
                 fields.append("custom_backup_production_unit")
-            if snapshot_isolation:
-                rows = _station_select("URY Production Unit", {"name": unit}, fields,
-                                       order_by="name", snapshot_isolation=snapshot_isolation)
-                states[unit] = next(iter(rows), None)
-            else:
-                states[unit] = frappe.db.get_value("URY Production Unit", unit, fields,
-                                                   as_dict=True, for_update=for_update)
+            states[unit] = frappe.db.get_value("URY Production Unit", unit, fields, as_dict=True)
         state = states[unit]
         if not state:
             raise RoutingError(ROUTING_NOT_CONFIGURED)
@@ -68,48 +63,88 @@ def _configured_station_path(unit, branch, states, *, for_update=False, snapshot
     raise RoutingError(PRODUCTION_UNIT_DISABLED)
 
 
-def _station_select(table, filters, fields, *, order_by, snapshot_isolation):
-    if not snapshot_isolation:
-        return frappe.db.get_values(table, filters, fields, order_by=order_by, as_dict=True, for_update=True)
-    query = frappe.qb.get_query(table, filters=filters, fields=fields, order_by=order_by, for_update=True)
-    sql, params = query.walk()
-    return frappe.db.sql("SET STATEMENT innodb_snapshot_isolation=OFF FOR " + sql, params, as_dict=True)
+def _lock_station_branches(branches):
+    # Frappe already holds this station's document lock. A peer can hold its own
+    # document lock while waiting here, so all subsequent station reads must be nonlocking.
+    for branch in sorted({branch or "" for branch in branches}):
+        if branch:
+            frappe.db.get_value("Branch", branch, "name", for_update=True)
+        else:
+            frappe.db.get_value("DocType", "URY Production Unit", "name", for_update=True)
 
 
-def _locked_group_mappings(branch, removed_station, snapshot_isolation):
-    """Use InnoDB current reads for both station membership and its child mappings.
+def _begin_station_edit(name, branches):
+    _lock_station_branches(branches)
+    db = frappe.db
+    names = getattr(db, "_ury_edited_stations", None)
+    if not names:
+        names = db._ury_edited_stations = set()
+        db.after_commit.add(names.clear)
+        db.after_rollback.add(names.clear)
+    names.add(name)
 
-    A locking read doesn't advance an existing repeatable-read snapshot. Feeding these
-    rows into the shared resolver keeps its calculation on the locked version.
+
+def _branch_station_view(branch):
+    """Combine committed peer routes with this writer's own station rows.
+
+    The branch lock is held through commit. The reader takes one nonlocking
+    snapshot after acquiring it. For stations touched by this transaction, the
+    writer's actual rows also reflect uncommitted saves, deletes and savepoint rollbacks.
     """
-    stations = _station_select("URY Production Unit", {"branch": branch} if branch else {},
-                               ["name"], order_by="name", snapshot_isolation=snapshot_isolation)
-    remaining = [row.name for row in stations if row.name != removed_station]
+    meta = frappe.get_meta("URY Production Unit")
+    backup = "u.custom_backup_production_unit" if meta.has_field("custom_backup_production_unit") else "NULL"
+    sql = f"""
+        SELECT u.name, u.enabled, u.custom_failover_production_unit, {backup}, g.item_group
+        FROM `tabBranch` b
+        LEFT JOIN `tabURY Production Unit` u ON u.branch = b.name
+        LEFT JOIN `tabURY Production Item Groups` g ON g.parent = u.name AND g.parenttype = 'URY Production Unit'
+        WHERE b.name = %s
+        ORDER BY u.name, g.idx
+    """
+    if frappe.db.db_type == "postgres":
+        sql = sql.replace("`", '"')
+    with closing(frappe.db.get_connection()) as reader, closing(reader.cursor()) as cursor:
+        cursor.execute("START TRANSACTION READ ONLY")
+        cursor.execute(sql, (branch,))
+        committed = cursor.fetchall()
+        reader.rollback()
+
+    local = frappe.db.sql(sql, (branch,))
+    edited = getattr(frappe.db, "_ury_edited_stations", ())
+    if committed:
+        rows = [r for r in committed if r[0] not in edited]
+        rows.extend(r for r in local if r[0] in edited)
+    else:
+        # Even a committed empty branch produces a LEFT JOIN row. This branch
+        # and its catalog are still private to the transaction that created them.
+        rows = local
+
+    # A peer absent from the committed view must not reappear via a lookup
+    # against the writer's older repeatable-read snapshot.
+    states = {row[0]: None for row in local if row[0]}
     groups = defaultdict(list)
-    if remaining:
-        mappings = _station_select("URY Production Item Groups", {
-            "parenttype": "URY Production Unit", "parent": ["in", remaining],
-        }, ["parent", "item_group"], order_by="parent, name", snapshot_isolation=snapshot_isolation)
-        for row in mappings:
-            if row.parent not in groups[row.item_group]:
-                groups[row.item_group].append(row.parent)
-    return groups
+    for name, enabled, failover, backup_unit, group in rows:
+        if name:
+            states[name] = dict(branch=branch, enabled=enabled, custom_failover_production_unit=failover,
+                                custom_backup_production_unit=backup_unit)
+            if group and name not in groups[group]:
+                groups[group].append(name)
+    return states, groups
 
 
-def routing_status(branch, item_codes, *, through_station=None, removed_station=None, lock_stations=False, **scope):
+def routing_status(branch, item_codes, *, through_station=None, removed_station=None,
+                   lock_stations=False, station_view=None, **scope):
     """Report configured kitchen routes, optionally selecting working paths through a station."""
     company = frappe.db.get_value("Branch", branch, "company")
     result = []
-    states = {removed_station: None} if removed_station else {}
-    mappings = None
-    snapshot_isolation = False
-    if lock_stations or removed_station:
-        # MariaDB with snapshot isolation enabled rejects FOR UPDATE on a newer committed row (1020).
-        # Opt into current reads for these SELECTs only. Older MariaDB versions already use current reads.
-        snapshot_isolation = frappe.db.db_type == "mariadb" and bool(
-            frappe.db.sql("SHOW VARIABLES WHERE Variable_name = 'innodb_snapshot_isolation' AND Value = 'ON'")
-        )
-        mappings = _locked_group_mappings(branch, removed_station, snapshot_isolation)
+    if station_view is None and (lock_stations or removed_station):
+        _lock_station_branches([branch])
+        station_view = _branch_station_view(branch)
+    states, mappings = station_view if station_view is not None else ({}, None)
+    if removed_station:
+        states = {**states, removed_station: None}
+        mappings = {group: remaining for group, units in mappings.items()
+                    if (remaining := [u for u in units if u != removed_station])}
     for code in sorted(set(item_codes)):
         row = dict(item_code=code, item_group=frappe.db.get_value("Item", code, "item_group"),
                    routed=False, tier=None, matched_group=None, units=[], reason_code=None)
@@ -122,9 +157,7 @@ def routing_status(branch, item_codes, *, through_station=None, removed_station=
                 continue
             path = set()
             for unit in units:
-                path.update(_configured_station_path(
-                    unit, branch, states, for_update=lock_stations, snapshot_isolation=snapshot_isolation
-                ))
+                path.update(_configured_station_path(unit, branch, states))
             if through_station and through_station not in path:
                 continue
             row["routed"] = bool(units)
@@ -271,7 +304,7 @@ def _stash_added_station_groups(doc, added):
         groups.update(_subtree_groups(row["name"], row["lft"], row["rgt"]))
     candidates = frappe.get_all("Item", filters={"name": ["in", live], "item_group": ["in", sorted(groups)]}, pluck="name")
     # These items can switch away from another station when a nearer mapping is saved.
-    rows = routing_status(doc.branch, candidates, lock_stations=True)
+    rows = routing_status(doc.branch, candidates, station_view=_branch_station_view(doc.branch))
     codes = {r["item_code"] for r in rows if r["routed"] and r["tier"] == "item_group"}
     if codes:
         doc.flags.station_routes.append((doc.branch, codes, {}))
@@ -300,11 +333,11 @@ def check_override(doc):
     enforce(doc.branch, codes, **scope)
 
 
-def _affected_station_routes(branch, station):
+def _affected_station_routes(branch, station, view):
     live = live_menu_items(branch)
     if live:
         for scope in _override_contexts(branch):
-            rows = routing_status(branch, live, through_station=station, lock_stations=True, **scope)
+            rows = routing_status(branch, live, through_station=station, station_view=view, **scope)
             # All non-override tiers are independent of order type, room and profile.
             codes = {row["item_code"] for row in rows if row["routed"] and (not scope or row["tier"] == "override")}
             if codes:
@@ -312,8 +345,10 @@ def _affected_station_routes(branch, station):
 
 
 def check_station_deletion(doc):
-    for branch, codes, scope in _affected_station_routes(doc.branch, doc.name):
-        enforce(branch, codes, removed_station=doc.name, lock_stations=True, **scope)
+    _begin_station_edit(doc.name, [doc.branch])
+    view = _branch_station_view(doc.branch)
+    for branch, codes, scope in _affected_station_routes(doc.branch, doc.name, view):
+        enforce(branch, codes, removed_station=doc.name, station_view=view, **scope)
 
 
 def stash_station(doc):
@@ -322,13 +357,15 @@ def stash_station(doc):
     doc.flags.station_routes = []
     groups = {r.item_group for r in doc.item_groups if r.item_group}
     previous = {r.item_group for r in old.item_groups if r.item_group} if old else set()
-    if old and old.branch != doc.branch:
-        for branch in sorted({old.branch, doc.branch} - {None, ""}):
-            frappe.db.get_value("Branch", branch, "name", for_update=True)
+    if old and (old.branch == doc.branch and previous == groups and cint(old.enabled) == cint(doc.enabled)
+                and _station_target(old) == _station_target(doc)):
+        return
+    _begin_station_edit(doc.name, [old.branch, doc.branch] if old else [doc.branch])
     if old:
         loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != _station_target(doc))
         if previous - groups or old.branch != doc.branch or loses_station:
-            doc.flags.station_routes = list(_affected_station_routes(old.branch, doc.name))
+            view = _branch_station_view(old.branch)
+            doc.flags.station_routes = list(_affected_station_routes(old.branch, doc.name, view))
 
     added = groups - previous if old and old.branch == doc.branch else groups
     if added and not cint(doc.enabled):
@@ -363,5 +400,8 @@ def stash_item_group(doc, method=None):
 def check_stashed(doc, method=None):
     for branch, codes in (getattr(doc.flags, "routing_items", None) or {}).items():
         enforce(branch, codes)
+    views = {}
     for branch, codes, scope in getattr(doc.flags, "station_routes", None) or []:
-        enforce(branch, codes, lock_stations=True, **scope)
+        if branch not in views:
+            views[branch] = _branch_station_view(branch)
+        enforce(branch, codes, station_view=views[branch], **scope)
