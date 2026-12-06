@@ -720,6 +720,7 @@ export default {
       allDayExpanded: true,
       bumpingExpo: {},
       serverDeviceConfig: null,
+      stationSaveRevision: 0,
       heartbeatInterval: null,
     };
   },
@@ -770,7 +771,12 @@ export default {
         this.setupStationPrinting();
         this.stationSettingsError = "";
         this.showPrintSettings = true;
-        this.loadInstalledPrinters();
+        if (this.stationSettings.outputQueue) {
+          this.installedPrinters = [];
+          this.printerListError = "";
+        } else {
+          this.loadInstalledPrinters();
+        }
       } catch (error) {
         this.printError = kitchenErrorMessage(error, t("Could not open station printing settings."));
       }
@@ -811,9 +817,16 @@ export default {
         this.stationSettings = this.stationPrinter.configure(next);
         this.showPrintSettings = false;
         if (this.call && typeof this.call.post === "function" && this.production) {
-          this.call.post("ury.ury.api.ury_kot_display.save_station_device_config", {
+          const printer = this.stationPrinter;
+          return this.call.post("ury.ury.api.ury_kot_display.save_station_device_config", {
             production_unit: this.production,
             config: JSON.stringify(this.stationSettings),
+          }).then(({ message }) => {
+            if (printer === this.stationPrinter && message && typeof message.enabled === "boolean") {
+              this.stationSaveRevision++;
+              this.serverDeviceConfig = message;
+              this.stationSettings = printer.hydrateFromServer(message);
+            }
           }).catch(error => { this.printError = kitchenErrorMessage(error, t("Settings saved on this device only.")); });
         }
       } catch (error) {
@@ -986,6 +999,7 @@ export default {
       }
     },
     fetchKOT(resync = false) {
+      const stationSaveRevision = this.stationSaveRevision;
       const generation = this.resyncGeneration;
       return new Promise((resolve, reject) => {
         try {
@@ -1012,7 +1026,8 @@ export default {
               this.isExpo = Boolean(result.message.is_expo);
               if (this.isExpo) void this.fetchHeldKitchenItems();
               else this.heldFireRows = [];
-              if (result.message.station_device_config) {
+              // A save completed during this snapshot owns the station configuration.
+              if (result.message.station_device_config && stationSaveRevision === this.stationSaveRevision) {
                 this.serverDeviceConfig = result.message.station_device_config;
                 if (this.stationPrinter && typeof this.stationPrinter.hydrateFromServer === "function") {
                   this.stationSettings = this.stationPrinter.hydrateFromServer(this.serverDeviceConfig);

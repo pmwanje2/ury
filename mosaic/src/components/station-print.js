@@ -35,6 +35,32 @@ function printFailureCode(error, fallback) {
   return fallback;
 }
 
+const dispatchMethod = "maximus_core.output.api.is_dispatched";
+
+function decodeMessage(value) {
+  if (typeof value !== "string") return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+function missingDispatchMethod(error) {
+  const payload = error?.response?.data ?? error;
+  const messages = decodeMessage(payload?._server_messages);
+  const details = [payload?.exception, payload?.message];
+  for (const entry of Array.isArray(messages) ? messages : [messages]) {
+    const decoded = decodeMessage(entry);
+    details.push(decoded?.message ?? decoded);
+  }
+  return details.some(detail => {
+    if (typeof detail !== "string") return false;
+    if (/Failed to get method for command maximus_core\.output\.api\.is_dispatched(?:\s|$)/i.test(detail)) return true;
+    if (/No module named ['"]maximus_core(?:\.output(?:\.api)?)?['"]|App maximus_core is not installed\b/i.test(detail)) return true;
+    const attribute = detail.match(/module ['"]([^'"]+)['"] has no attribute ['"]([^'"]+)['"]/i);
+    if (!attribute) return false;
+    const missingPath = attribute[1] + "." + attribute[2];
+    return missingPath === dispatchMethod || dispatchMethod.startsWith(missingPath + ".");
+  });
+}
+
 export function createStationPrinter({
   production, user, call, storage = globalThis.localStorage, qz,
   now = Date.now, onChange = () => {},
@@ -61,7 +87,8 @@ export function createStationPrinter({
   const persisted = read("settings", null);
   let settings = { ...defaults, ...persisted };
   let serverAllowsQz = true;
-  const qzEnabled = () => settings.enabled && serverAllowsQz;
+  settings.outputQueue = settings.output_queue || settings.custom_output_queue || settings.outputQueue || "";
+  const qzEnabled = () => settings.enabled && serverAllowsQz && !settings.outputQueue;
 
   function hydrateFromServer(remote) {
     if (remote && typeof remote === "object") {
@@ -123,7 +150,7 @@ export function createStationPrinter({
     }
   }
 
-  function sendToTarget(bridge, target, data, signal, startPrinting, onConnected) {
+  function sendToTarget(bridge, target, data, signal, startPrinting, checkDispatched, onConnected) {
     // QZ rasterises raw HTML at pageWidth dots (without it the ticket is an 8-dot blank strip). Double density
     // prints one dot per column; QZ's single-density default prints each column twice and cuts the ticket in half.
     // Raster mode is for generic ESC/POS clones that mishandle ESC * images: QZ sends GS v 0 instead.
@@ -136,6 +163,9 @@ export function createStationPrinter({
           throw new Error("QZ_NOT_RUNNING", { cause });
         }
       }
+      signal.throwIfAborted();
+      if (!qzEnabled()) return { printed: false };
+      if (await checkDispatched()) return { printed: false, cloudOwned: true };
       signal.throwIfAborted();
       if (!qzEnabled()) return { printed: false };
       startPrinting();
@@ -161,27 +191,27 @@ export function createStationPrinter({
     let renderedData = "";
     let primaryConnected = false;
 
+    async function checkDispatched() {
+      try {
+        const { message } = await call.get(dispatchMethod, { reference_doctype: "URY KOT", name: kot.name });
+        if (message?.dispatched == null) throw Error("Missing dispatch status");
+        return Boolean(message.dispatched);
+      } catch (error) {
+        if (missingDispatchMethod(error)) return false;
+        code = "DISPATCH_CHECK_FAILED";
+        throw error;
+      }
+    }
+
     async function attempt(target, signal, startPrinting) {
       if (!qzEnabled()) return { printed: false };
-      code = "DISPATCH_CHECK_FAILED";
-      const method = "maximus_core.output.api.is_dispatched";
-      let dispatched;
-      try {
-        const { message } = await call.get(method, { reference_doctype: "URY KOT", name: kot.name });
-        if (message?.dispatched == null) throw Error("Missing dispatch status");
-        dispatched = message.dispatched;
-      } catch (error) {
-        const detail = [error?.exc_type, error?.exception, error?.message].join(" ");
-        const missing = (error?.httpStatus ?? error?.response?.status ?? error?.status) === 404 ||
-          /DoesNotExistError|method not found|App maximus_core is not installed|No module named ['"]maximus_core|has no attribute ['"]is_dispatched/i.test(detail);
-        if (!missing) throw error;
-      }
+      const dispatched = await checkDispatched();
       signal.throwIfAborted();
       if (dispatched) return { printed: false, cloudOwned: true };
       if (!qzEnabled()) return { printed: false };
       code = "QZ_UNAVAILABLE";
       const bridge = await getQz();
-      return sendToTarget(bridge, target, renderedData, signal, startPrinting, () => { primaryConnected = true; });
+      return sendToTarget(bridge, target, renderedData, signal, startPrinting, checkDispatched, () => { primaryConnected = true; });
     }
 
     const job = async (signal, startPrinting) => {
@@ -260,6 +290,7 @@ export function createStationPrinter({
       if (next.enabled && (!next.printFormat?.trim() || (host && !validPort))) throw Error(printer ? "Enter a print format." : "Enter a printer host, port (1–65535), and print format.");
       const enabledAt = next.enabled && !settings.enabled ? new Date(now()).toISOString() : settings.enabledAt;
       settings = {
+        outputQueue: settings.outputQueue,
         enabled: !!next.enabled,
         enabledAt,
         printer,
@@ -277,11 +308,14 @@ export function createStationPrinter({
     },
     publicCertificate,
     async listPrinters() {
+      if (settings.outputQueue) return [];
       return withQzDeadline(async (signal, startLookup) => {
         const bridge = await getQz();
         return runSignedQz(bridge, postSignature, async () => {
+          if (settings.outputQueue) return [];
           await connectQz(bridge, publicCertificate, undefined, signal);
           signal.throwIfAborted();
+          if (settings.outputQueue) return [];
           startLookup();
           return bridge.printers.find();
         }, signal);
