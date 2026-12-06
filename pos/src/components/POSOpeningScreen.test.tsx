@@ -1,7 +1,7 @@
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import POSOpeningScreen from "./POSOpeningScreen";
-import { createPOSOpening, getPOSOpeningContext } from "../lib/pos-opening-api";
+import { createPOSOpening, getPOSOpeningContext, getPOSOpeningKitchenRouting } from "../lib/pos-opening-api";
 
 vi.mock("../i18n", () => ({
   t: (key: string) => key,
@@ -18,6 +18,7 @@ vi.mock("../store/root-store", () => ({
 vi.mock("../lib/pos-opening-api", () => ({
   getPOSOpeningContext: vi.fn(() => new Promise(() => {})),
   createPOSOpening: vi.fn(),
+  getPOSOpeningKitchenRouting: vi.fn(async () => ({status: "unknown", unrouted_count: 0, items: [], report: null})),
   parseFrappeError: () => "error",
 }));
 
@@ -72,14 +73,21 @@ describe("POSOpeningScreen", () => {
     expect(container).toBeTruthy();
   });
 
-  it("shows routing gaps and keeps opening enabled", async () => {
+  it.each(["gaps", "unknown", "failure"])("keeps the shift available while routing is pending and after %s", async outcome => {
+    let finish!: () => void;
+    vi.mocked(getPOSOpeningKitchenRouting).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => {
+        if (outcome === "failure") reject(new Error("network unavailable"));
+        else if (outcome === "unknown") resolve({status: "unknown", unrouted_count: 0, items: [], report: null});
+        else resolve({status: "ok", unrouted_count: 7, report: "Unrouted Menu Items",
+          items: [{item_name: "Eggs", item_group: "Breakfast", reason_code: "ROUTING_NOT_CONFIGURED"}]});
+      };
+    }));
     vi.mocked(getPOSOpeningContext).mockResolvedValueOnce({
       company: "Test Co",
       allowed_profiles: [{ name: "Profile 1" }],
       selected_profile: "Profile 1",
       payment_modes: [{mode_of_payment: "Cash", opening_amount: 50}],
-      kitchen_routing: { status: "ok", unrouted_count: 7, report: "Unrouted Menu Items",
-        items: [{item_name: "Eggs", item_group: "Breakfast", reason_code: "ROUTING_NOT_CONFIGURED"}] },
       user: "test@example.com",
       branch: "Main",
       restaurant: "Rest",
@@ -89,6 +97,16 @@ describe("POSOpeningScreen", () => {
     });
 
     const view = render(<POSOpeningScreen />);
+    await view.findByText("Payment Table");
+    const open = view.getByRole("button", {name: "pos_opening.open_session"});
+    expect(open).toBeEnabled();
+    expect(getPOSOpeningKitchenRouting).toHaveBeenCalledWith("Profile 1");
+    await act(async () => finish());
+    expect(open).toBeEnabled();
+    if (outcome !== "gaps") {
+      expect(view.queryByRole("status")).toBeNull();
+      return;
+    }
     const banner = await view.findByRole("status");
     expect(banner).toHaveTextContent("7");
     expect(banner).toHaveTextContent("Eggs");

@@ -24,7 +24,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
   assert.deepEqual(commands.map(step => step.run), [
     'npm --prefix .. ci --ignore-scripts --no-audit --no-fund',
     'node --test ../tests/pos-workflow.test.cjs',
-    'npm test --offline -- ./tests/ --maxWorkers=1',
+    'npm test --offline -- ./tests/ src/components/POSOpeningScreen.test.tsx --maxWorkers=1',
     // MenuItemCard and the other shared components are also rendered by serve.
     'npm --prefix ../packages/ui test --offline -- --maxWorkers=1',
     'npm --prefix ../serve test --offline -- --maxWorkers=1',

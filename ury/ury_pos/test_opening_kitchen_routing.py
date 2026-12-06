@@ -12,11 +12,24 @@ class OpeningRoutingTests(Loaded):
         self.enterContext(patch.object(self.api, "getPosProfile", return_value={"pos_profile": "Till", "branch": "East"}))
         self.enterContext(patch.object(self.api, "_get_allowed_pos_profiles", return_value=[{"name": "Till"}]))
         self.frappe.db.get_value.side_effect = lambda dt, name, *a, **k: f"Dish {name}" if dt == "Item" else None
+        self.outlets = MagicMock(assert_outlet_access=MagicMock())
+        self.outlets.assert_outlet_access.return_value = {"branch": "East"}
+        self.enterContext(patch.dict(sys.modules, {"ury.ury_pos.outlet_context": self.outlets}))
         self.report = self.frappe.get_doc.return_value
         self.report.disabled = 0
 
     def result(self):
-        return self.api.get_pos_opening_screen_data()["kitchen_routing"]
+        return self.api.get_pos_opening_kitchen_routing("Till")
+
+    def test_opening_context_never_starts_scan(self):
+        self.api.get_pos_opening_screen_data()
+        self.coverage.live_menu_items.assert_not_called()
+        self.coverage.routing_status.assert_not_called()
+
+    def test_unavailable_outlet_skips_scan(self):
+        self.outlets.assert_outlet_access.side_effect = PermissionError()
+        self.assertEqual(self.result(), dict(status="unknown", unrouted_count=0, items=[], report=None))
+        self.coverage.live_menu_items.assert_not_called()
 
     def test_gaps_count_and_five_samples(self):
         self.coverage.routing_status.return_value = [
