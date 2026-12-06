@@ -153,3 +153,103 @@ class CoverageTests(unittest.TestCase):
         self.f.flags = {"in_import": True}
         with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
             self.c.validate_menu(self.menu())
+
+    def test_invalid_subtree_bounds_check_exact_group_only(self):
+        for lft, rgt in ((8, 2), (4, 4), (0, 5), (-1, 5), (False, True), (True, 5),
+                         (1, True), (1.0, 5), (None, 5), (1, None), ("1", 5)):
+            with self.subTest(lft=lft, rgt=rgt):
+                doc = self.doc(Doc(parent_item_group="Food", lft=lft, rgt=rgt),
+                               name="Breakfast", parent_item_group="Menu")
+                def get_all(doctype, **kw):
+                    if doctype == "Item Group":
+                        self.fail("Invalid bounds must never trigger a subtree query")
+                    if doctype == "Item":
+                        groups = kw["filters"]["item_group"]
+                        if isinstance(groups, (tuple, list)):
+                            self.assertEqual(list(groups[1]), ["Breakfast"])
+                        else:
+                            self.assertEqual(groups, "Breakfast")
+                        return ["Eggs"]
+                    self.assertEqual(doctype, "Branch")
+                    return ["East"]
+                self.f.get_all.side_effect = get_all
+                self.c.stash_item_group(doc)
+                with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+                    self.c.check_stashed(doc)
+
+
+class OperationalMenuTests(unittest.TestCase):
+    def setUp(self):
+        self.f = MagicMock()
+        self.f.flags = {}
+        self.f.db.get_single_value.return_value = "Block"
+        self.f.throw.side_effect = lambda msg: CoverageTests.fail_guard(msg)
+        modules = {"frappe": self.f, "frappe.utils": MagicMock()}
+        for name in ("ury_bom_compiler", "ury_production_context", "ury_inventory_projection",
+                     "ury_projection_service", "ury_sales_plan_commit", "ury_stock_policy", "ury_reservation_service"):
+            modules["ury.ury.api." + name] = MagicMock()
+        self.enterContext(patch.dict(sys.modules, modules))
+        self.c = importlib.import_module("ury.ury.api.ury_kot_routing_coverage")
+        availability = importlib.import_module("ury.ury.api.ury_availability")
+        self.enterContext(patch.object(self.c, "frappe", self.f))
+        self.enterContext(patch.object(availability, "frappe", self.f))
+        self.menu = dict(name="Breakfast", branch="West", enabled=1)
+        self.restaurant = dict(name="Cafe", branch="East", active_menu=None,
+                               room_wise_menu=0, order_type_wise_menu=0)
+        self.period = dict(parent="Cafe", parenttype="URY Restaurant", menu="Breakfast", enabled=1)
+        self.tables = {
+            "Branch": [dict(name="East"), dict(name="West")],
+            "URY Restaurant": [self.restaurant], "URY Menu": [self.menu],
+            "URY Restaurant Serving Period": [self.period], "Menu for Room": [], "Order Type Menu": [],
+            "URY Menu Item": [dict(parent="Breakfast", parenttype="URY Menu", item="Eggs", item_name="Eggs", disabled=0)],
+        }
+        self.f.get_all.side_effect = self.get_all
+        self.f.db.get_value.side_effect = lambda dt, name, field: self.menu[field] if dt == "URY Menu" else None
+        self.enterContext(patch.object(self.c, "routing_status", side_effect=lambda branch, codes: [
+            dict(item_code=i, item_group="Breakfast", routed=branch == "West") for i in codes
+        ]))
+
+    def get_all(self, dt, filters=None, pluck=None, **kw):
+        rows = self.tables[dt]
+        for field, value in (filters or {}).items():
+            if isinstance(value, (tuple, list)):
+                self.assertEqual(value[0], "in")
+                rows = [r for r in rows if r[field] in value[1]]
+            else:
+                rows = [r for r in rows if r[field] == value]
+        return [r[pluck] for r in rows] if pluck else rows
+
+    def test_disabled_parent_menu_cannot_block_item_change(self):
+        self.menu["enabled"] = 0
+        self.restaurant["active_menu"] = "Breakfast"
+        doc = Doc(name="Eggs", item_group="Drinks", flags=Doc(),
+                  get_doc_before_save=lambda: Doc(item_group="Food"))
+        self.c.stash_item(doc)
+        self.c.check_stashed(doc)
+        self.assertEqual(self.c.live_menu_items("East"), [])
+        self.assertEqual(self.c.live_menu_items("West"), [])
+        self.assertFalse(self.c._serving_branches("Breakfast"))
+
+    def test_enabled_daypart_menu_checks_serving_branch(self):
+        self.assertEqual(self.c.live_menu_items("East"), ["Eggs"])
+        self.assertEqual(self.c._serving_branches("Breakfast"), {"East"})
+        old = Doc(enabled=1, branch="West", items=[])
+        doc = Doc(name="Breakfast", enabled=1, branch="West", flags=Doc(),
+                  get_doc_before_save=lambda: old, items=[Doc(name="row1", item="Eggs", disabled=0)])
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION.*East"):
+            self.c.validate_menu(doc)
+
+    def test_disabled_period_does_not_serve_enabled_menu(self):
+        self.period["enabled"] = 0
+        self.assertEqual(self.c.live_menu_items("East"), [])
+        self.assertEqual(self.c.live_menu_items("West"), ["Eggs"])
+        self.assertFalse(self.c._serving_branches("Breakfast"))
+
+    def test_reenabling_daypart_menu_validates_its_remote_branch(self):
+        self.menu["enabled"] = 0
+        row = Doc(name="row1", item="Eggs", disabled=0)
+        old = Doc(enabled=0, branch="West", items=[row])
+        doc = Doc(name="Breakfast", enabled=1, branch="West", flags=Doc(),
+                  get_doc_before_save=lambda: old, items=[row])
+        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION.*East"):
+            self.c.validate_menu(doc)

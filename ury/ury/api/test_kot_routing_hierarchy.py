@@ -101,7 +101,7 @@ class TestKOTRoutingHierarchy(unittest.TestCase):
         self.assertEqual(self.resolve(), ["Breakfast station"])
 
     def test_malformed_bounds_skip_ancestor_lookup(self):
-        for lft, rgt in ((8, 3), (0, 5), (False, True), (True, 5), (3, 3), ("4", 5), (4, 5.5)):
+        for lft, rgt in ((8, 2), (4, 4), (-1, 5), (0, 5), (False, True), (True, 5), (3, 3), ("4", 5), (4, 5.5)):
             with self.subTest(lft=lft, rgt=rgt):
                 self.bounds = {"lft": lft, "rgt": rgt}
                 self.frappe.get_all.reset_mock()
