@@ -32,6 +32,11 @@ class URYProductionUnit(Document):
         if self.has_value_changed("branch") or self.has_value_changed("company"):
             prune_station_shares([self.name])
 
+    def on_trash(self):
+        from ury.ury.api.ury_kot_routing_coverage import check_station_deletion
+
+        check_station_deletion(self)
+
     def save_device_settings(self):
         # Only a server-loaded, existing station can take this narrow exception.
         self.flags.device_settings_save = _DEVICE_SETTINGS_SAVE

@@ -14,10 +14,13 @@ from ury.ury.api.ury_kot_routing import (
     ROUTING_FAILOVER_CYCLE,
     ROUTING_FAILOVER_EXHAUSTED,
     ROUTING_NOT_CONFIGURED,
+    ROUTING_OVERRIDE_DOCTYPE,
     RoutingError,
     resolve_configured_units,
     valid_item_group_bounds,
 )
+
+_OVERRIDE_FIELDS = ("order_type", "room", "pos_profile")
 
 
 def live_menu_items(branch):
@@ -58,16 +61,51 @@ def _configured_station_path(unit, branch, states):
     raise RoutingError(PRODUCTION_UNIT_DISABLED)
 
 
-def routing_status(branch, item_codes, *, through_station=None):
+def _remaining_ancestor_units(branch, item_group, removed_station):
+    """Project group inheritance when deleting the last station at the nearest mapped group."""
+    bounds = frappe.db.get_value("Item Group", item_group, ["lft", "rgt"], as_dict=True)
+    if not bounds or not valid_item_group_bounds(bounds.lft, bounds.rgt):
+        return None, []
+
+    group = frappe.qb.DocType("Item Group")
+    mapping = frappe.qb.DocType("URY Production Item Groups")
+    station = frappe.qb.DocType("URY Production Unit")
+    ancestors = (
+        frappe.qb.from_(mapping)
+        .join(station).on((mapping.parent == station.name) & (mapping.parenttype == "URY Production Unit"))
+        .join(group).on(mapping.item_group == group.name)
+        .select(group.name, group.lft, group.rgt, station.name)
+        .where((station.branch == branch) & (station.name != removed_station)
+               & (group.lft > 0) & (group.lft < bounds.lft) & (group.rgt > bounds.rgt))
+        .orderby(group.lft, order=frappe.qb.desc)
+    ).run()
+    units_by_group = defaultdict(list)
+    for name, lft, rgt, unit in ancestors:
+        if valid_item_group_bounds(lft, rgt):
+            units_by_group[name].append(unit)
+    return next(iter(units_by_group.items()), (None, []))
+
+
+def routing_status(branch, item_codes, *, through_station=None, removed_station=None, **scope):
     """Report configured kitchen routes, optionally selecting working paths through a station."""
     company = frappe.db.get_value("Branch", branch, "company")
     result = []
-    states = {}
+    states = {removed_station: None} if removed_station else {}
+    remaining_by_group = {}
     for code in sorted(set(item_codes)):
         row = dict(item_code=code, item_group=frappe.db.get_value("Item", code, "item_group"),
                    routed=False, tier=None, matched_group=None, units=[], reason_code=None)
         try:
-            units, tier, group = resolve_configured_units(code, company, branch, skip_direct_retail=True)
+            units, tier, group = resolve_configured_units(code, company, branch, skip_direct_retail=True, **scope)
+            if removed_station and tier == "item_group" and removed_station in units:
+                units = [unit for unit in units if unit != removed_station]
+                if not units:
+                    item_group = row["item_group"]
+                    if item_group not in remaining_by_group:
+                        remaining_by_group[item_group] = _remaining_ancestor_units(branch, item_group, removed_station)
+                    group, units = remaining_by_group[item_group]
+                    if not units:
+                        raise RoutingError(ROUTING_NOT_CONFIGURED)
             row.update(tier=tier, matched_group=group, units=units)
             if tier == "direct_retail":
                 continue
@@ -92,11 +130,11 @@ def guard_mode():
     return "Warn" if value == "Warn" else "Block"
 
 
-def enforce(branch, item_codes, *, warn_only=False):
+def enforce(branch, item_codes, *, warn_only=False, **routing_options):
     if not item_codes:
         return
     gaps = defaultdict(list)
-    for row in routing_status(branch, item_codes):
+    for row in routing_status(branch, item_codes, **routing_options):
         if not row["routed"]:
             gaps[row["item_group"] or "(no group)"].append(row["item_code"])
     if gaps:
@@ -106,7 +144,11 @@ def enforce(branch, item_codes, *, warn_only=False):
             if len(items) > 10:
                 detail += f" +{len(items) - 10} more"
             lines.append(f"{escape(group)}: {detail}")
-        message = coded_message("MENU-ITEM-NO-STATION", f"Missing kitchen routing in {escape(branch or '(no branch)')}. "
+        location = escape(branch or "(no branch)")
+        context = ", ".join(escape(routing_options[key]) for key in _OVERRIDE_FIELDS if routing_options.get(key))
+        if context:
+            location += f" ({context})"
+        message = coded_message("MENU-ITEM-NO-STATION", f"Missing kitchen routing in {location}. "
                                 + "<br>".join(lines) + ". Map the group or item to an enabled production unit.")
         if warn_only or guard_mode() == "Warn":
             frappe.msgprint(message, indicator="orange")
@@ -215,16 +257,43 @@ def _stash_added_station_groups(doc, added):
     )
 
 
+def _station_contexts(branch):
+    yield {}
+    if frappe.db.exists("DocType", ROUTING_OVERRIDE_DOCTYPE):
+        rows = frappe.db.get_all(ROUTING_OVERRIDE_DOCTYPE, filters={"branch": branch, "active": 1},
+                                 fields=list(_OVERRIDE_FIELDS), as_list=True, distinct=True, order_by="")
+        scopes = {tuple(value or "" for value in row) for row in rows}
+        for values in sorted(scopes):
+            if any(values):
+                yield {field: value for field, value in zip(_OVERRIDE_FIELDS, values, strict=True) if value}
+
+
+def _affected_station_routes(branch, station):
+    live = live_menu_items(branch)
+    if live:
+        for scope in _station_contexts(branch):
+            rows = routing_status(branch, live, through_station=station, **scope)
+            # All non-override tiers are independent of order type, room and profile.
+            codes = {row["item_code"] for row in rows if row["routed"] and (not scope or row["tier"] == "override")}
+            if codes:
+                yield branch, codes, scope
+
+
+def check_station_deletion(doc):
+    for branch, codes, scope in _affected_station_routes(doc.branch, doc.name):
+        enforce(branch, codes, removed_station=doc.name, **scope)
+
+
 def stash_station(doc):
     old = doc.get_doc_before_save()
     doc.flags.routing_items = {}
+    doc.flags.station_routes = []
     groups = {r.item_group for r in doc.item_groups if r.item_group}
     previous = {r.item_group for r in old.item_groups if r.item_group} if old else set()
     if old:
         loses_station = not cint(doc.enabled) and (cint(old.enabled) or _station_target(old) != _station_target(doc))
         if previous - groups or old.branch != doc.branch or loses_station:
-            rows = routing_status(old.branch, live_menu_items(old.branch), through_station=doc.name)
-            doc.flags.routing_items[old.branch] = {r["item_code"] for r in rows if r["routed"]}
+            doc.flags.station_routes = list(_affected_station_routes(old.branch, doc.name))
 
     added = groups - previous if old and old.branch == doc.branch else groups
     if added and not cint(doc.enabled):
@@ -259,3 +328,5 @@ def stash_item_group(doc, method=None):
 def check_stashed(doc, method=None):
     for branch, codes in (getattr(doc.flags, "routing_items", None) or {}).items():
         enforce(branch, codes)
+    for branch, codes, scope in getattr(doc.flags, "station_routes", None) or []:
+        enforce(branch, codes, **scope)
