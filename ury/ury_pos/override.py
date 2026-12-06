@@ -2593,9 +2593,10 @@ def _floor_enrollment():
             _refuse_pin_provider_unavailable()
         return None, None
     state = _floor_rpc(script)
-    if state.get("store") != "siteops_floor_pin":
-        if kamra:
-            return None, None
+    store = state.get("store")
+    if kamra and store == "cashier_pin":
+        return None, None
+    if store != "siteops_floor_pin":
         _refuse_pin_provider_unavailable()
     if not _floor_authority_script():
         return state, None
