@@ -98,5 +98,21 @@
   "Backup printer port": "Puerto de impresora de respaldo",
   "None": "Ninguna",
   "Recall is available for {0} minutes after serving.": "La recuperación está disponible durante {0} minutos después de servir.",
-  "Could not bump order {0}. Please try again.": "No se pudo entregar el pedido {0}. Inténtelo de nuevo."
+  "Could not bump order {0}. Please try again.": "No se pudo entregar el pedido {0}. Inténtelo de nuevo.",
+  "Cloud Print: {0}": "Impresión en la nube: {0}",
+  "Online": "En línea",
+  "Offline": "Sin conexión",
+  "Paused": "En pausa",
+  "Missing": "Cola no encontrada",
+  "Print Attention ({0})": "Impresiones que requieren atención ({0})",
+  "Leased": "Reservado para impresión",
+  "Printing": "Imprimiendo",
+  "Printed": "Impreso",
+  "Unconfirmed": "Impresión sin confirmar",
+  "Failed": "Error de impresión",
+  "Dead Letter": "Fallo definitivo",
+  "Redirected": "Redirigido",
+  "Reprint": "Reimprimir",
+  "Confirm the printer has finished and cleared. Physically check for printed copies before reprinting.": "Confirme que la impresora ha terminado y que su cola está vacía. Antes de reimprimir, compruebe en la propia impresora si ya hay copias impresas.",
+  "Could not confirm the reprint. Check the printer before trying again.": "No se pudo confirmar la reimpresión. Compruebe la impresora antes de volver a intentarlo."
 }

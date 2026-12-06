@@ -65,6 +65,12 @@
     </div>
     <!-- Alert Modal div end-->
 
+    <div v-if="cloudChip" role="status" class="mb-3 flex gap-2 text-sm font-semibold">
+      <span v-if="cloudChip.label" class="rounded-full px-3 py-1" :style="{ background: cloudChip.background, color: cloudChip.color }">{{ cloudChip.label }}</span>
+      <span v-if="queueStatus.needs_attention" class="rounded-full px-3 py-1" style="background: var(--rd-t); color: var(--rd)">
+        {{ __("Print Attention ({0})", queueStatus.needs_attention) }}
+      </span>
+    </div>
     <div v-if="actionError" role="alert" class="mb-4 rounded-lg p-4" style="background: var(--rd-t); border: 1px solid var(--rd); color: var(--rd)">
       {{ actionError }}
     </div>
@@ -339,6 +345,12 @@
               <!-- Card Header: Table Name and Order Number -->
               <div class="kot-header flex justify-between" @click="rotateCard(kot)">
                 <div class="kot-identity text-sm" style="font-family: var(--s)">
+                  <div v-if="cloudChip && deliveryByKot[kot.name]" class="mb-1 flex items-center gap-2">
+                    <span class="rounded-full border px-2 py-1 text-xs">{{ __(deliveryLabel(deliveryByKot[kot.name].status)) }}</span>
+                    <button v-if="deliveryByKot[kot.name].reprint_allowed" type="button" class="rounded border px-2 py-1"
+                      :disabled="reprintPending.has(deliveryByKot[kot.name].item_name)"
+                      @click.stop="reprintDelivery(deliveryByKot[kot.name])">{{ __("Reprint") }}</button>
+                  </div>
                   <div v-if="Number(kot.custom_is_rush) === 1 || Number(kot.custom_is_vip) === 1" class="mb-1 flex flex-wrap gap-1">
                     <span v-if="Number(kot.custom_is_rush) === 1" data-testid="kot-rush-badge" class="inline-block rounded px-2 py-0.5 text-xs font-extrabold uppercase tracking-wide" style="background: var(--rd); color: #fff">{{ __("RUSH") }}</span>
                     <span v-if="Number(kot.custom_is_vip) === 1" data-testid="kot-vip-badge" class="inline-block rounded px-2 py-0.5 text-xs font-extrabold uppercase tracking-wide" style="background: #d97706; color: #fff">{{ __("VIP") }}</span>
@@ -517,7 +529,7 @@
             >
               {{ kot.type === "Cancelled" || kot.type === "Partially cancelled" ? __("Confirm") : __("Serve") }}
             </button>
-            <button @click.stop="printKot(kot, { retry: true })" :disabled="!stationSettings.enabled || printingKots.includes(kot.name) || printedKots.includes(kot.name)" class="mt-2 w-full rounded border py-2 px-6 font-semibold disabled:opacity-50" style="border-color: var(--ac); color: var(--ac)">{{ __("Print") }}</button>
+            <button v-if="!serverDeviceConfig?.output_queue" @click.stop="printKot(kot, { retry: true })" :disabled="!stationSettings.enabled || printingKots.includes(kot.name) || printedKots.includes(kot.name)" class="mt-2 w-full rounded border py-2 px-6 font-semibold disabled:opacity-50" style="border-color: var(--ac); color: var(--ac)">{{ __("Print") }}</button>
             <div v-if="pendingServes[kot.name]" class="flex justify-between items-center gap-3" style="color: var(--ac)">
               <span>{{ pendingServes[kot.name].sending ? __("Serving…") : __("Serving in 5 seconds…") }}</span>
               <button v-if="!pendingServes[kot.name].sending" @click.stop="undoServe(kot)" class="rounded border px-3 py-1 font-semibold" style="border-color: var(--ac)">{{ __("Undo") }}</button>
@@ -704,6 +716,12 @@ export default {
       heldClock: Date.now(),
       heldPollPending: false,
       firingHeld: {},
+      queueStatus: null,
+      deliveryByKot: {},
+      queueReadSequence: 0,
+      queuePolling: false,
+      reprintPending: new Set(),
+      reprintTokens: new Map(),
       stationPrinter: null,
       stationSettings: { enabled: false, enabledAt: null, printer: "", host: "", port: 9100, backupPrinter: "", backupHost: "", backupPort: 9100, printFormat: "", pageWidth: 576, commandMode: "standard" },
       installedPrinters: [],
@@ -749,6 +767,55 @@ export default {
         this.stationPrinter.hydrateFromServer(this.serverDeviceConfig);
       }
       this.stationSettings = this.stationPrinter.settings;
+    },
+    deliveryLabel(status) {
+      return status.toLowerCase().split("_").map(word => word[0].toUpperCase() + word.slice(1)).join(" ");
+    },
+    async refreshQueueStatus() {
+      const queue = this.serverDeviceConfig?.output_queue;
+      if (!queue || this.queuePolling) return;
+      this.queuePolling = true;
+      const sequence = ++this.queueReadSequence;
+      const current = () => sequence === this.queueReadSequence && queue === this.serverDeviceConfig?.output_queue;
+      try {
+        const { message } = await this.call.get("ury.ury.api.ury_kot_display.get_station_output_queue_status", {
+          production_unit: this.production, kot_names: JSON.stringify(this.visibleKots.map(kot => kot.name)),
+        });
+        if (current()) {
+          this.queueStatus = message?.queue === queue ? message : null;
+          this.deliveryByKot = this.queueStatus?.delivery_by_kot || {};
+        }
+      } catch {
+        if (current()) {
+          this.queueStatus = null;
+          this.deliveryByKot = {};
+        }
+      } finally {
+        this.queuePolling = false;
+      }
+    },
+    async reprintDelivery(item) {
+      if (!item?.reprint_allowed || this.reprintPending.has(item.item_name)) return;
+      if (!window.confirm(t("Confirm the printer has finished and cleared. Physically check for printed copies before reprinting."))) return;
+      const name = item.item_name;
+      this.reprintPending.add(name);
+      // A lost response may follow a committed reprint. Reuse its token on manual retry.
+      if (!this.reprintTokens.has(name)) {
+        const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+        this.reprintTokens.set(name, Array.from(bytes, b => b.toString(16).padStart(2, "0")).join(""));
+      }
+      try {
+        await this.call.post("ury.ury.api.ury_kot_display.reprint_kot_output_item", {
+          production_unit: this.production, output_queue_item: name, confirmed_physical_check: true,
+          request_id: this.reprintTokens.get(name),
+        });
+        this.reprintTokens.delete(name);
+        await this.refreshQueueStatus();
+      } catch {
+        this.actionError = t("Could not confirm the reprint. Check the printer before trying again.");
+      } finally {
+        this.reprintPending.delete(name);
+      }
     },
     async printKot(kot, options = {}) {
       try {
@@ -1058,6 +1125,9 @@ export default {
               // A save completed during this snapshot owns the station configuration.
               if (result.message.station_device_config && stationSaveRevision === this.appliedStationSaveRevision) {
                 this.applyStationDeviceConfig(result.message.station_device_config);
+                ++this.queueReadSequence;
+                this.queueStatus = result.message.queue_status || null;
+                this.deliveryByKot = result.message.delivery_by_kot || {};
               }
               this.kot_channel = `kot_update_${this.branch}_${this.production}`;
               this.kot_error_channel = `kot_error_${this.branch}_${this.production}`;
@@ -1615,9 +1685,11 @@ export default {
     this.timeInterval = setInterval(this.updateTimeRemaining, 60000);
     let ticks = 0;
     this.heldFireInterval = setInterval(() => {
+      ++ticks;
+      if (ticks % 15 === 0 && this.serverDeviceConfig?.output_queue) void this.refreshQueueStatus();
       if (!this.isExpo) return;
       this.heldClock = Date.now();
-      if (++ticks % 10 === 0) void this.fetchHeldKitchenItems();
+      if (ticks % 10 === 0) void this.fetchHeldKitchenItems();
     }, 1000);
   },
   beforeUnmount() {
@@ -1628,6 +1700,7 @@ export default {
     }
     this.stopServiceRequests();
     this.cancelPendingServes();
+    ++this.queueReadSequence;
     clearInterval(this.timeInterval);
     clearInterval(this.heldFireInterval);
     this.stopStationHeartbeat();
@@ -1637,6 +1710,22 @@ export default {
     document.removeEventListener("click", this.hideAudioAlertMessage);
   },
   computed: {
+    cloudChip() {
+      const health = this.queueStatus;
+      if (!health || health.queue !== this.serverDeviceConfig?.output_queue) return null;
+      let state = "Offline";
+      let tone = "rd";
+      if (health.queue_status === "Paused") {
+        state = "Paused";
+        tone = "am";
+      } else if (health.queue_status === "Missing") {
+        state = "Missing";
+      } else if (health.agent_online) {
+        state = health.needs_attention ? null : "Online";
+        tone = "gr";
+      }
+      return { label: state && t("Cloud Print: {0}", t(state)), color: `var(--${tone})`, background: `var(--${tone}-t)` };
+    },
     availabilitySocket() {
       return this.availabilityBranch ? socket : undefined;
     },

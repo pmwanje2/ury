@@ -1,6 +1,6 @@
 import json
 from collections import OrderedDict
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from math import isfinite
 
@@ -860,8 +860,9 @@ def get_production_units(company=None, branch=None):
     return result
 
 
-def _readable_station(production_unit):
-    unit_doc = frappe.get_doc("URY Production Unit", production_unit)
+def _readable_station(production_unit, *, for_update=False):
+    options = {"for_update": True} if for_update else {}
+    unit_doc = frappe.get_doc("URY Production Unit", production_unit, **options)
     _require_station_scope(unit_doc)
     if not frappe.has_permission("URY Production Unit", "read", doc=unit_doc):
         frappe.throw(
@@ -915,6 +916,135 @@ def is_cloud_output_dispatched(name: str, production_unit: str):
     if not isinstance(dispatched, bool):
         raise ValueError("Invalid cloud dispatch status")
     return {"cloud_output_installed": True, "dispatched": dispatched}
+
+
+_REPRINTABLE = {"UNCONFIRMED", "FAILED", "DEAD_LETTER", "PRINTED"}
+_PUBLIC_FAILURE_CODES = {
+    "device_offline", "paper_out", "cover_open", "agent_offline",
+    "connect_refused", "offline", "timeout", "socket_reset",
+    "payload_too_large", "content_hash_missing", "content_hash_mismatch", "destination_blocked",
+    "print_error", "agent_error", "unconfirmed",
+}
+
+
+def _has_output_tables():
+    return all(frappe.db.exists("DocType", name) for name in ("Output Queue", "Output Queue Item"))
+
+
+def _latest_delivery(queue, names):
+    if not names:
+        return {}
+    rows = frappe.get_list(
+        "Output Queue Item",
+        filters={"queue": queue, "reference_doctype": "URY KOT", "reference_name": ["in", names]},
+        fields=["name", "reference_name", "status", "attempts", "failure_code"],
+        order_by="creation desc, name desc", limit_page_length=0,
+    )
+    latest = {}
+    for row in rows:
+        if row.reference_name not in latest:
+            latest[row.reference_name] = {
+                "item_name": row.name, "status": row.status, "attempt_count": _cint(row.attempts),
+                "failure_code": row.failure_code if (row.failure_code or "").lower() in _PUBLIC_FAILURE_CODES else None,
+                "reprint_allowed": row.status in _REPRINTABLE,
+            }
+    return latest
+
+
+def _heartbeat_utc(value):
+    # Output Queue.last_heartbeat_at is a transport-owned UTC DATETIME.
+    # maximus_core.output.api._db_utc strips its timezone before storage.
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _queue_projection(queue, kot_names):
+    counts = dict.fromkeys(("queued", "leased", "printing", "unconfirmed", "failed", "dead_letter"), 0)
+    result = {
+        "queue": queue, "queue_status": "Missing", "agent_online": False, "last_heartbeat_at": None,
+        "counts": counts, "needs_attention": 0, "delivery_by_kot": {},
+    }
+    if not frappe.db.exists("Output Queue", queue):
+        return result
+    doc = frappe.get_doc("Output Queue", queue)
+    if not (frappe.has_permission("Output Queue", "read", doc=doc)
+            and frappe.has_permission("Output Queue Item", "read")):
+        frappe.throw(_("You do not have permission to read print queue status."), frappe.PermissionError)
+    for row in frappe.get_list(
+        "Output Queue Item", filters={"queue": queue, "status": ["in", [key.upper() for key in counts]]},
+        fields=["status", {"COUNT": "name", "as": "total"}], group_by="status", order_by="status",
+        limit_page_length=0,
+    ):
+        counts[row.status.lower()] = int(row.total)
+    if doc.last_heartbeat_at:
+        heartbeat = get_datetime(doc.last_heartbeat_at)
+        age = (datetime.now(timezone.utc) - _heartbeat_utc(heartbeat)).total_seconds()
+        result.update(last_heartbeat_at=heartbeat.isoformat(), agent_online=0 <= age < _cint(doc.heartbeat_timeout_seconds))
+    result.update(queue_status=doc.status, needs_attention=counts["unconfirmed"] + counts["dead_letter"],
+                  delivery_by_kot=_latest_delivery(queue, kot_names))
+    return result
+
+
+@frappe.whitelist(methods=["GET"])
+def get_station_output_queue_status(production_unit: str, kot_names=None):
+    station = _readable_station(production_unit)
+    queue = station.get("custom_output_queue")
+    if not queue or not _has_output_tables():
+        return None
+    if isinstance(kot_names, str):
+        kot_names = frappe.parse_json(kot_names)
+    if kot_names is not None and (not isinstance(kot_names, list)
+                                  or not all(isinstance(name, str) for name in kot_names)):
+        frappe.throw(_("Invalid ticket names."))
+    if kot_names == []:
+        return _queue_projection(queue, [])
+    filters = _kot_display_filters("Ready For Prepare", station.branch) if kot_names is None else {
+        "name": ["in", kot_names],
+    }
+    filters["production"] = production_unit
+    if station.branch:
+        filters["branch"] = station.branch
+    visible = frappe.get_list("URY KOT", filters=filters, pluck="name", limit_page_length=0)
+    return _queue_projection(queue, visible)
+
+
+@frappe.whitelist(methods=["POST"])
+def reprint_kot_output_item(production_unit: str, output_queue_item: str, request_id: str,
+                           confirmed_physical_check=False):
+    if frappe.request and frappe.request.method != "POST":
+        frappe.throw(_("Reprint requires POST."))
+    station = _readable_station(production_unit, for_update=True)
+    if not frappe.has_permission("URY Production Unit", "write", doc=station):
+        frappe.throw(_("You do not have permission to reprint at this station."), frappe.PermissionError)
+    if confirmed_physical_check not in (True, 1, "1", "true") or not isinstance(request_id, str) or not request_id.strip():
+        frappe.throw(_("Confirm the physical printer check and supply a request ID."))
+    queue = station.get("custom_output_queue")
+    if not queue or not _has_output_tables() or "maximus_core" not in frappe.get_installed_apps():
+        frappe.throw(_("Cloud printing is unavailable at this station."))
+    # Acquire locks in the same order as the platform reprint transaction.
+    frappe.db.get_value("Output Queue", queue, "name", for_update=True)
+    if not frappe.db.get_value("Output Queue Item", {
+        "name": output_queue_item, "queue": queue, "reference_doctype": "URY KOT",
+    }, "name", for_update=True):
+        frappe.throw(_("This output item is unavailable at this station."), frappe.PermissionError)
+    item = frappe.get_doc("Output Queue Item", output_queue_item)
+    if (item.queue != queue or item.reference_doctype != "URY KOT"
+            or not frappe.has_permission("Output Queue Item", "read", doc=item)
+            or not frappe.has_permission("Output Queue", "write", doc=queue)):
+        frappe.throw(_("This output item is unavailable at this station."), frappe.PermissionError)
+    kot = frappe.get_doc("URY KOT", item.reference_name)
+    if (kot.production != production_unit or kot.branch != station.branch
+            or not frappe.has_permission("URY KOT", "print", doc=kot)):
+        frappe.throw(_("This ticket is unavailable at this station."), frappe.PermissionError)
+    if item.status not in _REPRINTABLE:
+        frappe.throw(_("This delivery cannot be reprinted in its current state."))
+    try:
+        from maximus_core.output.api import reprint
+    except ImportError:
+        frappe.throw(_("The cloud reprint service is unavailable."))
+    result = reprint(item=output_queue_item, request_id=request_id, reason="Operator confirmed physical printer check")
+    return {"item": result["item"]}
 
 
 @frappe.whitelist()
@@ -1581,7 +1711,19 @@ def kot_list(production_unit=None):
     all_day_summary = build_all_day_summary(summary_source)
     expo_orders = build_expo_orders(KOT) if is_expo else []
 
+    cloud = {}
+    queue = (station_device_config or {}).get("output_queue")
+    if isinstance(queue, str) and queue and _has_output_tables():
+        try:
+            projection = _queue_projection(queue, [k["name"] for k in KOT if k.get("production") == production_unit])
+        except frappe.PermissionError:
+            pass  # Station access still permits the kitchen board.
+        else:
+            cloud["delivery_by_kot"] = projection.pop("delivery_by_kot")
+            cloud["queue_status"] = projection
+
     return {
+        **cloud,
         "KOT": KOT,
         "Dashboard": dashboard,
         "Branch": branch,
