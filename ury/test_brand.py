@@ -67,6 +67,7 @@ class TestSiteBrand(unittest.TestCase):
         framework = ModuleType("frappe")
         framework.__path__ = []
         framework.get_cached_doc = lambda doctype: self.settings if doctype == "Website Settings" else self.fail(doctype)
+        framework.get_system_settings = lambda field: 0
         framework.get_hooks = lambda hook: self.hooks if hook == "ury_brand" else self.fail(hook)
         framework.as_json = json.dumps
         framework.session = SimpleNamespace(user="Guest")
@@ -108,6 +109,7 @@ class TestSiteBrand(unittest.TestCase):
             "ury.ury_pos.floor_pin": SimpleNamespace(
                 get_floor_pad=lambda: {"paired": False, "till_open": False},
                 _device=lambda: None, PAIRED_SSO_REFUSAL="paired device",
+                floor_oauth_client_id=lambda *_: None, https_provider_url=lambda *_: None,
             ),
             "frappe.rate_limiter": SimpleNamespace(rate_limit=lambda **kwargs: lambda fn: fn),
             "frappe": framework, "frappe.sessions": sessions, "frappe.website": website,
@@ -115,7 +117,7 @@ class TestSiteBrand(unittest.TestCase):
             "frappe.utils.telemetry": telemetry,
             "frappe.website.doctype.website_theme.website_theme": theme_module,
         }))
-        for name in ["ury.brand", *(f"ury.www.{page}" for page in PAGES)]:
+        for name in ["ury.brand", "ury.login_policy", *(f"ury.www.{page}" for page in PAGES)]:
             sys.modules.pop(name, None)
 
     def brand_module(self):

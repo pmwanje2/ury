@@ -5,7 +5,7 @@ import { Button } from '@ury/ui';
 import { Spinner } from '@ury/ui';
 import { RefreshCw } from 'lucide-react';
 import { t } from '../i18n'
-import FloorPinPad from './FloorPinPad';
+import FloorPinPad, { LoginPolicyRetry } from './FloorPinPad';
 import OutboxPanel from './OutboxPanel';
 import { assertOutboxEmpty, onOutboxMembershipChange, queuedProfilesFor, type OfflineProfile, type OfflineUser } from '../offline/outbox';
 import { FLOOR_TAB_LOCKED, boundTabGeneration, confirmedTabUser, clearTabConfirmation, observeTabGeneration, revokeTabConfirmation } from '../lib/floor-tab';
@@ -84,7 +84,7 @@ function RecoveryOutbox({ profile, user }: { profile: OfflineProfile | null; use
 function OwnerSignIn({ user, passwordOnly }: { user: OfflineUser; passwordOnly: boolean }) {
   return (
     <>
-      <p role="status" className="px-6 py-3 text-center">{t('floor_pin.owner_required')}</p>
+      {!getFloorPad().central_login && <p role="status" className="px-6 py-3 text-center">{t('floor_pin.owner_required')}</p>}
       <FloorPinPad recoveryOwner={user.name} usernameOnly={passwordOnly} />
     </>
   );
@@ -311,6 +311,8 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
 
   if (logoutFailed || recovery) return <FloorPinPad usernameOnly offline={user?.provisional} />;
 
+  if (pad.central_login && (!user || user.provisional)) return <FloorPinPad guestSignIn={!user} />;
+
   if (authError || configError) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -425,5 +427,6 @@ function SsoReturn() {
 
 export default function PosAuthGuard({ children }: Props) {
   const [returning] = useState(() => new URLSearchParams(window.location.search).get('sso_login') === '1');
+  if (getFloorPad().policy_error) return <LoginPolicyRetry />;
   return returning ? <SsoReturn /> : <AuthGuard>{children}</AuthGuard>;
 }

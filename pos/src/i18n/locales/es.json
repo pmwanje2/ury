@@ -1078,6 +1078,9 @@
     "acknowledged": "Confirmado"
   },
   "floor_pin": {
+    "policy_unavailable": "No se pudo cargar la configuración de inicio de sesión.",
+    "provider_unavailable": "El inicio de sesión con MAX\\MUS no está disponible.",
+    "central_prompt": "Usa tu cuenta de personal para continuar.",
     "enter_staff_pin": "Introduce tu PIN de empleado",
     "offline_notice": "Sin conexión. Vuelve a iniciar sesión antes de tomar pedidos.",
     "title": "Acceso del personal",

@@ -1,5 +1,5 @@
 <template>
-  <Header />
+  <Header v-if="$route.name !== 'Login'" />
 
   <div class="bg-[var(--bg)] min-h-screen">
     <router-view />
@@ -22,7 +22,7 @@ export default {
   },
 
   mounted() {
-    this.productionScope.initialize();
+    if (this.$route.name !== 'Login') this.productionScope.initialize();
   },
 
   components: {

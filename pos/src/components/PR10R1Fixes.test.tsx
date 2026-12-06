@@ -42,6 +42,7 @@ const TWO_OUTLETS: AvailableOutlet[] = [
 ];
 
 beforeEach(async () => {
+  vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: false });
   sessionStorage.clear();
   localStorage.clear();
   await initI18n('en');

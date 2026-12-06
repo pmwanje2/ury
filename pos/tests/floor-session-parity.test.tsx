@@ -67,6 +67,7 @@ let root: Root | undefined;
 let replacement: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  vi.stubGlobal('frappe', { boot: { disable_user_pass_login: 0 } });
   document.cookie = 'user_id=waiter%40example.com; Path=/';
   vi.stubGlobal('navigator', { onLine: true, locks: testLocks() });
   vi.useFakeTimers();

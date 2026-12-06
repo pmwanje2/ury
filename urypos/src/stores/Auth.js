@@ -1,3 +1,4 @@
+import { centralLoginPolicy } from '../../../packages/core/src/login-policy';
 import { logout } from '../../../packages/core/src/logout.js';
 import { defineStore } from "pinia";
 import { useTableStore } from "./Table.js";
@@ -37,7 +38,10 @@ export const useAuthStore = defineStore("auth", {
     menu: useMenuStore(),
     table: useTableStore(),
     invoiceData: useInvoiceDataStore(),
-    userAuth: localStorage.getItem("userAuth"),
+    userAuth: window.frappe?.boot?.authenticated === true || (
+      window.frappe?.boot?.authenticated === undefined && centralLoginPolicy(window.frappe?.boot) === false
+      && localStorage.getItem("userAuth") === "true"
+    ),
   }),
   getters: {
     isAuthenticated(state) {
@@ -51,14 +55,15 @@ export const useAuthStore = defineStore("auth", {
     //Login
     async login() {
       try {
-        await this.auth.loginWithUsernamePassword({
+        const result = await this.auth.loginWithUsernamePassword({
           username: this.userId,
           password: this.currentPassword,
           device: "mobile",
         });
+        if (result?.message !== "Logged In" && result?.message !== "No App") return false;
         this.userAuth = true;
         localStorage.setItem("userAuth", "true");
-        await this.fetchUserDetails();
+        return true;
       } catch (error) {
         this.alert.createAlert("Message", error.message, "OK");
       }
@@ -77,35 +82,22 @@ export const useAuthStore = defineStore("auth", {
       }
       return this.userName;
     },
-    fetchUserDetails() {
-      const user = localStorage.getItem("userAuth");
-      // if (user !== "true") {
-      //   this.userAuth = false;
-      //   localStorage.removeItem("userAuth");
-      //   router.push("/login");
-      //   return
-      // }
-      this.auth
-        .getLoggedInUser()
-        .then((user) => {
-          this.sessionUser = user;
-          if (!this.sessionUser) {
-            this.userAuth = false;
-            localStorage.removeItem("userAuth");
-          } else {
-            this.userAuth = true;
-            this.invoiceData.fetchInvoiceDetails().then(() => {
-              router.push("/Table");
-              this.table.fetchRoom();
-              this.fetchUserRole();
-            });
-          }
-        })
-        .catch((error) => {
-          this.userAuth = false;
-          localStorage.removeItem("userAuth", "true");
-          router.push("/login");
-        });
+    async fetchUserDetails() {
+      const user = await this.auth.getLoggedInUser().catch(() => null);
+      this.sessionUser = user;
+      this.userAuth = Boolean(user && user !== "Guest");
+      if (!this.userAuth) {
+        localStorage.removeItem("userAuth");
+        const route = router.currentRoute.value;
+        if (route.name !== "Login") {
+          await router.replace({ name: "Login", query: { redirect: "/urypos" + route.fullPath } });
+        }
+        return;
+      }
+
+      await this.invoiceData.fetchInvoiceDetails();
+      this.table.fetchRoom();
+      this.fetchUserRole();
     },
     fetchUserRole() {
       //Fetching role based on logged user

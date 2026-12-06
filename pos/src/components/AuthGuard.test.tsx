@@ -26,6 +26,7 @@ vi.mock("../i18n", () => ({
 
 describe("AuthGuard", () => {
   beforeEach(() => {
+    vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: false });
     mockUseRootStore.mockReturnValue({
       checkAuth: vi.fn(),
       user: null,
