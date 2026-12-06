@@ -86,7 +86,12 @@ class AuthenticationFailed(Exception):
 
 
 class Doc(dict):
-    __getattr__ = dict.get
+    def __getattr__(self, name):
+        # Let deepcopy probe for optional pickle methods on Python 3.10.
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return self.get(name)
+
     __setattr__ = dict.__setitem__
 
 
@@ -2314,8 +2319,11 @@ class TestOverrideContract(unittest.TestCase):
 
 
     def test_service_charge_change_tokens_price_zero_and_nonzero_overrides(self):
-        from ury.ury_pos.test_pricing_privileged_actions import FakeDoc
+        from ury.ury_pos.test_pricing_privileged_actions import FakeDict, FakeDoc
 
+        patcher = patch.object(FakeDict, "__getattr__", Doc.__getattr__)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         api = self.prepare_foreign_approval("service_charge_waive")
         invoice = FakeDoc(self.store.invoices["POS-INV-100"])
         invoice["taxes"] = [Doc(custom_pos_charge_kind="Service Charge", tax_amount=50)]
@@ -2364,8 +2372,11 @@ class TestOverrideContract(unittest.TestCase):
 
 
     def test_service_charge_token_uses_post_redistribution_charge(self):
-        from ury.ury_pos.test_pricing_privileged_actions import FlatGrandTotalDiscountInvoice
+        from ury.ury_pos.test_pricing_privileged_actions import FakeDict, FlatGrandTotalDiscountInvoice
 
+        patcher = patch.object(FakeDict, "__getattr__", Doc.__getattr__)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         api = self.prepare_foreign_approval("service_charge_waive")
         profile = self.store.profiles["Main Till"]
         profile.update(custom_service_charge_account="Service Charge - HC", custom_service_charge_rate=5)

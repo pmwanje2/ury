@@ -44,6 +44,8 @@ class TestHorizontalStore(unittest.TestCase):
         original = self.frappe.get_all.side_effect
 
         def get_all(dt, *args, **kwargs):
+            if dt == "Role":
+                return [role for role in kwargs["filters"]["name"][1] if role in {"URY Manager", "Other Manager"}]
             if dt == "DefaultValue":
                 filters = kwargs["filters"]
                 self.assertEqual(filters["parenttype"], "SiteOps Floor PIN")
@@ -146,3 +148,9 @@ class TestHorizontalStore(unittest.TestCase):
         with patch.object(self.api, "_floor_status_script", return_value=None):
             rows = self.api.list_approvers("Main Till", "void_sent_item")
         self.assertEqual([row["user"] for row in rows], [self.manager])
+
+    def test_explicit_disabled_values_allow_password(self):
+        for disabled in (0, "0", False):
+            with self.subTest(disabled=disabled):
+                self.frappe.db.get_singles_dict.return_value = {"disable_user_pass_login": disabled}
+                self.assertTrue(self.api.set_my_pin("secret-pass-1", "3579")["ok"])

@@ -61,6 +61,7 @@ from frappe.utils import cint, flt, get_datetime, now_datetime
 from ury.ury_pos.approval_currency import (
     company_approval_amount,
     company_currency_for,
+    currency_precision,
     profile_approval_currency,
 )
 from ury.ury_pos.discount_authority import active_approval_limit
@@ -1520,6 +1521,31 @@ def list_reasons(privilege: str | None = None) -> list[dict[str, Any]]:
     return out
 
 
+def _floor_roles_for_amount(company, amount):
+    """Eligible roles for a direct SiteOps approval at the requested company amount."""
+    fields = ["custom_floor_override_approver_roles", "custom_floor_override_max_amount"]
+    if not frappe.db.exists("DocType", "Approval Limit"):
+        return set()
+    meta = frappe.get_meta("Approval Limit")
+    if not all(meta.has_field(field) for field in fields):
+        return set()
+    limit = frappe.db.get_value("Approval Limit", company, fields, as_dict=True)
+    if not limit:
+        return set()
+    requested = _parse_optional_number(amount or 0)
+    cap = _parse_optional_number(limit.get("custom_floor_override_max_amount"))
+    precision = currency_precision(company_currency_for(company, frappe), frappe.db)
+    if requested is None or round(abs(requested), precision) > round(cap or 0, precision):
+        return set()
+    raw = limit.get("custom_floor_override_approver_roles") or ""
+    configured = [role.strip() for role in re.split(r"[,\n]", raw) if role.strip()]
+    reserved = {"administrator", "system manager", "script manager", "all", "guest", "desk user",
+                "read-agent", "maximus tenant admin", "employee", "employee self service", "website manager"}
+    reserved.update(role.casefold() for role in frappe.get_hooks("pos_bypass_roles") or () if isinstance(role, str))
+    active = frappe.get_all("Role", filters={"name": ["in", configured], "disabled": 0}, pluck="name")
+    return {role.casefold() for role in active} - reserved
+
+
 @frappe.whitelist(methods=["GET"])
 def list_approvers(
     pos_profile: str,
@@ -1557,7 +1583,11 @@ def list_approvers(
 
     use_external = _external_pin_verifier() is not None
     enrolled_users = _external_enrolled_users(profile) if use_external else None
-    if _uses_floor_contract() and _floor_authority_script():
+    floor_roles = None
+    if (_uses_floor_contract() and _floor_authority_script()
+            and (not use_external or _floor_enrollment()[0] is not None)):
+        if not use_external:
+            floor_roles = _floor_roles_for_amount(profile.company, amount)
         filters = {"parenttype": "SiteOps Floor PIN", "defkey": "siteops_floor_pin_hash", "defvalue": ["!=", ""]}
         users = frappe.get_all("DefaultValue", filters=filters, pluck="parent")
         filters.update(defkey="siteops_floor_pin_must_reset", defvalue="1")
@@ -1580,6 +1610,8 @@ def list_approvers(
         if not uid or uid.casefold() in hard_excluded:
             continue
         if enrolled_users is not None and uid.casefold() not in enrolled_users:
+            continue
+        if floor_roles is not None and floor_roles.isdisjoint(role.casefold() for role in frappe.get_roles(uid)):
             continue
         rules = _matching_authorise_rules(
             uid, profile, privilege, percent=percent, amount=amount, privilege_group=privilege_group
@@ -2550,14 +2582,18 @@ def _uses_floor_contract():
 def _floor_enrollment():
     if not _uses_floor_contract():
         return None, None
-    _external_pin_verifier()
+    kamra = _external_pin_verifier() is not None
     script = _floor_status_script()
+    if kamra and (script is None or "Cashier PIN" in (script.script or "")):
+        return None, None
     if script is None:
         if _floor_authority_script() or _floor_script("siteops_doa.set_my_floor_pin"):
             _refuse_pin_provider_unavailable()
         return None, None
     state = _floor_rpc(script)
     if state.get("store") != "siteops_floor_pin":
+        if kamra:
+            return None, None
         _refuse_pin_provider_unavailable()
     if not _floor_authority_script():
         return state, None
@@ -2565,7 +2601,12 @@ def _floor_enrollment():
 
 
 def _central_login_enabled():
-    return bool(cint(frappe.db.get_single_value("System Settings", "disable_user_pass_login")))
+    # Check-field coercion maps a missing or malformed setting to zero.
+    try:
+        raw = frappe.db.get_singles_dict("System Settings", cast=False).get("disable_user_pass_login")
+    except Exception:
+        return True
+    return not (raw is False or (isinstance(raw, int) and raw == 0) or raw == "0")
 
 
 def _floor_reauth():
@@ -2697,14 +2738,17 @@ def set_my_pin(*, credentials: _PinInput) -> dict[str, Any]:
         )
     if cint(frappe.db.get_value("User", user, "enabled")) != 1:
         _refuse("POS-AUTH-NOT-ELIGIBLE", "This account is disabled.", frappe.PermissionError)
+    central_login = _central_login_enabled()
+    if central_login and credentials.password:
+        _refuse("URY-PIN-STEPUP-REQUIRED", "Confirm your identity to set a floor PIN.", frappe.ValidationError)
     state, setter = _floor_enrollment()
     manager = _external_pin_manager() if state is None else None
     if ((state is not None and setter is None)
             or (state is None and manager is None and _external_pin_verifier() is not None)):
         _refuse_external_pin_management()
     pw_tracker = None
-    if _central_login_enabled():
-        if credentials.password or setter is None or _floor_reauth()["mode"] != "identity_provider":
+    if central_login:
+        if setter is None or _floor_reauth()["mode"] != "identity_provider":
             _refuse("URY-PIN-STEPUP-REQUIRED", "Confirm your identity to set a floor PIN.", frappe.ValidationError)
         # The SiteOps setter consumes the floor_pin proof bound to this session.
     elif setter is None or _floor_reauth()["mode"] == "password" or credentials.password:
