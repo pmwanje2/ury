@@ -79,7 +79,7 @@ class TestVoidReporting(unittest.TestCase):
              patch.object(self.h.frappe, "get_all", return_value=[]), \
              patch.object(self.h.frappe.db, "get_value", return_value="URY"), \
              patch.object(self.h.frappe.db, "count", create=True, return_value=0), \
-             patch("ury.ury.api.kitchen_ticket_history._cancellation_scope", return_value="1=1"), \
+             patch("ury.ury.report_api.void_scope.report_scope", return_value={"branch": ["in", ["West"]]}), \
              patch.object(self.h.frappe.db, "sql", return_value=[[2]]), \
              patch.object(void_reporting, "_read", return_value=([], [], 0)):
             result = day_close.get_close_day_checklist("West", "2026-01-01")

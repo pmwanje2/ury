@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from ury.ury.api.kitchen_ticket_history import pending_cancellation_items
 from ury.ury_pos import test_void_sent_and_cancel as fixture
 
 START = "2026-01-03"
@@ -24,9 +25,9 @@ class TestCancelledKotReport(TestCase):
         self.enterContext(patch.object(self.h.frappe, "get_doc", return_value=self.report))
         self.ledger = self.enterContext(patch.object(self.h.frappe.db, "sql", return_value=[]))
         self.enterContext(patch.object(self.h.frappe, "get_roles", return_value=["Auditor"]))
-        permissions = {"Branch": [{"doc": "West"}, {"doc": "East"}], "POS Profile": [{"doc": "Bar"}]}
+        self.permissions = {"Branch": [{"doc": "West"}, {"doc": "East"}], "POS Profile": [{"doc": "Bar"}]}
         self.enterContext(patch.dict(sys.modules, {
-            "frappe.permissions": SimpleNamespace(get_user_permissions=lambda user: permissions)
+            "frappe.permissions": SimpleNamespace(get_user_permissions=lambda user: self.permissions)
         }))
         self.branches = self.enterContext(patch.object(self.h.frappe, "get_all"))
 
@@ -76,3 +77,30 @@ class TestCancelledKotReport(TestCase):
         self.assertEqual(rows, [])
         self.ledger.assert_not_called()
         self.report.execute_query_report.assert_not_called()
+
+    def test_disjoint_branch_grants(self):
+        self.permissions["Branch"] = [
+            {"doc": "West", "applicable_for": "URY KOT"},
+            {"doc": "East", "applicable_for": "POS Invoice"},
+        ]
+        _, rows = self.execute({"branch": " "})
+        self.assertEqual(rows, [])
+        with self.assertRaises(self.h.frappe.PermissionError):
+            self.execute({"branch": "West"})
+        self.report.execute_query_report.assert_not_called()
+        self.ledger.assert_not_called()
+
+    def test_pending_count_binds_permitted_branches_and_profiles(self):
+        self.branches.return_value = [SimpleNamespace(name=b, company="Co") for b in ("East", "West")]
+        self.ledger.return_value = [[1]]
+        self.assertEqual(pending_cancellation_items(self.h.frappe, "", START), 1)
+        query, params = self.ledger.call_args.args
+        self.assertIn("b.branch IN %(branches)s", query)
+        self.assertEqual(params["branches"], ("East", "West"))
+        self.assertIn("b.pos_profile IN %(allowed_profiles)s", query)
+        self.assertEqual(params["allowed_profiles"], ("Bar",))
+
+    def test_pending_count_with_empty_scope(self):
+        self.branches.return_value = []
+        self.assertEqual(pending_cancellation_items(self.h.frappe, None, START), 0)
+        self.ledger.assert_not_called()
