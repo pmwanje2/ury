@@ -8,6 +8,10 @@ def validate(doc, method):
 	validate_yield_tracking(doc, method)
 	validate_yield_standard_permission(doc, method)
 
+	from ury.ury.api.ury_kot_routing_coverage import stash_item
+
+	stash_item(doc)
+
 
 def update_menu_item(doc, event):
 	menu_items = frappe.get_all('URY Menu Item', filters={'item': doc.item_code})
@@ -100,12 +104,12 @@ def on_update(doc, method=None):
 	before = doc.get_doc_before_save()
 	if not before:
 		return
-		
+
 	yield_changed = (
 		doc.custom_yield_percent != before.custom_yield_percent
 		or doc.custom_yield_tracked != before.custom_yield_tracked
 	)
-	
+
 	if yield_changed:
 		frappe.enqueue(
 			"ury.ury.hooks.ury_item.update_boms_with_yield",
@@ -125,7 +129,7 @@ def update_boms_with_yield(item_code):
 		fields=["parent"],
 		distinct=True
 	)
-	
+
 	for bom in boms:
 		try:
 			bom_doc = frappe.get_doc("BOM", bom.parent)
@@ -140,7 +144,7 @@ def update_boms_with_yield(item_code):
 							row.custom_yield_percent = 0
 							row.custom_yield_qty = 0
 						dirty = True
-			
+
 			if dirty:
 				bom_doc.flags.ignore_validate_update_after_submit = True
 				bom_doc.flags.ignore_permissions = True

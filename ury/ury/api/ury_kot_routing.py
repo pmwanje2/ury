@@ -131,6 +131,34 @@ def resolve_production_units(
     Read-only. Returns a list of healthy `URY Production Unit` names, or an
     empty list for direct-retail items without explicit routing configuration.
     """
+    units, tier, _ = resolve_configured_units(
+        item_code, company, branch, department, production_policy, service_context,
+        pos_profile, order_type, room,
+    )
+    try:
+        return list(dict.fromkeys(
+            _resolve_unit_with_failover(unit, branch=branch, item_code=item_code) for unit in units
+        ))
+    except RoutingError as exc:
+        # The matched ancestor can differ from the item's own group in staff messages.
+        if tier == "item_group" and exc.context.get("item_group") is None:
+            exc.context["item_group"] = frappe.db.get_value("Item", item_code, "item_group")
+        raise
+
+
+def resolve_configured_units(
+    item_code,
+    company,
+    branch,
+    department=None,
+    production_policy=None,
+    service_context=None,
+    pos_profile=None,
+    order_type=None,
+    room=None,
+    *, skip_direct_retail=False, units_by_group=None,
+):
+    """Return configured units, routing tier and matched group before health checks."""
     if not item_code:
         raise RoutingError(
             ROUTING_NOT_CONFIGURED, "item_code is required to resolve routing",
@@ -150,18 +178,13 @@ def resolve_production_units(
         room=room,
     )
     if override_unit:
-        return [_resolve_unit_with_failover(override_unit, branch=branch, item_code=item_code)]
+        return [override_unit], "override", None
 
-    exact_matches = _get_exact_mappings(
-        item_code=item_code,
-        company=company,
-        branch=branch,
-        department=department,
-        production_policy=production_policy,
-        service_context=service_context,
-    )
-
+    exact_matches = _get_exact_mappings(item_code, company, branch, department, production_policy, service_context)
     if exact_matches:
+        if skip_direct_retail and all(row.get("production_policy") == DIRECT_RETAIL_POLICY
+                                      and not row.get("production_unit") for row in exact_matches):
+            return [], "direct_retail", None
         if len(exact_matches) > 1:
             raise RoutingError(
                 ROUTING_AMBIGUOUS,
@@ -170,17 +193,20 @@ def resolve_production_units(
                 f"{[m['name'] for m in exact_matches]}",
                 item_code=item_code, branch=branch,
             )
-        return _resolve_from_exact_match(
+        units = _resolve_from_exact_match(
             exact_matches[0], production_policy=production_policy, branch=branch, item_code=item_code
         )
+        return units, "exact" if units else "direct_retail", None
 
     # No exact mapping. Direct-retail items are not forced into production-unit
     # execution unless an explicit override or config said otherwise.
     if production_policy == DIRECT_RETAIL_POLICY:
-        return []
+        return [], "direct_retail", None
 
     item_group = frappe.db.get_value("Item", item_code, "item_group")
-    fallback_units = _legacy_item_group_fallback(item_group, branch)
+    if units_by_group is None:
+        units_by_group = _branch_group_mappings(branch) if item_group else {}
+    fallback_units, group = _nearest_mapped_group(item_group, units_by_group)
     if not fallback_units:
         raise RoutingError(
             ROUTING_NOT_CONFIGURED,
@@ -190,12 +216,7 @@ def resolve_production_units(
             item_code=item_code, item_group=item_group, branch=branch,
         )
 
-    resolved = []
-    for unit in fallback_units:
-        healthy = _resolve_unit_with_failover(unit, branch=branch, item_code=item_code, item_group=item_group)
-        if healthy not in resolved:
-            resolved.append(healthy)
-    return resolved
+    return fallback_units, "item_group", group
 
 
 def _resolve_routing_override(item_code, branch, pos_profile=None, order_type=None, room=None):
@@ -321,8 +342,7 @@ def _resolve_from_exact_match(config_row, production_policy=None, branch=None, i
             branch=branch,
         )
 
-    resolved_unit = _resolve_unit_with_failover(production_unit, branch=branch, item_code=item_code)
-    return [resolved_unit]
+    return [production_unit]
 
 
 def _get_exact_mappings(item_code, company, branch, department, production_policy, service_context):
@@ -358,15 +378,15 @@ def _get_exact_mappings(item_code, company, branch, department, production_polic
     )
 
 
-def _legacy_item_group_fallback(item_group, branch):
-    """Return all branch stations mapped to the nearest configured Item Group."""
-    if not item_group:
-        return []
+def valid_item_group_bounds(lft, rgt):
+    # Booleans are int subclasses but cannot be nested-set positions.
+    return type(lft) is int and type(rgt) is int and 0 < lft < rgt
+
+
+def _branch_group_mappings(branch):
     productions = frappe.db.get_all(
         PRODUCTION_UNIT_DOCTYPE, filters={"branch": branch}, fields=["name"]
     )
-    if not productions:
-        return []
 
     units_by_group = {}
     for production in productions:
@@ -382,27 +402,32 @@ def _legacy_item_group_fallback(item_group, branch):
         for group in {row.item_group for row in production_item_groups_list}:
             units_by_group.setdefault(group, []).append(production.name)
 
+    return units_by_group
+
+
+def _nearest_mapped_group(item_group, units_by_group):
+    if not item_group or not units_by_group:
+        return [], None
     if item_group in units_by_group:
-        return units_by_group[item_group]
+        return units_by_group[item_group], item_group
 
     bounds = frappe.db.get_value("Item Group", item_group, ["lft", "rgt"], as_dict=True)
     if not isinstance(bounds, dict):
-        return []
+        return [], None
     lft, rgt = bounds.get("lft"), bounds.get("rgt")
-    # Booleans are int subclasses but cannot be nested-set positions.
-    if type(lft) is not int or type(rgt) is not int or not 0 < lft < rgt:
-        return []
+    if not valid_item_group_bounds(lft, rgt):
+        return [], None
 
     ancestors = frappe.get_all(
         "Item Group",
-        filters={"lft": ["<", lft], "rgt": [">", rgt]},
+        filters=[["lft", ">", 0], ["lft", "<", lft], ["rgt", ">", rgt]],
         order_by="lft desc",
-        pluck="name",
+        fields=["name", "lft", "rgt"],
     )
     for ancestor in ancestors:
-        if ancestor in units_by_group:
-            return units_by_group[ancestor]
-    return []
+        if valid_item_group_bounds(ancestor["lft"], ancestor["rgt"]) and ancestor["name"] in units_by_group:
+            return units_by_group[ancestor["name"]], ancestor["name"]
+    return [], None
 
 
 def _assert_department_enabled(department, item_code=None):

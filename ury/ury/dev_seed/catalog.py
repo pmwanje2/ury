@@ -26,7 +26,6 @@ records look like anything a real branch onboarding would create:
 
 import frappe
 
-
 ITEM_GROUPS = [
 	"Starters",
 	"Main Course",
@@ -277,7 +276,8 @@ def _ensure_item_groups():
 
 def _ensure_items():
 	created = []
-	image_url = lambda name: f"https://picsum.photos/seed/{_image_slug(name)}/400/400"
+	def image_url(name):
+		return f"https://picsum.photos/seed/{_image_slug(name)}/400/400"
 
 	meta = frappe.get_meta("Item")
 	has_hsn = meta.has_field("gst_hsn_code") or frappe.db.has_column("Item", "gst_hsn_code")
@@ -511,6 +511,7 @@ def _ensure_menu_items(branch_name):
 				# ignore_mandatory, this insert() itself throws
 				# MandatoryError before that loop ever runs.
 				menu_doc.flags.ignore_mandatory = True
+				menu_doc.flags.skip_kitchen_routing_check = True
 				menu_doc.insert(ignore_permissions=True)
 				print(f"Created URY Menu: {active_menu}")
 		# Set it as active on the restaurant
@@ -560,6 +561,7 @@ def _ensure_menu_items(branch_name):
 
 	# Save the menu document once if items were added
 	if menu_items_added > 0:
+		menu_doc.flags.skip_kitchen_routing_check = True
 		menu_doc.save(ignore_permissions=True)
 		print(f"Updated URY Menu '{active_menu}': added {menu_items_added} items")
 

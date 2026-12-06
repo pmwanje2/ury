@@ -532,19 +532,31 @@ def get_menu_availability(branch, company, item_codes):
 
 
 def _branch_menu_items(branch):
-	"""Union of the branch's operational active, room, and order-type menus."""
+	"""Items on enabled active, daypart, room, and order-type menus served by the branch."""
 	restaurants = frappe.get_all(
 		"URY Restaurant", filters={"branch": branch}, fields=["name", "active_menu", "room_wise_menu", "order_type_wise_menu"],
 	)
+	if not restaurants:
+		return []
 	menus = {r["active_menu"] for r in restaurants if r["active_menu"]}
+	period_menus = frappe.get_all("URY Restaurant Serving Period", filters={
+		"parent": ("in", [r["name"] for r in restaurants]), "parenttype": "URY Restaurant", "enabled": 1,
+	}, pluck="menu")
+	menus.update(menu for menu in period_menus if menu)
 	for table, configuration in (("Menu for Room", "room_wise_menu"), ("Order Type Menu", "order_type_wise_menu")):
 		parents = [r["name"] for r in restaurants if r[configuration]]
 		if parents:
-			menus.update(frappe.get_all(table, filters={"parent": ("in", parents), "parenttype": "URY Restaurant"}, pluck="menu"))
+			linked_menus = frappe.get_all(
+				table, filters={"parent": ("in", parents), "parenttype": "URY Restaurant"}, pluck="menu",
+			)
+			menus.update(menu for menu in linked_menus if menu)
 	if not menus:
 		return []
+	enabled = frappe.get_all("URY Menu", filters={"name": ("in", sorted(menus)), "enabled": 1}, pluck="name")
+	if not enabled:
+		return []
 	rows = frappe.get_all(
-		"URY Menu Item", filters={"parent": ("in", sorted(menus)), "parenttype": "URY Menu", "disabled": 0},
+		"URY Menu Item", filters={"parent": ("in", enabled), "parenttype": "URY Menu", "disabled": 0},
 		fields=["item", "item_name"], order_by="item_name asc, item asc",
 	)
 	return list({r["item"]: {"item": r["item"], "name": r["item_name"] or r["item"]} for r in rows}.values())

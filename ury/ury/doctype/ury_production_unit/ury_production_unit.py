@@ -6,9 +6,9 @@ from frappe import _
 from frappe.model.document import Document
 
 from ury.brand import coded_message
-from .station_scope import station_company, prune_station_shares, transaction_scope
-from ury.ury.api.ury_kot_routing import RoutingError, validate_failover_chain
+from ury.ury.api.ury_kot_routing import RoutingError
 
+from .station_scope import prune_station_shares, station_company, transaction_scope
 
 _DEVICE_SETTINGS_SAVE = object()
 
@@ -26,8 +26,16 @@ class URYProductionUnit(Document):
             frappe.throw(_("Station sharing requires a user in the owning branch and company."), frappe.PermissionError)
 
     def on_update(self):
+        from ury.ury.api.ury_kot_routing_coverage import check_stashed
+
+        check_stashed(self)
         if self.has_value_changed("branch") or self.has_value_changed("company"):
             prune_station_shares([self.name])
+
+    def on_trash(self):
+        from ury.ury.api.ury_kot_routing_coverage import check_station_deletion
+
+        check_station_deletion(self)
 
     def save_device_settings(self):
         # Only a server-loaded, existing station can take this narrow exception.
@@ -52,19 +60,12 @@ class URYProductionUnit(Document):
                 frappe.throw(_("You cannot move a station outside your ownership scope."), frappe.PermissionError)
         if not station_company(self):
             frappe.throw(_("Station ownership must match an authorized branch and company."), frappe.PermissionError)
-        failover_target = self.get("custom_failover_production_unit")
-        if failover_target:
-            try:
-                validate_failover_chain(
-                    self.name or self.get("production"),
-                    failover_target,
-                    branch=self.get("branch"),
-                )
-            except RoutingError as exc:
-                frappe.throw(
-                    coded_message(exc.reason_code.replace("_", "-"), str(exc)),
-                    frappe.ValidationError,
-                )
+        from ury.ury.api.ury_kot_routing_coverage import validate_station_edit
+
+        try:
+            validate_station_edit(self)
+        except RoutingError as exc:
+            frappe.throw(coded_message(exc.reason_code.replace("_", "-"), str(exc)), frappe.ValidationError)
 
         timeout = self.get("custom_heartbeat_timeout_seconds")
         if timeout is not None and timeout != "":

@@ -26,7 +26,7 @@ def get_business_setup():
         doc.check_permission("read")
         doc.apply_fieldlevel_read_permissions()
         branches.append(doc.as_dict())
-    
+
     restaurant = frappe.get_doc("URY Restaurant", company_name) if frappe.db.exists("URY Restaurant", company_name) else None
     if restaurant:
         restaurant.check_permission("read")
@@ -107,9 +107,9 @@ def update_business_setup(branch=None, restaurant=None):
     if branch:
         if isinstance(branch, str):
             branch = frappe.parse_json(branch)
-            
+
         branches_data = branch if isinstance(branch, list) else [branch]
-        
+
         for b_data in branches_data:
             # Check if we should update or create
             branch_name = b_data.get("name") or b_data.get("branch")
@@ -134,15 +134,15 @@ def update_business_setup(branch=None, restaurant=None):
                 doc.branch = branch_name
                 doc.update(b_data)
                 doc.insert()
-            
+
     if restaurant:
         if isinstance(restaurant, str):
             restaurant = frappe.parse_json(restaurant)
-            
+
         restaurants_data = restaurant if isinstance(restaurant, list) else [restaurant]
-        
+
         company_name = _get_company_name()
-        
+
         for r_data in restaurants_data:
             restaurant_name = r_data.get("name") or r_data.get("restaurant_name") or company_name
             if restaurant_name and frappe.db.exists("URY Restaurant", restaurant_name):
@@ -158,7 +158,7 @@ def update_business_setup(branch=None, restaurant=None):
                     rdoc.company = company_name
                 rdoc.update(r_data)
                 rdoc.insert()
-            
+
     return {"status": "success"}
 
 # Roles a non-System-Manager caller is allowed to hand out via
@@ -223,7 +223,7 @@ def submit_configure_data(data):
     except frappe.PermissionError:
         frappe.db.rollback()
         raise
-    except Exception as e:
+    except Exception:
         frappe.db.rollback()
         frappe.log_error(
             title="Business Setup Configure Error",
@@ -292,11 +292,11 @@ def _run_configure_data(data, results, user):
                 "default_currency": frappe.defaults.get_global_default("currency") or "INR"
             })
             comp_doc.insert()
-            
+
     # Step 0 complete, Step 1 loading: Creating restaurant configuration
     frappe.publish_realtime("ury_configure_progress", {"step": 0, "status": "completed"}, user=user)
     frappe.publish_realtime("ury_configure_progress", {"step": 1, "status": "loading"}, user=user)
-    
+
     # 1. Branch
     branch_name = default_company
     if data.get("branch"):
@@ -313,6 +313,7 @@ def _run_configure_data(data, results, user):
             branch_doc = frappe.get_doc({
                 "doctype": "Branch",
                 "branch": branch_name,
+                "company": default_company,
                 "custom_invoice_series_prefix": b.get("invoicePrefix", "INV-"),
                 "custom_aggregator_series_prefix": b.get("aggregatorPrefix", "AGG-"),
                 "tax_id": tax_id,
@@ -337,7 +338,7 @@ def _run_configure_data(data, results, user):
             continue
         if not first_room_name:
             first_room_name = r_name
-            
+
         if not frappe.db.exists("URY Room", r_name):
             room_doc = frappe.get_doc({
                 "doctype": "URY Room",
@@ -423,14 +424,14 @@ def _run_configure_data(data, results, user):
 
     menu_items_table = []
     item_group = frappe.db.get_value("Item Group", {"is_group": 0}, "name") or "All Item Groups"
-    
+
     if not frappe.db.exists("UOM", "Unit"):
         frappe.get_doc({"doctype": "UOM", "uom_name": "Unit", "must_be_whole_number": 0}).insert()
     uom = "Unit"
 
     results["created_items"] = []
     existing_courses = set(frappe.get_all("URY Menu Course", pluck="name"))
-    
+
     for m in data.get("menuItems", []):
         item_title = m.get("name")
         course_title = m.get("course", "Main Course")
@@ -469,7 +470,8 @@ def _run_configure_data(data, results, user):
 
     # 5c. PASS 2: Create URY Menu DocType record with the items
     menu_name = "Default Menu"
-    if menu_items_table and not frappe.db.exists("URY Menu", menu_name):
+    creating_menu = bool(menu_items_table) and not frappe.db.exists("URY Menu", menu_name)
+    if creating_menu:
         menu_doc = frappe.get_doc({
             "doctype": "URY Menu",
             "name": menu_name,
@@ -477,14 +479,10 @@ def _run_configure_data(data, results, user):
             "enabled": 1,
             "items": menu_items_table
         })
+        menu_doc.flags.skip_kitchen_routing_check = True
         menu_doc.insert()
         results["menu"] = menu_doc.name
-        
-        # Link menu to restaurant
-        rest_doc = frappe.get_doc("URY Restaurant", restaurant_name)
-        rest_doc.check_permission("write")
-        rest_doc.active_menu = menu_name
-        rest_doc.save()
+
     elif frappe.db.exists("URY Menu", menu_name):
         results["menu"] = menu_name
 
@@ -517,7 +515,7 @@ def _run_configure_data(data, results, user):
             role=u.get("role", "URY Cashier")
         )
         results["users"].append(res)
-        
+
         try:
             b_doc = frappe.get_doc("Branch", branch_name)
             b_doc.check_permission("write")
@@ -543,17 +541,17 @@ def _run_configure_data(data, results, user):
                 "is_group": 0
             })
             w_doc.insert()
-        
+
         pos_profile_name = branch_name
         if not frappe.db.exists("POS Profile", pos_profile_name):
             company_doc = frappe.get_doc("Company", default_company)
-            
+
             # Create Sales Taxes and Charges Template if tax rate > 0
             tax_config = data.get("taxConfig", {})
             tax_rate = float(tax_config.get("taxPercentage", 0))
             tax_type = tax_config.get("taxType", "Exclusive")
             tax_template_name = None
-            
+
             if tax_rate > 0:
                 template_title = f"{branch_name} Tax Template"
                 existing_template = frappe.db.get_value("Sales Taxes and Charges Template", {"title": template_title, "company": default_company}, "name")
@@ -561,7 +559,7 @@ def _run_configure_data(data, results, user):
                     tax_account = frappe.db.get_value("Account", {"company": default_company, "account_type": "Tax", "is_group": 0}, "name")
                     if not tax_account:
                         tax_account = company_doc.default_income_account or frappe.db.get_value("Account", {"company": default_company, "account_type": "Income Account", "is_group": 0}, "name")
-                    
+
                     stc_doc = frappe.get_doc({
                         "doctype": "Sales Taxes and Charges Template",
                         "title": template_title,
@@ -578,14 +576,14 @@ def _run_configure_data(data, results, user):
                     tax_template_name = stc_doc.name
                 else:
                     tax_template_name = existing_template
-            
+
             income_account = company_doc.default_income_account or frappe.db.get_value("Account", {"company": default_company, "account_type": "Income Account", "is_group": 0}, "name")
             expense_account = company_doc.default_expense_account or frappe.db.get_value("Account", {"company": default_company, "account_type": "Expense Account", "is_group": 0}, "name")
             cost_center = company_doc.cost_center or frappe.db.get_value("Cost Center", {"company": default_company, "is_group": 0}, "name")
-            
+
             write_off_account = getattr(company_doc, "write_off_account", None) or frappe.db.get_value("Account", {"company": default_company, "account_type": "Write Off", "is_group": 0}, "name") or expense_account
             write_off_cost_center = getattr(company_doc, "cost_center", None) or cost_center
-            
+
             menu_price_list = None
             if results.get("menu"):
                 menu_price_list = frappe.db.get_value("URY Menu", results["menu"], "price_list") or results["menu"]
@@ -593,9 +591,9 @@ def _run_configure_data(data, results, user):
                 menu_price_list = frappe.db.get_value("URY Menu", "Default Menu", "price_list") or "Default Menu"
 
             selling_price_list = menu_price_list or frappe.db.get_value("Price List", {"selling": 1}, "name") or "Standard Selling"
-            
+
             customer = frappe.db.get_value("Customer", {}, "name")
-            
+
             # Fetch cashier users for applicable_for_users
             cashier_users = frappe.get_all("Has Role", filters={"role": "URY Cashier", "parenttype": "User"}, fields=["parent"])
             cashier_emails = {u.parent for u in cashier_users if u.parent not in ("Administrator", "Guest")}
@@ -605,7 +603,7 @@ def _run_configure_data(data, results, user):
 
             meta = frappe.get_meta("POS Profile")
             table_fields = {df.fieldname: df for df in meta.get_table_fields()}
-            
+
             raw_pos_dict = {
                 "doctype": "POS Profile",
                 "name": pos_profile_name,
@@ -642,7 +640,7 @@ def _run_configure_data(data, results, user):
                     df = table_fields[k]
                     child_meta = frappe.get_meta(df.options)
                     c_field = "role" if child_meta.has_field("role") else (child_meta.fields[0].fieldname if child_meta.fields else "name")
-                    
+
                     if isinstance(v, str):
                         pos_dict[k] = [{c_field: v}]
                     elif isinstance(v, list):
@@ -659,14 +657,14 @@ def _run_configure_data(data, results, user):
                     pos_dict[k] = v
 
             pos_doc = frappe.get_doc(pos_dict)
-            
+
             if tax_template_name:
                 if frappe.db.exists("URY Restaurant", restaurant_name):
                     rest_doc = frappe.get_doc("URY Restaurant", restaurant_name)
                     rest_doc.check_permission("write")
                     rest_doc.default_tax_template = tax_template_name
                     rest_doc.save()
-                
+
             pos_doc.insert()
             results["pos_profile"] = pos_doc.name
         else:
@@ -700,9 +698,24 @@ def _run_configure_data(data, results, user):
         # Create URY Production Unit
         production_unit_name = f"Kitchen - {branch_name}"
         if not frappe.db.exists("URY Production Unit", production_unit_name):
+            department = frappe.db.get_value("URY Production Department", {
+                "name": production_unit_name, "company": default_company, "branch": branch_name, "enabled": 1,
+            }, "name")
+            if not department:
+                department_doc = frappe.get_doc({
+                    "doctype": "URY Production Department",
+                    "department_name": production_unit_name,
+                    "company": default_company,
+                    "branch": branch_name,
+                    "department_warehouse": warehouse_name,
+                    "cost_center": frappe.db.get_value("Company", default_company, "cost_center"),
+                })
+                department_doc.insert()
+                department = department_doc.name
             prod_doc = frappe.get_doc({
                 "doctype": "URY Production Unit",
                 "production": production_unit_name,
+                "department": department,
                 "pos_profile": pos_profile_name,
                 "branch": branch_name,
                 "warehouse": warehouse_name,
@@ -717,6 +730,15 @@ def _run_configure_data(data, results, user):
         frappe.log_error(frappe.get_traceback(), "Failed to create POS Profile")
         results["pos_profile_error"] = str(e)
 
+    from ury.ury.api.ury_kot_routing_coverage import check_branch_coverage
+
+    if creating_menu:
+        rest_doc = frappe.get_doc("URY Restaurant", restaurant_name)
+        rest_doc.check_permission("write")
+        rest_doc.active_menu = menu_name
+        rest_doc.save()
+
+    check_branch_coverage(branch_name)
     settings = frappe.get_doc("System Settings")
     settings.setup_complete = 1
     settings.save()
