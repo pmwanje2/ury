@@ -33,7 +33,7 @@ class CoverageTests(unittest.TestCase):
     def fail_guard(msg):
         raise ValueError(msg)
 
-    def rows(self, branch, codes):
+    def rows(self, branch, codes, **kwargs):
         return [dict(item_code=c, item_group="Breakfast", routed=self.routed,
                      units=["Kitchen"] if self.routed else [], tier=None,
                      matched_group=None, reason_code=None) for c in codes]
@@ -109,7 +109,7 @@ class CoverageTests(unittest.TestCase):
         doc = self.doc(Doc(parent_item_group="Food", lft=2, rgt=5), name="Breakfast",
                        parent_item_group="Menu")
         self.f.get_all.side_effect = lambda dt, **kw: {
-            "Branch": ["East"], "Item Group": ["Breakfast"], "Item": ["Eggs"]}[dt]
+            "Branch": ["East"], "Item Group": [dict(name="Breakfast", lft=2, rgt=5)], "Item": ["Eggs"]}[dt]
         self.routed = True
         self.c.stash_item_group(doc)
         self.routed = False
@@ -176,6 +176,67 @@ class CoverageTests(unittest.TestCase):
                 self.c.stash_item_group(doc)
                 with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
                     self.c.check_stashed(doc)
+
+    def test_bad_subtree_candidates_do_not_stash_unrelated_live_items(self):
+        bounds = [(-1, 10), (8, 2), (4, 4), (0, 10), (True, 8)]
+        bad = [dict(name=f"Other{i}", lft=lft, rgt=rgt) for i, (lft, rgt) in enumerate(bounds)]
+        candidates = [dict(name="Child", lft=3, rgt=4), *bad]
+        def query(dt, **kw):
+            if dt == "Item Group":
+                return [r["name"] for r in candidates] if kw.get("pluck") else candidates
+            if dt == "Item":
+                self.assertEqual(set(kw["filters"]["item_group"][1]), {"Breakfast", "Child"})
+                return ["Eggs"]
+            return ["East"]
+        doc = self.doc(Doc(parent_item_group="Food", lft=2, rgt=5), name="Breakfast", parent_item_group="Menu")
+        self.f.get_all.side_effect = query
+        self.c.stash_item_group(doc)
+        self.assertEqual(doc.flags.routing_items["East"], {"Eggs"})
+
+    def test_failover_topology_changes_enforce_mode(self):
+        for mode in ("Block", "Warn"):
+            for edited, primary_enabled, backup_enabled in (("Kitchen", 1, 0), ("Backup", 0, 1)):
+                with self.subTest(mode=mode, station=edited):
+                    states = {
+                        "Kitchen": dict(branch="East", enabled=primary_enabled, custom_failover_production_unit="Backup"),
+                        "Backup": dict(branch="East", enabled=backup_enabled, custom_failover_production_unit=None),
+                    }
+                    self.f.db.get_value.side_effect = lambda dt, name, *a, **k: (
+                        states[name] if dt == "URY Production Unit" else "Food" if dt == "Item" else "Co"
+                    )
+                    self.f.db.get_single_value.return_value = mode
+                    self.f.msgprint.reset_mock()
+                    old = Doc(item_groups=[], **states[edited])
+                    doc = self.doc(old, name=edited, item_groups=[], **{**states[edited], "enabled": 0})
+                    with (patch.object(self.c, "routing_status", self.real_status),
+                          patch.object(self.c, "resolve_configured_units", return_value=(["Kitchen"], "exact", None))):
+                        self.c.stash_station(doc)
+                        states[edited]["enabled"] = 0
+                        if mode == "Block":
+                            with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+                                self.c.check_stashed(doc)
+                        else:
+                            self.c.check_stashed(doc)
+                            self.f.msgprint.assert_called_once()
+                            self.assertEqual(self.f.msgprint.call_args.kwargs["indicator"], "orange")
+
+    def test_disabled_failover_cycle_and_enabled_terminal(self):
+        states = {
+            "Kitchen": dict(enabled=0, branch="East", custom_failover_production_unit="Backup"),
+            "Backup": dict(enabled=0, branch="East", custom_failover_production_unit="Kitchen"),
+        }
+        self.f.db.get_value.side_effect = lambda dt, name, *a, **k: states[name] if dt == "URY Production Unit" else "Food"
+        with (patch.object(self.c, "routing_status", self.real_status),
+              patch.object(self.c, "resolve_configured_units", return_value=(["Kitchen"], "exact", None))):
+            row, = self.c.routing_status("East", ["Eggs"])
+            self.assertEqual((row["routed"], row["reason_code"]), (False, "ROUTING_FAILOVER_CYCLE"))
+            with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION"):
+                self.c.enforce("East", ["Eggs"])
+            self.f.db.get_single_value.return_value = "Warn"
+            self.c.enforce("East", ["Eggs"])
+            self.assertEqual(self.f.msgprint.call_args.kwargs["indicator"], "orange")
+            states["Backup"]["enabled"] = 1
+            self.assertTrue(self.real_status("East", ["Eggs"])[0]["routed"])
 
 
 class OperationalMenuTests(unittest.TestCase):
@@ -254,3 +315,28 @@ class OperationalMenuTests(unittest.TestCase):
                   get_doc_before_save=lambda: old, items=[row])
         with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION.*East"):
             self.c.validate_menu(doc)
+
+    def test_restaurant_validate_uses_pending_menu_selections(self):
+        modules = {"frappe.model.document": Doc(Document=object), "ury.ury_pos.dayparts": MagicMock()}
+        self.enterContext(patch.dict(sys.modules, modules))
+        controller = importlib.import_module("ury.ury.doctype.ury_restaurant.ury_restaurant").URYRestaurant
+        for mode in ("Block", "Warn"):
+            for selection in ({"active_menu": "Breakfast"},
+                              {"room_wise_menu": 1, "menu_for_room": [Doc(menu="Breakfast")]},
+                              {"order_type_wise_menu": 1, "order_type_menu": [Doc(menu="Breakfast")]},
+                              {"custom_serving_periods": [Doc(menu="Breakfast", enabled=1)]}):
+                with self.subTest(mode=mode, selection=selection):
+                    self.f.db.get_single_value.return_value = mode
+                    self.f.msgprint.reset_mock()
+                    old = Doc(branch="East", custom_serving_periods=[Doc(menu="Breakfast", enabled=0)])
+                    old.get = lambda key: getattr(old, key, None)
+                    doc = Doc(branch="East", dine_in_invoice_series=None, flags=Doc(),
+                              get_doc_before_save=lambda: old, **selection)
+                    doc.get = lambda key: getattr(doc, key, None)
+                    if mode == "Block":
+                        with self.assertRaisesRegex(ValueError, "MENU-ITEM-NO-STATION.*East"):
+                            controller.validate(doc)
+                    else:
+                        controller.validate(doc)
+                        self.f.msgprint.assert_called_once()
+                        self.assertEqual(self.f.msgprint.call_args.kwargs["indicator"], "orange")

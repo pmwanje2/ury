@@ -46,9 +46,14 @@ class TestKOTRoutingHierarchy(unittest.TestCase):
         if dt == "URY Routing Override":
             return self.overrides
         if dt == "Item Group":
-            self.assertEqual(filters, {"lft": ["<", self.bounds["lft"]], "rgt": [">", self.bounds["rgt"]]})
-            self.assertEqual(kwargs, {"order_by": "lft desc", "pluck": "name"})
-            return self.ancestors
+            conditions = ([(k, *v) for k, v in filters.items()] if isinstance(filters, dict) else filters)
+            self.assertIn(["lft", "<", self.bounds["lft"]], [list(c) for c in conditions])
+            self.assertIn(["rgt", ">", self.bounds["rgt"]], [list(c) for c in conditions])
+            self.assertEqual(kwargs["order_by"], "lft desc")
+            if kwargs.get("pluck"):
+                return self.ancestors
+            return [dict(name=name, lft=i, rgt=12-i) for i, name in
+                    zip(range(len(self.ancestors), 0, -1), self.ancestors, strict=True)]
         self.assertEqual(dt, "URY Production Item Groups")
         return [SimpleNamespace(item_group=g) for g in self.units[filters["parent"]]]
 
@@ -121,3 +126,18 @@ class TestKOTRoutingHierarchy(unittest.TestCase):
         self.assertEqual(caught.exception.context, {
             "item_code": "SKU", "item_group": "Breakfast", "branch": "Downtown",
         })
+
+    def test_bad_ancestor_candidate_cannot_supply_a_station(self):
+        self.bounds = {"lft": 2, "rgt": 5}
+        for left, right in ((-1, 10), (8, 2), (4, 4), (0, 10), (True, 8)):
+            with self.subTest(candidate=(left, right)):
+                def read(dt, filters, **kw):
+                    if dt == "Item Group":
+                        if kw.get("pluck"):
+                            return ["Food"]
+                        return [dict(name="Food", lft=left, rgt=right)]
+                    return self.get_all(dt, filters, **kw)
+                self.frappe.get_all.side_effect = read
+                with self.assertRaises(self.routing.RoutingError) as caught:
+                    self.resolve()
+                self.assertEqual(caught.exception.reason_code, "ROUTING_NOT_CONFIGURED")
