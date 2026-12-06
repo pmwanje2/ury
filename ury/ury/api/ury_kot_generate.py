@@ -492,7 +492,18 @@ def process_items_for_kot(
     if not require_routing and not frappe.db.get_all(
         "URY Production Unit", filters={"branch": pos_profile.branch}, fields=["name"]
     ):
-        frappe.throw(_("Configure a kitchen station for POS Profile {0}.").format(pos_profile.name))
+        from ury.ury.api.ury_kot_routing import ROUTING_NOT_CONFIGURED, RoutingError
+
+        item = next((row for row in kot_items if row.get("custom_line_role") != "Combo Upcharge"), {})
+        code = item.get("item_code")
+        raise RoutingError(
+            ROUTING_NOT_CONFIGURED,
+            _("Configure a kitchen station for POS Profile {0}.").format(pos_profile.name),
+            item_code=code,
+            item_name=item.get("item_name"),
+            item_group=frappe.db.get_value("Item", code, "item_group") if code else None,
+            branch=pos_profile.branch,
+        )
 
     # Build a map of production unit -> items using Opt 22 parent inheritance + combo split
     # while forwarding pos_profile, order_type, and room for G27 routing overrides & failover.

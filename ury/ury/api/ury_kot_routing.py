@@ -72,24 +72,31 @@ def routing_staff_message(exc, *, item_name=None, item_group=None, branch=None, 
     reason = getattr(exc, "reason_code", None) or ""
     if reason == ROUTING_AMBIGUOUS:
         return coded_message("KOT-ROUTE-CONFLICT", frappe._(
-            "{0} was not sent. Two routing rules send {0} to different stations, so nothing on this "
-            "order went to the kitchen. Ask a manager to fix the routing rules, then send again."
+            "{0} was not sent. Two routing rules send {0} to different stations, so nothing in this "
+            "send went to the kitchen. Ask a manager to fix the routing rules, then send again."
         ).format(item))
     if reason in (DEPARTMENT_DISABLED, "DEPARTMENT_OFF"):
         return coded_message("KOT-DEPARTMENT-OFF", frappe._(
-            "{0} was not sent. The kitchen department is off, so nothing on this order went to "
+            "{0} was not sent. The kitchen department is off, so nothing in this send went to "
             "the kitchen. Ask a manager to switch the department on, then send again."
         ).format(item))
-    if reason == PRODUCTION_UNIT_DISABLED or reason.startswith(("ROUTING_FAILOVER_", "FAILOVER_")):
+    backup_failed = context.get("backup_route_failed") or reason.startswith(("ROUTING_FAILOVER_", "FAILOVER_"))
+    if reason == PRODUCTION_UNIT_DISABLED or backup_failed:
         station = escape_html(str(station or context.get("station") or context.get("production_unit") or "assigned"))
+        if backup_failed:
+            return coded_message("KOT-STATION-OFFLINE", frappe._(
+                "{0} was not sent. The {1} station is off and its backup route could not be used, so nothing "
+                "in this send went to the kitchen. Ask a manager to switch {1} on or fix its backup station "
+                "setup, then send again."
+            ).format(item, station))
         return coded_message("KOT-STATION-OFFLINE", frappe._(
-            "{0} was not sent. The {1} station is off and has no backup station, so nothing on this "
-            "order went to the kitchen. Ask a manager to switch {1} on or set a backup station, then send again."
+            "{0} was not sent. The {1} station is off and has no backup station, so nothing in this "
+            "send went to the kitchen. Ask a manager to switch {1} on or set a backup station, then send again."
         ).format(item, station))
     group = escape_html(str(item_group or context.get("item_group") or "this item group"))
     branch = escape_html(str(branch or context.get("branch") or "this branch"))
     return coded_message("KOT-NO-STATION", frappe._(
-        "{0} was not sent. No kitchen station is set up for {1} at {2}, so nothing on this order went "
+        "{0} was not sent. No kitchen station is set up for {1} at {2}, so nothing in this send went "
         "to the kitchen. Remove {0} to send the rest, or ask a manager to add {1} to a kitchen station, "
         "then send again."
     ).format(item, group, branch))
@@ -506,6 +513,7 @@ def _resolve_unit_with_failover(production_unit, branch=None, item_code=None):
                     **context,
                 )
 
+        context["backup_route_failed"] = True
         current = next_unit
 
 

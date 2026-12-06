@@ -863,6 +863,7 @@ def add_customer_items(session, items, tip=None):
                 {"occupied": 1, "latest_invoice_time": invoice.creation},
             )
 
+        message_count = len(getattr(frappe.local, "message_log", None) or [])
         try:
             # Pass the complete post-append state, preserving each note;
             # passing only the new rows would cancel existing dishes.
@@ -876,6 +877,10 @@ def add_customer_items(session, items, tip=None):
             # Log for diagnostics, then re-raise so the whole confirm
             # request -- including the invoice.save() above -- rolls back.
             frappe.log_error(f"Self-order KOT creation failed: {e}", "KOT Error")
+            # Frappe also sends queued msgprint/throw messages in the response.
+            message_log = getattr(frappe.local, "message_log", None)
+            if message_log is not None:
+                del message_log[message_count:]
             if getattr(e, "reason_code", None):
                 from ury.ury.api.ury_kot_routing import routing_guest_message
 
