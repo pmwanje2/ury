@@ -49,6 +49,7 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.tests.unit.test_action_session_actor
           PYTHONPATH=.. python3 -m unittest ury.tests.unit.test_wastage_session_actor
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_ury_kot_notes
+          PYTHONPATH=.. python3 -m unittest ury.ury.api.test_kot_routing_hierarchy
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_ury_hold_fire
           PYTHONPATH=.. python3 -m unittest ury.ury.api.test_ury_table_bookings
           PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_order.test_split_bill_release

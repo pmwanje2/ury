@@ -1,0 +1,101 @@
+"""Branch station routing through Item Group ancestors, without a Frappe site."""
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+
+class TestKOTRoutingHierarchy(unittest.TestCase):
+    def setUp(self):
+        self.frappe = MagicMock()
+        path = Path(__file__).with_name("ury_kot_routing.py")
+        spec = importlib.util.spec_from_file_location("routing_under_test", path)
+        self.routing = importlib.util.module_from_spec(spec)
+        utils = SimpleNamespace(cint=lambda value: int(value or 0), get_datetime=MagicMock())
+        with patch.dict(sys.modules, {"frappe": self.frappe, "frappe.utils": utils}):
+            spec.loader.exec_module(self.routing)
+
+        self.group = "Breakfast"
+        self.units = {"Kitchen": ["Food"]}
+        self.bounds = {"lft": 4, "rgt": 5}
+        self.ancestors = ["Food", "Menu"]
+        self.overrides = []
+        self.enabled = 1
+        self.frappe.db.exists.side_effect = lambda dt, name: (
+            dt == "URY Production Unit" or name == "URY Routing Override"
+        )
+        self.frappe.get_meta.return_value.fields = [
+            SimpleNamespace(fieldname=f) for f in ("item_group", "target_production_unit", "enabled")
+        ]
+        self.frappe.db.get_value.side_effect = self.get_value
+        self.frappe.get_all.side_effect = self.get_all
+
+    def get_value(self, dt, name, fields, as_dict=False):
+        if dt == "Item":
+            return self.group
+        if dt == "Item Group":
+            self.assertEqual((name, fields, as_dict), (self.group, ["lft", "rgt"], True))
+            return self.bounds
+        self.assertEqual((dt, fields), ("URY Production Unit", "enabled"))
+        return self.enabled
+
+    def get_all(self, dt, filters, **kwargs):
+        if dt == "URY Routing Override":
+            return self.overrides
+        if dt == "Item Group":
+            self.assertEqual(filters, {"lft": ["<", 4], "rgt": [">", 5]})
+            self.assertEqual(kwargs, {"order_by": "lft desc", "pluck": "name"})
+            return self.ancestors
+        self.assertEqual(dt, "URY Production Item Groups")
+        return [SimpleNamespace(item_group=g) for g in self.units[filters["parent"]]]
+
+    def resolve(self):
+        self.frappe.db.get_all.return_value = [SimpleNamespace(name=u) for u in self.units]
+        return self.routing.resolve_production_units("SKU", "Company", "Downtown")
+
+    def test_child_group_inherits_parent_station(self):
+        self.assertEqual(self.resolve(), ["Kitchen"])
+
+    def test_nearest_ancestor_wins(self):
+        self.group = "Cakes"
+        self.ancestors = ["Desserts", "Food", "Menu"]
+        self.units["Pastry"] = ["Desserts"]
+        self.assertEqual(self.resolve(), ["Pastry"])
+
+    def test_unmapped_lineage_fails_closed_with_context(self):
+        self.ancestors = ["Menu"]
+        with self.assertRaises(self.routing.RoutingError) as caught:
+            self.resolve()
+        self.assertEqual(caught.exception.reason_code, "ROUTING_NOT_CONFIGURED")
+        self.assertEqual(caught.exception.context, {
+            "item_code": "SKU", "item_group": "Breakfast", "branch": "Downtown",
+        })
+
+    def test_disabled_unit_carries_production_unit_context(self):
+        self.group = "Food"
+        self.enabled = 0
+        with self.assertRaises(self.routing.RoutingError) as caught:
+            self.resolve()
+        self.assertEqual(caught.exception.reason_code, "PRODUCTION_UNIT_DISABLED")
+        self.assertEqual(caught.exception.context, {
+            "production_unit": "Kitchen", "item_code": "SKU", "item_group": "Food", "branch": "Downtown",
+        })
+
+    def test_exact_group_fans_out_without_loading_ancestors(self):
+        self.units.update({"Unit A": ["Breakfast"], "Unit B": ["Breakfast"]})
+        self.assertEqual(self.resolve(), ["Unit A", "Unit B"])
+        self.assertFalse(any(c.args[0] == "Item Group" for c in self.frappe.db.get_value.call_args_list))
+
+    def test_missing_group_record_fails_closed(self):
+        self.bounds = None
+        with self.assertRaises(self.routing.RoutingError) as caught:
+            self.resolve()
+        self.assertEqual(caught.exception.reason_code, "ROUTING_NOT_CONFIGURED")
+
+    def test_parent_group_override_does_not_match(self):
+        self.overrides = [{"item_group": "Food", "target_production_unit": "Override station"}]
+        self.units["Breakfast station"] = ["Breakfast"]
+        self.assertEqual(self.resolve(), ["Breakfast station"])
