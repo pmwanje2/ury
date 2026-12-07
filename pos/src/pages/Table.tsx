@@ -31,7 +31,7 @@ import { DINE_IN } from '../data/order-types';
 import { getCaptainTransferCandidates, captainTransfer, getTableOrder, tableTransfer } from '../lib/order-api';
 import { useBillPrint } from '../lib/use-bill-print';
 import { searchPosInvoice, resolvePrintFormat } from '../lib/invoice-api';
-import { canCaptainTransfer, isUserRestrictedFromTableOrders } from '@ury/core';
+import { canCaptainTransfer, derivePOSCapabilities, isUserRestrictedFromTableOrders } from '@ury/core';
 import { showToast } from '@ury/ui';
 import { t } from '../i18n';
 import LayoutView from '../components/LayoutView';
@@ -51,6 +51,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
   const navigate = useNavigate();
   const { posProfile, setSelectedTable, setSelectedOrderType } = usePOSStore();
   const user = useRootStore((state) => state.user);
+  const { canSettlePayment } = derivePOSCapabilities(user, posProfile);
   const hasTransferRole = canCaptainTransfer(user, posProfile);
 
   const branch = posProfile?.branch ?? null;
@@ -747,7 +748,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
       }}
       allowDirtySeating={branchSettings?.block_dirty_table_seating === 0}
       onMarkClean={() => void cleanTable(table)}
-      onPay={() => void payTable(table)}
+      onPay={canSettlePayment ? () => void payTable(table) : undefined}
       isPrinting={printingTable === table.name}
     />
     );
@@ -812,14 +813,14 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
         reserved={lockActiveReservationsByTable}
         onOpen={table => {
           if (table.custom_table_state === 'Dirty' && branchSettings?.block_dirty_table_seating !== 0) return;
-          if (table.custom_table_state === 'Check Printed') void payTable(table);
+          if (canSettlePayment && table.is_take_away !== 1 && table.custom_table_state === 'Check Printed') void payTable(table);
           else void handleNavigateToPOS(table.name);
         }}
         selectedRoom={selectedRoom}
         tables={tablesToDisplay}
         onBackToGrid={() => setIsLayoutView(false)}
         onMarkClean={(table) => void cleanTable(table)}
-        onPay={(table) => void payTable(table)}
+        onPay={canSettlePayment ? payTable : undefined}
         onRefresh={() => loadTables(selectedRoom, { useCache: false })}
       />
       </div>
