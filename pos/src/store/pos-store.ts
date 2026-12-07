@@ -542,6 +542,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   initializeApp: async (attempt) => {
     const retry = attempt === 'retry';
     if (retry && get().isRetrying) return;
+    let profileError: string | null = null;
     activeInitializations++;
     try {
       set({ isInitializing: true, error: null, ...(retry && { isRetrying: true }) });
@@ -550,6 +551,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       const profileRead = get().fetchPosProfile().then(() => true, error => {
         if (!hasConfirmedProfile(get())) throw error;
         return false; // Keep the usable profile and its tenders on a refresh failure.
+      }).finally(() => {
+        // Other startup reads can update the shared error after the profile read settles.
+        if (!hasConfirmedProfile(get())) profileError = get().error;
       });
       const payments = fetchStartupPayments();
       const [profileResult, _outletsResult, menuResult, categoriesResult, paymentModesResult] = await Promise.allSettled([
@@ -563,7 +567,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       ]);
 
       if (profileResult.status === 'fulfilled' && profileResult.value && get().requiresOutletSelection) {
-        set({ error: null });
+        set({ error: profileError });
         return;
       }
 
@@ -572,10 +576,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           menuResult.status === 'rejected' || 
           categoriesResult.status === 'rejected' ||
           paymentModesResult.status === 'rejected') {
-        set({ error: 'Failed to initialize app. Please retry.' });
+        set({ error: profileError ?? 'Failed to initialize app. Please retry.' });
       }
     } catch {
-      set({ error: 'Failed to initialize app. Please retry.' });
+      set({ error: profileError ?? get().error ?? 'Failed to initialize app. Please retry.' });
     } finally {
       activeInitializations--;
       set({ isInitializing: activeInitializations > 0, ...(retry && { isRetrying: false }) });
