@@ -14,7 +14,7 @@ import type {
   SelectedModifier,
 } from '../lib/menu-api';
 import { type BusinessDateSnapshot, getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
-import { getAvailableOutlets, setActiveOutlet, type AvailableOutlet } from '../lib/outlet-api';
+import { getAvailableOutlets, setActiveOutlet, type AvailableOutlet, type SetActiveOutletResponse } from '../lib/outlet-api';
 import { getMenuCourses } from '../lib/menu-course-api';
 import { t } from '../i18n';
 import { getCustomerGroups, getCustomerTerritories } from '../lib/customer-api';
@@ -298,7 +298,7 @@ interface POSStore extends POSState {
   updateOrderStatus: (orderId: string, status: Order['status']) => Promise<void>;
   latestShift?: {profile: PosProfileCombined; data: BusinessDateSnapshot};
   applyShiftSnapshot: (profile: string, snapshot: BusinessDateSnapshot) => void;
-  fetchPosProfile: () => Promise<void>;
+  fetchPosProfile: (selection?: SetActiveOutletResponse) => Promise<void>;
   fetchAvailableOutlets: () => Promise<void>;
   switchOutlet: (posProfileName: string) => Promise<void>;
   fetchCustomerGroups: () => Promise<void>;
@@ -376,6 +376,7 @@ const calculateItemPrice = (item: OrderItem): number => {
 let tableLoadRequestId = 0;
 let profileRequestId = 0;
 let outletGeneration = 0;
+let outletWrite: Promise<void> = Promise.resolve();
 
 export const usePOSStore = create<POSStore>((set, get) => ({
   menuItems: [],
@@ -483,10 +484,15 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
   switchOutlet: async (posProfileName: string) => {
     const owner = getSessionUser();
-    await setActiveOutlet(posProfileName);
+    const generation = ++outletGeneration;
+    // Serialize the session mutation, while allowing profile reads to overlap.
+    const write = outletWrite.then(() => owner === getSessionUser() ? setActiveOutlet(posProfileName) : undefined);
+    outletWrite = write.then(() => undefined, () => undefined);
+    const selection = await write;
     if (owner !== getSessionUser()) return;
 
-    const generation = ++outletGeneration;
+    // Invalidate reads started while the selection POST was pending.
+    ++profileRequestId;
     // Clear outlet-scoped browser caches so every panel reloads for the new outlet.
     const profileKey = ownedSessionKey('posProfile');
     if (profileKey) sessionStorage.removeItem(profileKey);
@@ -529,8 +535,12 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       error: null,
     });
 
-    await get().fetchPosProfile();
-    if (generation !== outletGeneration || owner !== getSessionUser()) return;
+    if (generation !== outletGeneration) return;
+    if (selection?.active_outlet !== posProfileName || selection.pos_profile !== posProfileName) {
+      throw new Error(t('outlets.switch_failed'));
+    }
+    await get().fetchPosProfile(selection);
+    if (generation !== outletGeneration || owner !== getSessionUser() || get().posProfile?.name !== posProfileName) return;
     await Promise.allSettled([
       get().fetchAvailableOutlets(),
       get().fetchMenuItems(),
@@ -552,14 +562,15 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     return {latestShift: {profile: state.posProfile, data: snapshot}};
   }),
 
-  fetchPosProfile: async () => {
+  fetchPosProfile: async (selection) => {
+    const generation = outletGeneration;
     const requestId = ++profileRequestId;
     const owner = getSessionUser();
-    const isCurrent = () => requestId === profileRequestId && owner === getSessionUser();
+    const isCurrent = () => generation === outletGeneration && requestId === profileRequestId && owner === getSessionUser();
     try {
       let currencySymbolHandled = false;
       const key = ownedSessionKey('posProfile');
-      const cached = key && sessionStorage.getItem(key);
+      const cached = !selection && key && sessionStorage.getItem(key);
       if (cached) {
         const profile = JSON.parse(cached);
         if (profile && profile.country && 'custom_invoice_warning_time' in profile && !profileLacksDefaultCustomerConfig(profile) && profile.enable_payment_without_printing !== undefined) {
@@ -584,7 +595,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({ profileLoading: true, error: null });
       }
       const bootstrap = typeof getPosProfileOrSelection === 'function'
-        ? await getPosProfileOrSelection()
+        ? await getPosProfileOrSelection(selection)
         : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
       if (!isCurrent()) return;
 
@@ -601,6 +612,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }
 
       const combinedProfile = bootstrap.profile;
+      if (selection && (combinedProfile.name !== selection.active_outlet || combinedProfile.pos_profile !== selection.active_outlet)) {
+        throw new Error('Loaded POS profile does not match the confirmed outlet.');
+      }
       // The loaded till's ury_offline_capture decides the /pos worker; off unregisters it.
       try {
         await syncOfflineCapture(combinedProfile as { ury_offline_capture?: unknown }, getSessionUser());

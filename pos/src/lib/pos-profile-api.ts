@@ -470,8 +470,8 @@ export interface PosProfileBootstrapResult {
   profile: PosProfileCombined | null;
 }
 
-export async function getPosProfileOrSelection(): Promise<PosProfileBootstrapResult> {
-  const limitedProfile = await getPosProfileLimitedFields();
+export async function getPosProfileOrSelection(selectedProfile?: PosProfileLimited): Promise<PosProfileBootstrapResult> {
+  const limitedProfile = selectedProfile ?? await getPosProfileLimitedFields();
   if (limitedProfile?.requires_outlet_selection || !limitedProfile?.pos_profile) {
     return {
       requiresOutletSelection: true,
