@@ -811,9 +811,10 @@ function mountCashierGuard() {
   return render(createElement(AuthGuard, { children: createElement('div', null, 'Cashier workspace') }));
 }
 
-test('the mounted guard offers in-place Retry after a confirmed till fails to reload', async () => {
+test.each(['startup', 'picker confirmation', 'picker reconciliation'])('the mounted guard offers in-place Retry after a confirmed till fails to reload via %s', async path => {
   mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till A');
+  await usePOSStore.getState().initializeApp();
   const outlets = ['Till A', 'Till B'].map(name => ({
     ...selection(name), has_open_shift: false, open_entry: null,
   }));
@@ -827,15 +828,24 @@ test('the mounted guard offers in-place Retry after a confirmed till fails to re
   const full = 'ury.ury_pos.api.getPosProfileFull';
   const read = client.call.get.getMockImplementation()!;
   client.call.get.mockClear();
+  client.call.post.mockClear();
+  if (path === 'picker reconciliation') client.call.post.mockRejectedValueOnce(new Error('Response lost'));
   await client.call.get.withImplementation(async (method, params) => {
     if (method === full) throw Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
     return read(method, params);
   }, async () => {
-    await act(() => usePOSStore.getState().initializeApp());
+    if (path === 'startup') {
+      await act(() => usePOSStore.getState().initializeApp());
+    } else {
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Till A (UGX)' }));
+      expect(client.call.post).toHaveBeenCalledWith('ury.ury_pos.outlet_context.set_active_outlet', { pos_profile: 'Till A' });
+      await vi.waitFor(() => expect(usePOSStore.getState().switchingOutlet).toBeNull());
+    }
   });
   expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
   expect(usePOSStore.getState().error).toBeTruthy();
   const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(retry).toBeEnabled();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByText('Cashier workspace')).toBeNull();
 
