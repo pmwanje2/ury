@@ -45,6 +45,7 @@ class TestPosFloorPad(unittest.TestCase):
                 self.subTest(kind=kind, paired=paired, url=url),
                 patch.object(controller, "frappe", autospec=False) as fw,
                 patch("ury.ury_pos.floor_pin.frappe", fw),
+                patch("ury.login_policy.frappe", fw),
                 patch.object(controller, "_device", return_value=object() if paired else None, create=True),
                 patch("frappe.utils.oauth.get_oauth2_authorize_url", return_value=url) as authorize,
             ):
@@ -85,7 +86,7 @@ class TestPosFloorPad(unittest.TestCase):
             ("https://id.test", "row-client") if fields[0] == "base_url" else ("Custom", "row-client"))
         providers = {"maximus": {"flow_params": {"name": "maximus", "authorize_url": "https://id.test/auth"}}}
         with (
-            patch.object(oauth, "frappe", fw), patch.object(pos, "frappe", fw),
+            patch("ury.login_policy.frappe", fw), patch.object(oauth, "frappe", fw), patch.object(pos, "frappe", fw),
             patch.object(floor_pin, "frappe", fw), patch.object(pos, "_device", return_value=None),
             patch.object(oauth, "get_oauth2_providers", return_value=providers),
             patch.object(oauth, "get_redirect_uri", return_value="https://pos.test/login"),
