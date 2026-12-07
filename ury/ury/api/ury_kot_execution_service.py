@@ -191,7 +191,7 @@ def _require_kot_branch_scope(branch, user=None):
 
 	branches = authorized_kitchen_branches(user)
 	if branches is not None and (not branch or branch.lower() == "all" or branch not in branches):
-		raise ExecutionError(BRANCH_SCOPE_MISMATCH, _("KOT branch {0} is outside your assigned branch scope").format(branch))
+		raise frappe.PermissionError(_("KOT branch {0} is outside your assigned branch scope").format(branch))
 
 
 # ---------------------------------------------------------------------------
@@ -291,9 +291,9 @@ def _transition(kot, target_state, idempotency_key, actor_field, timestamp_field
 
 	Order of operations (all inside one request-scoped DB transaction):
 	  1. defensive existence checks (doctype, KOT);
-	  2. idempotency-key dedup lookup for the exact target transition --
+	  2. authorize the actor against the ticket and its outlet;
+	  3. idempotency-key dedup lookup for the exact target transition --
 	     returned as-is if found, no lock taken, no write;
-	  3. resolve branch/company/production_unit scope for the KOT;
 	  4. take the row lock (`FOR UPDATE`) on any existing execution row for
 	     this KOT;
 	  5. determine current_state from the locked row, or QUEUED if no row
@@ -315,15 +315,17 @@ def _transition(kot, target_state, idempotency_key, actor_field, timestamp_field
 	# attribution and (via _require_manager below) an authorization bypass.
 	actor = frappe.session.user
 
-	# Step 2: idempotency dedup -- no lock needed for a pure replay-of-success
-	# lookup; if this exact transition already landed under this exact key,
-	# return it unchanged.
+	branch, company, production_unit = _kot_scope(kot)
+	_require_kot_branch_scope(branch, actor)
+	from ury.ury.api.ury_kot_display import _kitchen_role_at_branch
+
+	kitchen_operator = _kitchen_role_at_branch(branch, company)
+	if not kitchen_operator and not frappe.has_permission(KOT_DOCTYPE, "write", doc=kot):
+		raise frappe.PermissionError(_("Not permitted to execute this KOT"))
+
 	prior = _find_prior_result(kot, target_state, idempotency_key)
 	if prior:
 		return _result_dict(prior, idempotent=True)
-
-	branch, company, production_unit = _kot_scope(kot)
-	_require_kot_branch_scope(branch, actor)
 
 	from ury.ury.api.kitchen_ticket_history import is_wholly_cancelled
 
@@ -402,9 +404,9 @@ def _transition(kot, target_state, idempotency_key, actor_field, timestamp_field
 	append_audit(doc, actor, event=event)
 
 	if locked:
-		doc.save(ignore_permissions=False)
+		doc.save(ignore_permissions=kitchen_operator)
 	else:
-		doc.insert(ignore_permissions=False)
+		doc.insert(ignore_permissions=kitchen_operator)
 
 	return _result_dict(doc.as_dict(), idempotent=False)
 
