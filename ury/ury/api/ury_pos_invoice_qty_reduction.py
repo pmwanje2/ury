@@ -83,6 +83,11 @@ class QtyReductionError(frappe.ValidationError):
 		super().__init__(message or reason_code)
 
 
+def _refuse(reason_code, message):
+	frappe.msgprint(message, title=_("Not allowed"), indicator="red")
+	raise QtyReductionError(reason_code, message)
+
+
 def _allowed_order_types(pos_profile_doc):
 	raw = (pos_profile_doc.get("custom_qty_reduction_allowed_order_types") or "").strip()
 	if not raw:
@@ -114,13 +119,13 @@ def reduce_order_item_qty(
 	actor = frappe.session.user
 
 	if not invoice_id or not frappe.db.exists("POS Invoice", invoice_id):
-		raise QtyReductionError(INVOICE_NOT_FOUND, _("POS Invoice {0} not found").format(invoice_id))
+		_refuse(INVOICE_NOT_FOUND, _("POS Invoice {0} not found").format(invoice_id))
 
 	pos_invoice = frappe.get_doc("POS Invoice", invoice_id, for_update=True)
 	previous_modified = str(pos_invoice.get("modified") or "")
 
 	if cint(pos_invoice.get("docstatus")) == 1:
-		raise QtyReductionError(
+		_refuse(
 			CODE_VOID_CLOSED_USE_RETURN,
 			_("Closed checks cannot be modified here. Process a return instead. [{0}]").format(
 				CODE_VOID_CLOSED_USE_RETURN
@@ -128,7 +133,7 @@ def reduce_order_item_qty(
 		)
 
 	if not frappe.has_permission("POS Invoice", "write", doc=pos_invoice, user=actor):
-		raise QtyReductionError(
+		_refuse(
 			NOT_PERMITTED, _("Not permitted to modify invoice {0}").format(invoice_id)
 		)
 
@@ -156,7 +161,7 @@ def reduce_order_item_qty(
 	allowed_order_types = _allowed_order_types(pos_profile)
 
 	if order_type not in allowed_order_types:
-		raise QtyReductionError(
+		_refuse(
 			ORDER_TYPE_NOT_ALLOWED,
 			_(
 				"Quantity reduction after printing is not permitted for order "
@@ -174,13 +179,13 @@ def reduce_order_item_qty(
 			item_row = row
 			break
 	if item_row is None:
-		raise QtyReductionError(
+		_refuse(
 			ITEM_NOT_FOUND,
 			_("Item row {0} not found on invoice {1}").format(item_row_name, invoice_id),
 		)
 
 	if item_code and item_row.item_code != item_code:
-		raise QtyReductionError(
+		_refuse(
 			ITEM_NOT_FOUND,
 			_(
 				"Item row {0} on invoice {1} is item {2}, not the expected {3}"
@@ -198,10 +203,10 @@ def reduce_order_item_qty(
 	try:
 		new_qty = float(new_qty)
 	except (TypeError, ValueError):
-		raise QtyReductionError(INVALID_QTY, _("new_qty must be numeric, got {0!r}").format(new_qty))
+		_refuse(INVALID_QTY, _("new_qty must be numeric, got {0!r}").format(new_qty))
 
 	if not (0 <= new_qty < current_qty):
-		raise QtyReductionError(
+		_refuse(
 			INVALID_QTY,
 			_(
 				"new_qty ({0}) must be a real reduction: 0 <= new_qty < current qty ({1})"
@@ -211,7 +216,7 @@ def reduce_order_item_qty(
 	delta = new_qty - current_qty  # negative
 
 	if not float(new_qty).is_integer() or not float(delta).is_integer():
-		raise QtyReductionError(
+		_refuse(
 			INVALID_QTY,
 			_(
 				"new_qty ({0}) must be a whole number: fractional quantity reductions are not supported"
@@ -230,7 +235,7 @@ def reduce_order_item_qty(
 		if row.name != item_row_name and row.name not in linked_child_names and flt(row.qty) > 0
 	)
 	if new_qty == 0 and other_rows_with_qty == 0:
-		raise QtyReductionError(
+		_refuse(
 			LAST_ITEM_CANNOT_BE_REMOVED,
 			_(
 				"Item {0} is the only item on invoice {1}. Cancel the whole invoice instead of "
@@ -246,7 +251,7 @@ def reduce_order_item_qty(
 		scaled = (Decimal(str(child.qty)) * Decimal(str(parent_new_qty)) / Decimal(str(parent.qty))
 		          if parent_new_qty else Decimal(0))
 		if scaled != scaled.quantize(Decimal("0.0001")):
-			raise QtyReductionError(INVALID_QTY, _("Cannot represent the proportional modifier quantity."))
+			_refuse(INVALID_QTY, _("Cannot represent the proportional modifier quantity."))
 		child_new_qty = float(scaled)
 		if scaled:
 			_validate_split_share_quantities([child], [{child.name: Decimal(str(child.qty)) - scaled}])
@@ -285,7 +290,7 @@ def reduce_order_item_qty(
 		)
 		projected_total = current_total + (delta * rate) - child_reduction_amount
 	if received_paid > 0 and projected_total < received_paid - 1e-6:
-		raise QtyReductionError(
+		_refuse(
 			CODE_VOID_PARTIAL_PAYMENT,
 			_(
 				"Cannot reduce items below payments already received on this check. [{0}]"
@@ -303,7 +308,7 @@ def reduce_order_item_qty(
 
 		assert_no_shared_kitchen_void(pos_invoice)
 	if sent_updates and not kot_naming_series:
-		raise QtyReductionError(
+		_refuse(
 			KOT_NAMING_SERIES_MISSING,
 			_(
 				"KOT Naming Series is mandatory for cancel-KOT creation. "

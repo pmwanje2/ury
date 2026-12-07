@@ -648,6 +648,7 @@ class TestInvoiceAndItemNotFoundErrors(FrappeTestCase):
 
 	def test_invoice_not_found_raises_invoice_not_found_error(self):
 		"""Non-existent invoice should raise INVOICE_NOT_FOUND."""
+		frappe.clear_messages()
 		with patch(f"{MODULE}.frappe.db.exists", return_value=False):
 			with self.assertRaises(QtyReductionError) as ctx:
 				reduce_order_item_qty(
@@ -657,6 +658,7 @@ class TestInvoiceAndItemNotFoundErrors(FrappeTestCase):
 				)
 
 		self.assertEqual(ctx.exception.reason_code, INVOICE_NOT_FOUND)
+		self.assertIn("POS Invoice INV-NONEXISTENT not found", [m.message for m in frappe.local.message_log])
 
 	def test_item_not_found_raises_item_not_found_error(self):
 		"""Invoice without the requested item row should raise ITEM_NOT_FOUND."""
