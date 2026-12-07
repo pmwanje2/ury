@@ -288,7 +288,11 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   useEffect(() => {
     if (!user) return;
     window.addEventListener('pos:outlet-switched', syncOutletProfile);
-    return () => window.removeEventListener('pos:outlet-switched', syncOutletProfile);
+    window.addEventListener('pos:outlet-selection-required', syncOutletProfile);
+    return () => {
+      window.removeEventListener('pos:outlet-switched', syncOutletProfile);
+      window.removeEventListener('pos:outlet-selection-required', syncOutletProfile);
+    };
   }, [user, syncOutletProfile]);
 
   // Show loading state while either auth or config is loading

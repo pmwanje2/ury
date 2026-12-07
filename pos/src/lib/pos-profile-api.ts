@@ -1,3 +1,4 @@
+import { floorFetch } from '@ury/core/floor-request';
 import type { CoversProfile } from '@ury/core/covers';
 import { DOCTYPES } from '../data/doctypes';
 import { call, db } from '@ury/core';
@@ -291,6 +292,17 @@ export interface PosProfileFullResponse {
   message: PosProfileFull;
 }
 
+// This endpoint reports the session-cached active outlet and is outside the worker's read cache.
+export async function getLiveActiveOutlet(): Promise<string | null> {
+  const response = await floorFetch('/api/method/ury.ury_pos.outlet_context.get_available_outlets', {
+    cache: 'no-store', credentials: 'same-origin',
+  });
+  if (!response.ok) return null;
+  const { message } = await response.json() as { message?: AvailableOutlet[] };
+  const active = message?.filter(outlet => outlet.is_active === true);
+  return active?.length === 1 ? active[0].pos_profile || null : null;
+}
+
 export async function getPosProfileLimitedFields(): Promise<PosProfileLimited> {
   const res = await call.get('ury.ury_pos.api.getPosProfile');
   return res.message;
@@ -470,8 +482,18 @@ export interface PosProfileBootstrapResult {
   profile: PosProfileCombined | null;
 }
 
-export async function getPosProfileOrSelection(selectedProfile?: PosProfileLimited): Promise<PosProfileBootstrapResult> {
-  const limitedProfile = selectedProfile ?? await getPosProfileLimitedFields();
+export async function getPosProfileOrSelection(
+  source?: PosProfileLimited | string, forceRefresh = false,
+): Promise<PosProfileBootstrapResult> {
+  let limitedProfile: PosProfileLimited;
+  if (typeof source === 'string') {
+    // POST to the read-only RPC for a forced refresh: the offline worker caches GETs only.
+    const read = forceRefresh ? call.post : call.get;
+    limitedProfile = (await read<PosProfileLimitedResponse>('ury.ury_pos.api.getPosProfile', { pos_profile: source })).message;
+    if (limitedProfile?.pos_profile !== source) throw new Error('Unexpected POS profile in outlet refresh');
+  } else {
+    limitedProfile = source ?? await getPosProfileLimitedFields();
+  }
   if (limitedProfile?.requires_outlet_selection || !limitedProfile?.pos_profile) {
     return {
       requiresOutletSelection: true,

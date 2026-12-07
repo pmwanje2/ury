@@ -116,10 +116,16 @@ export const createConfigSlice: StateCreator<
   ...initialState,
 
   syncOutletProfile: () => {
-    const { confirmedOutlet, posProfile } = usePOSStore.getState();
+    const { outletTarget, posProfile, availableOutlets } = usePOSStore.getState();
     const owner = getSessionUser();
-    if (!confirmedOutlet || confirmedOutlet.owner !== owner || get().user?.name !== owner ||
-        !posProfile || posProfile.name !== confirmedOutlet.selection.active_outlet) return;
+    if (!outletTarget || outletTarget.owner !== owner || get().user?.name !== owner) return;
+    if (!outletTarget.name) {
+      ++configRequestId;
+      set({ posProfile: null, requiresOutletSelection: true, availableOutlets,
+        allowedRoles: [], hasAccess: false, error: null, isLoading: false });
+      return;
+    }
+    if (!posProfile || posProfile.name !== outletTarget.name) return;
     ++configRequestId;
     set(profileConfig(posProfile));
     get().checkAccess();
@@ -128,11 +134,11 @@ export const createConfigSlice: StateCreator<
   fetchPosProfile: async (forceRefresh = false) => {
     const owner = getSessionUser();
     const id = ++configRequestId;
-    const { outletGeneration, confirmedOutlet } = usePOSStore.getState();
+    const { outletGeneration, outletTarget } = usePOSStore.getState();
     const isCurrent = () => {
       const current = usePOSStore.getState();
       return id === configRequestId && owner === getSessionUser() &&
-        current.outletGeneration === outletGeneration && current.confirmedOutlet === confirmedOutlet;
+        current.outletGeneration === outletGeneration && current.outletTarget === outletTarget;
     };
     try {
       set({ isLoading: true, error: null });
@@ -140,9 +146,9 @@ export const createConfigSlice: StateCreator<
       // Check session storage first if not forcing refresh
       await bindOfflineUser(owner);
       if (!isCurrent()) return;
-      if (confirmedOutlet && confirmedOutlet.owner === owner) {
+      if (outletTarget && outletTarget.owner === owner) {
         const pos = usePOSStore.getState();
-        if (forceRefresh || !pos.posProfile) await pos.fetchPosProfile();
+        if (forceRefresh || !pos.posProfile) await pos.fetchPosProfile(forceRefresh);
         if (isCurrent()) get().syncOutletProfile();
         return;
       }
