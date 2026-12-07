@@ -106,3 +106,40 @@ it('never settles a closed dialog when a print completes late', async () => {
   await act(async () => receipt.resolve(true));
   expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
 });
+
+it.each(['delivered', 'timeout', 'failed'])('tracks a queued network job through %s without printing twice', async outcome => {
+  vi.mocked(bills.printBillGuarded).mockRestore();
+  usePOSStore.setState({posProfile: {...profile, print_type: 'network', printer: 'Kitchen', cashier: 'C'} as typeof original.posProfile});
+  const print = 'ury.ury.api.ury_print.network_printing';
+  let delivered = false;
+  vi.mocked(call.post).mockImplementation(async name => ({message: name === print
+    ? {status: 'Success', print_job_id: 'JOB-1'} : {}}));
+  vi.mocked(call.get).mockImplementation(async name => name.endsWith('get_print_job_status')
+    ? {message: {status: 'Success', print_job: {status: outcome === 'failed' ? 'FAILED' : delivered ? 'COMPLETED' : 'QUEUED'}}}
+    : response(!delivered));
+  render(<PaymentDialog {...props} />);
+  const button = await guided();
+  fireEvent.click(screen.getByRole('checkbox'));
+  vi.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(button));
+    expect(call.post).toHaveBeenCalledWith(print, expect.anything());
+    expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+    if (outcome === 'delivered') delivered = true;
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    if (outcome === 'failed') {
+      expect(document.body).toHaveTextContent(/print job failed/i);
+    } else if (outcome === 'timeout') {
+      expect(button).toBeDisabled();
+      expect(screen.queryByRole('button', {name: 'Print bill'})).toBeNull();
+      delivered = true;
+      await act(async () => fireEvent.click(screen.getByRole('button', {name: 'Check print status'})));
+      expect(button).toBeEnabled();
+      expect(button).toHaveTextContent(/Pay/);
+    } else {
+      expect(call.post).toHaveBeenCalledWith(make, expect.anything());
+    }
+    if (outcome !== 'delivered') expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+    expect(vi.mocked(call.post).mock.calls.filter(([name]) => name === print)).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});

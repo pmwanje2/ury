@@ -1,4 +1,7 @@
 import { act } from 'react';
+import { fireEvent } from '@testing-library/react';
+import { usePOSStore } from '../src/store/pos-store';
+import * as bills from '../src/lib/bill-print';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -90,4 +93,37 @@ it('discards previous bill rows and a pending split lookup when Outstanding firs
   await act(async () => release({ message: { group: 'GROUP', invoices: [{ ...invoice, name: 'SPLIT-A' }] } }));
   expect(strip().textContent).not.toContain('SPLIT-A');
   expect(strip().textContent).toContain('Table B');
+});
+
+
+it.each(['Orders', 'floor'])('updates the unprinted %s check and list after print-only', async entry => {
+  invoice.invoice_printed = 0;
+  const previous = usePOSStore.getState();
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn(), posProfile: {name: 'Till', branch: 'A'} as typeof previous.posProfile});
+  const get = vi.mocked(call.get).getMockImplementation()!;
+  let delivered = false;
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
+    if (name.endsWith('.bill_print_state')) return {message: {printed: delivered, is_reprint: delivered,
+      next_print_number: delivered ? 2 : 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: !delivered}};
+    return get(name, args);
+  });
+  vi.spyOn(bills, 'printBillGuarded').mockImplementation(async () => { delivered = true; return true; });
+  try {
+    if (entry === 'Orders') {
+      await render();
+      await click(host.querySelector('h3[title="PRIMARY"]'));
+      await click([...host.querySelectorAll('button')].find(b => b.textContent === 'Settle bill'));
+    } else await act(async () => root.render(<MemoryRouter initialEntries={[{pathname:'/orders',state:{floorPaymentCheck: invoice}}]}><Orders /></MemoryRouter>));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).toHaveTextContent('Print bill & settle');
+    const tender = dialog!.querySelector<HTMLInputElement>('[data-testid="payment-amount-Cash"]')!;
+    fireEvent.change(tender, {target: {value:'75'}});
+    await click([...dialog!.querySelectorAll('button')].find(b => b.textContent === 'Print bill'));
+    expect(useRootStore.getState().selectedOrder?.invoice_printed).toBe(1);
+    expect(useRootStore.getState().orders.find(row => row.name === invoice.name)?.invoice_printed).toBe(1);
+    expect(tender).toHaveValue(75);
+    expect(dialog).toBeInTheDocument();
+    await click(dialog!.querySelector('button:has(svg.lucide-x)'));
+    expect(host).toHaveTextContent(/Reprint \(copy #2\)/i);
+  } finally { invoice.invoice_printed = 1; usePOSStore.setState(previous, true); }
 });

@@ -49,6 +49,7 @@ vi.mock("../lib/print", () => ({
 }));
 
 vi.mock("../lib/invoice-api", () => ({
+  searchPosInvoice: vi.fn().mockResolvedValue({data:[{name:'INV', status:'Draft', invoice_printed:0}]}),
   resolvePrintFormat: vi.fn(() => "Thermal"),
 }));
 
@@ -120,9 +121,9 @@ vi.mock("../components/CaptainTransferDialog", () => ({
 }));
 
 vi.mock("../components/TableCard", () => ({
-  default: ({ table, onPrint }: any) => (
+  default: ({ table, onPrint, onPay }: any) => (
     <div data-testid={`table-${table.name}`} onClick={onPrint}>
-      {table.name}
+      {table.name}<button onClick={e => {e.stopPropagation(); onPay();}}>Pay {table.name}</button>
     </div>
   ),
   TABLE_STATE_STYLES: {},
@@ -188,4 +189,11 @@ it.each(['first','repeat','race','cancel'])('guards Table printing for %s', asyn
   await waitFor(() => expect(print).toHaveBeenCalledTimes(scenario === 'race' ? 2 : 1));
   if (scenario !== 'first') expect(print.mock.lastCall?.[0].reason).toBe('REPRINT-GUEST');
   expect(call.get).toHaveBeenCalledWith('ury.ury_pos.floor_actions.bill_print_state', expect.objectContaining({invoice:'INV'}));
+});
+
+it('hands the active unprinted check to Orders for floor Pay', async () => {
+  getSetup();
+  render(<Table />);
+  fireEvent.click(await screen.findByText('Pay T2'));
+  await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/orders', {state: {floorPaymentCheck: expect.objectContaining({name:'INV', invoice_printed:0})}}));
 });

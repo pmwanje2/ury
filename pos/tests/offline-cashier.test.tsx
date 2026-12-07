@@ -1,4 +1,3 @@
-import '../src/test/confirmed-bill';
 import { setFloorSessionMarker } from '../src/lib/floor-session';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -23,10 +22,13 @@ import { createPosClosingEntry, submitPosClosingEntry, createSubPosClosing, subm
 let container: HTMLDivElement;
 let root: Root;
 
+const readyBill = {message: {printed: true, is_reprint: true, next_print_number: 2, requires_reason: false,
+  reasons: [], approval: 'none', settle_requires_print: false}};
+
 beforeEach(async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.spyOn(call, 'get').mockImplementation(async method => method === 'ury.ury_pos.api.get_shift_state'
+  vi.spyOn(call, 'get').mockImplementation(async method => method.endsWith('.bill_print_state') ? readyBill : method === 'ury.ury_pos.api.get_shift_state'
     ? { message: {business_date_state: 'current', shift_clock: '2026-12-01 08:00:00'} } : { message: [] });
   vi.stubGlobal('indexedDB', new IDBFactory());
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
@@ -209,7 +211,7 @@ test('payment explains the disabled Pay while checking shift status', async () =
 test.each(['POS-SHIFT-002', 'Outdated POS Opening Entry', 'POS-SHIFT-BUSY'])(
   'payment handles a server %s refusal before another capture', async code => {
     Object.defineProperty(navigator, 'onLine', {configurable: true, value: true});
-    vi.mocked(call.get).mockResolvedValue({message: {business_date_state: 'current', shift_clock: '2026-12-01 09:00:00'}});
+    vi.mocked(call.get).mockImplementation(async name => name.endsWith('.bill_print_state') ? readyBill : {message: {business_date_state: 'current', shift_clock: '2026-12-01 09:00:00'}});
     vi.spyOn(call, 'post').mockRejectedValue(new Error(code));
     await renderCashPayment();
     await act(async () => button(/^Pay /).click());
@@ -249,10 +251,33 @@ test('a gateway loss after a full cash settlement queues the same invoice and id
   await act(async () => button(/^Pay /).click());
   const q = new OfflineOutbox({ profile: usePOSStore.getState().posProfile!, user: useRootStore.getState().user! });
   await vi.waitFor(async () => expect(await q.list()).toEqual([expect.objectContaining({ client_order_id: clientId, server_invoice: 'INV-A' })]));
-  expect(post).toHaveBeenCalledWith(expect.stringContaining('make_invoice'), expect.objectContaining({client_order_id: clientId, submit_invoice: 1}));
+  expect(post).not.toHaveBeenCalled();
   expect(call.get).toHaveBeenCalledWith('ury.ury_pos.api.get_shift_state', {pos_profile: 'Till A'});
   sessionStorage.removeItem(key);
   expect(refresh).not.toHaveBeenCalled();
+});
+
+test('a verified unsynced check settles its outbox round without posting the local id', async () => {
+  const queue = await queued();
+  const [entry] = await queue.list();
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn(),
+    posProfile: {...usePOSStore.getState().posProfile!, company: 'Hotel', active_opening_entry: 'OPE-1'}});
+  await writeConfirmedOpening('ury_offline_opening:cashier@example.com', {name: 'OPE-1', company: 'Hotel',
+    pos_profile: 'Till A', daily_pos_close: true, business_day_end_ms: Date.now() + 3600000}, () => true);
+  Object.defineProperty(navigator, 'onLine', {configurable: true, value: true});
+  vi.mocked(call.get).mockImplementation(async name => {
+    if (name.endsWith('.bill_print_state')) throw {httpStatus: 404};
+    return {message: {business_date_state: 'current', shift_clock: '2026-12-01 08:00:00'}};
+  });
+  const post = vi.spyOn(call, 'post');
+  await act(async () => root.render(<PaymentDialog order={{ury_client_order_id: entry.client_order_id}}
+    invoice={entry.client_order_id} customer="Walk In" grandTotal={100} roundedTotal={100} table={null}
+    posProfile="Till A" cashier="cashier@example.com" owner="cashier@example.com" fetchOrders={vi.fn()} onClose={vi.fn()} clearSelectedOrder={vi.fn()} />));
+  await vi.waitFor(async () => { await act(async () => {}); expect(button(/^Pay /)).toBeEnabled(); });
+  await act(async () => button(/^Pay /).click());
+  await vi.waitFor(async () => expect((await queue.list())[0].settlement?.amount).toBe(100));
+  expect(post).not.toHaveBeenCalled();
+  sessionStorage.removeItem('ury_offline_opening:cashier@example.com');
 });
 
 test('opening screen logout keeps a pending queue and does not end the server session', async () => {
