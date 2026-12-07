@@ -27,6 +27,7 @@ class TestKitchenActions(unittest.TestCase):
         self.patch(frappe, "get_roles", return_value=["URY Captain"])
         self.set_value = self.patch(frappe, "db", MagicMock()).set_value
         self.patch(kitchen, "getBranch", return_value="Branch A")
+        frappe.db.sql.return_value = [{"branch": "Branch A"}, {"branch": "Branch C"}]
         self.patch(kitchen, "get_datetime", side_effect=lambda value=None: (
             self.now if value is None else datetime.fromisoformat(str(value))
         ))
@@ -116,6 +117,13 @@ class TestKitchenActions(unittest.TestCase):
             self.recall()
         self.assert_no_write()
 
+    def test_recall_and_serve_secondary_branch(self):
+        self.doc.branch = "Branch C"
+        self.recall()
+        self.doc.db_set.assert_called_once_with("order_status", "Ready For Prepare")
+        kitchen.serve_kot("KOT-001")
+        self.assertEqual(self.doc.db_set.call_count, 2)
+
     def test_recall_rejects_another_branch(self):
         self.doc.branch = "Branch B"
         with self.assertRaisesRegex(frappe.PermissionError, r"\[POS-KOT-RECALL-OTHER-BRANCH\] .*other branches"):
@@ -123,8 +131,8 @@ class TestKitchenActions(unittest.TestCase):
         self.assert_no_write()
 
     def test_recall_does_not_bypass_a_missing_branch_for_a_regular_user(self):
-        kitchen.getBranch.side_effect = frappe.ValidationError("No branch")
-        with self.assertRaisesRegex(frappe.ValidationError, "No branch"):
+        frappe.db.sql.return_value = []
+        with self.assertRaises(frappe.PermissionError):
             self.recall()
         self.assert_no_write()
 
@@ -167,8 +175,8 @@ class TestKitchenActions(unittest.TestCase):
     def test_recall_scopes_a_branchless_system_manager_like_the_board(self):
         frappe.session.user = "sysmgr@example.com"
         frappe.get_roles.return_value = ["System Manager"]
-        kitchen.getBranch.side_effect = frappe.ValidationError("No branch")
-        with self.assertRaisesRegex(frappe.ValidationError, "No branch"):
+        frappe.db.sql.return_value = []
+        with self.assertRaises(frappe.PermissionError):
             self.recall()
         self.assert_no_write()
 

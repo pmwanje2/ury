@@ -79,6 +79,7 @@ def _build_frappe_env():
 
     pos_api_mod = ModuleType("ury.ury_pos.api")
     pos_api_mod.getBranch = MagicMock(return_value="Main Branch")
+    frappe_mod.db.sql.return_value = [{"branch": "Main Branch"}]
 
     monitor_mod = ModuleType("ury.ury.printing.print_job_monitor")
     monitor_mod.register_print_job = MagicMock(return_value=True)
@@ -393,6 +394,7 @@ class TestKdsExpoPriorityAllDayAndRecallWindow(unittest.TestCase):
 
         # Cross-branch user must be rejected.
         self.modules["ury.ury_pos.api"].getBranch.return_value = "Other Branch"
+        self.frappe.db.sql.return_value = [{"branch": "Other Branch"}]
         with self.assertRaises(self.frappe.PermissionError):
             set_prio("POS-INV-1", is_rush=1)
 
@@ -544,6 +546,12 @@ class TestKdsExpoPriorityAllDayAndRecallWindow(unittest.TestCase):
         with self.assertRaises(self.frappe.PermissionError):
             self.display.recent_served_kots(production="R1 Hot Kitchen")
 
+        self.frappe.db.sql.return_value = [{"branch": "Branch B"}, {"branch": "Branch A"}]
+        board = self.display.kot_list(production_unit="R1 Hot Kitchen")
+        self.assertEqual(board["Branch"], "Branch A")
+        queries = [call for call in self.frappe.get_list.call_args_list if call.args[0] == "URY KOT"]
+        self.assertEqual(queries[-1].kwargs["filters"]["branch"], "Branch A")
+
         # Plain Employee without URY Production Unit read permission on same branch MUST also get 403.
         self.modules["ury.ury_pos.api"].getBranch.return_value = "Branch A"
         self.frappe.get_roles.return_value = ["Employee"]
@@ -598,6 +606,7 @@ class TestKdsExpoPriorityAllDayAndRecallWindow(unittest.TestCase):
         self.frappe.get_roles.return_value = ["URY Cashier"]
         self.frappe.has_permission.return_value = True
         self.modules["ury.ury_pos.api"].getBranch.return_value = "Branch B"
+        self.frappe.db.sql.return_value = [{"branch": "Branch B"}]
 
         all_kots = [Row(name="KOT-A1", invoice="ACC-PSINV-A1", branch="Branch A", order_status="Ready For Prepare")]
 

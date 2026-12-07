@@ -27,6 +27,7 @@ class TestKitchenDashboardCounts(unittest.TestCase):
         self.frappe.get_all.side_effect = self.get_list
         self.frappe.get_doc.side_effect = self.get_doc
         self.frappe.as_json.side_effect = json.dumps
+        self.frappe.db.sql.return_value = [{"branch": "Branch A"}]
         self.frappe.db.get_value.return_value = 0
         self.frappe.utils.now.return_value = self.now.isoformat(' ')
         self.frappe.utils.add_to_date.side_effect = lambda value, hours: (
@@ -98,6 +99,12 @@ class TestKitchenDashboardCounts(unittest.TestCase):
         self.assertEqual({row['name'] for row in board}, {'ACTIVE', 'CANCEL-PENDING', 'BOUNDARY'})
         self.assertEqual(self.counts(), {'active_orders': 3, 'served_orders': 1, 'total_orders': 4})
         self.assertEqual(len(self.display.served_kot_list()['KOT']), 1)
+
+    def test_counts_include_secondary_assignments_and_exclude_other_outlets(self):
+        self.frappe.db.sql.return_value = [{"branch": "Branch A"}, {"branch": "Branch C"}]
+        for branch in ("Branch A", "Branch B", "Branch C"):
+            self.ticket(branch, branch=branch, production=branch + " Kitchen")
+        self.assertEqual(set(self.display.production_unit_counts()), {"Branch A Kitchen", "Branch C Kitchen"})
 
     def test_confirmed_cancel_removes_its_original_from_board_and_card(self):
         self.ticket('ORIGINAL')

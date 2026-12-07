@@ -87,6 +87,8 @@ def _kot_scope_patches(branch="Branch A", company="Company A", production="UNIT-
 
 class TestQueuedMapping(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch("ury.ury.api.ury_kot_display._kitchen_role_at_branch", return_value=False, create=True))
 		# _transition() calls frappe.utils.now(), which otherwise
 		# chains into get_system_settings() -> get_cached_doc("System
 		# Settings") -- a real DB/cache path these unit tests do not
@@ -133,6 +135,8 @@ class TestQueuedMapping(FrappeTestCase):
 
 class TestStartRecordsActorOnce(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch("ury.ury.api.ury_kot_display._kitchen_role_at_branch", return_value=False, create=True))
 		# _transition() calls frappe.utils.now(), which otherwise
 		# chains into get_system_settings() -> get_cached_doc("System
 		# Settings") -- a real DB/cache path these unit tests do not
@@ -173,6 +177,8 @@ class TestStartRecordsActorOnce(FrappeTestCase):
 
 class TestDoubleStartSameKey(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch("ury.ury.api.ury_kot_display._kitchen_role_at_branch", return_value=False, create=True))
 		# _transition() calls frappe.utils.now(), which otherwise
 		# chains into get_system_settings() -> get_cached_doc("System
 		# Settings") -- a real DB/cache path these unit tests do not
@@ -195,6 +201,7 @@ class TestDoubleStartSameKey(FrappeTestCase):
 		dedup lookup (`_find_prior_result`) short-circuits before any lock
 		or write.
 		"""
+		self.enterContext(patch(f"{MODULE}._kot_scope", return_value=("Branch A", "Company A", None)))
 		prior_row = frappe._dict(
 			{
 				"name": "EXEC-1",
@@ -226,6 +233,8 @@ class TestDoubleStartSameKey(FrappeTestCase):
 
 class TestDoubleCompleteNoDuplicate(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch("ury.ury.api.ury_kot_display._kitchen_role_at_branch", return_value=False, create=True))
 		# _transition() calls frappe.utils.now(), which otherwise
 		# chains into get_system_settings() -> get_cached_doc("System
 		# Settings") -- a real DB/cache path these unit tests do not
@@ -243,6 +252,7 @@ class TestDoubleCompleteNoDuplicate(FrappeTestCase):
 		self.addCleanup(branch_scope_patcher.stop)
 
 	def test_double_serve_with_same_key_does_not_duplicate(self):
+		self.enterContext(patch(f"{MODULE}._kot_scope", return_value=("Branch A", "Company A", None)))
 		prior_row = frappe._dict(
 			{
 				"name": "EXEC-1",
@@ -305,6 +315,8 @@ class TestDoubleCompleteNoDuplicate(FrappeTestCase):
 
 class TestCompleteWithoutStart(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch("ury.ury.api.ury_kot_display._kitchen_role_at_branch", return_value=False, create=True))
 		# _transition() calls frappe.utils.now(), which otherwise
 		# chains into get_system_settings() -> get_cached_doc("System
 		# Settings") -- a real DB/cache path these unit tests do not
@@ -379,6 +391,8 @@ class TestCompleteWithoutStart(FrappeTestCase):
 
 class TestReverseTransitionGuard(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch("ury.ury.api.ury_kot_display._kitchen_role_at_branch", return_value=False, create=True))
 		# _transition() calls frappe.utils.now(), which otherwise
 		# chains into get_system_settings() -> get_cached_doc("System
 		# Settings") -- a real DB/cache path these unit tests do not
@@ -435,6 +449,8 @@ class TestReverseTransitionGuard(FrappeTestCase):
 
 class TestConcurrency(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch("ury.ury.api.ury_kot_display._kitchen_role_at_branch", return_value=False, create=True))
 		# _transition() calls frappe.utils.now(), which otherwise
 		# chains into get_system_settings() -> get_cached_doc("System
 		# Settings") -- a real DB/cache path these unit tests do not

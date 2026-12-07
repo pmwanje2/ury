@@ -21,7 +21,6 @@ from ury.ury.api.ury_kot_execution_service import (
 	QUEUED,
 	READY,
 	SERVED,
-	ExecutionError,
 	_kot_scope,
 	_require_execution_doctype,
 	_require_kot,
@@ -35,7 +34,7 @@ KOT_ITEMS_DOCTYPE = "URY KOT Items"
 
 ITEM_EXECUTION_STATES = (QUEUED, IN_PREPARATION, READY, SERVED)
 MANAGER_ROLES = {"URY Manager", "URY Admin", "System Manager"}
-EXECUTION_ROLES = MANAGER_ROLES | {"Chef", "URY Chef", "Production Manager"}
+EXECUTION_ROLES = MANAGER_ROLES | {"Chef", "URY Chef", "Production Manager", "Restaurant Kitchen"}
 
 NOT_PERMITTED = "NOT_PERMITTED"
 KOT_NOT_FOUND = "KOT_NOT_FOUND"
@@ -50,14 +49,19 @@ class ItemExecutionError(frappe.ValidationError):
 		super().__init__(message or reason_code)
 
 
-def _require_execution_actor(user, branch, company):
+def _require_execution_actor(user, branch, company, kot=None):
 	"""Authorize mutations against server-derived role and scope."""
 	if user == "Administrator":
 		return
-	if not set(frappe.get_roles(user)) & EXECUTION_ROLES:
-		raise ItemExecutionError(NOT_PERMITTED, _("User is not permitted to execute KOT items"))
 	from ury.ury.api.ury_kot_execution_service import _require_kot_branch_scope
+	from ury.ury.api.ury_kot_display import _kitchen_role_at_branch
+
+	if kot is None and not set(frappe.get_roles(user)) & EXECUTION_ROLES:
+		raise ItemExecutionError(NOT_PERMITTED, _("User is not permitted to execute KOT items"))
 	_require_kot_branch_scope(branch, user)
+	if kot is not None and not (_kitchen_role_at_branch(branch, company)
+			or frappe.has_permission(KOT_DOCTYPE, "write", doc=kot, user=user)):
+		raise frappe.PermissionError(_("Not permitted to execute this KOT"))
 	if not company:
 		raise ItemExecutionError(NOT_PERMITTED, _("KOT branch/company scope is invalid"))
 
@@ -422,23 +426,22 @@ def _transition(kot_item, target_state, idempotency_key, actor_field, timestamp_
 	# attribution or an authorization bypass via a spoofed identity.
 	actor = frappe.session.user
 	kot = _kot_for_item(kot_item)
-	if kot:
-		branch, company, _production_unit = _kot_scope(kot)
-		_require_execution_actor(actor, branch, company)
+	if not kot:
+		raise ItemExecutionError(KOT_ITEM_NOT_FOUND, _("Item has no kitchen ticket"))
+	branch, company, _production_unit = _kot_scope(kot)
+	_require_execution_actor(actor, branch, company, kot=kot)
+	if target_state == SERVED and frappe.db.get_value(KOT_DOCTYPE, kot, "type") in ("Cancelled", "Partially cancelled"):
+		raise ItemExecutionError(INVALID_EXECUTION_TRANSITION, _("KOT has been cancelled and cannot be served"))
 	prior = _find_prior_result(kot_item, target_state, idempotency_key)
 	if prior:
 		return _result_dict(prior, idempotent=True)
 	locked = _lock_item_execution_row(kot_item)
 	if not locked:
 		raise ItemExecutionError(KOT_ITEM_NOT_FOUND, _("No execution row exists for KOT item {0}").format(kot_item))
-	# Authorize from the just-locked row's own branch/company columns rather
-	# than re-deriving scope from the KOT doc with a fresh plain read: that
-	# plain read would be served from this transaction's pinned consistent-
-	# read snapshot (established earlier by e.g. `_find_prior_result`), which
-	# can be stale relative to the row we just took `FOR UPDATE` on. The
-	# locked row's branch/company/production_unit are stamped once at seed
-	# time and are exactly what `_kot_scope(locked["kot"])` would resolve to.
-	_require_execution_actor(actor, locked["branch"], locked["company"])
+	# The locked execution must still belong to the authorized ticket and outlet.
+	if (locked["kot"], locked["branch"], locked["company"]) != (kot, branch, company):
+		raise frappe.PermissionError(_("The execution row is outside the ticket's outlet or company"))
+
 	from ury.ury.api.kitchen_ticket_history import is_wholly_cancelled
 
 	if is_wholly_cancelled(frappe, locked["kot"]):
@@ -499,14 +502,6 @@ def mark_item_ready(kot_item, idempotency_key):
 
 @frappe.whitelist()
 def serve_item_execution(kot_item, idempotency_key):
-	kot = _kot_for_item(kot_item)
-	if kot:
-		kot_type = frappe.db.get_value(KOT_DOCTYPE, kot, "type")
-		if kot_type in ("Cancelled", "Partially cancelled"):
-			raise ItemExecutionError(
-				INVALID_EXECUTION_TRANSITION,
-				_("KOT has been cancelled and cannot be served"),
-			)
 	return _transition(kot_item, SERVED, idempotency_key, "served_by", "served_at", "serve")
 
 

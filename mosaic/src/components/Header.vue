@@ -120,7 +120,7 @@ export default {
       this.logoutError = '';
       try {
         await logout();
-        window.location.href = '/login?redirect-to=%2Fmosaic';
+        window.location.href = '/mosaic/login?redirect=%2Fmosaic';
       } catch {
         this.logoutError = t('Failed to logout. Please try again.');
         this.loggingOut = false;

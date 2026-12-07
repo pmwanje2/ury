@@ -6,6 +6,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from ury.ury.api.ury_kot_item_execution_service import (
+	EXECUTION_ROLES,
 	IN_PREPARATION,
 	INVALID_EXECUTION_TRANSITION,
 	ITEM_EXECUTION_DOCTYPE,
@@ -37,6 +38,9 @@ class TestKotItemExecutionAuthorization(FrappeTestCase):
 			self.assertFalse(permission.get("write", 0), permission["role"])
 
 	def test_transition_is_service_owned_and_uses_permission_bypass(self):
+		self.enterContext(patch(f"{MODULE}._kot_for_item", return_value="URY KOT-1"))
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch(f"{MODULE}.frappe.db.get_values", return_value=[]))
 		harness = _ExecutionHarness()
 		with patch(f"{MODULE}.frappe.db.exists", side_effect=harness.exists), patch(
 			f"{MODULE}.frappe.get_doc", side_effect=harness.get_doc
@@ -112,6 +116,8 @@ class _ExecutionHarness:
 		return self._select(doctype, filters=filters, fields=fields, limit=limit)
 
 	def sql(self, query, values=None, as_dict=False, pluck=None, **kwargs):
+		if "tabURY User" in query:
+			return [{"branch": "BR-1"}, {"branch": "BR-3"}]
 		if not values:
 			return []
 		if "kot_item" in values:
@@ -168,40 +174,27 @@ class _ExecutionHarness:
 
 
 class TestServeItemExecutionBlocksCancelledKot(FrappeTestCase):
-	def _serve_with_kot_type(self, kot_type):
-		with patch(f"{MODULE}._kot_for_item", return_value="URY KOT-1"), patch(
-			f"{MODULE}.frappe.db.get_value", return_value=kot_type
-		), patch(f"{MODULE}._transition") as mock_transition:
-			serve_item_execution("KOTITEM-1", "serve-1")
-		return mock_transition
-
-	def test_rejects_cancelled_kot(self):
-		with patch(f"{MODULE}._kot_for_item", return_value="URY KOT-1"), patch(
-			f"{MODULE}.frappe.db.get_value", return_value="Cancelled"
-		), patch(f"{MODULE}._transition") as mock_transition:
-			with self.assertRaises(ItemExecutionError) as ctx:
-				serve_item_execution("KOTITEM-1", "serve-1")
-			self.assertEqual(ctx.exception.reason_code, INVALID_EXECUTION_TRANSITION)
-			mock_transition.assert_not_called()
-
-	def test_rejects_partially_cancelled_kot(self):
-		with patch(f"{MODULE}._kot_for_item", return_value="URY KOT-1"), patch(
-			f"{MODULE}.frappe.db.get_value", return_value="Partially cancelled"
-		), patch(f"{MODULE}._transition") as mock_transition:
-			with self.assertRaises(ItemExecutionError) as ctx:
-				serve_item_execution("KOTITEM-1", "serve-1")
-			self.assertEqual(ctx.exception.reason_code, INVALID_EXECUTION_TRANSITION)
-			mock_transition.assert_not_called()
-
-	def test_allows_non_cancelled_kot(self):
-		mock_transition = self._serve_with_kot_type("New Order")
-		mock_transition.assert_called_once_with(
-			"KOTITEM-1", SERVED, "serve-1", "served_by", "served_at", "serve"
-		)
+	def test_serve_checks_cancellation_before_replay(self):
+		for kot_type in ("Cancelled", "Partially cancelled", "New Order"):
+			with self.subTest(kot_type=kot_type), patch(f"{MODULE}._require_item_execution_doctype"), patch(
+				f"{MODULE}._require_kot_item"
+			), patch(f"{MODULE}._kot_for_item", return_value="KOT"), patch(
+				f"{MODULE}._kot_scope", return_value=("B1", "C1", "Station")
+			), patch(f"{MODULE}._require_execution_actor"), patch(
+				f"{MODULE}.frappe.db.get_value", return_value=kot_type
+			), patch(f"{MODULE}._find_prior_result", return_value={"state": SERVED}) as prior:
+				if kot_type == "New Order":
+					self.assertTrue(serve_item_execution("item", "key")["idempotent_replay"])
+				else:
+					with self.assertRaises(ItemExecutionError) as ctx:
+						serve_item_execution("item", "key")
+					self.assertEqual(ctx.exception.reason_code, INVALID_EXECUTION_TRANSITION)
+					prior.assert_not_called()
 
 
 class TestKotItemExecution(FrappeTestCase):
 	def setUp(self):
+		self.enterContext(patch(f"{MODULE}._kot_for_item", return_value="URY KOT-1"))
 		patcher = patch(f"{MODULE}.frappe.utils.now", return_value="2024-01-01 00:00:00")
 		patcher.start()
 		self.addCleanup(patcher.stop)
@@ -225,24 +218,31 @@ class TestKotItemExecution(FrappeTestCase):
 		self.assertEqual(harness.created[0]["state"], QUEUED)
 
 	def test_item_transitions_update_aggregate_state(self):
+		self.enterContext(patch(f"{MODULE}.frappe.db.get_values", return_value=[]))
 		harness = _ExecutionHarness()
 		with patch(f"{MODULE}.frappe.db.exists", side_effect=harness.exists), patch(
 			f"{MODULE}.frappe.get_doc", side_effect=harness.get_doc
 		), patch(f"{MODULE}.frappe.get_all", side_effect=harness.get_all), patch(
 			f"{MODULE}.frappe.db.sql", side_effect=harness.sql
-		), patch(f"{MODULE}.frappe.db.get_value", return_value=frappe._dict({"branch": "BR-1", "production": "PU-1"})), patch(
+		), patch(f"{MODULE}.frappe.db.get_value", return_value=frappe._dict({"branch": "BR-3", "production": "PU-3"})), patch(
 			f"{MODULE}._attach_ready_posting_intent", side_effect=lambda result, actor: result
 		) as mock_ready_posting, patch(
-			f"{MODULE}.frappe.get_roles", return_value=["Chef"]
+			f"{MODULE}.frappe.get_roles", return_value=["Restaurant Kitchen"]
 		), patch(
-			"ury.ury.api.ury_kot_execution_service._require_kot_branch_scope"
+			"ury.ury_pos.api.getBranch", return_value="BR-1"
 		), patch(
 			f"{MODULE}.frappe.session"
 		) as session:
 			session.user = "chef@example.com"
+			self.assertIn("Restaurant Kitchen", EXECUTION_ROLES)
 			seed_kot_item_executions("URY KOT-1")
-			start_item_execution("KOTITEM-1", idempotency_key="start-1")
 			mark_item_ready("KOTITEM-1", idempotency_key="ready-1")
+			frappe.db.get_value.return_value = frappe._dict(branch="BR-2", production="PU-2")
+			with self.assertRaises(frappe.PermissionError):
+				mark_item_ready("KOTITEM-1", idempotency_key="ready-1")
+			with self.assertRaises(frappe.PermissionError):
+				serve_item_execution("KOTITEM-1", idempotency_key="serve-2")
+			frappe.db.get_value.return_value = frappe._dict(branch="BR-3", production="PU-3")
 			serve_item_execution("KOTITEM-1", idempotency_key="serve-1")
 			self.assertEqual(get_kot_execution_state("URY KOT-1"), READY)
 		mock_ready_posting.assert_called_once()
@@ -251,6 +251,8 @@ class TestKotItemExecution(FrappeTestCase):
 
 	def _drive_lifecycle(self, harness, calls):
 		"""Seed one KOT and run `calls` (fn, idempotency_key) against item 1."""
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+		self.enterContext(patch(f"{MODULE}.frappe.db.get_values", return_value=[]))
 		with patch(f"{MODULE}.frappe.db.exists", side_effect=harness.exists), patch(
 			f"{MODULE}.frappe.get_doc", side_effect=harness.get_doc
 		), patch(f"{MODULE}.frappe.get_all", side_effect=harness.get_all), patch(
