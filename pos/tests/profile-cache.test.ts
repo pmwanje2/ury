@@ -479,6 +479,29 @@ test('the restored Header shows and dismisses a rejection while its menu refresh
   }
 });
 
+test('recovering Till A keeps the visible rejection for a switch to Till B', async () => {
+  const unmount = await mountOutletPicker();
+  try {
+    client.call.post.mockRejectedValueOnce(new Error('Till B switch rejected'));
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('outlet-switcher-button'));
+    await user.click(screen.getByRole('button', { name: 'Till B (UGX)' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Till B switch rejected');
+
+    await act(withdrawTillA);
+    client.call.get.mockRejectedValueOnce(Object.assign(new Error('Service Unavailable'), { httpStatus: 503 }));
+    await act(async () => {
+      await expect(usePOSStore.getState().fetchPosProfile(true)).rejects.toThrow('Service Unavailable');
+    });
+    await act(() => usePOSStore.getState().initializeApp('retry'));
+
+    expect(usePOSStore.getState().posProfile?.name).toBe('Till A');
+    expect(screen.getByRole('alert')).toHaveTextContent('Till B switch rejected');
+  } finally {
+    unmount();
+  }
+});
+
 test('a concurrent POS refresh shares the confirmed outlet while the switch profile is loading', async () => {
   mockOutletReads();
   let release!: () => void;
@@ -808,7 +831,9 @@ function mountCashierGuard() {
   vi.stubGlobal('indexedDB', new IDBFactory());
   vi.stubGlobal('frappe', { boot: { user: { full_name: 'Cashier', roles: ['URY Cashier'] } } });
   setFloorSessionMarker(cashier, false);
-  return render(createElement(AuthGuard, { children: createElement('div', null, 'Cashier workspace') }));
+  return render(createElement(AuthGuard, {
+    children: createElement('div', null, 'Cashier workspace', createElement(OutletSwitcher)),
+  }));
 }
 
 test.each(['startup', 'picker confirmation', 'picker reconciliation'])('the mounted guard offers in-place Retry after a confirmed till fails to reload via %s', async path => {
@@ -855,6 +880,8 @@ test.each(['startup', 'picker confirmation', 'picker reconciliation'])('the moun
   expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
   expect(useRootStore.getState().posProfile?.name).toBe('Till A');
   expect(usePOSStore.getState()).toMatchObject({ error: null, activeOrders: [draftTea] });
+  expect.soft(usePOSStore.getState().switchError).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 test('the mounted guard keeps the mandatory picker when the cashier has no selected outlet', async () => {
@@ -913,6 +940,8 @@ test('a fresh-tab cashier can retry a failed picker selection and retry again af
   expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
   expect(useRootStore.getState().posProfile?.name).toBe('Till A');
   await vi.waitFor(() => expect(usePOSStore.getState()).toMatchObject({ isInitializing: false, error: null }));
+  expect.soft(usePOSStore.getState().switchError).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 test('an offline-disabled till keeps its matching startup Cash tender when a scoped retry would return 503', async () => {
