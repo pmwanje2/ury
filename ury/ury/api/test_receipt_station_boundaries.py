@@ -52,6 +52,30 @@ class SiteContracts(TestCase):
                                 return_value={"html": "<p>Guest check</p>", "style": ""}))
         return receipts.prepare_receipt_delivery(self.invoice.name, str(uuid4()))
 
+    def test_policy_self_print_with_required_reason_and_note(self):
+        from ury.ury_pos import floor_actions
+
+        company = row("Company", name=self.prefix, company_name=self.prefix)
+        cashier = row("User", name=self.prefix + "@example.com", enabled=1)
+        profile = row("POS Profile", name=self.prefix, company=company.name, custom_max_free_bill_prints=0)
+        doc = row("POS Invoice", name=self.prefix, company=company.name, pos_profile=profile.name)
+        row("POS Privilege Rule", name=self.prefix, company=company.name, pos_profile=profile.name,
+            role="URY Cashier", privilege="reprint_bill", may_perform=1, requires_reason=1)
+        row("POS Reason", name=self.prefix, code=self.prefix, description="Duplicate requested",
+            applies_to="reprint_bill", requires_note=1, disabled=0)
+
+        self.enterContext(patch.dict(frappe.session, user=cashier.name))
+        self.enterContext(patch("frappe.get_roles", return_value=["URY Cashier"]))
+        self.enterContext(patch("ury.ury_pos.override._is_outlet_member", return_value=True))
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
+        self.enterContext(patch.object(type(doc), "check_permission"))
+        self.assertEqual(floor_actions.bill_print_state(doc.name)["approval"], "self")
+        result = floor_actions.authorize_and_count_bill_print(
+            doc.name, reason=self.prefix, reason_note="Guest requested a copy"
+        )
+        self.assertEqual(result["approver"], cashier.name)
+        self.assertEqual(result["reason"], self.prefix)
+
     def test_print_required_error_carries_code(self):
         from ury.ury.hooks.ury_pos_invoice import validate_invoice_print
 

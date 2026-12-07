@@ -984,6 +984,32 @@ class TestFloorPrivilegedActions(unittest.TestCase):
                         self.floor.authorize_and_count_bill_print(doc.name, reason="GUEST_REQUEST")
                     self.assertEqual(state["approval"], "manager")
 
+    def test_bill_print_state_uses_network_printer_fallback_profile(self):
+        self.h.frappe.session.user = "cashier@example.com"
+        doc = self.h.add_invoice(pos_profile=None)
+        self.h.profiles["Main Till"].custom_max_free_bill_prints = 0
+        self._add_rule("reprint_bill", "URY Cashier", may_perform=1)
+        self.h.rules[0].pos_profile = "Main Till"
+        with self.assertRaisesRegex(ValidationError, "POS-REASON-REQUIRED"):
+            self.ury_print.select_network_printer("Main Till", doc.name)
+        state = self.floor.bill_print_state(doc.name, pos_profile="Main Till")
+        self.assertTrue(state["requires_reason"])
+        self.assertEqual(state["approval"], "self")
+        doc.pos_profile = "Main Till"
+        self.assertEqual(self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till"), state)
+
+    def test_bill_print_state_rejects_out_of_scope_fallback(self):
+        doc = self.h.add_invoice(pos_profile=None)
+        with self.assertRaises(PermissionError_):
+            self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till")
+        def check_read(target, permission):
+            if target is self.h.profiles["Main Till"] and permission == "read":
+                raise PermissionError_("Profile read denied")
+
+        with patch.object(FakeDoc, "check_permission", check_read):
+            with self.assertRaisesRegex(PermissionError_, "Profile read denied"):
+                self.floor.bill_print_state(doc.name, pos_profile="Main Till")
+
     def test_bill_print_state_has_no_side_effects(self):
         doc = self.h.add_invoice(invoice_printed=1, custom_bill_print_count=3)
         for _ in range(2):
@@ -1605,6 +1631,7 @@ class TestFloorPrivilegedActions(unittest.TestCase):
             reason="GUEST_REQUEST",
         )
         self.ury_print.select_network_printer("Main Till", "INV-1", approval_token=tok, reason="GUEST_REQUEST")
+        self.assertEqual(self.h.override.consumed[-1]["claim"], self.h.override.tokens[tok]["claim"])
         self.assertEqual(inv.custom_bill_print_count, 2)
         meta = self.h.printer_calls[-1]["extra_metadata"]
         self.assertTrue(meta.get("is_reprint"))
