@@ -331,6 +331,9 @@
     "settle_bill": "Régler l’addition"
   },
   "payment": {
+    "bill_pending": "Addition en attente de confirmation par l’imprimante.",
+    "check_print_status": "Vérifier l’état de l’impression",
+    "bill_job_failed": "L’impression a échoué. Vérifiez l’imprimante avant de réessayer.",
     "checking_bill": "Vérification de l’impression de l’addition…",
     "print_and_settle": "Imprimer l’addition et encaisser",
     "print_before_settle": "Imprimez l’addition avant d’encaisser.",

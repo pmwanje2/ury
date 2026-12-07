@@ -397,6 +397,9 @@
     "settle_bill": "Settle bill"
   },
   "payment": {
+    "bill_pending": "Bill queued. Waiting for the printer to confirm delivery.",
+    "check_print_status": "Check print status",
+    "bill_job_failed": "The print job failed. Check the printer before printing again.",
     "checking_bill": "Checking bill print status…",
     "print_and_settle": "Print bill & settle",
     "print_before_settle": "Print the bill before settling this check.",

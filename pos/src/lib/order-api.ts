@@ -91,7 +91,7 @@ export async function getTableOrder(table_no: string, strict = false, payment = 
   try {
     const res = await call.get('ury.ury.doctype.ury_order.ury_order.get_order_invoice', { 
       table: table_no,
-      ...(payment ? { is_payment: 'Printed' } : {}),
+      ...(payment ? { is_payment: 'Payments' } : {}),
     });
     return res as TableOrder;
   } catch (error) {

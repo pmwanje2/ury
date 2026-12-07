@@ -79,8 +79,9 @@ export async function printBillGuarded(params: BillPrintParams,
       approval = state.approval === 'self' ? {reason: result.reason, reasonNote: result.reasonNote} : result;
     }
     try {
-      await printOrder({...params, ...approval});
-      return current();
+      const receipt = await printOrder({...params, ...approval});
+      if (!current()) return false;
+      return typeof receipt === 'object' ? receipt : true;
     } catch (error) {
       if (retry) throw error;
       const message = error instanceof Error ? error.message : '';
@@ -88,4 +89,17 @@ export async function printBillGuarded(params: BillPrintParams,
     }
   }
   return false;
+}
+
+
+export async function trackedBillStatus(invoice: string, profile: string, jobs: string[]) {
+  const policy = await fetchBillPrintState(invoice, profile);
+  if (policy.settle_requires_print === false && policy.printed === true) return 'delivered';
+  const statuses = await Promise.all(jobs.map(async print_job_id => {
+    const {message} = await call.get<{message: {status: string; print_job?: {status: string}}}>(
+      'ury.ury.api.ury_print.get_print_job_status', {print_job_id});
+    return message?.status === 'Success' ? message.print_job?.status : undefined;
+  }));
+  return statuses.length && statuses.every(status => status === 'FAILED' || status === 'CANCELED')
+    ? 'failed' : 'pending';
 }

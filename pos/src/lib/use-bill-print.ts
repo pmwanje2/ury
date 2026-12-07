@@ -1,3 +1,6 @@
+import { isLinkDown } from '@ury/core';
+import { showToast } from '@ury/ui';
+import { t } from '../i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { billPrintLabel, fetchBillPrintState, printBillGuarded, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
 import type { ManagerApprovalProps, SelfApprovalProps } from '../components/ManagerApproval';
@@ -30,7 +33,7 @@ export function useBillPrint(scope: unknown, profile?: string) {
     };
   }, [session]);
 
-  async function print(params: BillPrintParams) {
+  async function print(params: BillPrintParams, confirmQueued?: (jobs: string[]) => Promise<boolean>) {
     if (locked.current || !session.active) return false;
     locked.current = true;
     try {
@@ -55,8 +58,13 @@ export function useBillPrint(scope: unknown, profile?: string) {
               approvalToken: result.token, reason: result.reason, reasonNote: result.note,
             })});
       }), () => session.active);
-      if (printed) setRevision(n => n + 1);
-      return printed;
+      if (typeof printed === 'object' && !confirmQueued) {
+        showToast.info(t('payment.bill_pending'));
+        return false;
+      }
+      const delivered = typeof printed === 'object' ? await confirmQueued!(printed.pendingJobs) : printed;
+      if (delivered && session.active) setRevision(n => n + 1);
+      return delivered && session.active;
     } catch (error) {
       if (!session.active) return false;
       throw error;
@@ -68,7 +76,7 @@ export function useBillPrint(scope: unknown, profile?: string) {
 }
 
 
-type SettlementPrintStatus = 'loading' | 'required' | 'ready' | 'unavailable';
+type SettlementPrintStatus = 'loading' | 'required' | 'ready' | 'unavailable' | 'offline';
 
 export function useSettlementPrintState(invoice: string, profile: string) {
   const [status, setStatus] = useState<SettlementPrintStatus>('loading');
@@ -84,8 +92,8 @@ export function useSettlementPrintState(invoice: string, profile: string) {
         return;
       }
       setStatus(state.settle_requires_print ? 'required' : 'ready');
-    } catch {
-      if (request === sequence.current) setStatus('unavailable');
+    } catch (error) {
+      if (request === sequence.current) setStatus(isLinkDown(error) ? 'offline' : 'unavailable');
     }
   }, [invoice, profile]);
   useLayoutEffect(() => {

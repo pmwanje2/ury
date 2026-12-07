@@ -696,7 +696,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
   const payTable = async (table: Table) => {
     try {
       const { message } = await getTableOrder(table.name, true, true);
-      if (!message?.name || !message.invoice_printed) {
+      if (!message?.name) {
         showToast.error(t('tables.no_active_order'));
         return;
       }
