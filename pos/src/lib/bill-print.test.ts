@@ -60,3 +60,19 @@ it.each([
   });
   await expect(trackedBillStatus('INV', 'Till', [first, second])).resolves.toBe(expected);
 });
+
+it.each(['slow', 'delivered'])('confirms delivery while the sibling is %s with one policy read', async sibling => {
+  const completed = {message: {status: 'Success', print_job: {status: 'COMPLETED', delivery_outcome: 'delivered'}}};
+  const policy = vi.fn(async () => ({message: {printed: true, settle_requires_print: false,
+    next_print_number: 2, is_reprint: true, approval: 'none', requires_reason: false, reasons: []}}));
+  const get = vi.spyOn(call, 'get').mockImplementation(async (name, args) => {
+    if (name.endsWith('bill_print_state')) return policy();
+    if (args.print_job_id === 'slow') return new Promise<never>(() => {});
+    return completed;
+  });
+  const result = trackedBillStatus('INV', 'Till', ['first', sibling]);
+  expect(get).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(policy).toHaveBeenCalledOnce());
+  await expect(result).resolves.toBe('delivered');
+  expect(policy).toHaveBeenCalledOnce();
+});

@@ -215,3 +215,35 @@ it.each([
     expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
   } finally { vi.useRealTimers(); }
 });
+
+it.each(['current', 'stale', 'unavailable'])('handles a %s bill with a slow second printer', async outcome => {
+  let printed = false;
+  vi.mocked(bills.printBillGuarded).mockImplementation(async () => {
+    printed = true;
+    return {pendingJobs: ['fast', 'slow']};
+  });
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
+    if (name === method) {
+      if (printed && outcome === 'unavailable') throw new Error('Policy unavailable');
+      return response(!printed || outcome !== 'current');
+    }
+    if (args.print_job_id === 'slow') return new Promise<never>(() => {});
+    return {message: {status: 'Success', print_job: {status: 'COMPLETED', delivery_outcome: 'delivered'}}};
+  });
+  render(<PaymentDialog {...props} invoice={`SLOW-${outcome}`} />);
+  const submit = await guided();
+  vi.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(submit));
+    if (outcome === 'current') {
+      expect(call.post).toHaveBeenCalledWith(make, expect.anything());
+    } else {
+      expect(vi.mocked(call.get).mock.calls.filter(([name]) => name === method)).toHaveLength(2);
+      await act(async () => vi.advanceTimersByTimeAsync(5001));
+      expect(screen.getByRole('button', {name: 'Check print status'})).toBeEnabled();
+      expect(screen.queryByRole('button', {name: 'Print bill'})).toBeNull();
+      expect(submit).toBeDisabled();
+      expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+    }
+  } finally { vi.useRealTimers(); }
+});
