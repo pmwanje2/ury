@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CustomerPicker } from '../src/components/CustomerPicker';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -29,7 +29,9 @@ import { logout } from '../../packages/core/src/frappe/auth';
 import { getUserSessionStorageKey } from '../../packages/core/src/storage';
 import { usePOSStore } from '../src/store/pos-store';
 import { useRootStore } from '../src/store/root-store';
-import { matchOfflineRequest } from '../src/pwa/runtime-caching';
+import OutletSwitcher, { OutletPickerDialog } from '../src/components/OutletSwitcher';
+import { MemoryCacheStorage, deferred } from './helpers/sw-env';
+import { matchOfflineRequest, READ_CACHE } from '../src/pwa/runtime-caching';
 import { getMergeBillCandidates } from '../src/lib/invoice-api';
 
 const cashier = 'cashier@example.invalid';
@@ -331,6 +333,83 @@ test('a confirmed outlet invalidates the previous profile for access and custome
     await usePOSStore.getState().switchOutlet('Till B');
     expect(useRootStore.getState()).toMatchObject({ posProfile: { name: 'Till B' }, hasAccess: true });
     expect(usePOSStore.getState().posProfile?.name).toBe('Till B');
+  } finally {
+    window.removeEventListener('pos:outlet-selection-required', sync);
+    window.removeEventListener('pos:outlet-switched', sync);
+  }
+});
+
+test('an offline reload recovers the switched outlet even if an old unscoped read returns to the cache', async () => {
+  const storage = new MemoryCacheStorage();
+  vi.stubGlobal('caches', storage);
+  const cache = await storage.open(READ_CACHE);
+  const method = 'ury.ury_pos.api.getPosProfile';
+  const base = new URL('/api/method/' + method, window.location.origin).href;
+  let offline = false;
+  client.call.get.mockImplementation(async (rpc, params) => {
+    if (rpc !== method && rpc !== method + 'Full') return { message: [] };
+    const name = params?.pos_profile;
+    const url = new URL('/api/method/' + rpc, window.location.origin);
+    if (name) url.searchParams.set('pos_profile', name);
+    if (offline) {
+      const hit = await cache.match(url);
+      if (!hit) throw new TypeError('Failed to fetch');
+      return hit.json();
+    }
+    const message = rpc === method ? selection(name || 'Till A') : {
+      ...profile(name), ury_offline_capture: 1, floor_pin_login: name === 'Till A',
+    };
+    await cache.put(url, Response.json({ message }));
+    return { message };
+  });
+  client.call.post.mockImplementation(async (_rpc, params) => {
+    if (offline) throw new TypeError('Failed to fetch');
+    return { message: selection(params.pos_profile) };
+  });
+  await usePOSStore.getState().fetchPosProfile();
+  const stale = await cache.match(base);
+  expect((await stale!.clone().json()).message.pos_profile).toBe('Till A');
+  await usePOSStore.getState().switchOutlet('Till B');
+  expect.soft(await cache.match(base)).toBeUndefined();
+  // A GET already in flight at switch time can finish after the deletion.
+  await cache.put(base, stale!);
+  offline = true;
+  usePOSStore.setState(usePOSStore.getInitialState());
+  await usePOSStore.getState().fetchPosProfile();
+  expect(usePOSStore.getState().posProfile).toMatchObject({ name: 'Till B', floor_pin_login: false });
+  expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till B' });
+});
+
+test('the mandatory picker retains the Header switch lock and reports its failure after remount', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  usePOSStore.setState({ availableOutlets: outlets });
+  const sync = useRootStore.getState().syncOutletProfile;
+  sync();
+  window.addEventListener('pos:outlet-selection-required', sync);
+  window.addEventListener('pos:outlet-switched', sync);
+  function PickerHost() {
+    const mandatory = useRootStore(state => state.requiresOutletSelection);
+    return mandatory
+      ? createElement(OutletPickerDialog, { open: true, mandatory, outlets, onOpenChange: vi.fn() })
+      : createElement(OutletSwitcher);
+  }
+  try {
+    const pending = deferred<never>();
+    client.call.get.mockImplementationOnce(() => pending.promise);
+    render(createElement(PickerHost));
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('outlet-switcher-button'));
+    await user.click(screen.getByRole('button', { name: 'Till B (UGX)' }));
+    expect(screen.queryByTestId('outlet-switcher-button')).toBeNull();
+    expect.soft(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeDisabled();
+    expect.soft(screen.getByRole('button', { name: 'Till A (UGX)' })).toBeDisabled();
+    await act(async () => pending.reject(new Error('Till B profile unavailable')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Till B profile unavailable');
+    expect(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeEnabled();
   } finally {
     window.removeEventListener('pos:outlet-selection-required', sync);
     window.removeEventListener('pos:outlet-switched', sync);

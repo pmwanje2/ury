@@ -14,6 +14,7 @@ const mockStoreState = vi.hoisted(() => ({
   } as Record<string, unknown> | null,
   availableOutlets: [] as AvailableOutlet[],
   requiresOutletSelection: false,
+  switchError: null as string | null,
   activeOrders: [] as Array<{ uniqueId: string; name: string; quantity: number }>,
   switchOutlet: (...args: unknown[]) => switchOutletMock(...args),
 }));
@@ -67,6 +68,7 @@ describe('OutletSwitcher & OutletPickerDialog (G43)', () => {
     };
     mockStoreState.availableOutlets = [...TWO_OUTLETS];
     mockStoreState.requiresOutletSelection = false;
+    mockStoreState.switchError = null;
     mockStoreState.activeOrders = [];
   });
 
@@ -118,11 +120,16 @@ describe('OutletSwitcher & OutletPickerDialog (G43)', () => {
   });
 
   it('keeps the picker open and reports a profile load failure', async () => {
-    switchOutletMock.mockRejectedValue(new Error('Profile refresh failed'));
+    switchOutletMock.mockImplementationOnce(async () => {
+      mockStoreState.switchError = 'Profile refresh failed';
+      throw new Error(mockStoreState.switchError);
+    });
     const onSwitched = vi.fn();
     const onOpenChange = vi.fn();
-    render(<OutletPickerDialog open mandatory onOpenChange={onOpenChange} onSwitched={onSwitched} />);
+    const picker = <OutletPickerDialog open mandatory onOpenChange={onOpenChange} onSwitched={onSwitched} />;
+    const view = render(picker);
     await userEvent.click(screen.getByRole('button', { name: /Pool Bar POS/i }));
+    view.rerender(<OutletPickerDialog open mandatory onOpenChange={onOpenChange} onSwitched={onSwitched} />);
     expect(await screen.findByText('Profile refresh failed')).toBeVisible();
     expect(onSwitched).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
