@@ -515,15 +515,24 @@ class TestOpeningEntryVisibility(LoadedSlice2):
         self.assert_scope_refused()
 
     def test_manager_outside_company_even_with_matching_branch(self):
-        get_value = self.frappe.db.get_value.side_effect
-
-        def lookup(doctype, name, field, **kwargs):
-            if (doctype, name, field) == ("Branch", "Main Branch", "company"):
-                return "Another Company"
-            return get_value(doctype, name, field, **kwargs)
-
-        self.frappe.db.get_value.side_effect = lookup
+        self.store.branches["Main Branch"].company = "Another Company"
         self.assert_scope_refused()
+
+    def test_unconfigured_branch_company_refused(self):
+        for company in (None, "", "   "):
+            with self.subTest(company=company):
+                self.store.branches["Main Branch"].company = company
+                self.assert_scope_refused()
+
+    def test_inaccessible_profiles_share_one_refusal_before_doc_load(self):
+        self.store.user_branches[self.store.current_user] = "Other Branch"
+        for name in ("Main Till", "Missing Till", "", "  ", None):
+            with self.subTest(name=name):
+                self.frappe.get_doc.reset_mock()
+                with self.assertRaises(PermissionDenied) as refusal:
+                    self.api.get_open_pos_opening_entries(name)
+                self.assertEqual(str(refusal.exception), "Not permitted to access this till.")
+                self.frappe.get_doc.assert_not_called()
 
 
 class TestTargetCloseContext(LoadedSlice2):
