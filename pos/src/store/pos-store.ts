@@ -524,7 +524,12 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     set({
       outletTarget: { owner, name: activeName }, posProfile: null, latestShift: undefined,
       requiresOutletSelection: !activeName, profileLoading: false, orderLoading: false,
+      ...(posted?.available_outlets?.length ? { availableOutlets: posted.available_outlets } : {}),
     });
+    // The session may already have changed. Drop the previous profile in both stores before any read.
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pos:outlet-selection-required'));
+    }
     if (!activeName) {
       if (!isCurrent()) return;
       // The write may have committed before the response failed. Never infer the session outlet.
@@ -535,7 +540,6 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }
       if (!isCurrent()) return;
       if (!activeName) {
-        window.dispatchEvent(new Event('pos:outlet-selection-required'));
         throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
       }
       set({ outletTarget: { owner, name: activeName } });
@@ -581,6 +585,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     await get().fetchPosProfile(!posted, posted);
     if (!isCurrent()) return;
     if (get().posProfile?.name !== activeName) throw new Error(t('outlets.switch_failed'));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile: activeName } }));
+    }
     await Promise.allSettled([
       get().fetchAvailableOutlets(),
       get().fetchMenuItems(),
@@ -590,11 +597,6 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     ]);
 
     if (!isCurrent()) return;
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('pos:outlet-switched', { detail: { posProfile: activeName } }),
-      );
-    }
     if (activeName !== posProfileName) throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
   },
 

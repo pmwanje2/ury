@@ -119,15 +119,13 @@ export const createConfigSlice: StateCreator<
     const { outletTarget, posProfile, availableOutlets } = usePOSStore.getState();
     const owner = getSessionUser();
     if (!outletTarget || outletTarget.owner !== owner || get().user?.name !== owner) return;
-    if (!outletTarget.name) {
-      ++configRequestId;
+    ++configRequestId;
+    if (!posProfile || !outletTarget.name || posProfile.name !== outletTarget.name) {
       set({ posProfile: null, requiresOutletSelection: true,
         availableOutlets: availableOutlets.length ? availableOutlets : get().availableOutlets,
         allowedRoles: [], hasAccess: false, error: null, isLoading: false });
       return;
     }
-    if (!posProfile || posProfile.name !== outletTarget.name) return;
-    ++configRequestId;
     set(profileConfig(posProfile));
     get().checkAccess();
   },
