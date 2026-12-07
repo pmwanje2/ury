@@ -377,6 +377,24 @@ class TestMultiOutletSwitcherAndBusinessDate(unittest.TestCase):
         api = _load_module("ury.ury_pos.api", "ury/ury_pos/api.py")
         return store, frappe, oc, api, query_report_mod
 
+    def test_strict_branch_resolution_preserves_nested_lookup_errors(self):
+        import ury.ury_pos as pos
+
+        store, frappe, context, api, _ = self._env()
+        store.branch_users["Pool Bar"] = []
+        frappe.cache.exists.return_value = 0
+        self.enterContext(patch.object(pos, "floor_pin", SimpleNamespace(_device=lambda: None), create=True))
+        permissions = sys.modules["frappe.core.doctype.user_permission.user_permission"]
+        for owner, method in ((frappe, "get_roles"), (permissions, "get_user_permissions"),
+                              (frappe, "get_meta"), (frappe.cache, "get_value"), (frappe.cache, "delete_value")):
+            store.cache_store[context._active_outlet_cache_key()] = "Revoked POS"
+            error = OSError("lookup unavailable")
+            with self.subTest(method=method), patch.object(owner, method, side_effect=error):
+                self.assertEqual(api.getBranch(), "Main Grill")
+                with self.assertRaises(RuntimeError) as failure:
+                    api.getBranch(strict_outlet=True)
+                self.assertIs(failure.exception.__cause__, error)
+
     def test_available_outlets_and_session_isolated_switching_without_user_permission_mutation(self):
         store, frappe, oc, api, _qr = self._env()
 

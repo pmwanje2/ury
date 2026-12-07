@@ -1,3 +1,4 @@
+import { clearPendingBillJobs } from './pending-bill-jobs';
 import { v4 as uuid } from 'uuid';
 
 const FLOOR_SESSION_MARKER = 'userAuth';
@@ -42,6 +43,7 @@ export function boundTabGeneration(): string | null | undefined {
 }
 
 export function revokeTabConfirmation(): void {
+  clearPendingBillJobs();
   try {
     sessionStorage.setItem(FLOOR_SESSION_MARKER, REVOKED);
     sessionStorage.removeItem(OBSERVED_GENERATION);
@@ -101,6 +103,7 @@ export function setFloorSessionMarker(user: string, recovery: boolean, generatio
 }
 
 export function clearTabConfirmation(): void {
+  clearPendingBillJobs();
   sessionStorage.removeItem(OBSERVED_GENERATION);
   sessionStorage.removeItem(FLOOR_SESSION_MARKER);
   sessionStorage.removeItem(RECOVERY_MARKER);

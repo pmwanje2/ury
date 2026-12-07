@@ -5,7 +5,7 @@ import frappe
 from frappe.model.document import Document
 
 from ury.brand import coded_message
-from ury.ury.printing.file_store import delete_job, get_job, list_all_jobs, save_job
+from ury.ury.printing.file_store import delete_job, get_job, list_all_jobs, read_job, save_job
 
 
 class URYPrintJob(Document):
@@ -17,7 +17,7 @@ class URYPrintJob(Document):
 
     def load_from_db(self):
         """Load job metadata from its JSON file into the document."""
-        data = get_job(self.name)
+        data = read_job(self.name)
 
         if not data:
             raise frappe.DoesNotExistError

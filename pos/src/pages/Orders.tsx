@@ -217,8 +217,20 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   );
   const posStore = usePOSStore();
   const openInvoice = selectedOrder?.status === 'Draft' || selectedOrder?.status === 'Unbilled' ? selectedOrder.name : undefined;
-  const bill = useBillPrint(openInvoice, posStore.posProfile?.name);
-  const printLabel = useBillLabel(openInvoice, posStore.posProfile?.name, bill.revision);
+  const bill = useBillPrint(openInvoice, posStore.posProfile?.name, owner);
+  const [deliveredBills, setDeliveredBills] = React.useState(0);
+  const printLabel = useBillLabel(openInvoice, posStore.posProfile?.name, bill.revision + deliveredBills);
+
+  function onBillPrinted(invoice: string) {
+    const time = formatFrappeDatetime(new Date());
+    const markPrinted = (row: POSInvoice) => row.name === invoice
+      ? {...row, invoice_printed: 1, custom_printing_time: row.custom_printing_time || time} : row;
+    useRootStore.setState(state => ({
+      selectedOrder: state.selectedOrder && markPrinted(state.selectedOrder),
+      orders: state.orders.map(markPrinted),
+    }));
+    setDeliveredBills(n => n + 1);
+  }
   const profileCurrency = posStore.posProfile?.currency;
   const enabledKeys = workstation(posStore.posProfile?.custom_workstation_layout, profileCurrency || '').keys;
   const selectedOrderCurrency = selectedOrder?.currency || profileCurrency;
@@ -340,7 +352,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     const check = (location.state as { floorPaymentCheck?: POSInvoice } | null)?.floorPaymentCheck;
     if (!check || !owner) return;
     navigate(location.pathname, { replace: true, state: null });
-    if (!check.invoice_printed || (check.branch && check.branch !== posStore.posProfile?.branch)) return;
+    if (!check.name || !isOrderEditable(check.status) || (check.branch && check.branch !== posStore.posProfile?.branch)) return;
     const branch = check.branch || posStore.posProfile?.branch;
     const payable = { ...check, branch };
     void selectOrder(payable).then((loaded) => { if (loaded) setShowPaymentDialog(true); });
@@ -1037,11 +1049,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
       if (canSplitBill) setShowSplitDialog(true);
       else showToast.error(t('checks.split_notice'));
     }
-    if (intent.action === 'pay') {
-      if (!Number(selectedOrder.invoice_printed) && !Number(posStore.posProfile?.enable_payment_without_printing) &&
-        !Number((posStore.posProfile as any)?.custom_enable_payment_without_printing)) showToast.error(t('errors.please_print_first'));
-      else setShowPaymentDialog(true);
-    }
+    if (intent.action === 'pay') setShowPaymentDialog(true);
   },[intent,selectedOrder,selectedOrderLoading,selectedOrderError,canSplitBill,consumeIntent]);
   const detailStatus = selectedOrder && cardStatus(selectedOrder);
   const detailPrintState = selectedOrder && printStateLabel(selectedOrder);
@@ -1820,17 +1828,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                 {isOrderEditable(selectedOrder.status) && (
                   <Button
                     className="min-h-11 flex-1"
-                    onClick={() => {
-                      const enablePaymentWithoutPrinting = Boolean(
-                        Number(posStore.posProfile?.enable_payment_without_printing) === 1 ||
-                        Number((posStore.posProfile as any)?.custom_enable_payment_without_printing) === 1
-                      );
-                      if (String(selectedOrder.invoice_printed) === '0' && !enablePaymentWithoutPrinting) {
-                        showToast.error(t('errors.please_print_first'));
-                        return;
-                      }
-                      setShowPaymentDialog(true);
-                    }}
+                    onClick={() => setShowPaymentDialog(true)}
                   >
                     {t('order.settle_bill')}
                   </Button>
@@ -1875,6 +1873,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
       {showPaymentDialog && selectedOrder && (
         <PaymentDialog
           order={selectedOrder}
+          onBillPrinted={onBillPrinted}
           onClose={() => setShowPaymentDialog(false)}
           grandTotal={selectedOrderTotals.grandTotal}
           roundedTotal={selectedOrderTotals.roundedTotal}

@@ -193,18 +193,17 @@ export async function printOrder({
   reason,
   reasonNote,
   skipStatusUpdate,
-}: PrintOrderParams): Promise<'qz' | 'network' | 'socket'> {
+}: PrintOrderParams): Promise<'qz' | 'network' | 'socket' | {pendingJobs: string[]}> {
   await assertOfflineActionAllowed('fiscal print');
   const { print_type, qz_host, print_format, printer, name, cashier, multiple_cashier, letter_head } = posProfile;
   const format = resolvePrintFormat({ custom_merged_pos_invoice: null }, printFormat || print_format);
   const auth = approvalToken || reason || reasonNote ? { approvalToken, reason, reasonNote } : undefined;
 
   if (print_type === 'network') {
-    if (cashier && !multiple_cashier) {
-      await networkPrint(orderId, printer as string, format as string, auth, name);
-    } else {
-      await selectNetworkPrinter(orderId, name, format, auth);
-    }
+    const jobs = cashier && !multiple_cashier
+      ? await networkPrint(orderId, printer as string, format as string, auth, name)
+      : await selectNetworkPrinter(orderId, name, format, auth);
+    if (jobs?.length) return {pendingJobs: jobs};
     return 'network';
   }
   if (!skipStatusUpdate) {

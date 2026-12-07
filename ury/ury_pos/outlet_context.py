@@ -28,17 +28,19 @@ ACTIVE_OUTLET_TTL_SECONDS = 8 * 60 * 60
 OUTLET_HEADER_NAME = "X-URY-POS-Profile"
 
 
-def _get_user_permissions_safe(user: str) -> dict[str, list[dict[str, Any]]]:
+def _get_user_permissions_safe(user: str, *, strict: bool = False) -> dict[str, list[dict[str, Any]]]:
     try:
         from frappe.core.doctype.user_permission.user_permission import get_user_permissions
 
         perms = get_user_permissions(user)
         return perms if isinstance(perms, dict) else {}
     except Exception:
+        if strict:
+            raise
         return {}
 
 
-def _session_sid() -> str:
+def _session_sid(*, strict: bool = False) -> str:
     session = getattr(frappe, "session", None)
     sid = getattr(session, "sid", None)
     if isinstance(sid, str) and sid.strip() and sid != "Guest":
@@ -52,17 +54,18 @@ def _session_sid() -> str:
                 if isinstance(cookie_sid, str) and cookie_sid.strip() and cookie_sid != "Guest":
                     return cookie_sid.strip()
         except RuntimeError:
-            pass
+            if strict:
+                raise
     return "default"
 
 
-def _active_outlet_cache_key(user: str | None = None, sid: str | None = None) -> str:
+def _active_outlet_cache_key(user: str | None = None, sid: str | None = None, *, strict: bool = False) -> str:
     resolved_user = user or getattr(getattr(frappe, "session", None), "user", None) or ""
-    resolved_sid = sid or _session_sid()
+    resolved_sid = sid or _session_sid(strict=strict)
     return f"ury:active_outlet:{resolved_user}:{resolved_sid}"
 
 
-def _header_pos_profile() -> str | None:
+def _header_pos_profile(*, strict: bool = False) -> str | None:
     request = getattr(frappe, "request", None)
     if request is None:
         return None
@@ -74,11 +77,13 @@ def _header_pos_profile() -> str | None:
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
     except RuntimeError:
+        if strict:
+            raise
         return None
     return None
 
 
-def _paired_tablet_profile() -> str | None:
+def _paired_tablet_profile(*, strict: bool = False) -> str | None:
     try:
         from ury.ury_pos import floor_pin
 
@@ -86,32 +91,51 @@ def _paired_tablet_profile() -> str | None:
         if device and device[0] and isinstance(getattr(device[0], "name", None), str):
             return device[0].name
     except Exception:
+        if strict:
+            raise
         return None
     return None
 
 
-def _get_cached_outlet(user: str | None = None) -> str | None:
+def _cached_outlet_exists(cache, key: str) -> bool:
+    # Frappe's get_value, delete_value and exists can suppress Redis connection errors.
+    # A direct EXISTS on the namespaced key confirms absence or propagates the outage.
+    return cache.execute_command("EXISTS", cache.make_key(key)) == 1
+
+
+def _get_cached_outlet(user: str | None = None, *, strict: bool = False) -> str | None:
     cache = getattr(frappe, "cache", None)
     if cache is None or not hasattr(cache, "get_value"):
+        if strict:
+            raise RuntimeError("Outlet cache unavailable")
         return None
-    val = cache.get_value(_active_outlet_cache_key(user))
+    key = _active_outlet_cache_key(user, strict=strict)
+    val = cache.get_value(key)
+    if strict and val is None and _cached_outlet_exists(cache, key):
+        raise RuntimeError("Unable to read the cached outlet")
     if isinstance(val, bytes):
-        val = val.decode("utf-8", errors="ignore")
+        val = val.decode("utf-8", errors="strict" if strict else "ignore")
     if isinstance(val, str) and val.strip():
         return val.strip()
     return None
 
 
-def _clear_cached_outlet(user: str | None = None) -> None:
+def _clear_cached_outlet(user: str | None = None, *, strict: bool = False) -> None:
     cache = getattr(frappe, "cache", None)
     if cache is not None and hasattr(cache, "delete_value"):
         try:
-            cache.delete_value(_active_outlet_cache_key(user))
+            key = _active_outlet_cache_key(user, strict=strict)
+            cache.delete_value(key)
+            if strict and _cached_outlet_exists(cache, key):
+                raise RuntimeError("Unable to clear the cached outlet")
         except Exception:
-            pass
+            if strict:
+                raise
+    elif strict:
+        raise RuntimeError("Outlet cache unavailable")
 
 
-def _is_supervisor(user: str) -> bool:
+def _is_supervisor(user: str, *, strict: bool = False) -> bool:
     if not user:
         return False
     if user == "Administrator":
@@ -120,6 +144,8 @@ def _is_supervisor(user: str) -> bool:
         roles = frappe.get_roles(user) or []
         return isinstance(roles, (list, tuple, set)) and "System Manager" in roles
     except Exception:
+        if strict:
+            raise
         return False
 
 
@@ -143,11 +169,13 @@ def _user_branch_memberships(user: str) -> set[str]:
     }
 
 
-def _opening_entry_has_business_date() -> bool:
+def _opening_entry_has_business_date(*, strict: bool = False) -> bool:
     try:
         meta = frappe.get_meta("POS Opening Entry")
         return bool(meta and meta.has_field("custom_business_date"))
     except Exception:
+        if strict:
+            raise
         return False
 
 
@@ -251,12 +279,12 @@ def _shift_z_print_format_installed() -> bool:
         return False
 
 
-def get_open_shifts_for_user(user: str | None = None) -> list[dict[str, Any]]:
+def get_open_shifts_for_user(user: str | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
     resolved_user = user or getattr(getattr(frappe, "session", None), "user", None)
     if not resolved_user or resolved_user == "Guest":
         return []
     fields = ["name", "pos_profile", "company", "branch", "user", "period_start_date", "posting_date", "status"]
-    if _opening_entry_has_business_date():
+    if _opening_entry_has_business_date(strict=strict):
         fields.append("custom_business_date")
     rows = frappe.get_all(
         "POS Opening Entry",
@@ -288,13 +316,13 @@ def get_profile_active_shift(pos_profile: str, user: str | None = None) -> dict[
     return own or rows[0]
 
 
-def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None = None) -> list[dict[str, Any]]:
+def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None = None, strict: bool = False) -> list[dict[str, Any]]:
     """Return every enabled POS Profile the user is authorized to use, fail-closed."""
     resolved_user = user or getattr(getattr(frappe, "session", None), "user", None)
     if not resolved_user or resolved_user == "Guest":
         return []
 
-    is_super = _is_supervisor(resolved_user)
+    is_super = _is_supervisor(resolved_user, strict=strict)
     if not is_super and cint(frappe.db.get_value("User", resolved_user, "enabled")) != 1:
         return []
 
@@ -325,15 +353,15 @@ def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None =
             if isinstance(parent, str) and isinstance(uname, str) and uname:
                 profile_users.setdefault(parent, set()).add(uname)
 
-    perms = _get_user_permissions_safe(resolved_user)
+    perms = _get_user_permissions_safe(resolved_user, strict=strict)
     company_perms = {p.get("doc") for p in (perms.get("Company") or []) if isinstance(p.get("doc"), str) and p.get("doc")}
     branch_perms = {p.get("doc") for p in (perms.get("Branch") or []) if isinstance(p.get("doc"), str) and p.get("doc")}
     profile_perms = {p.get("doc") for p in (perms.get("POS Profile") or []) if isinstance(p.get("doc"), str) and p.get("doc")}
     assigned_branches = _user_branch_memberships(resolved_user)
 
-    open_shifts = get_open_shifts_for_user(resolved_user)
+    open_shifts = get_open_shifts_for_user(resolved_user, strict=strict)
     open_by_profile = {row.get("pos_profile"): row for row in open_shifts if row.get("pos_profile")}
-    cached_active = _get_cached_outlet(resolved_user)
+    cached_active = _get_cached_outlet(resolved_user, strict=strict)
 
     outlets: list[dict[str, Any]] = []
     for p in profiles:
@@ -503,22 +531,23 @@ def _resolve_from_authorized_outlets(
     )
 
 
-def resolve_session_selected_branch(pos_profile: str | None = None, user: str | None = None) -> str | None:
+def resolve_session_selected_branch(pos_profile: str | None = None, user: str | None = None, *, strict: bool = False) -> str | None:
     """Return the branch of an explicitly selected / header / paired / session-cached / active-open-shift outlet.
 
     Returns None when no explicit, session, or single open-shift outlet selection exists so legacy
     `getBranch()` ambiguity checks remain untouched when a multi-branch user has not chosen an outlet.
+    In strict mode, lookup failures propagate so callers can retry before choosing a branch.
     """
     resolved_user = user or getattr(getattr(frappe, "session", None), "user", None)
     if not resolved_user or resolved_user == "Guest":
         return None
 
-    explicit = (pos_profile.strip() if isinstance(pos_profile, str) and pos_profile.strip() else None) or _header_pos_profile()
-    paired = _paired_tablet_profile() if not explicit else None
-    cached = _get_cached_outlet(resolved_user) if not explicit and not paired else None
+    explicit = (pos_profile.strip() if isinstance(pos_profile, str) and pos_profile.strip() else None) or _header_pos_profile(strict=strict)
+    paired = _paired_tablet_profile(strict=strict) if not explicit else None
+    cached = _get_cached_outlet(resolved_user, strict=strict) if not explicit and not paired else None
 
     candidate = explicit or paired or cached
-    outlets = get_authorized_outlets(resolved_user)
+    outlets = get_authorized_outlets(resolved_user, strict=strict)
     by_name = {o["pos_profile"]: o for o in outlets}
     if candidate:
         if candidate in by_name:
@@ -529,7 +558,7 @@ def resolve_session_selected_branch(pos_profile: str | None = None, user: str | 
                 frappe.PermissionError,
             )
         if cached:
-            _clear_cached_outlet(resolved_user)
+            _clear_cached_outlet(resolved_user, strict=strict)
 
     # Single open shift among authorized outlets resolves branch deterministically
     open_outlets = [o for o in outlets if o.get("has_open_shift")]

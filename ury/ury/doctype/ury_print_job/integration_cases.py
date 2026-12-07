@@ -1,18 +1,20 @@
 # Copyright (c) 2026, Tridz Technologies Pvt. Ltd. and Contributors
 # See license.txt
 
+import errno
 import os
 import shutil
 import tempfile
 import time
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from ury.ury.api.ury_print import get_print_job_status
 from ury.ury.doctype.ury_print_job.ury_print_job import URYPrintJob
-from ury.ury.printing.file_store import get_job
+from ury.ury.printing.file_store import get_job, read_job
 from ury.ury.printing.print_job_monitor import (
     get_due_print_jobs,
     register_print_job,
@@ -199,7 +201,21 @@ class TestURYPrintJob(FrappeTestCase):
         job_id = "PJ-API-001"
         register_print_job(self._sample_metadata(job_id))
 
-        result = get_print_job_status(job_id)
+        get_doc = frappe.get_doc
+        invoice = Mock()
+
+        def lookup(doctype, name, **kwargs):
+            if doctype == "POS Invoice" and name == "INV-TEST-001":
+                return invoice
+            return get_doc(doctype, name, **kwargs)
+
+        with patch.object(frappe, "get_doc", side_effect=lookup), patch(
+            "ury.ury_pos.api.check_pos_invoice_read_scope"
+        ) as scope:
+            result = get_print_job_status(job_id)
+        invoice.check_permission.assert_called_once_with("read")
+        scope.assert_called_once()
+        self.assertIs(scope.call_args.args[0], invoice)
 
         self.assertEqual(result["status"], "Success")
         self.assertEqual(result["print_job"]["name"], job_id)
@@ -212,6 +228,50 @@ class TestURYPrintJob(FrappeTestCase):
 
         self.assertEqual(result["status"], "Failure")
         self.assertIn("not found", result["message"])
+        self.assertEqual(result.get("code"), "JOB_NOT_FOUND")
+
+    def test_invalid_job_ids_match_missing_without_opening_a_file(self):
+        missing = get_print_job_status("PJ-MISSING")
+        self.assertEqual(missing.get("code"), "JOB_NOT_FOUND")
+        with tempfile.TemporaryDirectory() as root:
+            jobs = Path(root) / "jobs"
+            jobs.mkdir()
+            fixture = Path(root) / "fixture.json"
+            fixture.write_text("{}", encoding="utf-8")
+            (jobs / "linked.json").symlink_to(fixture)
+            fixture_id = fixture.with_suffix("")
+            invalid_ids = (str(fixture_id), os.path.relpath(fixture_id, jobs), ".", "..",
+                           "sub/file", r"sub\file", "linked")
+            with patch("ury.ury.printing.file_store.get_print_jobs_dir", return_value=str(jobs)):
+                for job_id in invalid_ids:
+                    with self.subTest(job_id=job_id), patch(
+                        "ury.ury.printing.file_store.open", side_effect=FileNotFoundError
+                    ) as file_open:
+                        self.assertEqual(get_print_job_status(job_id), missing)
+                        file_open.assert_not_called()
+
+    def test_hidden_job_id_is_missing_before_directory_lookup(self):
+        with patch("ury.ury.printing.file_store.get_print_jobs_dir", return_value=self.jobs_dir) as directory, patch(
+            "ury.ury.printing.file_store.open", side_effect=FileNotFoundError
+        ) as file_open:
+            self.assertIsNone(read_job(".hidden"))
+            directory.assert_not_called()
+            file_open.assert_not_called()
+
+    def test_directory_record_is_missing_but_storage_errors_propagate(self):
+        for code in (errno.EIO, errno.EACCES, errno.EPERM):
+            with self.subTest(code=code), patch("ury.ury.printing.file_store.open", side_effect=OSError(code, "error")):
+                with self.assertRaises(OSError) as exc:
+                    read_job("PJ-ERROR")
+                self.assertEqual(exc.exception.errno, code)
+        (Path(self.jobs_dir) / "PJ-DIRECTORY.json").mkdir()
+        self.assertIsNone(read_job("PJ-DIRECTORY"))
+
+    def test_job_store_io_failure_is_retryable(self):
+        with patch("ury.ury.printing.file_store.open", side_effect=OSError("temporarily unavailable")):
+            result = get_print_job_status("PJ-UNREADABLE")
+        self.assertEqual(result["status"], "Failure")
+        self.assertNotEqual(result.get("code"), "JOB_NOT_FOUND")
 
     def test_retained_jobs_are_listed_alongside_monitor_jobs(self):
         """Jobs whose file outlives monitor-zset membership are still listed."""

@@ -1,3 +1,4 @@
+import '../src/test/confirmed-bill';
 import { settledPage } from '../src/test/settled-page';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';

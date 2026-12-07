@@ -512,10 +512,26 @@ export interface InvoicePrintAuth {
   reasonNote?: string;
 }
 
+type PrinterReply = string | {status?: string; message?: string; tracking_disabled?: boolean;
+  print_job_id?: string; print_jobs?: PrinterReply[]};
+
+function pendingNetworkJobs(reply: PrinterReply) {
+  assertNetworkAcknowledgement(reply);
+  const jobs = typeof reply === 'object' && reply.print_jobs ? reply.print_jobs : [reply];
+  const pending: string[] = [];
+  for (const job of jobs) {
+    if (job === 'Success') return [];
+    if (!job || typeof job !== 'object' || job.status !== 'Success') continue;
+    if (job.tracking_disabled || !job.print_job_id) return [];
+    pending.push(job.print_job_id);
+  }
+  return pending;
+}
+
 export async function networkPrint(
   orderId: string, printer: string, printFormat: string, auth?: InvoicePrintAuth, posProfile?: string,
 ) {
-  const res = await call.post('ury.ury.api.ury_print.network_printing', {
+  const res = await call.post<{message: PrinterReply}>('ury.ury.api.ury_print.network_printing', {
     doctype: 'POS Invoice',
     name: orderId,
     printer_setting: printer,
@@ -525,7 +541,7 @@ export async function networkPrint(
     ...(auth?.reason ? { reason: auth.reason } : {}),
     ...(auth?.reasonNote ? { reason_note: auth.reasonNote } : {}),
   });
-  assertNetworkAcknowledgement(res?.message);
+  return pendingNetworkJobs(res?.message);
 }
 
 
@@ -535,7 +551,7 @@ export async function selectNetworkPrinter(
   printFormat?: string | null,
   auth?: InvoicePrintAuth,
 ) {
-  const res = await call.post('ury.ury.api.ury_print.select_network_printer', {
+  const res = await call.post<{message: PrinterReply}>('ury.ury.api.ury_print.select_network_printer', {
     invoice_id: orderId,
     pos_profile: posProfile,
     print_format: printFormat,
@@ -546,7 +562,7 @@ export async function selectNetworkPrinter(
   if (res?.message === null || res?.message === undefined) {
     throw new Error('No bill printer configured for this order. Please configure a bill printer in POS Profile or Room.');
   }
-  assertNetworkAcknowledgement(res.message);
+  return pendingNetworkJobs(res.message);
 }
 
 

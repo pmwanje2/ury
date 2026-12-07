@@ -449,18 +449,20 @@ def getMenuCourses():
     courses = frappe.get_all("URY Menu Course", filters={"disabled": 0}, fields=["name", "icon"])
     return [{"name": d.name, "label": _(d.name), "icon": d.icon} for d in courses]
 
-def _user_branch_assignments(pos_profile=None):
+def _user_branch_assignments(pos_profile=None, *, strict_outlet=False):
     selected_branch = None
     try:
         from ury.ury_pos import outlet_context
 
         selected_branch = outlet_context.resolve_session_selected_branch(
-            pos_profile=pos_profile, user=frappe.session.user
+            pos_profile=pos_profile, user=frappe.session.user, strict=strict_outlet
         )
     except _permission_error_types():
         raise
-    except Exception:
-        selected_branch = None
+    except Exception as exc:
+        if strict_outlet:
+            # Distinguish an unavailable outlet lookup from invalid branch assignments below.
+            raise RuntimeError("Unable to resolve the session outlet") from exc
 
     rows = frappe.db.sql("""
         SELECT b.name AS branch, a.room
@@ -495,8 +497,8 @@ def _user_branch_assignments(pos_profile=None):
 
 
 @frappe.whitelist()
-def getBranch(pos_profile=None):
-    return _user_branch_assignments(pos_profile=pos_profile)[0].get("branch")
+def getBranch(pos_profile=None, *, strict_outlet=False):
+    return _user_branch_assignments(pos_profile=pos_profile, strict_outlet=strict_outlet)[0].get("branch")
 
 @frappe.whitelist()
 def getBranchRoom():
@@ -734,8 +736,8 @@ def _invoice_item_shares(invoice):
     ).get("share") for row in invoice.items}
 
 
-def check_pos_invoice_read_scope(invoice):
-    user_branch = getBranch()
+def check_pos_invoice_read_scope(invoice, *, strict_outlet=False):
+    user_branch = getBranch(strict_outlet=strict_outlet)
     if invoice.branch and user_branch and invoice.branch != user_branch:
         frappe.throw(frappe._("Not permitted to view orders outside your active branch"), frappe.PermissionError)
 

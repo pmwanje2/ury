@@ -314,6 +314,30 @@ class SiteContracts(TestCase):
             self.assertEqual(order.get_order_invoice(self.prefix).name, printed)
             self.assertEqual(order.get_table_order_context(self.prefix)["order"]["name"], printed)
 
+    def test_floor_pay_excludes_previous_partys_printed_draft(self):
+        older, current = self.prefix + "-1", self.prefix + "-2"
+        with occupied_table_with_two_checks(self.prefix) as order:
+            frappe.db.set_value("URY Table", self.prefix, {
+                "custom_table_state": "Seated", "seating_checks": frappe.as_json([current]),
+            })
+            self.assertEqual(order.get_order_invoice(self.prefix, is_payment="Payments").name, older)
+            self.assertEqual(order.get_order_invoice(self.prefix, is_payment="Floor Pay").name, current)
+
+    def test_floor_pay_with_empty_roster_does_not_reopen_a_departed_check(self):
+        with occupied_table_with_two_checks(self.prefix) as order:
+            frappe.db.set_value("URY Table", self.prefix, "seating_checks", "[]")
+            with self.assertRaisesRegex(frappe.ValidationError, "No active order for this table"):
+                order.get_order_invoice(self.prefix, is_payment="Floor Pay")
+
+    def test_floor_pay_prefers_printed_sibling_of_current_seating(self):
+        older, printed = self.prefix + "-1", self.prefix + "-2"
+        with occupied_table_with_two_checks(self.prefix) as order:
+            frappe.db.set_value("POS Invoice", older, {"invoice_printed": 0, "custom_split_group": self.prefix})
+            frappe.db.set_value("POS Invoice", printed, {"invoice_printed": 1, "custom_split_group": self.prefix})
+            frappe.db.set_value("URY Table", self.prefix, "custom_table_state", "Check Printed")
+            self.assertEqual(order.get_order_invoice(self.prefix).name, older)
+            self.assertEqual(order.get_order_invoice(self.prefix, is_payment="Floor Pay").name, printed)
+
     def test_ungrouped_check_reports_current_print_state(self):
         from ury.ury_pos import api
         doc = self.delivered_draft()
