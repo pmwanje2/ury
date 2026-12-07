@@ -28,6 +28,7 @@ class ProductionScope(unittest.TestCase):
         self.enterContext(patch.object(frappe, "db", MagicMock())).sql.side_effect = sql
         self.session = self.enterContext(patch.object(frappe, "session", MagicMock()))
         self.session.user = "kitchen"
+        self.enterContext(patch("frappe.core.doctype.user_permission.user_permission.get_user_permissions", return_value={}))
         self.roles = self.enterContext(patch.object(frappe, "get_roles", return_value=["Restaurant Kitchen"]))
 
     def test_all_own_assignments_and_distinct_companies(self):
@@ -77,8 +78,11 @@ class InstalledKitchenScope(unittest.TestCase):
         self.enterContext(patch.object(frappe.local, "request", Request.from_values(method="POST"), create=True))
         prefix = "kds-" + uuid4().hex[:8]
         self.user = prefix + "@example.test"
-        row("User", name=self.user, email=self.user, enabled=1, user_type="System User")
-        row("Has Role", parenttype="User", parentfield="roles", parent=self.user, role="Restaurant Kitchen")
+        if not frappe.db.exists("Role", "Restaurant Kitchen"):
+            frappe.get_doc({"doctype": "Role", "role_name": "Restaurant Kitchen", "desk_access": 1}).insert()
+        user = frappe.get_doc({"doctype": "User", "email": self.user, "first_name": "Kitchen",
+                               "enabled": 1, "user_type": "System User", "send_welcome_email": 0}).insert()
+        user.add_roles("Restaurant Kitchen")
         self.c1, self.c2 = [row("Company", name=prefix + code, abbr=prefix[-6:] + code).name for code in ("a", "b")]
         self.b1, self.b2, self.b3 = [prefix + str(i) for i in range(1, 4)]
         self.units, self.kots, self.items, self.orders = {}, {}, {}, {}
@@ -152,6 +156,16 @@ class InstalledKitchenScope(unittest.TestCase):
             else:
                 self.assertEqual(display.expo_bump_order(*args)["served_kots"], [self.kots[branch]])
 
+    def test_selector_respects_effective_branch_permission(self):
+        frappe.set_user("Administrator")
+        frappe.db.delete("User Permission", {"user": self.user, "allow": "Branch", "for_value": self.b3})
+        frappe.clear_cache(user=self.user)
+        frappe.set_user(self.user)
+        self.assertEqual(display.get_production_units(self.c1, self.b3), [])
+        scope = display.get_production_scope()
+        self.assertEqual([branch["name"] for branch in scope["branches"]], [self.b1])
+        self.assertEqual([company["name"] for company in scope["companies"]], [self.c1])
+
     def test_company_restriction_on_assigned_branch(self):
         from ury.ury.api.test_receipt_station_boundaries import row
         from ury.ury.api.ury_kot_item_execution_service import serve_item_execution
@@ -160,6 +174,7 @@ class InstalledKitchenScope(unittest.TestCase):
         frappe.clear_cache(user=self.user)
         frappe.set_user(self.user)
         self.assertEqual(display.get_production_units(self.c1, self.b3), [])
+        self.assertEqual(display.get_production_scope(), {"companies": [], "branches": []})
         for action in (lambda: display.kot_list(self.units[self.b3]),
                        lambda: display.serve_kot(self.kots[self.b3]),
                        lambda: display.recall_kot(self.kots[self.b3]),
@@ -169,10 +184,9 @@ class InstalledKitchenScope(unittest.TestCase):
 
     def test_retry_after_assignment_revocation(self):
         from ury.ury.api.ury_kot_execution_service import start_execution
-        from ury.ury.api.test_receipt_station_boundaries import row
         # A writer can create the original execution even before the KDS-specific grant.
         frappe.set_user("Administrator")
-        row("Has Role", parenttype="User", parentfield="roles", parent=self.user, role="System Manager")
+        frappe.get_doc("User", self.user).add_roles("System Manager")
         frappe.clear_cache(user=self.user)
         frappe.set_user(self.user)
         self.assertEqual(start_execution(self.kots[self.b3], "start")["started_by"], self.user)
@@ -188,8 +202,7 @@ class InstalledKitchenScope(unittest.TestCase):
             self.assertEqual([r.line for r in display.list_held_kitchen_items(self.units[self.b3])], [self.b3 + "-held"])
 
         frappe.set_user("Administrator")
-        row("Has Role", parenttype="User", parentfield="roles", parent=self.user, role="System Manager")
-        row("Has Role", parenttype="User", parentfield="roles", parent=self.user, role="Accounts Manager")
+        frappe.get_doc("User", self.user).add_roles("System Manager", "Accounts Manager")
         row("User Permission", user=self.user, allow="Branch", for_value=self.b2, apply_to_all_doctypes=1)
         frappe.clear_cache(user=self.user)
         frappe.set_user(self.user)
@@ -214,7 +227,7 @@ class InstalledKitchenScope(unittest.TestCase):
         from ury.ury.api.ury_kot_item_execution_service import serve_item_execution
         from ury.ury.api.test_receipt_station_boundaries import row
         frappe.set_user("Administrator")
-        row("Has Role", parenttype="User", parentfield="roles", parent=self.user, role="System Manager")
+        frappe.get_doc("User", self.user).add_roles("System Manager")
         row("User Permission", user=self.user, allow="Branch", for_value=self.b2, apply_to_all_doctypes=1)
         frappe.db.set_value("URY KOT", self.kots[self.b2], "type", "Cancelled")
         frappe.clear_cache(user=self.user)
