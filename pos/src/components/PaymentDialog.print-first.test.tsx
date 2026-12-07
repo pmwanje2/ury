@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { renderHook, act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { call } from '@ury/core';
 import * as bills from '../lib/bill-print';
+import { useSettlementPrintState } from '../lib/use-bill-print';
+import * as printer from '../lib/print';
 import PaymentDialog from './PaymentDialog';
 import { usePOSStore } from '../store/pos-store';
 
@@ -277,5 +279,41 @@ it('unlocks Close and retries policy when an expired print job triggers a stalle
     expect(submit).toHaveTextContent(/Pay/);
     fireEvent.click(close);
     expect(props.onClose).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it('releases a stalled pre-dispatch reservation for a safe print and settle retry', async () => {
+  vi.mocked(bills.printBillGuarded).mockRestore();
+  const print = vi.spyOn(printer, 'printOrder').mockResolvedValue('network');
+  const stalled = pending<ReturnType<typeof response>>();
+  render(<PaymentDialog {...props} invoice="STALLED-PREFLIGHT" />);
+  const submit = await guided();
+  const close = screen.getByRole('heading', {level: 2}).parentElement!.querySelector('button')!;
+  fireEvent.click(screen.getByRole('checkbox'));
+  vi.mocked(call.get).mockReturnValueOnce(stalled.promise);
+  vi.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(submit));
+    expect(close).toBeDisabled();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(close).toBeEnabled();
+    expect(submit).toBeEnabled();
+    expect(document.body).toHaveTextContent(/try again/i);
+    expect(print).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(submit));
+    await act(async () => stalled.resolve(response(true)));
+    expect(print).toHaveBeenCalledOnce();
+    expect(call.post).toHaveBeenCalledWith(make, expect.anything());
+  } finally { vi.useRealTimers(); }
+});
+
+it('cancels the opening policy timer on unmount', () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(call.get).mockReturnValue(new Promise<never>(() => {}));
+    const view = renderHook(() => useSettlementPrintState('OPENING', 'Till'));
+    expect(vi.getTimerCount()).toBe(1);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });
