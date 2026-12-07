@@ -198,6 +198,7 @@
     "failed": "Could not update kitchen timing. Reload the order and try again."
   },
   "common": {
+    "confirm": "Confirm",
     "close": "Close",
     "loading": "Loading...",
     "cancel": "Cancel",
@@ -365,6 +366,7 @@
     "name_seat": "Name S{{seat}}"
   },
   "order": {
+    "reprint_copy": "Reprint (copy #{{number}})",
     "retry_copy": "Retry copy",
     "check_copy": "Check / retry copy",
     "copy_retry_changed": "The pending copy or cashier session changed. Check the receipt before choosing Print copy.",

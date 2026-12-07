@@ -29,6 +29,8 @@ export interface ManagerApprovalResult {
 }
 
 export interface ManagerApprovalProps {
+  approverMode?: 'manager';
+  reasons?: OverrideReason[];
   open: boolean;
   posProfile: string;
   privilege: string;
@@ -55,22 +57,29 @@ function normalizeReference(ref: ManagerApprovalProps['reference']): { doctype: 
   };
 }
 
-export default function ManagerApproval({
-  open,
-  posProfile,
-  privilege,
-  title,
-  summaryLines,
-  reference,
-  claim,
-  percent,
-  amount,
-  privilegeGroup,
-  requireReason,
-  idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
-  onApproved,
-  onCancel,
-}: ManagerApprovalProps) {
+export type SelfApprovalProps = Omit<ManagerApprovalProps, 'approverMode' | 'onApproved'> & {
+  approverMode: 'self';
+  onApproved: (result: {reason: string; reasonNote?: string}) => void;
+};
+
+export default function ManagerApproval(props: ManagerApprovalProps | SelfApprovalProps) {
+  const {
+    open,
+    posProfile,
+    privilege,
+    title,
+    summaryLines,
+    reference,
+    claim,
+    percent,
+    amount,
+    privilegeGroup,
+    requireReason,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    onCancel,
+    reasons: suppliedReasons,
+  } = props;
+  const self = props.approverMode === 'self';
   const refObj = useMemo(() => normalizeReference(reference), [reference]);
   const presetReason = typeof claim?.reason === 'string' ? claim.reason.trim() : '';
 
@@ -96,10 +105,10 @@ export default function ManagerApproval({
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showReasonPicker = useMemo(() => {
-    if (requireReason === true) return true;
+    if (self || requireReason === true) return true;
     if (requireReason === false) return false;
     return policyRequiresReason && !presetReason;
-  }, [requireReason, policyRequiresReason, presetReason]);
+  }, [self, requireReason, policyRequiresReason, presetReason]);
 
   const selectedReasonObj = useMemo(
     () => reasons.find((r) => r.code === selectedReasonCode) ?? null,
@@ -204,7 +213,7 @@ export default function ManagerApproval({
     setLoading(true);
 
     Promise.all([
-      listApprovers({
+      self ? [] : listApprovers({
         posProfile,
         privilege,
         referenceName: refObj.name || undefined,
@@ -212,7 +221,7 @@ export default function ManagerApproval({
         amount,
         privilegeGroup,
       }),
-      getPrivilegePolicy({
+      self ? null : getPrivilegePolicy({
         posProfile,
         privilege,
         percent,
@@ -227,10 +236,10 @@ export default function ManagerApproval({
           setSelectedApprover(approverRows[0].user);
         }
         const mustAskReason =
-          requireReason === true || (requireReason !== false && Boolean(policy?.requires_reason) && !presetReason);
+          self || requireReason === true || (requireReason !== false && Boolean(policy?.requires_reason) && !presetReason);
         setPolicyRequiresReason(Boolean(policy?.requires_reason));
         if (mustAskReason) {
-          const reasonRows = await listReasons(privilege);
+          const reasonRows = suppliedReasons ?? await listReasons(privilege);
           if (!cancelled) setReasons(reasonRows);
         }
       })
@@ -244,7 +253,7 @@ export default function ManagerApproval({
     return () => {
       cancelled = true;
     };
-  }, [open, loadAttempt, posProfile, privilege, refObj.name, percent, amount, privilegeGroup, requireReason, presetReason]);
+  }, [open, self, suppliedReasons, loadAttempt, posProfile, privilege, refObj.name, percent, amount, privilegeGroup, requireReason, presetReason]);
 
   // Idle timer lifecycle
   useEffect(() => {
@@ -258,14 +267,8 @@ export default function ManagerApproval({
     };
   }, [open, resetIdleTimer]);
 
-  const canSubmit =
-    !loading &&
-    !submitting &&
-    approvers.length > 0 &&
-    Boolean(selectedApprover) &&
-    pin.length >= MIN_PIN_LENGTH &&
-    pin.length <= MAX_PIN_LENGTH &&
-    isReasonValid;
+  const managerReady = Boolean(selectedApprover) && pin.length >= MIN_PIN_LENGTH && pin.length <= MAX_PIN_LENGTH;
+  const canSubmit = !loading && !submitting && !loadError && isReasonValid && (self || managerReady);
 
   const handleSubmit = useCallback(async () => {
     if (!canSubmit) return;
@@ -274,6 +277,11 @@ export default function ManagerApproval({
     setError(null);
     setShake(false);
 
+    if (props.approverMode === 'self') {
+      props.onApproved({ reason: selectedReasonCode || resolvedReasonText, reasonNote: reasonNote.trim() || undefined });
+      setSubmitting(false);
+      return;
+    }
     const submittedPin = pin;
     const finalClaim: Record<string, unknown> = { ...claim };
     if (showReasonPicker && resolvedReasonText) {
@@ -291,7 +299,7 @@ export default function ManagerApproval({
         claim: finalClaim,
       });
       setPin('');
-      onApproved({
+      props.onApproved({
         token: result.token,
         approverName: result.approver_name,
         approver: result.approver,
@@ -321,7 +329,8 @@ export default function ManagerApproval({
     selectedApprover,
     refObj.doctype,
     refObj.name,
-    onApproved,
+    props,
+    selectedReasonCode,
     needsNote,
     reasonNote,
   ]);
@@ -386,10 +395,10 @@ export default function ManagerApproval({
         return;
       }
 
-      if (/^[0-9]$/.test(event.key)) {
+      if (!self && /^[0-9]$/.test(event.key)) {
         event.preventDefault();
         pushDigit(event.key);
-      } else if (event.key === 'Backspace') {
+      } else if (!self && event.key === 'Backspace') {
         event.preventDefault();
         handleBackspace();
       } else if (event.key === 'Enter' && tag !== 'button') {
@@ -400,7 +409,7 @@ export default function ManagerApproval({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, submitting, resetIdleTimer, handleClose, pushDigit, handleBackspace, handleSubmit]);
+  }, [open, self, submitting, resetIdleTimer, handleClose, pushDigit, handleBackspace, handleSubmit]);
 
   if (!open) return null;
 
@@ -440,9 +449,9 @@ export default function ManagerApproval({
             </div>
             <div className="min-w-0">
               <h2 id="manager-approval-title" className="text-base font-semibold leading-tight text-gray-900">
-                {title || t('manager_approval.title')}
+                {title || t(self ? 'manager_approval.reason' : 'manager_approval.title')}
               </h2>
-              <p className="mt-0.5 text-xs text-gray-600">{t('manager_approval.subtitle')}</p>
+              {!self && <p className="mt-0.5 text-xs text-gray-600">{t('manager_approval.subtitle')}</p>}
             </div>
           </div>
           <button
@@ -487,7 +496,7 @@ export default function ManagerApproval({
                 {t('common.retry')}
               </button>
             </div>
-          ) : approvers.length === 0 ? (
+          ) : !self && approvers.length === 0 ? (
             <div className="space-y-3">
               {summaryLines.length > 0 && (
                 <div className="space-y-0.5 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-start">
@@ -511,7 +520,7 @@ export default function ManagerApproval({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 lg:items-start lg:gap-5">
+            <div className={cn("grid grid-cols-1 gap-3", !self && "lg:grid-cols-2 lg:items-start lg:gap-5")}>
               {/* Left column: action context, manager selector, reason & error banner */}
               <div className="space-y-3">
                 {summaryLines.length > 0 && (
@@ -530,7 +539,7 @@ export default function ManagerApproval({
                 )}
 
                 {/* Approver selector */}
-                <div className="space-y-1.5">
+                {!self && <div className="space-y-1.5">
                   <label
                     htmlFor="manager-approval-approver"
                     className="block text-xs font-medium text-gray-700"
@@ -584,7 +593,7 @@ export default function ManagerApproval({
                       })}
                     </div>
                   )}
-                </div>
+                </div>}
 
                 {/* Reason picker (when privilege requires a reason) */}
                 {showReasonPicker && (
@@ -660,7 +669,7 @@ export default function ManagerApproval({
               </div>
 
               {/* Right column: masked PIN display & 3x4 touch PIN keypad (>=48px keys) */}
-              <div className="space-y-2.5">
+              {!self && <div className="space-y-2.5">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs text-gray-600">
                     <span>{t('manager_approval.pin_label')}</span>
@@ -720,7 +729,7 @@ export default function ManagerApproval({
                     <Delete className="h-5 w-5" aria-hidden="true" />
                   </button>
                 </div>
-              </div>
+              </div>}
             </div>
           )}
         </div>
@@ -742,7 +751,7 @@ export default function ManagerApproval({
             onClick={() => void handleSubmit()}
             disabled={!canSubmit}
           >
-            {submitting ? t('manager_approval.approving') : t('manager_approval.approve')}
+            {submitting ? t('manager_approval.approving') : t(self ? 'common.confirm' : 'manager_approval.approve')}
           </Button>
         </div>
       </div>

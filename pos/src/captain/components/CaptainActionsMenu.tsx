@@ -29,6 +29,7 @@ interface CaptainActionsMenuProps {
   onTransferTable?: () => void;
   showTransferCaptain?: boolean;
   onTransferCaptain?: () => void;
+  printLabel?: string;
   showPrintBill?: boolean;
   onPrintBill?: () => void;
   isPrintingBill?: boolean;
@@ -46,6 +47,7 @@ const CaptainActionsMenu = ({
   onTransferTable,
   showTransferCaptain = false,
   onTransferCaptain,
+  printLabel,
   showPrintBill = false,
   onPrintBill,
   isPrintingBill = false,
@@ -168,7 +170,7 @@ const CaptainActionsMenu = ({
               ) : (
                 <Receipt className="h-4 w-4 shrink-0" />
               )}
-              {t('captain.print_bill')}
+              {printLabel ?? t('captain.print_bill')}
             </Button>
           )}
           {showSplitBill && (

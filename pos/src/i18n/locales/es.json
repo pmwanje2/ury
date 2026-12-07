@@ -202,6 +202,7 @@
     "failed": "No se pudo actualizar el envío a cocina. Vuelve a cargar el pedido e inténtalo de nuevo."
   },
   "common": {
+    "confirm": "Confirmar",
     "close": "Cerrar",
     "loading": "Cargando...",
     "cancel": "Cancelar",
@@ -302,6 +303,8 @@
     "name_seat": "Nombrar S{{seat}}"
   },
   "order": {
+    "print_bill": "Imprimir cuenta",
+    "reprint_copy": "Reimprimir (copia n.º {{number}})",
     "print_receipt": "Imprimir copia",
     "retry_copy": "Reintentar copia",
     "check_copy": "Comprobar o reintentar copia",
