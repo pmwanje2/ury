@@ -449,13 +449,13 @@ def _unpair_device(expected_user, pin):
 		_not_permitted("The active session changed. Reload this browser.")
 	if not cookies.get(DEVICE_COOKIE):
 		return
-	if _central_login_enabled():
-		return _finish_unpair(cookies, user)
 	pairing = _signed_pairing()
 	device = None
 	if pairing:
 		paired_device, current_epoch = pairing
 		if not _enabled(paired_device[0]):
+			if user == "Guest" or not frappe.has_permission("POS Profile", "write", paired_device[0]):
+				_not_permitted("This tablet cannot be unpaired.")
 			return _finish_unpair(cookies, user)
 		if current_epoch:
 			device = paired_device

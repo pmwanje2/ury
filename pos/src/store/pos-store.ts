@@ -374,6 +374,8 @@ const calculateItemPrice = (item: OrderItem): number => {
 };
 
 let tableLoadRequestId = 0;
+let profileRequestId = 0;
+let outletGeneration = 0;
 
 export const usePOSStore = create<POSStore>((set, get) => ({
   menuItems: [],
@@ -484,6 +486,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     await setActiveOutlet(posProfileName);
     if (owner !== getSessionUser()) return;
 
+    const generation = ++outletGeneration;
     // Clear outlet-scoped browser caches so every panel reloads for the new outlet.
     const profileKey = ownedSessionKey('posProfile');
     if (profileKey) sessionStorage.removeItem(profileKey);
@@ -494,6 +497,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
     ++tableLoadRequestId;
     set({
+      posProfile: null,
+      latestShift: undefined,
       orderLoading: false,
       requiresOutletSelection: false,
       activeOrders: [],
@@ -525,6 +530,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     });
 
     await get().fetchPosProfile();
+    if (generation !== outletGeneration || owner !== getSessionUser()) return;
     await Promise.allSettled([
       get().fetchAvailableOutlets(),
       get().fetchMenuItems(),
@@ -533,6 +539,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       get().fetchCurrencySymbol(),
     ]);
 
+    if (generation !== outletGeneration || owner !== getSessionUser()) return;
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('pos:outlet-switched', { detail: { posProfile: posProfileName } }),
@@ -546,9 +553,11 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   }),
 
   fetchPosProfile: async () => {
+    const requestId = ++profileRequestId;
+    const owner = getSessionUser();
+    const isCurrent = () => requestId === profileRequestId && owner === getSessionUser();
     try {
       let currencySymbolHandled = false;
-      const owner = getSessionUser();
       const key = ownedSessionKey('posProfile');
       const cached = key && sessionStorage.getItem(key);
       if (cached) {
@@ -577,7 +586,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       const bootstrap = typeof getPosProfileOrSelection === 'function'
         ? await getPosProfileOrSelection()
         : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
-      if (owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
 
       if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
         if (key) sessionStorage.removeItem(key);
@@ -599,7 +608,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         console.error('Offline capture setup failed', offlineError);
       }
 
-      if (owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
       if (key) sessionStorage.setItem(key, JSON.stringify(combinedProfile));
       set({
         posProfile: combinedProfile,
@@ -613,6 +622,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         await get().fetchCurrencySymbol();
       }
     } catch (error) {
+      if (!isCurrent()) return;
       if (isLinkDown(error) && cachedOfflineProfile(getSessionUser()) && get().posProfile) {
         set({ profileLoading: false });
         return;
