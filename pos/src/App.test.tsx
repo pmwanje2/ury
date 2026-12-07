@@ -135,10 +135,16 @@ describe("App", () => {
   });
 
   it.each([
-    ["URY Cashier", 0], ["URY Captain", 0], ["URY Manager", 1], ["URY Admin", 1],
-    ["Manager", 1], ["System Manager", 1], ["Administrator", 1],
-  ] as const)("requests AI settings for %s the expected number of times", async (role, calls) => {
-    useRootStore.setState({ user: { name: "staff", roles: [role] } });
+    ["staff", ["URY Cashier"], 0],
+    ["staff", ["URY Captain"], 0],
+    ["staff", ["URY Manager"], 1],
+    ["staff", ["URY Admin"], 1],
+    ["staff", ["Manager"], 1],
+    ["staff", ["System Manager"], 1],
+    ["staff", ["Administrator"], 0],
+    ["Administrator", [], 1],
+  ] as const)("checks AI settings access for %s with roles %j", async (name, roles, calls) => {
+    useRootStore.setState({ user: { name, roles: [...roles] } });
     const errors = vi.spyOn(console, "error");
     await act(async () => { render(<App />); });
     expect(errors).not.toHaveBeenCalled();
