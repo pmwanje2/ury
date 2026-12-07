@@ -1,6 +1,6 @@
 """Floor sign-in after the site switches a paired tablet to central login."""
 
-from ury.ury_pos.test_floor_pin import Doc, FloorPinTestCase, Invalid, Unauthenticated
+from ury.ury_pos.test_floor_pin import Denied, Doc, FloorPinTestCase, Invalid, Unauthenticated
 
 
 class TestCentralLogin(FloorPinTestCase):
@@ -60,21 +60,15 @@ class TestCentralLogin(FloorPinTestCase):
 				self.assertIs(pad["paired"], False)
 				self.assertEqual(pad["social_logins"], [{"name": "maximus", "provider_name": "Central"}] if enabled else [])
 
-	def assert_guest_can_clear_cookie(self):
-		self.frappe.session.user = "Guest"
-		self.frappe.has_permission.reset_mock()
-		self.floor.unpair_device()
-		self.frappe.local.cookie_manager.set_cookie.assert_called_with(
-			"ury_floor_device", "", max_age=0, httponly=True, secure=True, samesite="Strict")
-		self.frappe.has_permission.assert_not_called()
-
-	def test_guest_can_clear_cookie_after_central_switch(self):
-		self.assert_guest_can_clear_cookie()
-
-	def test_guest_can_clear_cookie_after_profile_disables_pin(self):
-		self.frappe.get_system_settings.side_effect = None
-		self.profile.custom_floor_pin_login = 0
-		self.assert_guest_can_clear_cookie()
+	def test_central_unpair_refuses_guest_and_other_profile_writer(self):
+		self.frappe.local.cookie_manager.set_cookie.reset_mock()
+		self.frappe.has_permission.side_effect = lambda dt, permission, doc: doc == "Other POS"
+		for user in ("Guest", self.user):
+			with self.subTest(user=user):
+				self.frappe.session.user = user
+				self.refused("URY_FLOOR_PIN_NOT_PERMITTED", Denied, self.floor.unpair_device)
+				self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+				self.frappe.local.login_manager.logout.assert_not_called()
 
 	def test_local_mode_retains_floor_pairing(self):
 		self.frappe.get_system_settings.side_effect = None
@@ -83,7 +77,7 @@ class TestCentralLogin(FloorPinTestCase):
 		self.assertEqual(self.floor.get_floor_pad()["social_logins"], [])
 
 	def test_signed_in_stale_unpair_expires_cookie_audits_and_logs_out(self):
-		self.frappe.has_permission.side_effect = lambda *args: False
+		self.frappe.has_permission.side_effect = lambda dt, permission, doc: doc is self.profile and permission == "write"
 		for central, profile_pin in ((1, 1), (0, 0)):
 			with self.subTest(central=central, profile_pin=profile_pin):
 				self.frappe.get_system_settings.side_effect = None
@@ -93,7 +87,9 @@ class TestCentralLogin(FloorPinTestCase):
 				self.frappe.local.cookie_manager.set_cookie.reset_mock()
 				self.frappe.local.login_manager.logout.reset_mock()
 				self.audit.reset_mock()
+				self.frappe.has_permission.reset_mock()
 				self.floor.unpair_device(expected_user=user)
+				self.frappe.has_permission.assert_called_once_with("POS Profile", "write", self.profile)
 				self.frappe.local.cookie_manager.set_cookie.assert_called_once_with(
 					"ury_floor_device", "", max_age=0, httponly=True, secure=True, samesite="Strict")
 				self.frappe.local.login_manager.logout.assert_called_once_with()

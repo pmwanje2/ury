@@ -157,6 +157,40 @@ test('only a fresh profile can enable floor PIN pairing during cache revalidatio
   expect(usePOSStore.getState().posProfile?.floor_pin_login).toBe(true);
 });
 
+test('a successful outlet switch immediately drops the old pairing target even if refresh fails', async () => {
+  const old = { ...profiles[cashier], floor_pin_login: true };
+  usePOSStore.setState({ posProfile: old as NonNullable<ReturnType<typeof usePOSStore.getState>['posProfile']> });
+  client.call.post.mockResolvedValue({ message: { pos_profile: 'Till B' } });
+  let fail!: (error: Error) => void;
+  client.call.get.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+
+  const pending = usePOSStore.getState().switchOutlet('Till B');
+  await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
+  const refreshing = usePOSStore.getState().posProfile;
+  fail(new Error('Profile refresh failed'));
+  await pending;
+  expect(refreshing?.floor_pin_login).toBeFalsy();
+  expect(usePOSStore.getState().posProfile?.name).not.toBe(old.name);
+});
+
+test('a late profile from a previous switch cannot overwrite the current outlet or its cache', async () => {
+  const a = { ...profile('Till A'), floor_pin_login: true };
+  const b = { ...profile('Till B'), floor_pin_login: false };
+  client.call.post.mockResolvedValue({ message: {} });
+  let finish!: (value: { message: typeof a }) => void;
+  client.call.get.mockResolvedValueOnce({ message: { ...a, pos_profile: a.name } })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ message: { ...b, pos_profile: b.name } })
+    .mockResolvedValueOnce({ message: b });
+  const first = usePOSStore.getState().switchOutlet(a.name);
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  await usePOSStore.getState().switchOutlet(b.name);
+  finish({ message: a });
+  await first;
+  expect(usePOSStore.getState().posProfile).toMatchObject({ name: b.name, floor_pin_login: false });
+  expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: b.name, floor_pin_login: false });
+});
+
 test('v16 revalidates the current user cache without an identity request', async () => {
   session.user = trainee;
   sessionStorage.setItem(`posProfile:${trainee}`, JSON.stringify(profiles[trainee]));

@@ -70,6 +70,17 @@ test('a genuine transport outage falls back to the cached read', async () => {
   expect(await response.text()).toBe('Alice prior cached profile');
 });
 
+test('a full profile cached before the pairing guard cannot enable Pair offline', async () => {
+  const { get } = await worker();
+  const url = PROFILE + 'Full?pos_profile=Bar';
+  const body = JSON.stringify({ message: { name: 'Bar', floor_pin_login: true } });
+  await (await storage.open('ury-pos-reads')).put(url, ownedResponse(body, 'alice@ury.com'));
+  vi.stubGlobal('fetch', reply(503, 'unreachable'));
+  expect(await (await get(url)).json()).toEqual({ message: { name: 'Bar', floor_pin_login: false } });
+  vi.stubGlobal('fetch', reply(200, body));
+  expect(await (await get(url)).json()).toEqual(JSON.parse(body));
+});
+
 test('a fresh 200 replaces the cached read; errors are never cached', async () => {
   vi.stubGlobal('fetch', reply(200, 'Alice fresh profile'));
   const { get } = await worker();

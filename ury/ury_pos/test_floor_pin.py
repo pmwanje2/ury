@@ -443,6 +443,18 @@ class TestFloorPin(FloorPinTestCase):
 		self.assertIn("Floor tablet A", self.profile.add_comment.call_args.args[1])
 		self.assertIn(self.frappe.session.user, self.audit.call_args.args[0])
 
+	def test_disabled_floor_pin_unpair_refuses_guest_and_other_profile_writer(self):
+		api = self.pair()
+		self.profile.custom_floor_pin_login = 0
+		self.frappe.local.cookie_manager.set_cookie.reset_mock()
+		self.frappe.has_permission.side_effect = lambda dt, permission, doc: doc == "Other POS"
+		for user in ("Guest", self.user):
+			with self.subTest(user=user):
+				self.frappe.session.user = user
+				self.refused("URY_FLOOR_PIN_NOT_PERMITTED", Denied, api.unpair_device)
+				self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+				self.frappe.local.login_manager.logout.assert_not_called()
+
 	def test_revoked_cookie_requires_a_writable_profile(self):
 		api = self.pair()
 		self.profile.custom_floor_device_epoch = 1
