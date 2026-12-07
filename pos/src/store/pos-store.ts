@@ -737,6 +737,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       if (startup) startup.profileRequestId = profileRequestId;
       return loadingOutlet.promise;
     }
+    if (activeInitialization && activeInitialization !== startup) set(supersedeInitialization());
     const requestId = ++profileRequestId;
     if (startup) startup.profileRequestId = requestId;
     const isCurrent = () => generation === get().outletGeneration && requestId === profileRequestId && owner === getSessionUser();
