@@ -653,23 +653,23 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         });
       }
       if (!isCurrent()) return;
-      await get().fetchPosProfile(!posted, posted);
-      if (!isCurrent()) return;
-      if (get().posProfile?.name !== activeName) throw new Error(t('outlets.switch_failed'));
       if (activeName !== posProfileName) {
         restoredOutletError = extractOutletError(rejectedWrite?.error, t('outlets.switch_failed'));
         set({ switchError: restoredOutletError.message });
       }
+      await get().fetchPosProfile(!posted, posted);
+      if (!isCurrent()) return;
+      if (get().posProfile?.name !== activeName) throw new Error(t('outlets.switch_failed'));
       publishOutletProfile(activeName);
       await Promise.all([clearingCache, refreshOutletData(get())]);
 
       if (!isCurrent()) return;
     } catch (error) {
       if (isCurrent()) set(state => ({
-        switchError: extractOutletError(error, t('outlets.switch_failed')).message,
+        switchError: restoredOutletError ? state.switchError : extractOutletError(error, t('outlets.switch_failed')).message,
         profileRetryTarget: !state.posProfile && state.outletTarget?.name ? state.outletTarget : null,
       }));
-      throw error;
+      throw restoredOutletError ?? error;
     } finally {
       if (generation === get().outletGeneration) set({ switchingOutlet: null });
     }
