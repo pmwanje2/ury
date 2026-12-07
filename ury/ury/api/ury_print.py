@@ -66,16 +66,17 @@ def network_printing(
     approval_token=None,
     reason=None,
     reason_note=None,
+    pos_profile=None,
 ):
     return _network_print_internal(
         doctype, name, printer_setting, print_format, doc, no_letterhead,
-        approval_token=approval_token, reason=reason, reason_note=reason_note,
+        approval_token=approval_token, reason=reason, reason_note=reason_note, pos_profile=pos_profile,
     )
 
 
 def _network_print_internal(
     doctype, name, printer_setting, print_format=None, doc=None, no_letterhead=0,
-    *, approval_token=None, reason=None, reason_note=None, reprint_meta=None,
+    *, approval_token=None, reason=None, reason_note=None, pos_profile=None, reprint_meta=None,
 ):
     target = frappe.get_doc(doctype, name, for_update=True) if doctype == "POS Invoice" else frappe.get_doc(doctype, name)
     validate_print_permission(target)
@@ -87,14 +88,16 @@ def _network_print_internal(
             validate_efris_readiness(target, throw=True)
         doc = target
         if reprint_meta is None:
-            from ury.ury_pos.floor_actions import authorize_and_count_bill_print
+            from ury.ury_pos.floor_actions import authorize_and_count_bill_print, resolve_bill_print_profile
+
+            pos_profile = resolve_bill_print_profile(target, pos_profile)
 
             reprint_meta = authorize_and_count_bill_print(
                 name,
                 approval_token=approval_token,
                 reason=reason,
                 reason_note=reason_note,
-                pos_profile=getattr(doc, "pos_profile", None),
+                pos_profile=pos_profile,
                 defer_count=True, network_delivery=True, invoice_doc=target,
             )
         if reprint_meta and reprint_meta.get("is_reprint"):
@@ -113,7 +116,7 @@ def _network_print_internal(
         if print_format:
             validate_pos_invoice_print_format(target, print_format)
         else:
-            pos_profile = getattr(doc, "pos_profile", None) or frappe.db.get_value("POS Invoice", name, "pos_profile")
+            pos_profile = pos_profile or getattr(doc, "pos_profile", None) or frappe.db.get_value("POS Invoice", name, "pos_profile")
             if pos_profile:
                 print_format = frappe.db.get_value("POS Profile", pos_profile, "print_format")
             default_meta_fmt = (

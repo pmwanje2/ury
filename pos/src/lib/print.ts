@@ -201,7 +201,7 @@ export async function printOrder({
 
   if (print_type === 'network') {
     if (cashier && !multiple_cashier) {
-      await networkPrint(orderId, printer as string, format as string, auth);
+      await networkPrint(orderId, printer as string, format as string, auth, name);
     } else {
       await selectNetworkPrinter(orderId, name, format, auth);
     }
