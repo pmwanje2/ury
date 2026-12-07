@@ -19,6 +19,8 @@ from ury.brand import coded_message
 from ury.ury_pos.privileged_auth import (
     DEFAULT_MANAGER_ROLES,
     _fallback_allows,
+    _get_override_module,
+    _profile_company,
     _is_valid_str,
     _table_exists,
     assert_not_efris_fiscalised,
@@ -89,29 +91,44 @@ def bill_print_decision(row, profile, history):
     }
 
 
+def _bill_print_claim(invoice, print_number):
+    return {"action": "reprint_open_bill", "invoice": invoice, "print_number": print_number}
+
+
+def _bill_print_approval(doc, decision):
+    if not decision["requires_approval"]:
+        return "none"
+    company = doc.company if _is_valid_str(doc.company) else _profile_company(doc.pos_profile)
+    if is_company_policy_active(company):
+        override = _get_override_module()
+        claim = _bill_print_claim(doc.name, decision["next_print_number"])
+        allowed = override is not None and override.may_perform_claim(
+            "reprint_bill", doc.pos_profile, doc.name, claim
+        )
+    else:
+        allowed = _fallback_allows(frappe.session.user, DEFAULT_MANAGER_ROLES)
+    return "self" if allowed else "manager"
+
+
 @frappe.whitelist(methods=["GET"])
 def bill_print_state(invoice: str):
+    from ury.ury_pos.api import check_pos_invoice_read_scope
     from ury.ury_pos.guest_check import bill_digest, delivery_history, legacy_print_count, print_required_for_settlement
 
     doc = frappe.get_doc("POS Invoice", invoice)
     doc.check_permission("read")
+    check_pos_invoice_read_scope(doc)
     history = delivery_history(invoice, bill_digest(doc), for_update=False)
     legacy_count = legacy_print_count(doc, for_update=False)
     if legacy_count:
         history.append({"delivered": 1, "copies_represented": legacy_count})
     decision = bill_print_decision(doc, _print_profile(doc.pos_profile), history)
-    approval = "none"
-    if decision["is_reprint"]:
-        self_allowed = not is_company_policy_active(doc.company) and _fallback_allows(
-            frappe.session.user, DEFAULT_MANAGER_ROLES
-        )
-        approval = "self" if self_allowed else "manager"
     return {
         "printed": bool(cint(doc.invoice_printed)),
         "next_print_number": decision["next_print_number"],
         "is_reprint": decision["is_reprint"],
         "requires_reason": decision["requires_approval"],
-        "approval": approval,
+        "approval": _bill_print_approval(doc, decision),
         "reasons": list_active_reasons("reprint_bill"),
         "settle_requires_print": print_required_for_settlement(doc),
     }
@@ -186,11 +203,7 @@ def authorize_and_count_bill_print(
             company=company,
             reference_doctype="POS Invoice",
             reference_name=invoice_name,
-            claim={
-                "action": "reprint_open_bill",
-                "invoice": invoice_name,
-                "print_number": next_print_number,
-            },
+            claim=_bill_print_claim(invoice_name, next_print_number),
             token=approval_token,
             reason=reason,
             reason_note=reason_note,

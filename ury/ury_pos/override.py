@@ -2460,6 +2460,23 @@ def consume(
     )
 
 
+def may_perform_claim(
+    privilege, pos_profile, reference_name, parsed_claim, *, percent=None, amount=None,
+    privilege_group=0, reference_doctype="POS Invoice",
+):
+    """Check the current user's rule and the claim's limits without authorizing the action."""
+    eff_pct = percent if percent is not None else _approval_percent(privilege, parsed_claim)
+    eff_amt = amount
+    if eff_amt is None and (profile := _get_profile(pos_profile)):
+        eff_amt = _claim_approval_amount(reference_doctype, reference_name, profile, privilege, parsed_claim)
+    eff_pg = privilege_group or cint(parsed_claim.get("privilege_group") or 0)
+
+    return may_perform(
+        frappe.session.user, pos_profile, privilege,
+        percent=eff_pct, amount=eff_amt, privilege_group=eff_pg,
+    )
+
+
 def require(
     privilege: str,
     pos_profile: str,
@@ -2481,15 +2498,9 @@ def require(
         )
 
     parsed_claim = _parse_claim(claim)
-    eff_pct = percent if percent is not None else _approval_percent(privilege, parsed_claim)
-    eff_amt = amount
-    if eff_amt is None and (profile := _get_profile(pos_profile)):
-        eff_amt = _claim_approval_amount(reference_doctype, reference_name, profile, privilege, parsed_claim)
-    eff_pg = privilege_group or cint(parsed_claim.get("privilege_group") or 0)
-
-    if may_perform(
-        frappe.session.user, pos_profile, privilege,
-        percent=eff_pct, amount=eff_amt, privilege_group=eff_pg,
+    if may_perform_claim(
+        privilege, pos_profile, reference_name, parsed_claim, percent=percent, amount=amount,
+        privilege_group=privilege_group, reference_doctype=reference_doctype,
     ):
         # P1 #7: Even when a manager acts alone, enforce server-side reason validation.
         _validate_reason(pos_profile, privilege, parsed_claim)
