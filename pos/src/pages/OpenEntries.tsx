@@ -69,6 +69,9 @@ function EntryList({ entries, loading, error, onClosed, requestedId }: EntryList
   const [selectedId, setSelected] = useState(requestedId);
   const selected = entries.find(entry => entry.name === selectedId);
 
+  const resolveTarget = !loading && !!requestedId && selectedId === requestedId && !selected;
+  const closingId = selected?.name ?? (resolveTarget ? requestedId : undefined);
+
   const formatDate = (dateString: string) => {
     try {
       const date = new Date(dateString);
@@ -89,7 +92,7 @@ function EntryList({ entries, loading, error, onClosed, requestedId }: EntryList
       <div className="max-w-6xl mx-auto">
         <h1 className="text-2xl font-semibold text-gray-900 mb-6">{t('open_entries.title')}</h1>
 
-        <Card className="bg-white border border-border">
+        {(!resolveTarget || entries.length > 0) && <Card className="bg-white border border-border">
           <CardContent className="p-6">
             {error ? (
               <div className="text-center py-8">
@@ -128,9 +131,10 @@ function EntryList({ entries, loading, error, onClosed, requestedId }: EntryList
               </div>
             )}
           </CardContent>
-        </Card>
-        {selected && <POSClosingDialog open key={selected.name} requiredOpeningId={selected.name} onOpenChange={open => { if (!open) setSelected(undefined); }}
-          onClosingSubmitted={() => { onClosed(selected.name); setSelected(undefined); }} />}
+        </Card>}
+        {closingId && <POSClosingDialog open key={closingId} requiredOpeningId={closingId} resolveTarget={resolveTarget}
+          onOpenChange={open => { if (!open) setSelected(undefined); }}
+          onClosingSubmitted={() => { onClosed(closingId); setSelected(undefined); }} />}
       </div>
     </div>
   );

@@ -2159,22 +2159,25 @@ def get_open_pos_opening_entries(pos_profile):
     supervisor-bypass convention used elsewhere (e.g. searchPosInvoice,
     fav_items).
     """
+    from ury.ury_pos.till_controls import _check_branch_company, _may_perform_till_privilege
+
     if not frappe.has_permission("POS Opening Entry", "read"):
         frappe.throw(_("Not permitted to view POS Opening Entries."), frappe.PermissionError)
 
     session_user = frappe.session.user
-    is_supervisor = session_user == "Administrator" or "System Manager" in frappe.get_roles()
+    is_system_manager = session_user == "Administrator" or "System Manager" in frappe.get_roles()
 
     try:
         session_branch = getBranch()
     except frappe.ValidationError:
-        if is_supervisor:
+        if is_system_manager:
             # Supervisors may not be mapped to a branch
             session_branch = None
         else:
             raise
 
-    profile_branch = frappe.db.get_value("POS Profile", pos_profile, "branch")
+    profile = frappe.get_doc("POS Profile", pos_profile)
+    profile_branch = profile.get("branch")
 
     if not profile_branch:
         frappe.throw(
@@ -2190,14 +2193,16 @@ def get_open_pos_opening_entries(pos_profile):
             frappe.PermissionError,
         )
 
+    _check_branch_company(session_branch, profile)
+    may_see_all = is_system_manager or _may_perform_till_privilege(session_user, profile, "close_other_till")
+
     filters = {
         "pos_profile": pos_profile,
         "status": "Open",
         "docstatus": 1,
     }
 
-    # Non-supervisors only see their own open entries
-    if not is_supervisor:
+    if not may_see_all:
         filters["user"] = session_user
 
     return frappe.get_all(
