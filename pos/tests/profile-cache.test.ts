@@ -726,6 +726,40 @@ test.each(['POS', 'root'])('a failed same-till full-profile refresh from %s revo
   expect(usePOSStore.getState().activeOrders).toEqual([draftTea]);
 });
 
+test.each(['forced refresh', 'app initialization'])('%s keeps the draft usable after a same-till 503', async caller => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  usePOSStore.setState({ activeOrders: [draftTea] });
+  const retained = { activeOrders: [draftTea], paymentModes: ['Till A Cash'] };
+  const full = 'ury.ury_pos.api.getPosProfileFull';
+  const unavailable = Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+  const read = client.call.get.getMockImplementation()!;
+  vi.mocked(fetch).mockClear();
+  client.call.get.mockClear();
+
+  await client.call.get.withImplementation(async (method, params) => {
+    if (method === full) throw unavailable;
+    return read(method, params);
+  }, async () => {
+    if (caller === 'forced refresh') {
+      await expect(usePOSStore.getState().fetchPosProfile(true)).rejects.toBe(unavailable);
+    } else {
+      await usePOSStore.getState().initializeApp();
+    }
+  });
+  expect(fetch).toHaveBeenCalled();
+  expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
+  expect.soft(usePOSStore.getState()).toMatchObject({
+    ...retained, posProfile: { name: 'Till A', floor_pin_login: false }, error: null,
+  });
+
+  usePOSStore.setState({ error: 'Previous profile error' });
+  await usePOSStore.getState().fetchPosProfile(true);
+  expect(usePOSStore.getState()).toMatchObject({
+    ...retained, posProfile: { name: 'Till A', floor_pin_login: true }, error: null,
+  });
+});
+
 test('a root-only retained profile loses pairing when its first scoped POS refresh fails', async () => {
   mockOutletReads();
   await useRootStore.getState().fetchPosProfile();
