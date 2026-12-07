@@ -394,6 +394,7 @@ class TestKdsExpoPriorityAllDayAndRecallWindow(unittest.TestCase):
 
         # Cross-branch user must be rejected.
         self.modules["ury.ury_pos.api"].getBranch.return_value = "Other Branch"
+        self.frappe.db.sql.return_value = [{"branch": "Other Branch"}]
         with self.assertRaises(self.frappe.PermissionError):
             set_prio("POS-INV-1", is_rush=1)
 

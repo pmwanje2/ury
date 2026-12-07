@@ -53,7 +53,13 @@ from ury.ury.api import ury_kot_execution_service as svc
 MODULE = "ury.ury.api.ury_kot_execution_service"
 
 
-class TestMarkReadyManagerOverrideGate(FrappeTestCase):
+class TicketPermissionFixture(FrappeTestCase):
+	def setUp(self):
+		super().setUp()
+		self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+
+
+class TestMarkReadyManagerOverrideGate(TicketPermissionFixture):
 	"""`mark_ready(..., manager_override=True)` must reject a non-manager
 	and allow a real manager through to the transition attempt."""
 
@@ -107,7 +113,7 @@ class TestMarkReadyManagerOverrideGate(FrappeTestCase):
 			mock_roles.assert_not_called()
 
 
-class TestBranchScopeGapFinding(FrappeTestCase):
+class TestBranchScopeGapFinding(TicketPermissionFixture):
 	"""Covers the branch-scope guard's own logic and, below, that it is
 	actually wired into `_transition()` -- see module docstring above for
 	the gap this closes."""
@@ -119,16 +125,15 @@ class TestBranchScopeGapFinding(FrappeTestCase):
 		helper."""
 		with patch(f"{MODULE}.frappe.session") as mock_session, \
 			patch(f"{MODULE}.frappe.get_roles", return_value=["Employee"]), \
-			patch(f"{MODULE}.frappe.db.sql", return_value=[{"branch": "Branch B"}]):
+			patch("ury.ury.api.ury_kot_display.authorized_kitchen_branches", return_value={"Branch B"}):
 			mock_session.user = "waiter@ury.test"
-			with self.assertRaises(svc.ExecutionError) as ctx:
+			with self.assertRaises(frappe.PermissionError):
 				svc._require_kot_branch_scope("Branch A", user="waiter@ury.test")
-			self.assertEqual(ctx.exception.reason_code, svc.BRANCH_SCOPE_MISMATCH)
 
 	def test_branch_scope_helper_allows_matching_branch(self):
 		with patch(f"{MODULE}.frappe.session") as mock_session, \
 			patch(f"{MODULE}.frappe.get_roles", return_value=["Employee"]), \
-			patch(f"{MODULE}.frappe.db.sql", return_value=[{"branch": "Branch A"}]):
+			patch("ury.ury.api.ury_kot_display.authorized_kitchen_branches", return_value={"Branch A"}):
 			mock_session.user = "waiter@ury.test"
 			svc._require_kot_branch_scope("Branch A", user="waiter@ury.test")  # must not raise
 
@@ -144,15 +149,15 @@ class TestBranchScopeGapFinding(FrappeTestCase):
 			patch(f"{MODULE}.frappe.get_roles", return_value=["Employee"]), \
 			patch(f"{MODULE}._find_prior_result", return_value=None), \
 			patch(f"{MODULE}._kot_scope", return_value=("Branch A", "Company A", None)), \
-			patch(f"{MODULE}.frappe.db.sql", return_value=[{"branch": "Branch B"}]):
+			patch("ury.ury.api.ury_kot_display.authorized_kitchen_branches", return_value={"Branch B"}):
 			mock_session.user = "waiter-in-branch-b@ury.test"
-			with self.assertRaises(svc.ExecutionError) as ctx:
+			with self.assertRaises(frappe.PermissionError):
 				svc.start_execution("KOT-0001", "idem-1")
-			self.assertEqual(ctx.exception.reason_code, svc.BRANCH_SCOPE_MISMATCH)
 
 	def test_transition_allows_caller_in_the_same_branch(self):
 		"""A caller whose active branch matches the KOT's branch is not
 		rejected by the guard and reaches the write path."""
+		frappe.clear_cache(doctype="URY KOT")
 		fake_doc = MagicMock()
 		fake_doc.as_dict.return_value = {"name": "UKE-0002", "state": svc.IN_PREPARATION}
 
@@ -165,7 +170,7 @@ class TestBranchScopeGapFinding(FrappeTestCase):
 			patch(f"{MODULE}._lock_execution_row", return_value=None), \
 			patch(f"{MODULE}.frappe.get_doc", return_value=fake_doc), \
 			patch(f"{MODULE}.append_audit"), \
-			patch(f"{MODULE}.frappe.db.sql", return_value=[{"branch": "Branch A"}]):
+			patch("ury.ury.api.ury_kot_display.authorized_kitchen_branches", return_value={"Branch A"}):
 			mock_session.user = "waiter-in-branch-a@ury.test"
 			result = svc.start_execution("KOT-0001", "idem-1")
 			self.assertEqual(result["name"], "UKE-0002")
