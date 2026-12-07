@@ -586,7 +586,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       
       await bindOfflineUser(startup.owner);
       if (!initializationIsCurrent(startup)) return;
-      const profileRead = get().fetchPosProfile(false, undefined, true, startup).then(() => true, error => {
+      const retrySelection = retry && get().requiresOutletSelection && !get().outletTarget?.name;
+      const profileRead = get().fetchPosProfile(retrySelection, undefined, true, startup).then(() => true, error => {
         if (hasConfirmedProfile(get())) return false; // Keep the usable profile and its tenders.
         profileError = profileErrorMessage(error);
         throw error;
@@ -754,6 +755,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const isCurrent = () => generation === get().outletGeneration && requestId === profileRequestId && owner === getSessionUser();
     const load = async () => {
       let liveTarget: OutletTarget | null = null;
+      let liveOutlets: AvailableOutlet[] | undefined;
       try {
         let currencySymbolHandled = false;
         const key = ownedSessionKey('posProfile');
@@ -821,12 +823,15 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             await changeOutlet(null, selection.outlets);
             return;
           }
+          liveOutlets = selection.outlets;
           liveTarget = { owner, name: live };
           profileName = live;
           reloadOutletData = live !== previousName || !get().posProfile;
           if (live !== previousName || (target && live !== target.name)) {
-            await changeOutlet(live);
+            await changeOutlet(live, liveOutlets);
             if (!isCurrent()) return;
+          } else if (get().posProfile?.name === live || !get().availableOutlets.length) {
+            set({ availableOutlets: liveOutlets });
           }
         }
         if (!profileName && storedProfile) {
@@ -891,6 +896,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({
           ...confirmOutlet(get(), owner, combinedProfile.name, previousName),
           ...recoveredProfileState(get(), owner, combinedProfile.name, requestId),
+          ...(liveOutlets && { availableOutlets: liveOutlets }),
           posProfile: combinedProfile,
           requiresOutletSelection: false,
           profileLoading: false,

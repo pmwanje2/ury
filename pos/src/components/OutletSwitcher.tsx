@@ -28,7 +28,9 @@ interface OutletPickerDialogProps {
 export function OutletRecovery({ user, outlets }: { user: string; outlets: AvailableOutlet[] }) {
   const target = usePOSStore(state => state.profileRetryTarget);
   const error = usePOSStore(state => state.error);
-  if (target?.owner === user && target.name) {
+  const retrying = usePOSStore(state => state.isRetrying);
+  const hasStoreChoices = usePOSStore(state => !!state.availableOutlets?.length);
+  if ((target?.owner === user && target.name) || retrying || (error && !outlets?.length && !hasStoreChoices)) {
     return error ? <POSLoadError error={error} /> : <Spinner message={t('common.loading')} />;
   }
   return <OutletPickerDialog open mandatory outlets={outlets} onOpenChange={() => {}} />;
