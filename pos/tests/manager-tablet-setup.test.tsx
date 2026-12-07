@@ -143,9 +143,11 @@ describe('POS Header manager tablet setup access', () => {
 
   it.each([[false, false], [true, true]])('hides pairing with floor PIN %s and central login %s', async (enabled, central) => {
     fixtures.pos.posProfile!.floor_pin_login = enabled;
-    vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: central });
+    vi.stubGlobal('floor_pad', { paired: false, has_paired_cookie: true, till_open: false, central_login: central });
+
     await openManagerMenu();
     expect(button(t('header.staff_pins'))).toBeDefined();
+    expect(button(t('header.unpair_browser')).disabled).toBe(false);
     expect(container.textContent).not.toContain(t('header.pair_tablet'));
   });
 
@@ -186,6 +188,15 @@ describe('Settings floor devices', () => {
     await openSettings();
     expect(button(t('header.pair_tablet')).disabled).toBe(!enabled);
     expect(container.textContent?.includes(t('pair_tablet.login_disabled'))).toBe(!enabled);
+  });
+
+  it.each([false, true])('keeps Unpair available after a policy change (central login %s)', async central => {
+    fixtures.pos.posProfile!.floor_pin_login = false;
+    vi.stubGlobal('floor_pad', { paired: false, has_paired_cookie: true, till_open: false, central_login: central });
+    await openSettings();
+    expect(button(t('header.unpair_browser')).disabled).toBe(false);
+    if (central) expect(container.textContent).not.toContain(t('header.pair_tablet'));
+    else expect(button(t('header.pair_tablet')).disabled).toBe(true);
   });
 
   it('hides the floor devices card under central login', async () => {

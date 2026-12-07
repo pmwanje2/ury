@@ -139,6 +139,24 @@ test('legacy unowned profile cache is discarded rather than used for the trainin
   expect(sessionStorage.getItem('posProfile')).toBeNull();
 });
 
+test('only a fresh profile can enable floor PIN pairing during cache revalidation', async () => {
+  const cached = { ...profiles[cashier], floor_pin_login: true };
+  sessionStorage.setItem(`posProfile:${cashier}`, JSON.stringify(cached));
+  let finish!: (value: { message: typeof cached }) => void;
+  client.call.get.mockResolvedValueOnce({ message: { ...cached, pos_profile: cached.name } })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+
+  const pending = usePOSStore.getState().fetchPosProfile();
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  const hydrated = usePOSStore.getState().posProfile;
+  finish({ message: cached });
+  await pending;
+
+  expect(hydrated?.name).toBe(cached.name);
+  expect(hydrated?.floor_pin_login).toBeFalsy();
+  expect(usePOSStore.getState().posProfile?.floor_pin_login).toBe(true);
+});
+
 test('v16 revalidates the current user cache without an identity request', async () => {
   session.user = trainee;
   sessionStorage.setItem(`posProfile:${trainee}`, JSON.stringify(profiles[trainee]));
