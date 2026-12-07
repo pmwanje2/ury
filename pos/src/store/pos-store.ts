@@ -21,7 +21,7 @@ import { getCustomerGroups, getCustomerTerritories } from '../lib/customer-api';
 import { DEFAULT_ORDER_TYPE, OrderType } from '../data/order-types';
 import { getCheckSeatNames, parseSeatNames } from '../lib/seat-names';
 import { getTableOrder, TableOrder } from '../lib/order-api';
-import { getPaymentModes, getPaymentModeDetails, type PaymentModeConfig } from '../lib/payment-api';
+import { clearOutletPaymentModes, getPaymentModes, getPaymentModeDetails, type PaymentModeConfig } from '../lib/payment-api';
 import { beginOpenTableRead, openTableReadCurrent, rememberOpenTableCheck, forgetOpenTableCheck } from '../offline/open-table-checks';
 import { clearUnscopedProfileRead, offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { bindOfflineUser, cachedOfflineProfile, syncOfflineCapture } from '../pwa/register-offline';
@@ -392,6 +392,59 @@ let loadingOutlet: {
 } | undefined;
 let outletWrite: Promise<void> = Promise.resolve();
 
+function resetOutletData(): Partial<POSState> {
+  clearOutletPaymentModes();
+  sessionStorage.removeItem('menuCategories');
+  storage.removeItem('currencySymbol');
+  ++menuRequestVersion;
+  return {
+    paymentModes: [],
+    paymentModeDetails: {},
+    menuLoading: false,
+    menuUnavailableOffline: false,
+    categoriesDerived: false,
+    activeOrders: [],
+    activeSeat: 0,
+    selectedTable: null,
+    selectedRoom: null,
+    selectedAggregator: null,
+    tableOrder: null,
+    isUpdatingOrder: false,
+    editCustomer: null,
+    pendingErrorCorrects: [],
+    orderId: null,
+    originalSentItems: [],
+    orderComment: '',
+    seatNames: {},
+    loadedSeatNames: {},
+    dirtySeatNames: {},
+    guestLabel: '',
+    noOfPax: 1,
+    lastModifiedTime: null,
+    menuItems: [],
+    categories: [],
+    selectedCategory: '',
+    activeServingPeriod: null,
+    activeTaxSummary: null,
+    activePriceList: null,
+    currencySymbol: null,
+    error: null,
+  };
+}
+
+function publishOutletProfile(posProfile: string) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile } }));
+  }
+}
+
+function refreshOutletData(state: POSStore) {
+  return Promise.allSettled([
+    state.fetchAvailableOutlets(), state.fetchMenuItems(), state.fetchCategories(),
+    state.fetchPaymentModes(), state.fetchCurrencySymbol(),
+  ]);
+}
+
 export const usePOSStore = create<POSStore>((set, get) => ({
   menuItems: [],
   categories: [],
@@ -528,6 +581,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       const profileKey = ownedSessionKey('posProfile');
       if (profileKey) sessionStorage.removeItem(profileKey);
       set({
+        ...(posted ? resetOutletData() : {}),
         outletTarget: { owner, name: activeName }, posProfile: null, latestShift: undefined,
         requiresOutletSelection: !activeName, profileLoading: false, orderLoading: false,
         ...(posted?.available_outlets?.length ? { availableOutlets: posted.available_outlets } : {}),
@@ -549,43 +603,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (!activeName) {
           throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
         }
-        set({ outletTarget: { owner, name: activeName } });
-      }
-
-      // A rejected write that left the same outlet active need not discard its open order.
-      if (posted || previousName !== activeName) {
-        const paymentKey = ownedSessionKey('payment_modes');
-        if (paymentKey) sessionStorage.removeItem(paymentKey);
-        sessionStorage.removeItem('menuCategories');
-        storage.removeItem('currencySymbol');
-
+        // Preserve the open order when the rejected write left its outlet active.
         set({
-          activeOrders: [],
-          activeSeat: 0,
-          selectedTable: null,
-          selectedRoom: null,
-          selectedAggregator: null,
-          tableOrder: null,
-          isUpdatingOrder: false,
-          editCustomer: null,
-          pendingErrorCorrects: [],
-          orderId: null,
-          originalSentItems: [],
-          orderComment: '',
-          seatNames: {},
-          loadedSeatNames: {},
-          dirtySeatNames: {},
-          guestLabel: '',
-          noOfPax: 1,
-          lastModifiedTime: null,
-          menuItems: [],
-          categories: [],
-          selectedCategory: '',
-          activeServingPeriod: null,
-          activeTaxSummary: null,
-          activePriceList: null,
-          currencySymbol: null,
-          error: null,
+          ...(previousName !== activeName ? resetOutletData() : {}),
+          outletTarget: { owner, name: activeName },
         });
       }
       if (!isCurrent()) return;
@@ -596,17 +617,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         restoredOutletError = extractOutletError(rejectedWrite?.error, t('outlets.switch_failed'));
         set({ switchError: restoredOutletError.message });
       }
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile: activeName } }));
-      }
-      await Promise.allSettled([
-        clearingCache,
-        get().fetchAvailableOutlets(),
-        get().fetchMenuItems(),
-        get().fetchCategories(),
-        get().fetchPaymentModes(),
-        get().fetchCurrencySymbol(),
-      ]);
+      publishOutletProfile(activeName);
+      await Promise.all([clearingCache, refreshOutletData(get())]);
 
       if (!isCurrent()) return;
     } catch (error) {
@@ -625,10 +637,11 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   }),
 
   fetchPosProfile: async (forceRefresh = false, switchProfile) => {
-    const { outletGeneration: generation, outletTarget } = get();
+    const { outletTarget, switchingOutlet } = get();
+    let generation = get().outletGeneration;
     const owner = getSessionUser();
-    const target = outletTarget?.owner === owner ? outletTarget : null;
-    if (target && !target.name) return;
+    let target = outletTarget?.owner === owner ? outletTarget : null;
+    if (target && !target.name && (!forceRefresh || switchingOutlet)) return;
     if (target && loadingOutlet?.target === target && loadingOutlet.generation === generation &&
         (!forceRefresh || loadingOutlet.forceRefresh)) {
       return loadingOutlet.promise;
@@ -639,7 +652,50 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       try {
         let currencySymbolHandled = false;
         const key = ownedSessionKey('posProfile');
-        const cached = !target && key && sessionStorage.getItem(key);
+        const previousName = target?.name ?? get().posProfile?.name;
+        let reloadOutletData = false;
+        let profileName = target?.name;
+        if (!switchingOutlet && (target || (forceRefresh && previousName))) {
+          // Other tabs share the server session. Only an ongoing switch has a confirmed target.
+          let live: string | null;
+          try {
+            live = await getLiveActiveOutlet();
+          } catch (error) {
+            if (!isCurrent()) return;
+            const offline = cachedOfflineProfile(owner);
+            if (isLinkDown(error) && offline?.name && offline.name === previousName) {
+              const profile = { ...offline, floor_pin_login: false };
+              if (key) sessionStorage.setItem(key, JSON.stringify(profile));
+              set({ posProfile: profile, profileLoading: false });
+              if (target) publishOutletProfile(offline.name);
+              return;
+            }
+            live = null;
+          }
+          if (!isCurrent()) return;
+          if (!live && target && !target.name) return;
+          profileName = live;
+          reloadOutletData = live !== previousName || !get().posProfile;
+          if (live !== previousName) {
+            target = { owner, name: live };
+            ++generation;
+            ++tableLoadRequestId;
+            if (loadingOutlet?.promise === promise) {
+              loadingOutlet.target = target;
+              loadingOutlet.generation = generation;
+            }
+            if (key) sessionStorage.removeItem(key);
+            set({
+              ...(live ? resetOutletData() : {}),
+              outletTarget: target, outletGeneration: generation, posProfile: null, latestShift: undefined,
+              requiresOutletSelection: !live, profileLoading: Boolean(live), orderLoading: false,
+            });
+            window.dispatchEvent(new Event('pos:outlet-selection-required'));
+            await clearUnscopedProfileRead();
+            if (!live || !isCurrent()) return;
+          }
+        }
+        const cached = !profileName && key && sessionStorage.getItem(key);
         if (cached) {
           const profile = JSON.parse(cached);
           if (profile && profile.country && 'custom_invoice_warning_time' in profile && !profileLacksDefaultCustomerConfig(profile) && profile.enable_payment_without_printing !== undefined) {
@@ -664,7 +720,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           set({ profileLoading: true, error: null });
         }
         const bootstrap = typeof getPosProfileOrSelection === 'function'
-          ? await getPosProfileOrSelection(switchProfile ?? target?.name ?? undefined, forceRefresh, cachedOfflineProfile(owner))
+          ? await getPosProfileOrSelection(switchProfile ?? profileName ?? undefined, forceRefresh, cachedOfflineProfile(owner))
           : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
         if (!isCurrent()) return;
 
@@ -701,7 +757,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         });
         get().applyAutoCustomer();
 
-        if (!currencySymbolHandled && !storage.getItem('currencySymbol')) {
+        if (reloadOutletData) {
+          publishOutletProfile(combinedProfile.name);
+          await refreshOutletData(get());
+        } else if (!currencySymbolHandled && !storage.getItem('currencySymbol')) {
           await get().fetchCurrencySymbol();
         }
       } catch (error) {
@@ -733,14 +792,17 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   },
 
   fetchCurrencySymbol: async () => {
+    const target = get().outletTarget;
     try {
       const currency = get().currency;
       const response = await getCurrencyInfo(currency);
+      if (target !== get().outletTarget) return;
       const symbol = currencyDisplaySymbol(currency, response.symbol);
       
       set({ currencySymbol: symbol });
       storage.setItem('currencySymbol', symbol);
     } catch (error) {
+      if (target !== get().outletTarget) return;
       console.error('Error fetching currency symbol:', error);
       const fb = currencyDisplaySymbol(get().currency);
       set({ currencySymbol: fb });
@@ -846,6 +908,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   },
 
   fetchCategories: async () => {
+    const target = get().outletTarget;
     try {
       // Serve the shared cache, then always revalidate: a list cached before the
       // menu had courses would otherwise hide them for the whole session.
@@ -859,6 +922,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (cached || offlineMenuReadFailed(error, get().posProfile)) return;
         throw error;
       }
+      if (target !== get().outletTarget) return;
       sessionStorage.setItem('menuCategories', JSON.stringify(courses));
       const categories = courses.length ? courses : categoriesFromItems(get().menuItems);
       set((state) => ({
@@ -866,12 +930,14 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         selectedCategory: keepSelection(state.selectedCategory, categories),
       }));
     } catch (error) {
+      if (target !== get().outletTarget) return;
       set({ error: 'Failed to load menu categories' });
       throw error;
     }
   },
 
   fetchPaymentModes: async () => {
+    const target = get().outletTarget;
     try {
       const owner = getSessionUser();
       let details: PaymentModeConfig[] = [];
@@ -880,9 +946,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         details = await getPaymentModeDetails();
         modes = details.map((row) => row.mode_of_payment);
       } catch {
+        if (target !== get().outletTarget || owner !== getSessionUser()) return;
         modes = await getPaymentModes();
       }
-      if (owner !== getSessionUser()) return;
+      if (target !== get().outletTarget || owner !== getSessionUser()) return;
       const detailsMap: Record<string, PaymentModeConfig> = {};
       for (const row of details) {
         if (row?.mode_of_payment) detailsMap[row.mode_of_payment] = row;

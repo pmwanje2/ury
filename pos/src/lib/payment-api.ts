@@ -1,4 +1,5 @@
 import { call, ownedSessionKey, getSessionUser } from '@ury/core';
+import { offlineShellActive } from '../pwa/register-offline';
 
 export interface PaymentModeConfig {
   mode_of_payment: string;
@@ -42,8 +43,20 @@ export interface PosFxRatesResponse {
   rates: Record<string, PosFxRateInfo>;
 }
 
+// A response started on the previous outlet must not repopulate either cache.
+let paymentGeneration = 0;
+
+export function clearOutletPaymentModes(): void {
+  ++paymentGeneration;
+  for (const field of ['payment_modes', 'payment_mode_details']) {
+    const key = ownedSessionKey(field);
+    if (key) sessionStorage.removeItem(key);
+  }
+}
+
 export const getPaymentModeDetails = async (forceRefresh = false): Promise<PaymentModeConfig[]> => {
   const owner = getSessionUser();
+  const generation = paymentGeneration;
   const detailsKey = ownedSessionKey('payment_mode_details');
   const namesKey = ownedSessionKey('payment_modes');
   if (!forceRefresh && detailsKey) {
@@ -57,9 +70,12 @@ export const getPaymentModeDetails = async (forceRefresh = false): Promise<Payme
     }
   }
 
-  const response = await call.get<PaymentModeResponse>('ury.ury_pos.api.getModeOfPayment');
+  // The worker's cached GET has no outlet in its key. After a switch, a cache miss
+  // must read live tenders before populating the new outlet's session entries.
+  const read = generation > 0 && offlineShellActive() ? call.post : call.get;
+  const response = await read<PaymentModeResponse>('ury.ury_pos.api.getModeOfPayment');
   const rows = Array.isArray(response?.message) ? response.message : [];
-  if (owner === getSessionUser()) {
+  if (generation === paymentGeneration && owner === getSessionUser()) {
     if (detailsKey) sessionStorage.setItem(detailsKey, JSON.stringify(rows));
     if (namesKey) sessionStorage.setItem(namesKey, JSON.stringify(rows.map((m) => m.mode_of_payment)));
   }
@@ -67,7 +83,6 @@ export const getPaymentModeDetails = async (forceRefresh = false): Promise<Payme
 };
 
 export const getPaymentModes = async (): Promise<string[]> => {
-  const owner = getSessionUser();
   const key = ownedSessionKey('payment_modes');
   const cached = key && sessionStorage.getItem(key);
   if (cached) {
@@ -76,9 +91,7 @@ export const getPaymentModes = async (): Promise<string[]> => {
 
   try {
     const rows = await getPaymentModeDetails(true);
-    const paymentModes = rows.map((mode) => mode.mode_of_payment);
-    if (key && owner === getSessionUser()) sessionStorage.setItem(key, JSON.stringify(paymentModes));
-    return paymentModes;
+    return rows.map((mode) => mode.mode_of_payment);
   } catch (error) {
     console.error('Failed to fetch payment modes:', error);
     throw error;
