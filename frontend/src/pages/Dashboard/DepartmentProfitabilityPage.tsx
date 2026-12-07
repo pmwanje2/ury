@@ -259,7 +259,6 @@ export const DepartmentProfitabilityPage: React.FC = () => {
             const baseProfitColumns: DataTableColumn<ProfitabilityRow>[] = [
               { key: 'department', header: __('Department') },
               { key: 'item_or_component', header: __('Item') },
-              { key: 'net_revenue', header: __('Net Revenue'), render: (row) => formatCurrency(row.net_revenue) },
             ];
             // A row's own reason (e.g. UNATTRIBUTED_COST) can differ from
             // the report-level banner above -- shown per row too so a mix
@@ -271,8 +270,9 @@ export const DepartmentProfitabilityPage: React.FC = () => {
                 render: (row) => (row.reason ? describeProfitabilityReason(row.reason) : '—'),
               });
             }
-            const costColumns: DataTableColumn<ProfitabilityRow>[] = canSeeCost(tier)
+            const financialColumns: DataTableColumn<ProfitabilityRow>[] = canSeeCost(tier)
               ? [
+                  { key: 'net_revenue', header: __('Net Revenue'), render: (row) => formatCurrency(row.net_revenue) },
                   { key: 'posted_cost', header: __('Posted Cost'), render: (row) => formatCurrency(row.posted_cost) },
                   { key: 'theoretical_cost', header: __('Theoretical Cost'), render: (row) => formatCurrency(row.theoretical_cost) },
                   {
@@ -290,7 +290,7 @@ export const DepartmentProfitabilityPage: React.FC = () => {
               : [];
             return (
               <DataTable
-                columns={[...baseProfitColumns, ...costColumns]}
+                columns={[...baseProfitColumns, ...financialColumns]}
                 rows={profitability.rows}
                 emptyMessage={__('No profitability data found.')}
               />

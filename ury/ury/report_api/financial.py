@@ -53,7 +53,7 @@ SUMMARY_FIELDS = [
 
 
 @frappe.whitelist()
-def get_daily_pnl(date, branch):
+def get_daily_pnl(date, branch: str | None = None):
 	"""Structured JSON view of a submitted "URY Daily P and L" document.
 
 	This is the one Wave 4 report that is NOT a Query Report — it's an
@@ -76,6 +76,9 @@ def get_daily_pnl(date, branch):
 	roles = set(frappe.get_roles(frappe.session.user))
 	if not branch_profitability_tier(roles, branch):
 		frappe.throw(frappe._("Not permitted to view branch profit and loss"), frappe.PermissionError)
+
+	if not branch or not branch.strip():
+		frappe.throw(frappe._("Branch is required"), frappe.ValidationError)
 
 	name = frappe.db.get_value(
 		"URY Daily P and L",

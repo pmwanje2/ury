@@ -49,7 +49,7 @@ posted_gross_profit / variance. It is never a zero.
 
     Cashier / Captain           -> denied outright (frappe.PermissionError).
     Chef / Production           -> operational quantities only; the
-                                    posted_cost/theoretical_cost/
+                                    net_revenue/posted_cost/theoretical_cost/
                                     posted_gross_profit/theoretical_gross_profit/
                                     variance keys are OMITTED from every row
                                     dict (not zeroed, not null -- absent).
@@ -90,7 +90,8 @@ DEPARTMENT_MANAGER_ROLES = {"Department Manager", "URY Department Manager"}
 BRANCH_MANAGER_ROLES = {"URY Manager"}
 FULL_ACCESS_ROLES = {"Finance", "Finance Manager", "URY Finance", "Inventory Manager", "System Manager"}
 
-COST_FIELDS = (
+FINANCIAL_FIELDS = (
+    "net_revenue",
     "posted_cost",
     "theoretical_cost",
     "posted_gross_profit",
@@ -153,7 +154,7 @@ def get_department_profitability(company, branch, service_date_or_period, depart
         except frappe.ValidationError:
             row["reason"] = MISSING_COST_ATTRIBUTION
             row["provisional"] = True
-            rows.append(_strip_cost_fields(row) if quantity_only else row)
+            rows.append(row)
             continue
 
         posted_cost = evidence_cost
@@ -162,7 +163,7 @@ def get_department_profitability(company, branch, service_date_or_period, depart
         if theoretical_cost is None:
             row["reason"] = MISSING_COST_ATTRIBUTION
             row["provisional"] = True
-            rows.append(_strip_cost_fields(row) if quantity_only else row)
+            rows.append(row)
             continue
 
         row.update(
@@ -185,7 +186,7 @@ def get_department_profitability(company, branch, service_date_or_period, depart
                 }
             )
 
-        rows.append(_strip_cost_fields(row) if quantity_only else row)
+        rows.append(row)
 
     result = {
         "company": company,
@@ -215,6 +216,11 @@ def get_department_profitability(company, branch, service_date_or_period, depart
             }
             for line in unattributed_revenue
         ]
+    if quantity_only:
+        for key in ("rows", "unattributed_revenue"):
+            for row in result.get(key, []):
+                for field in FINANCIAL_FIELDS:
+                    row.pop(field, None)
     return result
 
 
@@ -362,18 +368,6 @@ def _resolve_access(company, branch, department):
 
     # Unknown/unmapped role: fail closed rather than guess a tier.
     frappe.throw(_("Not permitted to access department profitability"), frappe.PermissionError)
-
-
-def _strip_cost_fields(row):
-    """Return a copy of `row` with every cost/profit key OMITTED (absent).
-
-    Never sets these keys to zero or None -- they are deleted entirely so a
-    quantity-only caller cannot infer cost data even from a null/zero value.
-    """
-    stripped = dict(row)
-    for field in COST_FIELDS:
-        stripped.pop(field, None)
-    return stripped
 
 
 # --- plan / revenue reads ----------------------------------------------------
