@@ -155,11 +155,11 @@ it.each(['delivered', 'timeout', 'failed', 'other terminal', 'superseded'])('tra
   } finally { vi.useRealTimers(); }
 });
 
-it('offers the updated bill when one sibling is superseded and the other is queued', async () => {
-  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: ['old', 'queued']});
+it('offers the updated bill when a superseded dispatch has no active sibling', async () => {
+  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: ['old', 'failed']});
   vi.mocked(call.get).mockImplementation(async (name, args) => name === method ? response(true) : {
     message: {status: 'Success', print_job: args.print_job_id === 'old'
-      ? {status: 'COMPLETED', delivery_outcome: 'superseded'} : {status: 'QUEUED'}},
+      ? {status: 'COMPLETED', delivery_outcome: 'superseded'} : {status: 'FAILED'}},
   });
   render(<PaymentDialog {...props} invoice="SIBLINGS" />);
   fireEvent.click(await guided());
@@ -171,15 +171,20 @@ it('offers the updated bill when one sibling is superseded and the other is queu
 });
 
 it.each([
-  {required: true, queuedSibling: false}, {required: false, queuedSibling: false},
-  {required: true, queuedSibling: true}, {required: false, queuedSibling: true},
-])('refreshes policy on job expiry (required=$required, queued sibling=$queuedSibling)', async ({required, queuedSibling}) => {
-  const invoice = `PRUNED-${required}-${queuedSibling}`;
+  {required: true, sibling: 'none'}, {required: false, sibling: 'none'},
+  {required: true, sibling: 'QUEUED'}, {required: false, sibling: 'PROCESSING'},
+  {required: false, sibling: 'unreachable'},
+])('refreshes policy after expiry once siblings finish ($required, $sibling)', async ({required, sibling}) => {
+  const invoice = `PRUNED-${required}-${sibling}`;
   let expired = false;
-  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: queuedSibling ? ['JOB', 'SIBLING'] : ['JOB']});
+  let siblingFinished = false;
+  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: sibling === 'none' ? ['JOB'] : ['JOB', 'SIBLING']});
   vi.mocked(call.get).mockImplementation(async (name, args) => {
     if (name === method) return response(expired ? required : true);
-    if (args.print_job_id === 'SIBLING') return {message: {status: 'Success', print_job: {status: 'QUEUED'}}};
+    if (args.print_job_id === 'SIBLING') {
+      if (!siblingFinished && sibling === 'unreachable') throw new Error('Status unavailable');
+      return {message: {status: 'Success', print_job: {status: siblingFinished ? 'FAILED' : sibling}}};
+    }
     if (!expired) throw Object.assign(new Error('Unavailable'), {httpStatus: 503});
     return {message: {status: 'Failure', code: 'JOB_NOT_FOUND'}};
   });
@@ -195,6 +200,13 @@ it.each([
     expect(submit).toBeDisabled();
     expired = true;
     await act(async () => fireEvent.click(check));
+    if (sibling !== 'none') {
+      expect(screen.getByRole('button', {name: 'Check print status'})).toBeEnabled();
+      expect(submit).toBeDisabled();
+      expect(vi.mocked(call.get).mock.calls.filter(([name]) => name === method)).toHaveLength(1);
+      siblingFinished = true;
+      await act(async () => fireEvent.click(check));
+    }
     expect(vi.mocked(call.get).mock.calls.filter(([name]) => name === method)).toHaveLength(2);
     expect(screen.queryByRole('button', {name: 'Check print status'})).toBeNull();
     expect(submit).toBeEnabled();

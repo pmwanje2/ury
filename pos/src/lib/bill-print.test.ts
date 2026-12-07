@@ -1,6 +1,6 @@
 import { call } from '@ury/core';
 import { afterEach, expect, it, vi } from 'vitest';
-import { printBillGuarded, type PrintPrompt } from './bill-print';
+import { printBillGuarded, trackedBillStatus, type PrintPrompt } from './bill-print';
 import type { PosProfileCombined } from './pos-profile-api';
 import { printOrder } from './print';
 
@@ -37,3 +37,26 @@ it.each(['delivered', 'changed again'] as const)(
     expect(print.mock.calls.map(([request]) => request.approvalToken)).toEqual(['token-for-copy-2', 'token-for-copy-3']);
   },
 );
+
+it.each([
+  ['delivered', 'superseded', 'delivered'],
+  ['delivered', 'PROCESSING', 'delivered'],
+  ['missing', 'delivered', 'delivered'],
+  ['PROCESSING', 'failed', 'pending'],
+  ['superseded', 'QUEUED', 'pending'],
+  ['missing', 'unreachable', 'pending'],
+  ['failed', 'missing', 'missing'],
+  ['failed', 'failed', 'failed'],
+])('combines sibling outcomes %s and %s as %s', async (first, second, expected) => {
+  vi.spyOn(call, 'get').mockImplementation(async (method, args) => {
+    if (method.endsWith('bill_print_state')) return {message: {printed: true, settle_requires_print: false,
+      next_print_number: 2, is_reprint: true, approval: 'none', requires_reason: false, reasons: []}};
+    const state = String(args?.print_job_id);
+    if (state === 'unreachable') throw new Error('Status unavailable');
+    if (state === 'missing') return {message: {status: 'Failure', code: 'JOB_NOT_FOUND'}};
+    const job = state === 'delivered' || state === 'superseded'
+      ? {status: 'COMPLETED', delivery_outcome: state} : {status: state.toUpperCase()};
+    return {message: {status: 'Success', print_job: job}};
+  });
+  await expect(trackedBillStatus('INV', 'Till', [first, second])).resolves.toBe(expected);
+});

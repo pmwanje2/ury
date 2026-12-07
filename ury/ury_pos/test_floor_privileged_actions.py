@@ -1047,6 +1047,29 @@ class TestFloorPrivilegedActions(unittest.TestCase):
                     self.assertEqual(self.ury_print.get_print_job_status(job.name, invoice=argument),
                                      {"status": "Failure", "message": "Unable to check print job status."})
 
+    def test_status_retries_paired_device_lookup_error_inside_real_outlet_resolver(self):
+        import ury.ury_pos as pos
+
+        context = _load_module("ury.ury_pos.outlet_context", "ury_pos/outlet_context.py")
+        invoice = self.h.add_invoice()
+        job = FakeDoc(name="JOB", invoice=invoice.name)
+        docs = {("URY Print Job", job.name): job, ("POS Invoice", invoice.name): invoice}
+        device = MagicMock(side_effect=OSError("pairing store unavailable"))
+        with (
+            patch.object(pos, "outlet_context", context, create=True),
+            patch.object(pos, "floor_pin", SimpleNamespace(_device=device), create=True),
+            patch.object(context, "get_authorized_outlets", return_value=[]),
+            patch.object(self.h.frappe, "get_doc", side_effect=lambda dt, name: docs[dt, name]),
+            patch.object(self.h.frappe, "logger", create=True),
+            patch.object(self.api, "getBranch", self.resolve_branch),
+            patch.object(self.h.frappe.db, "sql", return_value=[FakeDoc(branch=invoice.branch)]),
+        ):
+            self.assertEqual(self.api.getBranch(), invoice.branch)
+            device.assert_called_once_with()
+            result = self.ury_print.get_print_job_status(job.name, invoice=invoice.name)
+            self.assertEqual(result, {"status": "Failure", "message": "Unable to check print job status."})
+            self.assertEqual(device.call_count, 2)
+
     def test_job_status_without_selected_branch(self):
         invoice = self.h.add_invoice()
         job = FakeDoc(name="JOB", invoice=invoice.name)
