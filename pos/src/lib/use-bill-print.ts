@@ -2,7 +2,7 @@ import { isLinkDown } from '@ury/core';
 import { showToast } from '@ury/ui';
 import { t } from '../i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { billJobMessage, billPrintLabel, fetchBillPrintState, printBillGuarded, trackedBillStatus, withBillStatusDeadline, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
+import { BILL_READ_TIMEOUT_MS, billJobMessage, billPrintLabel, fetchBillPrintState, printBillGuarded, trackedBillStatus, withBillStatusDeadline, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
 import { billJobKey, pendingJobs, replaceJobs } from './pending-bill-jobs';
 import type { ManagerApprovalProps, SelfApprovalProps } from '../components/ManagerApproval';
 
@@ -108,8 +108,12 @@ export function useSettlementPrintState(invoice: string, profile: string) {
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     setStatus('loading');
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), BILL_READ_TIMEOUT_MS);
+    });
     try {
-      const state = profile && await fetchBillPrintState(invoice, profile);
+      const state = profile && await Promise.race([fetchBillPrintState(invoice, profile), deadline]);
       if (request !== sequence.current) return;
       if (!state || typeof state.settle_requires_print !== 'boolean' || typeof state.printed !== 'boolean') {
         setStatus('unavailable');
@@ -118,6 +122,8 @@ export function useSettlementPrintState(invoice: string, profile: string) {
       setStatus(state.settle_requires_print ? 'required' : 'ready');
     } catch (error) {
       if (request === sequence.current) setStatus(isLinkDown(error) ? 'offline' : 'unavailable');
+    } finally {
+      clearTimeout(timer!);
     }
   }, [invoice, profile]);
   useLayoutEffect(() => {

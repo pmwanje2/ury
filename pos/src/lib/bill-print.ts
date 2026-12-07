@@ -101,6 +101,8 @@ export const billJobMessage = {
 
 type BillJobStatus = keyof typeof billJobMessage | 'delivered';
 
+export const BILL_READ_TIMEOUT_MS = 5000;
+
 export async function withBillStatusDeadline(
   read: (current: () => boolean) => Promise<BillJobStatus>,
   active: () => boolean,
@@ -108,7 +110,7 @@ export async function withBillStatusDeadline(
   let finished = false;
   let timer: ReturnType<typeof setTimeout>;
   const deadline = new Promise<'pending'>(resolve => {
-    timer = setTimeout(() => resolve('pending'), 5000);
+    timer = setTimeout(() => resolve('pending'), BILL_READ_TIMEOUT_MS);
   });
   try {
     return await Promise.race([read(() => !finished && active()), deadline]);
