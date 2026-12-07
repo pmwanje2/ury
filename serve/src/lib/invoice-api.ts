@@ -240,12 +240,13 @@ export async function getInvoicePrintHtml(
   }
 }
 
-export async function networkPrint(orderId: string, printer: string, printFormat: string) {
+export async function networkPrint(orderId: string, printer: string, printFormat: string, posProfile?: string) {
   const response = await call.post('ury.ury.api.ury_print.network_printing', {
     doctype: 'POS Invoice',
     name: orderId,
     printer_setting: printer,
     print_format: printFormat,
+    pos_profile: posProfile,
   });
   return (response as { message?: unknown })?.message ?? response;
 }
@@ -260,8 +261,9 @@ export async function selectNetworkPrinter(orderId: string, posProfile: string, 
 }
 
 /** Socket / branch print station transport. Marks invoice printed server-side. */
-export async function printPosPage(orderId: string, printFormat: string) {
+export async function printPosPage(orderId: string, printFormat: string, posProfile?: string) {
   await call.post('ury.ury.api.ury_print.print_pos_page', {
+    pos_profile: posProfile,
     doctype: 'POS Invoice',
     name: orderId,
     print_format: printFormat,
