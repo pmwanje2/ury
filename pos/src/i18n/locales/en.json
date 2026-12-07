@@ -397,6 +397,16 @@
     "settle_bill": "Settle bill"
   },
   "payment": {
+    "bill_pending": "Bill queued. Waiting for the printer to confirm delivery.",
+    "check_print_status": "Check print status",
+    "bill_job_expired": "The print job record has expired. Check the bill before printing again.",
+    "bill_superseded": "This copy was superseded. Print the updated bill.",
+    "bill_job_failed": "The print job failed. Check the printer before printing again.",
+    "checking_bill": "Checking bill print status…",
+    "print_and_settle": "Print bill & settle",
+    "print_before_settle": "Print the bill before settling this check.",
+    "bill_not_delivered": "The bill was not delivered. Check the printer and try again.",
+    "retry_policy": "Retry",
     "account_amount": "On account: {{amount}}",
     "charge_account": "Charge to account",
     "credit_hold": "Credit hold",

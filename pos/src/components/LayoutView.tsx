@@ -7,7 +7,7 @@ import { getTableOrder, POSInvoice } from '../lib/order-api';
 import { getCombinedOrderTotals } from '../lib/invoice-api';
 import { Button, Input, Select, SelectItem } from '@ury/ui';
 import { t } from '../i18n';
-import { TABLE_STATE_STYLES } from './TableCard';
+import { canPayAtTable, TABLE_STATE_STYLES } from './TableCard';
 
 
 
@@ -269,39 +269,43 @@ const LayoutView: React.FC<Props> = ({ servers, reserved, onOpen, selectedRoom, 
 
     const roundedClass = shapeClasses[shapeLower as keyof typeof shapeClasses] || shapeClasses.rectangle;
 
+    const quickPay = !isEditMode && onOpen && onPay && canPayAtTable(table) && table.custom_table_state !== 'Check Printed';
     return (
-      <div
-        role="button" tabIndex={0} aria-label={`${table.name} · ${t(label)}`}
-        className={cn(baseClasses, roundedClass)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            if (!isEditMode && onOpen && table.custom_table_state !== 'Dirty') onOpen(table);
-            else setSelectedTable(table.name);
-          }
-        }}
-        style={style}
-        onMouseDown={(e) => {
-          if (!isEditMode && onOpen && table.custom_table_state !== 'Dirty') e.stopPropagation();
-          else handleMouseDown(e, table);
-        }}
-        onClick={() => { if (!isEditMode) onOpen?.(table); }}
-      >
-        <div className="text-center p-1 overflow-hidden pointer-events-none">
-          <div className="font-bold truncate px-1">{table.name}</div>
-          {servers?.[table.name] && <div className="text-xs">{servers[table.name]}</div>}
-          <div className="text-[10px] flex items-center justify-center gap-1 opacity-80">
-            <Icon className="w-3 h-3 shrink-0" aria-hidden />
-            <span>{t(label)}</span>
-          </div>
-        </div>
-        {isEditMode && (
-          <>
-            <div className="absolute -top-1 -end-1 bg-primary-500 text-white rounded-full p-0.5 shadow-sm">
-              <Move className="w-2 h-2" />
+      <div className={cn(baseClasses, roundedClass, 'flex-col')} style={style}>
+        <div
+          role="button" tabIndex={0} aria-label={`${table.name} · ${t(label)}`}
+          className="flex min-h-0 w-full flex-1 items-center justify-center"
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              if (!isEditMode && onOpen && table.custom_table_state !== 'Dirty') onOpen(table);
+              else setSelectedTable(table.name);
+            }
+          }}
+          onMouseDown={(e) => {
+            if (!isEditMode && onOpen && table.custom_table_state !== 'Dirty') e.stopPropagation();
+            else handleMouseDown(e, table);
+          }}
+          onClick={() => { if (!isEditMode) onOpen?.(table); }}
+        >
+          <div className="text-center p-1 overflow-hidden pointer-events-none">
+            <div className="font-bold truncate px-1">{table.name}</div>
+            {servers?.[table.name] && <div className="text-xs">{servers[table.name]}</div>}
+            <div className="text-[10px] flex items-center justify-center gap-1 opacity-80">
+              <Icon className="w-3 h-3 shrink-0" aria-hidden />
+              <span>{t(label)}</span>
             </div>
-          </>
-        )}
+          </div>
+          {isEditMode && (
+            <>
+              <div className="absolute -top-1 -end-1 bg-primary-500 text-white rounded-full p-0.5 shadow-sm">
+                <Move className="w-2 h-2" />
+              </div>
+            </>
+          )}
+        </div>
+        {quickPay && <button type="button" className="rounded border bg-background px-2 text-sm font-semibold"
+          onMouseDown={event => event.stopPropagation()} onClick={() => onPay(table)}>{t('floor.pay')}</button>}
       </div>
     );
   };
@@ -541,7 +545,7 @@ const LayoutView: React.FC<Props> = ({ servers, reserved, onOpen, selectedRoom, 
             {selectedTableData.custom_table_state === 'Dirty' && onMarkClean && (
               <Button className="min-h-11 w-full" onClick={() => onMarkClean(selectedTableData)}>{t('floor.mark_clean')}</Button>
             )}
-            {selectedTableData.custom_table_state === 'Check Printed' && onPay && (
+            {onPay && canPayAtTable(selectedTableData) && (
               <Button className="min-h-11 w-full" onClick={() => onPay(selectedTableData)}>{t('floor.pay')}</Button>
             )}
 

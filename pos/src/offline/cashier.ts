@@ -123,11 +123,11 @@ export function resolveOfflineTender(
 }
 
 export async function submitSettlementOfflineAware<T>({ profile, user, invoice, customer, table, cashier, owner,
-  clientOrderId, amount, due, modeOfPayment, reference, referenceDate, roomNumber, discount, tip, orderType, fiscalReceiptRequested = 1, serverOnly = false, confirmedOutage = false, onlineSettle }: {
+  clientOrderId, amount, due, modeOfPayment, reference, referenceDate, roomNumber, discount, tip, orderType, fiscalReceiptRequested = 1, serverOnly = false, confirmedOutage = false, queueOnly = false, localInvoice = false, onlineSettle }: {
   profile: OfflineProfile; user: OfflineUser; invoice: string; customer?: string; table?: string | null;
   cashier?: string; owner?: string; clientOrderId?: string | null; amount: number; due: number; modeOfPayment: string;
   reference?: string; referenceDate?: string; roomNumber?: string; discount?: number; tip?: number; orderType?: string;
-  serverOnly?: boolean; confirmedOutage?: boolean;
+  serverOnly?: boolean; confirmedOutage?: boolean; queueOnly?: boolean; localInvoice?: boolean;
   fiscalReceiptRequested?: 0 | 1;
   onlineSettle: (ids?: { clientOrderId: string; roundId: string }) => Promise<T>;
 }) {
@@ -144,6 +144,7 @@ export async function submitSettlementOfflineAware<T>({ profile, user, invoice, 
   const queueable = !serverOnly && !!kind && canSettleOffline(profile, user) && !(discount && discount > 0)
     && !(tip && tip > 0) && !exceedsHalo && Number.isFinite(due) && amount >= due - offlineTolerance(profile.currency);
   if (!queueable) {
+    if (queueOnly) throw new Error(t('offline.tender_not_allowed', {mode: modeOfPayment}));
     if (confirmedOutage) await assertOfflineActionAllowed('online invoice settlement');
     return { offline: false as const, response: await onlineSettle() };
   }
@@ -154,7 +155,7 @@ export async function submitSettlementOfflineAware<T>({ profile, user, invoice, 
     clientOrderId: existing?.client_order_id || clientOrderId || uuid(),
     roundId: existing?.rounds[existing.rounds.length - 1]?.round_id || uuid(),
   };
-  if (!confirmedOutage || navigator.onLine) {
+  if (!queueOnly && (!confirmedOutage || navigator.onLine)) {
     try {
       return { offline: false as const, response: await onlineSettle(ids) };
     } catch (error) {
@@ -168,6 +169,13 @@ export async function submitSettlementOfflineAware<T>({ profile, user, invoice, 
     ...(referenceDate ? { reference_date: referenceDate } : {}),
     ...(cleanedRoom ? { room_number: cleanedRoom } : {}),
   };
+  if (localInvoice) {
+    // settle() re-reads the entry under the outbox lock and checks its outstanding total.
+    if (!existing || existing.server_invoice || existing.client_order_id !== invoice) {
+      throw new Error(t('offline.invoice_mismatch'));
+    }
+    return {offline: true as const, entry: await queue.settle(existing.client_order_id, settlement)};
+  }
   if (existing && !existing.settlement && !existing.next_round) {
     const entry = await queue.settle(existing.client_order_id, settlement);
     return { offline: true as const, entry };

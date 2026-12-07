@@ -81,6 +81,7 @@ vi.mock("react-router-dom", () => ({
 // Mock core functions
 vi.mock("@ury/core", () => ({
   formatCurrency: (amount: number) => `Rs. ${amount}`,
+  derivePOSCapabilities: () => ({canSettlePayment: false}),
   canCaptainTransfer: vi.fn(() => false),
   isUserRestrictedFromTableOrders: vi.fn(() => false),
 }));

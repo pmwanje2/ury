@@ -529,10 +529,10 @@ def _current_table_check_filter(table_doc):
     return {"invoice_printed": 0}
 
 
-def _oldest_table_invoice(table, filters, *, prefer_unprinted=True):
+def _oldest_table_invoice(table, filters, *, print_order="asc"):
     order_by = "creation asc"
-    if prefer_unprinted and "invoice_printed" not in filters:
-        order_by = "invoice_printed asc, creation asc"
+    if print_order and "invoice_printed" not in filters:
+        order_by = f"invoice_printed {print_order}, creation asc"
     candidates = frappe.get_all(
         "POS Invoice",
         filters=filters,
@@ -2818,14 +2818,27 @@ def _resolve_or_create_pos_invoice(table, invoiceNo, order_type, is_payment, che
 
         branch, menu_name, restaurant = get_restaurant_and_menu_name(table)
         filters = {"docstatus": 0}
+        print_order = None if invoiceNo or is_payment == "Payments" else "asc"
         if invoiceNo:
             filters["name"] = invoiceNo
+        elif is_payment == "Floor Pay":
+            from ury.ury.api.seating_membership import table_checks
+
+            table_doc = frappe.get_doc("URY Table", table)
+            members = table_checks(frappe, table_doc) if cint(table_doc.occupied) else set()
+            if not members:
+                frappe.throw(_("No active order for this table"))
+            filters["name"] = ["in", sorted(members)]
+            if table_doc.custom_table_state == "Check Printed":
+                print_order = "desc"
         elif is_payment == "Printed":
             filters["invoice_printed"] = 1
         elif is_payment != "Payments" and not holds_until_settlement(branch):
             filters.update(_current_table_check_filter(frappe.get_doc("URY Table", table)))
 
-        invoice_name = _oldest_table_invoice(table, filters, prefer_unprinted=not invoiceNo and is_payment != "Payments")
+        invoice_name = _oldest_table_invoice(table, filters, print_order=print_order)
+        if not invoice_name and is_payment == "Floor Pay":
+            frappe.throw(_("No active order for this table"))
         if invoice_name:
             invoice = frappe.get_doc("POS Invoice", invoice_name)
             _enforce_read_permission(invoice)

@@ -205,19 +205,25 @@ describe('Orders visible cashier actions', () => {
     expect(pixels).toBeGreaterThanOrEqual(44);
   });
 
-  it('keeps the native printer and print-before-settlement guard', async () => {
+  it('keeps the native printer for an open check', async () => {
     state.order.invoice_printed = 0;
     const row = await renderOrders();
-    const settle = buttonIn(row, 'Settle bill');
     const print = buttonIn(row, 'Print bill');
-    expect(settle).toBeDefined();
     expect(print).toBeDefined();
-    await act(async () => settle!.click());
-    expect(container.querySelector('[role="dialog"]:not([hidden])')).toBeNull();
     await act(async () => print!.click());
     expect(printOrder).toHaveBeenCalledWith({
       orderId: 'POS-INV-1', posProfile: state.profile, printFormat: 'Bill',
     });
+  });
+
+  it('settles from Orders using the fresh bill policy', async () => {
+    state.order.invoice_printed = 0;
+    const row = await renderOrders();
+    const settle = buttonIn(row, 'Settle bill');
+    vi.mocked(call.get).mockClear();
+    await act(async () => settle!.click());
+    expect(document.querySelector('[data-testid="payment-submit-btn"]')).not.toBeNull();
+    expect(call.get).toHaveBeenCalledWith('ury.ury_pos.floor_actions.bill_print_state', {invoice: 'POS-INV-1', pos_profile: 'POS-1'});
   });
 
   it.each([

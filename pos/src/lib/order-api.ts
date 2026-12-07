@@ -87,11 +87,17 @@ export interface TableOrder {
  * @param table_no The table number to fetch the order for
  * @returns The order details and customer information if an active order exists
  */
+const tableOrderMethod = 'ury.ury.doctype.ury_order.ury_order.get_order_invoice';
+
+export function getFloorPaymentCheck(table: string) {
+  return call.get<TableOrder>(tableOrderMethod, {table, is_payment: 'Floor Pay'});
+}
+
 export async function getTableOrder(table_no: string, strict = false, payment = false): Promise<TableOrder> {
   try {
-    const res = await call.get('ury.ury.doctype.ury_order.ury_order.get_order_invoice', { 
+    const res = await call.get(tableOrderMethod, {
       table: table_no,
-      ...(payment ? { is_payment: 'Printed' } : {}),
+      ...(payment ? { is_payment: 'Payments' } : {}),
     });
     return res as TableOrder;
   } catch (error) {

@@ -255,7 +255,7 @@ describe("Orders Page", () => {
     expect(screen.getByText(/orders.pagination.next/i)).toBeInTheDocument();
   });
 
-  it("shows please_print_first error when invoice is not printed and enable_payment_without_printing is not enabled", () => {
+  it("opens the settlement preflight despite locally unprinted status", () => {
     mockPosStore.posProfile = { name: "POS-001", enable_payment_without_printing: 0 };
     mockRootStoreState.selectedOrder = {
       name: "ACC-PSINV-0001",
@@ -270,8 +270,7 @@ describe("Orders Page", () => {
     const paymentBtn = screen.getByRole("button", { name: "order.settle_bill" });
     fireEvent.click(paymentBtn);
 
-    expect(showToast.error).toHaveBeenCalledWith("errors.please_print_first");
-    expect(screen.queryByTestId("payment-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("payment-dialog")).toBeVisible();
   });
 
   it("opens payment dialog when invoice is not printed but enable_payment_without_printing is enabled", () => {
@@ -319,7 +318,6 @@ describe("Orders guest label", () => {
   it.each([
     ['Paid',null,'pay','checks.closed_notice'],
     ['Draft','Read failed','pay','checks.load_notice'],
-    ['Draft',null,'pay','errors.please_print_first'],
     ['Draft',null,'split','checks.split_notice'],
   ] as const)('rejects %s error=%s action=%s with a reason', (status,error,action,reason) => {
     mockRootStoreState.selectedOrder = {...order,status,invoice_printed:0};
@@ -336,8 +334,8 @@ describe("Orders guest label", () => {
     } finally { mockRootStoreState.selectedOrderError = null; }
   });
 
-  it('admits a register Pay request when this till permits payment before printing', () => {
-    mockPosStore.posProfile = {name: 'POS-001', enable_payment_without_printing: 1};
+  it('routes register Pay to the settlement preflight despite locally unprinted status', () => {
+    mockPosStore.posProfile = {name: 'POS-001', enable_payment_without_printing: 0};
     mockRootStoreState.selectedOrder = {...order, invoice_printed: 0};
     render(<Orders intent={{action: 'pay', invoice: order.name}} />);
     expect(screen.getByTestId('payment-dialog')).toBeVisible();

@@ -1,3 +1,4 @@
+import '../test/confirmed-bill';
 // The Pay guard composes two rules: a Room Charge waits for a verified room
 // (#114) and a short settlement is only for a named account (#109). Neither
 // rule may drop the other when both are configured on the same till.

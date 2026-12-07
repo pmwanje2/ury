@@ -44,6 +44,11 @@ interface TableCardProps {
   onResolveServiceRequest?: () => void;
 }
 
+export function canPayAtTable(table: Table) {
+  return table.is_take_away !== 1 && table.custom_table_state !== 'Dirty' &&
+    (table.occupied === 1 || table.custom_table_state === 'Check Printed');
+}
+
 const TableCard = ({
   table,
   isReserved = false,
@@ -234,10 +239,7 @@ const TableCard = ({
             {allowDirtySeating && <button type="button" className="min-h-11 flex-1 rounded-md border bg-background px-2 text-sm font-semibold"
               onClick={onNavigate}>{t('floor.seat_party')}</button>}
           </div>
-        ) : printed && onPay ? (
-          <button type="button" className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-md border bg-background px-2 text-sm font-semibold"
-            onClick={onPay}><CreditCard size={16} aria-hidden />{t('floor.pay')}</button>
-        ) : isOccupied ? (
+        ) : isOccupied && !(printed && onPay && canPayAtTable(table)) ? (
           <>
             <button
               onClick={onPreview}
@@ -265,6 +267,10 @@ const TableCard = ({
             </button>
           </>
         ) : null}
+        {onPay && canPayAtTable(table) && (
+          <button type="button" className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-md border bg-background px-2 text-sm font-semibold"
+            onClick={onPay}><CreditCard size={16} aria-hidden />{t('floor.pay')}</button>
+        )}
       </div>
       {serviceRequest?.status === 'Acknowledged' && onResolveServiceRequest && (
         <button

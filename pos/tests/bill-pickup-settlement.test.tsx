@@ -1,9 +1,14 @@
 import { act } from 'react';
+import { fireEvent, screen, within } from '@testing-library/react';
+import { usePOSStore } from '../src/store/pos-store';
+import * as bills from '../src/lib/bill-print';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { call, formatCurrency } from '@ury/core';
 import { initI18n } from '../src/i18n';
+import TablePage from '../src/pages/Table';
+import * as floor from '../src/lib/table-api';
 import Orders from '../src/pages/Orders';
 import { useRootStore } from '../src/store/root-store';
 
@@ -24,7 +29,13 @@ beforeEach(async () => {
   useRootStore.setState(useRootStore.getInitialState());
   branch = 'A'; linkedInvoice = invoice.name;
   splitRead = vi.fn(async () => ({ message: { group: null, current: invoice.name, invoices: [] } }));
-  vi.spyOn(call, 'post').mockRejectedValue(Error('No writes expected'));
+  vi.spyOn(call, 'post').mockImplementation(async method => {
+    if (method === 'ury.ury_pos.api.preview_order_totals') return {message: {
+      net_total: 65, discount_amount: 0, grand_total: 65, rounded_total: 65,
+      tax_rows: [], item_taxes: [], efris_warnings: [],
+    }};
+    throw Error(`Unexpected write: ${method}`);
+  });
   vi.spyOn(call, 'get').mockImplementation(async (method, args: any) => {
     if (method === 'ury.ury_pos.api.getBranch') return { message: branch };
     if (method === 'ury.ury_pos.api.getModeOfPayment') return { message: [{ mode_of_payment: 'Cash' }] };
@@ -49,7 +60,9 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await act(async () => root.unmount()); host.remove();
-  expect(call.post).not.toHaveBeenCalled(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+  const writes = vi.mocked(call.post).mock.calls.filter(([name]) => name !== 'ury.ury_pos.api.preview_order_totals');
+  expect(writes).toEqual([]);
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 async function render() { await act(async () => root.render(<MemoryRouter><Orders /></MemoryRouter>)); }
 async function click(el: HTMLElement | null | undefined) {
@@ -90,4 +103,112 @@ it('discards previous bill rows and a pending split lookup when Outstanding firs
   await act(async () => release({ message: { group: 'GROUP', invoices: [{ ...invoice, name: 'SPLIT-A' }] } }));
   expect(strip().textContent).not.toContain('SPLIT-A');
   expect(strip().textContent).toContain('Table B');
+});
+
+
+it.each(['Orders', 'floor'])('updates the unprinted %s check and list after print-only', async entry => {
+  invoice.invoice_printed = 0;
+  const previous = usePOSStore.getState();
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn(), posProfile: {name: 'Till', branch: 'A'} as typeof previous.posProfile});
+  const get = vi.mocked(call.get).getMockImplementation()!;
+  let delivered = false;
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
+    if (name.endsWith('.bill_print_state')) return {message: {printed: delivered, is_reprint: delivered,
+      next_print_number: delivered ? 2 : 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: !delivered}};
+    return get(name, args);
+  });
+  vi.spyOn(bills, 'printBillGuarded').mockImplementation(async () => { delivered = true; return true; });
+  try {
+    if (entry === 'Orders') {
+      await render();
+      await click(host.querySelector('h3[title="PRIMARY"]'));
+      await click([...host.querySelectorAll('button')].find(b => b.textContent === 'Settle bill'));
+    } else await act(async () => root.render(<MemoryRouter initialEntries={[{pathname:'/orders',state:{floorPaymentCheck: invoice}}]}><Orders /></MemoryRouter>));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).toHaveTextContent('Print bill & settle');
+    const tender = dialog!.querySelector<HTMLInputElement>('[data-testid="payment-amount-Cash"]')!;
+    fireEvent.change(tender, {target: {value:'75'}});
+    await click([...dialog!.querySelectorAll('button')].find(b => b.textContent === 'Print bill'));
+    expect(useRootStore.getState().selectedOrder?.invoice_printed).toBe(1);
+    expect(useRootStore.getState().orders.find(row => row.name === invoice.name)?.invoice_printed).toBe(1);
+    expect(tender).toHaveValue(75);
+    expect(dialog).toBeInTheDocument();
+    await click(dialog!.querySelector('button:has(svg.lucide-x)'));
+    expect(host).toHaveTextContent(/Reprint \(copy #2\)/i);
+  } finally { invoice.invoice_printed = 1; usePOSStore.setState(previous, true); }
+});
+
+
+it('retains the job printed from Orders when the cashier opens settlement', async () => {
+  const previous = usePOSStore.getState();
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn(),
+    posProfile: {name: 'Till', cashier: 'cashier', branch: 'A'} as typeof previous.posProfile});
+  const get = vi.mocked(call.get).getMockImplementation()!;
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
+    if (name.endsWith('.bill_print_state')) return {message: {printed: false, is_reprint: false,
+      next_print_number: 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: true}};
+    if (name.endsWith('.get_print_job_status')) return {message: {status:'Success', print_job: {status:'QUEUED'}}};
+    return get(name, args);
+  });
+  const print = vi.spyOn(bills, 'printBillGuarded').mockResolvedValue({pendingJobs:['ORDERS-JOB']});
+  try {
+    await render();
+    await click(host.querySelector('h3[title="PRIMARY"]'));
+    await click([...host.querySelectorAll('button')].find(b => b.textContent === 'Print bill'));
+    await click([...host.querySelectorAll('button')].find(b => b.textContent === 'Settle bill'));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await click([...dialog.querySelectorAll('button')].find(b => b.textContent === 'Check print status'));
+    expect(call.get).toHaveBeenCalledWith('ury.ury.api.ury_print.get_print_job_status',
+      expect.objectContaining({print_job_id:'ORDERS-JOB', invoice:'PRIMARY'}));
+    expect(dialog.querySelector('[data-testid="payment-submit-btn"]')).toBeDisabled();
+    expect(print).toHaveBeenCalledOnce();
+  } finally { usePOSStore.setState(previous, true); }
+});
+
+
+it.each([
+  ['cards', 'reseated'], ['layout', 'reseated'], ['cards', 'split'], ['layout', 'split'],
+])('opens the current check from %s for a %s table', async (view, seating) => {
+  const split = seating === 'split';
+  const older = {...invoice, name: 'OLDER', invoice_printed: split ? 0 : 1};
+  const current = {...invoice, invoice_printed: split ? 1 : 0};
+  const prior = usePOSStore.getState();
+  const base = {restaurant_room: 'Main', table_shape: 'Rectangle', is_take_away: 0} as const;
+  const occupied = {...base, name: 'Table A', occupied: 1, custom_table_state: split ? 'Check Printed' as const : 'Seated' as const, latest_invoice_time: '10:00:00'};
+  const empty = {...base, name: 'Empty', occupied: 0, latest_invoice_time: null};
+  vi.spyOn(floor, 'getRooms').mockResolvedValue([{name: 'Main', branch: 'A'}]);
+  vi.spyOn(floor, 'getTableCount').mockResolvedValue(3);
+  vi.spyOn(floor, 'getTables').mockResolvedValue([occupied, empty, {...occupied, name: 'Takeaway', is_take_away: 1}]);
+  vi.spyOn(floor, 'getBranchReservationSettings').mockResolvedValue(null);
+  useRootStore.getState().setUser({name: 'cashier', roles: ['URY Cashier']});
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn(),
+    posProfile: {name: 'Till', cashier: 'cashier', branch: 'A', role_allowed_for_billing: [{role: 'URY Cashier'}]} as typeof prior.posProfile});
+  const get = vi.mocked(call.get).getMockImplementation()!;
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
+    if (name.endsWith('.get_order_invoice')) return {message: args?.is_payment === 'Floor Pay' ? current : older};
+    if (name.endsWith('.searchPosInvoice')) return {message: {data: [older, current].filter(row => row.name === args?.query), next: false}};
+    if (name.endsWith('.bill_print_state')) return {message: {printed: !!current.invoice_printed, is_reprint: !!current.invoice_printed,
+      next_print_number: 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: !current.invoice_printed}};
+    return get(name, args);
+  });
+  invoice.invoice_printed = 0;
+  try {
+    await act(async () => root.render(<MemoryRouter initialEntries={['/tables']}><Routes>
+      <Route path="/tables" element={<TablePage />} /><Route path="/orders" element={<Orders />} />
+    </Routes></MemoryRouter>));
+    if (view === 'layout') {
+      await click(screen.getByRole('button', {name: 'Layout View'}));
+      expect(screen.getByRole('button', {name: /Empty · Available/i})).toBeVisible();
+      expect(screen.getByRole('button', {name: /Table A ·/})).toBeVisible();
+    } else {
+      const emptyCard = screen.getByText('Empty').closest('[role="button"]')!;
+      expect(within(emptyCard as HTMLElement).queryByRole('button', {name: 'Pay'})).toBeNull();
+    }
+    await act(async () => useRootStore.getState().setUser({name: 'server', roles: ['URY Captain']}));
+    expect(screen.queryByRole('button', {name: 'Pay'})).toBeNull();
+    await act(async () => useRootStore.getState().setUser({name: 'cashier', roles: ['URY Cashier']}));
+    await click(view === 'layout' && split ? screen.getByRole('button', {name: /Table A ·/}) : screen.getByRole('button', {name: 'Pay'}));
+    expect(useRootStore.getState().selectedOrder?.name).toBe(current.name);
+    expect(within(screen.getByRole('dialog')).getByRole('button', {name: split ? /^Pay / : 'Print bill & settle'})).toBeVisible();
+  } finally { invoice.invoice_printed = 1; usePOSStore.setState(prior, true); }
 });

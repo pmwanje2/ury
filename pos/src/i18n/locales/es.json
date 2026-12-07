@@ -321,6 +321,16 @@
     "order_actions": "Acciones del pedido"
   },
   "payment": {
+    "bill_pending": "Cuenta en cola. Esperando la confirmación de la impresora.",
+    "check_print_status": "Comprobar estado de impresión",
+    "bill_job_expired": "El registro de impresión ha caducado. Revisa la cuenta antes de volver a imprimirla.",
+    "bill_superseded": "Esta copia ha quedado desactualizada. Imprime la cuenta actualizada.",
+    "bill_job_failed": "La impresión falló. Revisa la impresora antes de volver a imprimir.",
+    "checking_bill": "Comprobando el estado de impresión de la cuenta…",
+    "print_and_settle": "Imprimir cuenta y cobrar",
+    "print_before_settle": "Imprime la cuenta antes de cobrar.",
+    "bill_not_delivered": "No se imprimió la cuenta. Revisa la impresora e inténtalo de nuevo.",
+    "retry_policy": "Reintentar",
     "title": "Pago",
     "apply_discount": "Aplicar descuento",
     "discount_placeholder": "Ingresa %",

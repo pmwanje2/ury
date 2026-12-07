@@ -839,7 +839,9 @@ class TestFloorPrivilegedActions(unittest.TestCase):
             "ury.ury.printing": ModuleType("ury.ury.printing"),
             "ury.ury.printing.file_store": SimpleNamespace(save_job=MagicMock(return_value=True)),
             "ury.ury.printing.service": SimpleNamespace(submit_and_monitor_print_job=self.mock_submit_print),
-            "ury.ury_pos.outlet_context": SimpleNamespace(assert_outlet_access=MagicMock()),
+            "ury.ury_pos.outlet_context": SimpleNamespace(
+                assert_outlet_access=MagicMock(), resolve_session_selected_branch=MagicMock(return_value=None)
+            ),
             "ury.ury.api.ury_bom_compiler": MagicMock(),
             "ury.ury.api.ury_production_context": SimpleNamespace(resolve_production_context=MagicMock(return_value=None)),
             "ury.ury.api.ury_inventory_projection": MagicMock(),
@@ -858,6 +860,7 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         self.auth = _load_module("ury.ury_pos.privileged_auth", "ury_pos/privileged_auth.py")
         self.pricing = _load_module("ury.ury_pos.pricing_actions", "ury_pos/pricing_actions.py")
         self.api = _load_module("ury.ury_pos.api", "ury_pos/api.py")
+        self.resolve_branch = self.api.getBranch
         self.api.getBranch = lambda *a, **kw: self.h.branch
         self.api.getRoom = lambda *a, **kw: [{"name": "Main Hall"}]
         self.api.getBranchRoom = lambda *a, **kw: [{"name": "Main Hall", "branch": self.h.branch}]
@@ -999,6 +1002,132 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         self.assertEqual(state["approval"], "self")
         doc.pos_profile = "Main Till"
         self.assertEqual(self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till"), state)
+
+    def test_job_status_checks_recorded_invoice_before_returning_metadata(self):
+        invoice = self.h.add_invoice()
+        job = FakeDoc(name="JOB", invoice=invoice.name, job_type="BILL", status="QUEUED", printer="private-printer")
+        get_doc = self.h.frappe.get_doc
+
+        def lookup(doctype, name=None, **kwargs):
+            return job if doctype == "URY Print Job" else get_doc(doctype, name, **kwargs)
+
+        with patch.object(self.h.frappe, "get_doc", side_effect=lookup):
+            for reason in ("read", "branch"):
+                invoice.branch = self.h.branch_2 if reason == "branch" else self.h.branch
+                for argument in ({}, {"invoice": invoice.name}, {"invoice": "OTHER"}):
+                    with self.subTest(reason=reason, argument=argument), patch.object(
+                        FakeDoc, "check_permission", autospec=True,
+                        side_effect=PermissionError_("private-printer") if reason == "read" else None,
+                    ) as permission:
+                        result = self.ury_print.get_print_job_status(job.name, **argument)
+                        self.assertEqual(result, {"status": "Failure", "message": "Print job unavailable."})
+                        permission.assert_called_once_with(invoice, "read")
+
+            invoice.branch = self.h.branch
+            mismatch = self.ury_print.get_print_job_status(job.name, invoice="OTHER")
+            self.assertEqual(mismatch["status"], "Failure")
+            self.assertNotIn("print_job", mismatch)
+
+    def test_job_status_retries_failed_outlet_lookup_with_one_assigned_branch(self):
+        from ury.ury_pos import outlet_context
+
+        invoice = self.h.add_invoice()
+        job = FakeDoc(name="JOB", invoice=invoice.name)
+        docs = {("URY Print Job", job.name): job, ("POS Invoice", invoice.name): invoice}
+        with (
+            patch.object(self.h.frappe, "get_doc", side_effect=lambda dt, name: docs[dt, name]),
+            patch.object(self.h.frappe, "logger", create=True),
+            patch.object(self.api, "getBranch", self.resolve_branch),
+            patch.object(self.h.frappe.db, "sql", return_value=[FakeDoc(branch=invoice.branch)]),
+            patch.object(outlet_context, "resolve_session_selected_branch", side_effect=OSError("lookup failed")),
+        ):
+            self.assertEqual(self.api.getBranch(), invoice.branch)
+            for argument in (invoice.name, "OTHER"):
+                with self.subTest(invoice=argument):
+                    self.assertEqual(self.ury_print.get_print_job_status(job.name, invoice=argument),
+                                     {"status": "Failure", "message": "Unable to check print job status."})
+
+    def test_status_retries_paired_device_lookup_error_inside_real_outlet_resolver(self):
+        import ury.ury_pos as pos
+
+        context = _load_module("ury.ury_pos.outlet_context", "ury_pos/outlet_context.py")
+        invoice = self.h.add_invoice()
+        job = FakeDoc(name="JOB", invoice=invoice.name)
+        docs = {("URY Print Job", job.name): job, ("POS Invoice", invoice.name): invoice}
+        device = MagicMock(side_effect=OSError("pairing store unavailable"))
+        with (
+            patch.object(pos, "outlet_context", context, create=True),
+            patch.object(pos, "floor_pin", SimpleNamespace(_device=device), create=True),
+            patch.object(context, "get_authorized_outlets", return_value=[]),
+            patch.object(self.h.frappe, "get_doc", side_effect=lambda dt, name: docs[dt, name]),
+            patch.object(self.h.frappe, "logger", create=True),
+            patch.object(self.api, "getBranch", self.resolve_branch),
+            patch.object(self.h.frappe.db, "sql", return_value=[FakeDoc(branch=invoice.branch)]),
+        ):
+            self.assertEqual(self.api.getBranch(), invoice.branch)
+            device.assert_called_once_with()
+            result = self.ury_print.get_print_job_status(job.name, invoice=invoice.name)
+            self.assertEqual(result, {"status": "Failure", "message": "Unable to check print job status."})
+            self.assertEqual(device.call_count, 2)
+
+    def test_job_status_without_selected_branch(self):
+        invoice = self.h.add_invoice()
+        job = FakeDoc(name="JOB", invoice=invoice.name)
+        docs = {("URY Print Job", job.name): job, ("POS Invoice", invoice.name): invoice}
+        user_permissions = SimpleNamespace(get_user_permissions=lambda: {})
+        with patch.object(self.h.frappe, "get_doc", side_effect=lambda dt, name: docs[dt, name]), patch.object(
+            self.api, "getBranch", self.resolve_branch
+        ), patch.dict(sys.modules, {"frappe.core.doctype.user_permission.user_permission": user_permissions}), patch.object(
+            self.h.frappe, "logger", create=True
+        ):
+            for branches in ([], [FakeDoc(branch="North"), FakeDoc(branch="South")]):
+                for argument in (invoice.name, "OTHER"):
+                    with self.subTest(branches=branches, argument=argument), patch.object(
+                        self.h.frappe.db, "sql", return_value=branches
+                    ):
+                        self.assertEqual(self.ury_print.get_print_job_status(job.name, invoice=argument),
+                                         {"status": "Failure", "message": "Print job unavailable."})
+
+            with patch.object(self.h.frappe.db, "sql", side_effect=OSError("database unavailable")):
+                self.assertEqual(self.ury_print.get_print_job_status(job.name),
+                                 {"status": "Failure", "message": "Unable to check print job status."})
+
+    def test_job_status_authorizes_the_recorded_document_type(self):
+        collision = self.h.add_invoice("SHARED-NAME", branch=self.h.branch_2)
+        source = FakeDoc(doctype="Sales Invoice", name=collision.name)
+        job = FakeDoc(name="JOB", job_type="BILL", status="QUEUED", invoice=collision.name,
+                      reference_doctype=source.doctype, reference_name=source.name)
+        docs = {("URY Print Job", job.name): job, ("Sales Invoice", source.name): source,
+                ("POS Invoice", collision.name): collision}
+        with patch.object(self.h.frappe, "get_doc", side_effect=lambda dt, name: docs[dt, name]), patch.object(
+            FakeDoc, "check_permission", autospec=True
+        ) as permission, patch.object(self.api, "check_pos_invoice_read_scope") as scope:
+            result = self.ury_print.get_print_job_status(job.name)
+            permission.assert_called_once_with(source, "read")
+            scope.assert_not_called()
+            self.assertEqual(result["status"], "Success")
+
+            permission.side_effect = PermissionError_("Denied")
+            self.assertEqual(self.ury_print.get_print_job_status(job.name),
+                             {"status": "Failure", "message": "Print job unavailable."})
+
+    def test_completed_job_delivery_must_match_its_receipt_and_current_check(self):
+        doc = self.h.add_invoice()
+        self.ury_print.network_printing("POS Invoice", doc.name, "Printer", pos_profile="Main Till")
+        delivery = self.h.deliveries[-1]
+        job = FakeDoc(name="JOB", job_type="BILL", invoice=doc.name, delivery_id=delivery.name, status="COMPLETED")
+        get_doc = self.h.frappe.get_doc
+
+        def lookup(doctype, name=None, **kwargs):
+            return job if doctype == "URY Print Job" else get_doc(doctype, name, **kwargs)
+
+        with patch.object(self.h.frappe, "get_doc", side_effect=lookup):
+            def outcome():
+                return self.ury_print.get_print_job_status("JOB", invoice=doc.name)["print_job"]["delivery_outcome"]
+
+            self.assertEqual(outcome(), "delivered")
+            doc.grand_total += 1
+            self.assertEqual(outcome(), "superseded")
 
     def test_network_jobs_carry_the_authorized_till_into_tracking(self):
         for route in ("direct", "selected"):

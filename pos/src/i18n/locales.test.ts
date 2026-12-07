@@ -99,3 +99,11 @@ it('uses the Arabic dual for exactly two checks', async () => {
   expect(t('bill_split.check_count', {count:3})).toContain('فواتير');
   await initI18n('en');
 });
+
+it.each(Object.entries({en, fr, es, ar}))('has all guided bill settlement labels in %s', (_, locale) => {
+  for (const key of ['checking_bill', 'print_and_settle', 'print_before_settle', 'bill_not_delivered', 'retry_policy',
+    'bill_pending', 'check_print_status', 'bill_job_failed', 'bill_superseded', 'bill_job_expired']) {
+    expect(flatten(locale as Tree)[`payment.${key}`]?.trim(), key).toBeTruthy();
+  }
+  expect(locale.order.print_bill.trim()).toBeTruthy();
+});

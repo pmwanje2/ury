@@ -11,9 +11,12 @@ import { Button, Input, Dialog, DialogContent, showToast } from '@ury/ui';
 import { call } from '@ury/core';
 import { t } from '../i18n';
 import { workstation } from '../lib/workstation';
-import { assertOfflineActionAllowed, submitSettlementOfflineAware } from '../offline/cashier';
+import { assertOfflineActionAllowed, resolveOfflineTender, submitSettlementOfflineAware } from '../offline/cashier';
 import { canSettleOffline } from '../offline/outbox';
 import { useRootStore } from '../store/root-store';
+import { billJobMessage } from '../lib/bill-print';
+import { useTrackedBill } from '../lib/use-tracked-bill';
+import { useBillPrint, useSettlementPrintState } from '../lib/use-bill-print';
 import { printOrder } from '../lib/print';
 import { queuePendingFiscalReprint, resolveEfrisPrintWaitSeconds, waitForEfrisFdn } from '../lib/efris-print';
 import { resolvePrintFormat, type POSInvoice, type POSInvoicePayment } from '../lib/invoice-api';
@@ -313,6 +316,7 @@ interface PaymentDialogProps {
     order_type?: string;
   }) | null;
   existingPayments?: POSInvoicePayment[];
+  onBillPrinted?: (invoice: string) => void;
   onClose: () => void;
   grandTotal: number;
   roundedTotal: number;
@@ -333,9 +337,10 @@ interface PaymentDialogProps {
   couponCode?: string | null;
 }
 
-const PaymentDialog: React.FC<PaymentDialogProps> = ({
+const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   order,
   existingPayments,
+  onBillPrinted,
   onClose,
   grandTotal,
   roundedTotal,
@@ -760,11 +765,40 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   const shiftState = useLocalBlock ? localState : freshState;
   const [staleOpening, setStaleOpening] = React.useState(false);
   const recovery = staleOpening || shiftState === 'closed' || shiftState === 'expired';
-  const recoveryOutbox = useOutbox(recovery ? paymentProfile : null, user);
+  const localIdentity = invoice === order?.ury_client_order_id;
+  const recoveryOutbox = useOutbox(recovery || localIdentity ? paymentProfile : null, user);
   const tenderBlocked = recovery || !shift;
+  const policy = useSettlementPrintState(invoice, posProfile);
+  const bill = useBillPrint(invoice, posProfile, user?.name || cashier);
+  const active = useRef(false);
+  React.useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const tracked = useTrackedBill(invoice, posProfile, user?.name || cashier, policy.refresh);
+  const localInvoice = localIdentity && recoveryOutbox.rows.some(row =>
+    row.client_order_id === invoice && !row.server_invoice && row.state === 'pending' &&
+    !row.settlement && row.next_round === 0);
+  function confirmedOpening() {
+    if (!paymentProfile || !(linkDown || policy.status === 'offline' || localInvoice)) return false;
+    const opening = readConfirmedProfileOpening(getUserSessionStorageKey('ury_offline_opening', user?.name), paymentProfile);
+    const hasShiftWindow = !!localShift?.shift_post_until &&
+      (localState === 'current' || localState === 'expiring' || localState === 'audit_overdue');
+    return !!opening && (opening.daily_pos_close === true || hasShiftWindow) &&
+      (!localShift?.active_opening_entry || opening.name === localShift.active_opening_entry);
+  }
+  const unavailable = policy.status === 'unavailable' || policy.status === 'offline';
+  const offlineEvidence = localInvoice || (!localIdentity && policy.status === 'offline' &&
+    (Number(order?.invoice_printed) === 1 || enablePaymentWithoutPrinting));
+  const tender = newPayments.length === 1 && !receivedPayments.length ? newPayments[0] : undefined;
+  const queueOnly = unavailable && offlineEvidence && confirmedOpening() && canSettleOffline(paymentProfile, user) &&
+    !!paymentProfile && !!tender && !allowanceAmount && !totalDiscount && !tipAmount && !overHaloTenders.length &&
+    !isShort && !!resolveOfflineTender(paymentProfile, tender.mode_of_payment, totalTendered, tender.reference_no);
+  const guided = (policy.status === 'required' || tracked.terminal === 'superseded') && !tracked.jobs;
+  const policyPending = !!tracked.jobs || (unavailable && !queueOnly) || policy.status === 'loading';
   const allowanceInvalid = allowanceAmount > 0 && (!activeAllowance || !activeAllowance.reservation ||
     allowanceAmount > Math.min(activeAllowance.covered_amount, balanceDue) || isShort);
-  const paymentDisabled = checkingAllowance || allowanceInvalid || tenderBlocked || isProcessing || !roomVerified || tipInvalid || hasRefValidationError || hasStaleFxInput
+  const paymentDisabled = policyPending || checkingAllowance || allowanceInvalid || tenderBlocked || isProcessing || !roomVerified || tipInvalid || hasRefValidationError || hasStaleFxInput
     || ((combinedPayments.length === 0 || isShort) && !canPayOnAccount && !isZeroBalanceSettlement);
   const settlementPayments = combinedPayments.length === 0 && (canPayOnAccount || isZeroBalanceSettlement) && zeroSettlementMode
     ? [{ mode_of_payment: zeroSettlementMode, amount: 0 }]
@@ -1003,12 +1037,54 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     });
   };
 
+  function recordDelivery() {
+    tracked.clear();
+    policy.delivered();
+    onBillPrinted?.(invoice);
+  }
+
+  async function deliverBill() {
+    let queued = false;
+    try {
+      if (!storePosProfile || storePosProfile.name !== posProfile) throw new Error();
+      const delivered = await bill.print({
+        orderId: invoice, posProfile: storePosProfile,
+        printFormat: resolvePrintFormat(order || {}, storePosProfile.print_format),
+      }, ids => {
+        queued = true;
+        return tracked.confirmQueued(ids);
+      });
+      if (!active.current) return false;
+      if (delivered) recordDelivery();
+      else if (!queued) setError(t('payment.bill_not_delivered'));
+      return delivered;
+    } catch {
+      if (active.current) setError(t('payment.bill_not_delivered'));
+      return false;
+    }
+  }
+
+  async function printOnly(checkExisting = false) {
+    if (submittingRef.current || !(guided || tracked.jobs)) return;
+    submittingRef.current = true;
+    setIsProcessing(true);
+    setError(null);
+    try {
+      if (checkExisting) {
+        if (await tracked.recheck()) recordDelivery();
+      } else await deliverBill();
+    } finally {
+      submittingRef.current = false;
+      if (active.current) setIsProcessing(false);
+    }
+  }
+
   const executePayment = async (opts?: {
     accountGrant?: ApprovalGrant | null;
     haloApprovalToken?: string;
     haloApprovalReason?: string;
   }) => {
-    if (tenderBlocked || submittingRef.current) return;
+    if (policyPending || tenderBlocked || submittingRef.current) return;
     submittingRef.current = true;
     setIsProcessing(true);
     setError(null);
@@ -1024,23 +1100,15 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
       ...(opts?.haloApprovalReason ? { halo_approval_reason: opts.haloApprovalReason } : {}),
     };
     try {
-      const opening = linkDown && paymentProfile
-        ? readConfirmedProfileOpening(getUserSessionStorageKey('ury_offline_opening', user?.name), paymentProfile) : null;
-      const hasShiftWindow = !!localShift?.shift_post_until &&
-        (localState === 'current' || localState === 'expiring' || localState === 'audit_overdue');
-      const confirmedOutage = !!opening && (opening.daily_pos_close === true || hasShiftWindow) &&
-        (!localShift?.active_opening_entry || opening.name === localShift.active_opening_entry);
+      const confirmedOutage = confirmedOpening() && (linkDown || queueOnly);
+      if (queueOnly && !confirmedOutage) throw new Error(t('order.print_state_unavailable'));
       const serverOnly = allowanceAmount > 0 || (freshState === 'unknown' && !confirmedOutage);
       const offlineCapable = !serverOnly && canSettleOffline(
         storePosProfile ?? { name: posProfile }, user ?? { name: 'Guest', roles: [] },
       );
       if (!confirmedOutage || !offlineCapable) await assertOfflineActionAllowed('online invoice settlement');
-      const wasAlreadyPrinted = order ? String(order.invoice_printed) !== '0' : false;
-      if (!enablePaymentWithoutPrinting && !wasAlreadyPrinted) {
-        setError(t('errors.please_print_first'));
-        showToast.error(t('errors.please_print_first'));
-        return;
-      }
+      if (!active.current) return;
+      if (guided && !(await deliverBill())) return;
 
       const trimmedRoomNumber = roomChargeAmount > 0 ? roomNumber.trim() : undefined;
       const singleNewTender = receivedPayments.length === 0 && newPayments.length === 1 ? newPayments[0] : null;
@@ -1104,7 +1172,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
         }
       } else {
         const settlement = await submitSettlementOfflineAware({
-          serverOnly, confirmedOutage,
+          serverOnly, confirmedOutage, queueOnly, localInvoice,
           fiscalReceiptRequested: effectivePrintInvoice ? 1 : 0,
           profile: storePosProfile ?? { name: posProfile }, user: user ?? { name: 'Guest', roles: [] },
           invoice, customer, table, cashier, owner, clientOrderId: order?.ury_client_order_id,
@@ -1178,6 +1246,11 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     } catch (err) {
       console.error('Payment failed:', err);
       const parsed = packageError(parseFrappeError(err, t('errors.payment_failed')));
+      if (!active.current) return;
+      if (parsed.includes('[URY-PRINT-REQUIRED]')) {
+        await policy.refresh();
+        return;
+      }
       if (/POS-SHIFT-002|Outdated POS Opening Entry/i.test(parsed)) {
         setStaleOpening(true);
         await refreshShift();
@@ -1253,7 +1326,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   };
 
   return (
-    <Dialog open={true} onOpenChange={onClose}>
+    <Dialog open={true} onOpenChange={open => { if (!open && !submittingRef.current) onClose(); }}>
       <DialogContent variant="xlarge" className="bg-white w-full max-w-4xl max-h-dialog-max-h flex flex-col md:flex-row overflow-y-auto md:overflow-hidden p-0" showCloseButton={false}>
         {!shift && <p role="status" className="p-2 text-gray-700">{t('floor.checking_shift')}</p>}
         {recovery && <ShiftRecovery closeBlocked={tillCloseBlocked(recoveryOutbox)} data={useLocalBlock ? localShift : shift} onRolled={onClose} expired={shiftState === 'expired'} close={() => { onClose(); setShowVoluntaryClosing(true); }} />}
@@ -1263,6 +1336,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
             <h2 className="text-2xl font-bold text-gray-900">{t('payment.title')}</h2>
             <Button
               onClick={onClose}
+              disabled={isProcessing}
               variant="ghost"
               size="icon"
               className="p-2"
@@ -1866,7 +1940,25 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
             </label>
           </div>
 
-          {/* Payment Button */}
+          {policy.status === 'loading' && <p role="status">{t('payment.checking_bill')}</p>}
+          {guided && <>
+            <p role="status">{t('payment.print_before_settle')}</p>
+            <Button type="button" variant="outline" disabled={isProcessing || tenderBlocked} onClick={() => void printOnly()}>
+              {t('order.print_bill')}
+            </Button>
+          </>}
+          {tracked.jobs && <div role="status">
+            {t('payment.bill_pending')}
+            <Button type="button" variant="outline" disabled={isProcessing || !tracked.jobs.length} onClick={() => void printOnly(true)}>{t('payment.check_print_status')}</Button>
+          </div>}
+          {tracked.terminal && <p role="alert">
+            {t(billJobMessage[tracked.terminal])}
+          </p>}
+          {unavailable && !queueOnly && !tracked.jobs && <div role="alert">
+            {t('order.print_state_unavailable')}
+            <Button type="button" variant="outline" onClick={policy.refresh}>{t('payment.retry_policy')}</Button>
+          </div>}
+          {bill.dialog && <ManagerApproval {...bill.dialog} />}
           <Button
             data-testid="payment-submit-btn"
             onClick={handlePayment}
@@ -1874,7 +1966,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
             variant={paymentDisabled ? "secondary" : "default"}
             className="w-full"
           >
-            {isProcessing ? t('payment.processing') : t('payment.pay_button', { amount: formatMoney(newPaymentsTotal > 0 ? newPaymentsTotal : balanceDue) })}
+            {isProcessing ? t('payment.processing') : guided ? t('payment.print_and_settle') : t('payment.pay_button', { amount: formatMoney(newPaymentsTotal > 0 ? newPaymentsTotal : balanceDue) })}
           </Button>
         </div>
         {pendingFxOverride && (
@@ -2008,4 +2100,6 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   );
 };
 
-export default PaymentDialog; 
+export default function PaymentDialog(props: PaymentDialogProps) {
+  return <InvoicePaymentDialog key={JSON.stringify([props.invoice, props.posProfile])} {...props} />;
+}

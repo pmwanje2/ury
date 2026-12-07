@@ -12,7 +12,9 @@ This module intentionally has no Redis dependency; it is used by
 ``print_job_monitor.py`` and the Virtual DocType controller.
 """
 
+import errno
 import json
+import ntpath
 import os
 import tempfile
 import time
@@ -111,25 +113,42 @@ def save_job(print_job_id: str, data: dict) -> bool:
         return False
 
 
-def get_job(print_job_id: str) -> Optional[dict]:
-    """Load job metadata from its JSON file.
-
-    Args:
-        print_job_id: The URY Print Job identifier.
-
-    Returns:
-        The persisted metadata dictionary, or ``None`` if the file is missing
-        or unreadable.
-    """
-    if not print_job_id:
+def read_job(print_job_id: str) -> Optional[dict]:
+    """Return None for missing or invalid IDs. Propagate storage errors for retry."""
+    if (
+        not isinstance(print_job_id, str) or not print_job_id.isprintable()
+        or not print_job_id or print_job_id.startswith(".")
+        or ntpath.basename(print_job_id) != print_job_id
+    ):
         return None
 
-    target_path = _job_path(print_job_id)
+    jobs_dir = os.path.realpath(get_print_jobs_dir())
+    path = os.path.join(jobs_dir, f"{print_job_id}.json")
+    if os.path.realpath(path) != path:
+        return None
+
+    # A record replaced by a symlink between validation and open must still be rejected.
+    def open_record(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW)
+
     try:
-        with open(target_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
+        with open(path, "r", encoding="utf-8", opener=open_record) as f:
+            data = json.load(f)
+    except (FileNotFoundError, IsADirectoryError):
         return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENAMETOOLONG):
+            return None
+        raise
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Invalid print job metadata")
+    return data
+
+
+def get_job(print_job_id: str) -> Optional[dict]:
+    """Best-effort lookup used by monitoring and cleanup."""
+    try:
+        return read_job(print_job_id)
     except json.JSONDecodeError:
         frappe.logger("printing").warning(
             {"event": "file_store_corrupt_job", "print_job_id": print_job_id}
