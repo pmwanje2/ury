@@ -1000,6 +1000,29 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         doc.pos_profile = "Main Till"
         self.assertEqual(self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till"), state)
 
+    def test_direct_network_reprint_uses_profileless_invoices_selected_till(self):
+        doc = self.h.add_invoice(pos_profile=None)
+        till = "Main Till"
+        self.h.profiles[till].custom_max_free_bill_prints = 2
+        self.h.frappe.session.user = "cashier@example.com"
+        self.ury_print.select_network_printer(till, doc.name)
+        state = self.floor.bill_print_state(doc.name, pos_profile=till)
+        self.assertEqual((state["next_print_number"], state["approval"]), (2, "none"))
+        result = self.ury_print.network_printing("POS Invoice", doc.name, "Bill Printer 1", pos_profile=till)
+        self.assertEqual(result["status"], "Success")
+        self.assertEqual(self.h.printer_calls[-1]["extra_metadata"]["copy_number"], 2)
+        self.assertEqual(doc.custom_bill_print_count, 2)
+
+    def test_direct_network_print_denies_out_of_scope_fallback_before_dispatch(self):
+        doc = self.h.add_invoice(pos_profile=None)
+        with self.assertRaises(PermissionError_):
+            self.ury_print.network_printing("POS Invoice", doc.name, "Bill Printer 1", pos_profile="Rooftop Till")
+        with patch("ury.ury_pos.outlet_context.assert_outlet_access", side_effect=PermissionError_("Outlet denied")):
+            with self.assertRaisesRegex(PermissionError_, "Outlet denied"):
+                self.ury_print.network_printing("POS Invoice", doc.name, "Bill Printer 1", pos_profile="Main Till")
+        self.assertFalse(self.h.printer_calls)
+        self.assertFalse(self.h.deliveries)
+
     def test_bill_print_state_rejects_out_of_scope_fallback(self):
         doc = self.h.add_invoice(pos_profile=None)
         with self.assertRaises(PermissionError_):

@@ -27,3 +27,12 @@ it('omits a blank till from receipt preparation', async () => {
   await printOrder({ orderId: 'INV-1', posProfile });
   expect(vi.mocked(call.post).mock.calls[0][1]).not.toHaveProperty('pos_profile');
 });
+
+it('sends the selected till to a directly configured network printer', async () => {
+  const posProfile = { name: 'Main Till', print_type: 'network', cashier: 'cashier', multiple_cashier: 0,
+    printer: 'Bill Printer 1' } as PosProfileCombined;
+  vi.mocked(call.post).mockResolvedValue({ message: { status: 'Success' } });
+  await printOrder({ orderId: 'INV-1', posProfile });
+  expect(call.post).toHaveBeenCalledWith('ury.ury.api.ury_print.network_printing',
+    expect.objectContaining({ name: 'INV-1', printer_setting: 'Bill Printer 1', pos_profile: 'Main Till' }));
+});

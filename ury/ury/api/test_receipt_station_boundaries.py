@@ -77,6 +77,7 @@ class SiteContracts(TestCase):
         for print_check in (
             lambda: receipts.prepare_receipt_delivery(invoice.name, str(uuid4()), pos_profile=till.name),
             lambda: receipts.select_network_printer(till.name, invoice.name),
+            lambda: receipts.network_printing("POS Invoice", invoice.name, "Printer", pos_profile=till.name),
         ):
             for authorized in (False, True):
                 with self.subTest(print_check=print_check, authorized=authorized):
@@ -451,7 +452,7 @@ class SiteContracts(TestCase):
 
         self.assertEqual(set(signature(receipts.network_printing).parameters),
                          {"doctype", "name", "printer_setting", "print_format", "doc", "no_letterhead",
-                          "approval_token", "reason", "reason_note"})
+                          "approval_token", "reason", "reason_note", "pos_profile"})
 
     def test_fiscal_client_copy_is_reserved_until_idempotent_confirmation(self):
         from ury.ury_pos import api
