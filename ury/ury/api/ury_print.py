@@ -748,7 +748,10 @@ def get_print_job_status(print_job_id, invoice=None):
         if ref_doctype == "POS Invoice":
             from ury.ury_pos.api import check_pos_invoice_read_scope
 
-            check_pos_invoice_read_scope(reference)
+            try:
+                check_pos_invoice_read_scope(reference)
+            except frappe.ValidationError:
+                return {"status": "Failure", "message": _("Print job unavailable.")}
 
         job_type = doc.get("job_type") or "BILL"
         if invoice is not None and (job_type not in ("BILL", "BILL_COPY") or invoice != ref_name):

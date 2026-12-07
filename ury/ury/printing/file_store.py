@@ -12,7 +12,9 @@ This module intentionally has no Redis dependency; it is used by
 ``print_job_monitor.py`` and the Virtual DocType controller.
 """
 
+import errno
 import json
+import ntpath
 import os
 import tempfile
 import time
@@ -112,14 +114,32 @@ def save_job(print_job_id: str, data: dict) -> bool:
 
 
 def read_job(print_job_id: str) -> Optional[dict]:
-    """Return None only for a missing record. Let callers distinguish storage errors."""
-    if not print_job_id:
+    """Return None for missing or invalid IDs. Propagate storage errors for retry."""
+    if (
+        not isinstance(print_job_id, str) or not print_job_id.isprintable()
+        or not print_job_id or print_job_id in (".", "..")
+        or ntpath.basename(print_job_id) != print_job_id
+    ):
         return None
+
+    jobs_dir = os.path.realpath(get_print_jobs_dir())
+    path = os.path.join(jobs_dir, f"{print_job_id}.json")
+    if os.path.realpath(path) != path:
+        return None
+
+    # A record replaced by a symlink between validation and open must still be rejected.
+    def open_record(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW)
+
     try:
-        with open(_job_path(print_job_id), "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8", opener=open_record) as f:
             data = json.load(f)
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENAMETOOLONG):
+            return None
+        raise
     if not isinstance(data, dict) or not data:
         raise ValueError("Invalid print job metadata")
     return data
