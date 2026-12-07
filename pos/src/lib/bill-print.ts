@@ -1,0 +1,91 @@
+import { call } from '@ury/core';
+import type { PrivilegedActionAuth } from './privileged-actions-api';
+import { t } from '../i18n';
+import { extractAuthErrorCode, isReasonRequiredError, type OverrideReason } from './override-api';
+import { printOrder } from './print';
+
+export interface BillPrintState {
+  pos_profile?: string | null;
+  printed: boolean;
+  next_print_number: number;
+  is_reprint: boolean;
+  requires_reason: boolean;
+  approval: 'none' | 'self' | 'manager';
+  reasons: OverrideReason[];
+  settle_requires_print: boolean;
+}
+
+function isValidPrintReason(row: unknown): boolean {
+  if (row === null || typeof row !== 'object') return false;
+  const prototype = Object.getPrototypeOf(row);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+
+  const { code, description, requires_note } = row as Record<string, unknown>;
+  return typeof code === 'string' && code.trim().length > 0 &&
+    typeof description === 'string' && description.trim().length > 0 &&
+    (requires_note === 0 || requires_note === 1);
+}
+
+export async function fetchBillPrintState(invoice: string, posProfile?: string) {
+  const response = await call.get<{message: BillPrintState | null}>('ury.ury_pos.floor_actions.bill_print_state', {
+    invoice, ...(posProfile ? {pos_profile: posProfile} : {}),
+  });
+  const state = response?.message;
+  if (!state || typeof state !== 'object' ||
+      !['none', 'self', 'manager'].includes(state.approval) ||
+      typeof state.requires_reason !== 'boolean' || typeof state.is_reprint !== 'boolean' ||
+      !Number.isInteger(state.next_print_number) || state.next_print_number < 1 ||
+      !Array.isArray(state.reasons) || !state.reasons.every(isValidPrintReason) ||
+      (state.pos_profile != null && typeof state.pos_profile !== 'string')) {
+    throw new Error(t('order.print_state_unavailable'));
+  }
+  return state;
+}
+
+export function billPrintLabel(state?: BillPrintState | null) {
+  return state?.is_reprint ? t('order.reprint_copy', {number: state.next_print_number}) : t('order.print_bill');
+}
+
+export type BillPrintParams = Pick<Parameters<typeof printOrder>[0], 'orderId' | 'posProfile' | 'printFormat'>;
+export interface PrintPrompt {
+  posProfile: string;
+  title: string;
+  approverMode: 'self' | 'manager';
+  reasons: OverrideReason[];
+  printNumber: number;
+}
+export type BillApproval = PrivilegedActionAuth;
+
+function isPrintPolicyRace(error: unknown): boolean {
+  if (isReasonRequiredError(error)) return true;
+  const code = extractAuthErrorCode(error);
+  return code === 'POS-AUTH-REQUIRED' || code === 'POS-AUTH-CHANGED';
+}
+
+export async function printBillGuarded(params: BillPrintParams,
+  prompt: (request: PrintPrompt) => Promise<BillApproval | null>, current = () => true) {
+  for (const retry of [false, true]) {
+    const state = await fetchBillPrintState(params.orderId, params.posProfile.name);
+    if (!current()) return false;
+    let approval: BillApproval = {};
+    if (state.requires_reason || state.approval !== 'none') {
+      const result = await prompt({
+        posProfile: state.pos_profile || params.posProfile.name,
+        title: billPrintLabel(state),
+        approverMode: state.approval === 'self' ? 'self' : 'manager',
+        reasons: state.reasons, printNumber: state.next_print_number,
+      });
+      if (!result || !current()) return false;
+      approval = state.approval === 'self' ? {reason: result.reason, reasonNote: result.reasonNote} : result;
+    }
+    try {
+      await printOrder({...params, ...approval});
+      return current();
+    } catch (error) {
+      if (retry) throw error;
+      const message = error instanceof Error ? error.message : '';
+      if (!isPrintPolicyRace(message) && !isPrintPolicyRace(error)) throw error;
+    }
+  }
+  return false;
+}

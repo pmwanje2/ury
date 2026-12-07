@@ -70,6 +70,7 @@ test('FIFO replays three orders serially and settles only the cash-paid order af
   ]);
   expect(sends[0].data).toMatchObject({ append: 1, client_order_id: a.client_order_id,
     round_id: a.rounds[0].round_id, captured_at: a.rounds[0].captured_at, offline_printed: 1, expected_total: 100 });
+  expect(sends[1].data).toMatchObject({ invoice: 'INV-A', pos_profile: 'Till A' });
   expect(sends[2].data).toMatchObject({ client_order_id: a.client_order_id, round_id: a.rounds[0].round_id });
   expect(await q.list()).toEqual([]);
 });

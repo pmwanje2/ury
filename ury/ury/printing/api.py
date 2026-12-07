@@ -44,7 +44,7 @@ def _dispatch_retry(job, print_job_id, target_printer):
         from ury.ury.api.ury_print import network_printing
 
         return network_printing("POS Invoice", invoice, target_printer or job.get("printer"),
-                                print_format=job.get("print_format"))
+                                print_format=job.get("print_format"), pos_profile=job.get("pos_profile"))
 
     # If file is missing on disk, regenerate PDF fresh
     if not file_path or not os.path.exists(file_path):

@@ -1,4 +1,4 @@
-import { type MouseEvent } from 'react';
+import type { MouseEvent } from 'react';
 import { AlertTriangle, CheckCircle2, CreditCard, Eye, Loader2, Printer, Sparkles, Users } from 'lucide-react';
 import { cn } from '@ury/ui';
 import { formatInvoiceTime } from '@ury/core';
@@ -259,7 +259,7 @@ const TableCard = ({
               ) : (
                 <>
                   <Printer className="h-3 w-3" />
-                  {t('pos_ui.print')}
+                  {t('order.print_bill')}
                 </>
               )}
             </button>

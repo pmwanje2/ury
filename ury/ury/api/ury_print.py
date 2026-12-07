@@ -66,16 +66,17 @@ def network_printing(
     approval_token=None,
     reason=None,
     reason_note=None,
+    pos_profile=None,
 ):
     return _network_print_internal(
         doctype, name, printer_setting, print_format, doc, no_letterhead,
-        approval_token=approval_token, reason=reason, reason_note=reason_note,
+        approval_token=approval_token, reason=reason, reason_note=reason_note, pos_profile=pos_profile,
     )
 
 
 def _network_print_internal(
     doctype, name, printer_setting, print_format=None, doc=None, no_letterhead=0,
-    *, approval_token=None, reason=None, reason_note=None, reprint_meta=None,
+    *, approval_token=None, reason=None, reason_note=None, pos_profile=None, reprint_meta=None,
 ):
     target = frappe.get_doc(doctype, name, for_update=True) if doctype == "POS Invoice" else frappe.get_doc(doctype, name)
     validate_print_permission(target)
@@ -87,14 +88,16 @@ def _network_print_internal(
             validate_efris_readiness(target, throw=True)
         doc = target
         if reprint_meta is None:
-            from ury.ury_pos.floor_actions import authorize_and_count_bill_print
+            from ury.ury_pos.floor_actions import authorize_and_count_bill_print, resolve_bill_print_profile
+
+            pos_profile = resolve_bill_print_profile(target, pos_profile)
 
             reprint_meta = authorize_and_count_bill_print(
                 name,
                 approval_token=approval_token,
                 reason=reason,
                 reason_note=reason_note,
-                pos_profile=getattr(doc, "pos_profile", None),
+                pos_profile=pos_profile,
                 defer_count=True, network_delivery=True, invoice_doc=target,
             )
         if reprint_meta and reprint_meta.get("is_reprint"):
@@ -113,7 +116,7 @@ def _network_print_internal(
         if print_format:
             validate_pos_invoice_print_format(target, print_format)
         else:
-            pos_profile = getattr(doc, "pos_profile", None) or frappe.db.get_value("POS Invoice", name, "pos_profile")
+            pos_profile = pos_profile or getattr(doc, "pos_profile", None) or frappe.db.get_value("POS Invoice", name, "pos_profile")
             if pos_profile:
                 print_format = frappe.db.get_value("POS Profile", pos_profile, "print_format")
             default_meta_fmt = (
@@ -133,6 +136,7 @@ def _network_print_internal(
         extra_metadata["bill_digest"] = bill_digest(target)
         extra_metadata.update(
             {
+                "pos_profile": pos_profile,
                 "delivery_id": reprint_meta.get("delivery_id"),
                 "print_number": reprint_meta.get("print_number"),
                 "is_reprint": bool(reprint_meta.get("is_reprint")),
@@ -258,7 +262,7 @@ def select_network_printer(
         return None
     for printer in bill_printers:
         print_result = _network_print_internal(
-            "POS Invoice", invoice_id, printer, print_format, reprint_meta=reprint_meta
+            "POS Invoice", invoice_id, printer, print_format, reprint_meta=reprint_meta, pos_profile=pos_profile
         )
         print_jobs.append(print_result)
 
@@ -515,9 +519,12 @@ def complete_receipt_delivery(invoice: str, delivery_id: str):
 
 
 @frappe.whitelist()
-def qz_print_update(invoice, approval_token=None, reason=None, reason_note=None):
+def qz_print_update(invoice, approval_token=None, reason=None, reason_note=None, pos_profile=None):
+    from ury.ury_pos.floor_actions import resolve_bill_print_profile
+
     invoice_doc = _receipt_invoice(invoice)
-    meta = _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note)
+    resolved_profile = resolve_bill_print_profile(invoice_doc, pos_profile)
+    meta = _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note, pos_profile=resolved_profile)
     result = _record_delivered_bill(invoice, invoice_doc, meta)
     if result["status"] != "Success":
         frappe.throw(_("Receipt delivery could not be recorded."))
@@ -571,11 +578,7 @@ def _record_delivered_bill(invoice, invoice_doc, reprint_meta):
 
 
 @frappe.whitelist()
-def print_pos_page(doctype, name, print_format, approval_token=None, reason=None, reason_note=None):
-    doc_to_check = frappe.get_doc(doctype, name)
-    if not frappe.has_permission(doctype, "write", doc=doc_to_check):
-        frappe.throw(_("Not permitted to print this document"), frappe.PermissionError)
-
+def print_pos_page(doctype, name, print_format, approval_token=None, reason=None, reason_note=None, pos_profile=None):
     reprint_meta = None
     if doctype == "POS Invoice":
         from ury.ury.print_format.defaults import (
@@ -583,11 +586,10 @@ def print_pos_page(doctype, name, print_format, approval_token=None, reason=None
             validate_pos_invoice_print_format,
         )
 
-        check_split_target_access(doc_to_check, "write")
-        if int(getattr(doc_to_check, "docstatus", 0) or 0) == 0:
-            from ury.ury_pos.tax_determination import validate_efris_readiness
+        from ury.ury_pos.floor_actions import resolve_bill_print_profile
 
-            validate_efris_readiness(doc_to_check, throw=True)
+        doc_to_check = _receipt_invoice(name)
+        resolved_profile = resolve_bill_print_profile(doc_to_check, pos_profile)
         if print_format:
             validate_pos_invoice_print_format(doc_to_check, print_format)
         else:
@@ -597,15 +599,13 @@ def print_pos_page(doctype, name, print_format, approval_token=None, reason=None
                 else None
             )
             print_format = resolve_safe_pos_print_format(None, default_format=default_meta_fmt)
-        from ury.ury_pos.floor_actions import authorize_and_count_bill_print
-
-        reprint_meta = authorize_and_count_bill_print(
-            name,
-            approval_token=approval_token,
-            reason=reason,
-            reason_note=reason_note,
-            pos_profile=getattr(doc_to_check, "pos_profile", None),
+        reprint_meta = _authorize_receipt(
+            doc_to_check, name, approval_token, reason, reason_note, pos_profile=resolved_profile,
         )
+    else:
+        doc_to_check = frappe.get_doc(doctype, name)
+        if not frappe.has_permission(doctype, "write", doc=doc_to_check):
+            frappe.throw(_("Not permitted to print this document"), frappe.PermissionError)
     data = {
         "name": name,
         "doctype": doctype,

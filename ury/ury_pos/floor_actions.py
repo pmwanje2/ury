@@ -147,6 +147,7 @@ def bill_print_state(invoice: str, pos_profile: str | None = None):
         history.append({"delivered": 1, "copies_represented": legacy_count})
     decision = bill_print_decision(doc, _print_profile(resolved_profile), history)
     return {
+        "pos_profile": resolved_profile,
         "printed": bool(cint(doc.invoice_printed)),
         "next_print_number": decision["next_print_number"],
         "is_reprint": decision["is_reprint"],

@@ -345,6 +345,10 @@ describe('captain split bill actions', () => {
   });
 
   it('prints each sibling through printOrder using that sibling invoice', async () => {
+    const read = vi.spyOn(call, 'get').mockResolvedValue({message: {
+      printed: false, next_print_number: 1, is_reprint: false, requires_reason: false,
+      approval: 'none', reasons: [], settle_requires_print: false,
+    }});
     boundary.context!.context.order = { ...baseOrder, custom_split_group: 'SPLIT-GROUP-1' };
     boundary.getSplitGroup.mockResolvedValue({
       invoices: [sibling('POS-INV-1', 1), sibling('POS-INV-2', 2), sibling('POS-INV-3', 3)],
@@ -359,6 +363,9 @@ describe('captain split bill actions', () => {
     }
 
     expect(boundary.printOrder).toHaveBeenNthCalledWith(1, expect.objectContaining({ orderId: 'POS-INV-2' }));
+    for (const invoice of ['POS-INV-2', 'POS-INV-3']) {
+      expect(read).toHaveBeenCalledWith('ury.ury_pos.floor_actions.bill_print_state', expect.objectContaining({invoice}));
+    }
     expect(boundary.printOrder).toHaveBeenNthCalledWith(2, expect.objectContaining({ orderId: 'POS-INV-3' }));
   });
 });

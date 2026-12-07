@@ -148,6 +148,10 @@ vi.mock("../components/BillSplitDialog", () => ({ default: () => <div /> }));
 vi.mock("../components/BillMergeDialog", () => ({ default: () => <div /> }));
 vi.mock("../components/HoldFireControls", () => ({ default: () => <div /> }));
 
+const first = {printed:false, next_print_number:1, is_reprint:false, requires_reason:false, approval:'none', reasons:[]};
+const repeat = {...first, printed:true, next_print_number:2, is_reprint:true, requires_reason:true, approval:'self'};
+const guestReason = {code: 'REPRINT-GUEST', description: 'Guest request', requires_note: 0};
+
 describe("Orders settled receipt reprint (COPY #n + URY Bill Reprint Log)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -403,7 +407,84 @@ describe("Orders settled receipt reprint (COPY #n + URY Bill Reprint Log)", () =
     }
   });
 
+  function renderDraft() {
+    Object.assign(mockRootState.selectedOrder, {status: 'Draft', docstatus: 0});
+    mockRootState.selectedStatus = 'Draft';
+    render(<Orders />);
+  }
+
+  it('authorizes a reprint using the saved invoice till', async () => {
+    vi.mocked(call.get).mockResolvedValue({message: {...repeat, approval: 'manager', pos_profile: 'Till A'}});
+    renderDraft();
+    fireEvent.click(await screen.findByRole('button', {name: 'Reprint (copy #2)'}));
+    expect(await screen.findByRole('dialog')).toHaveAttribute('data-profile', 'Till A');
+  });
+
+  it('titles an approval for the first print using the first-print label', async () => {
+    vi.mocked(call.get).mockResolvedValue({message: {...first, approval: 'manager', requires_reason: true}});
+    renderDraft();
+    fireEvent.click(screen.getByRole('button', {name: 'Print bill'}));
+    expect(await screen.findByRole('dialog')).toHaveAccessibleName('Print bill');
+  });
+
+  it.each([
+    null,
+    {error: 'unavailable'},
+    ...[
+      null,
+      {},
+      'REPRINT-GUEST',
+      {...guestReason, code: ' '},
+      {...guestReason, description: ''},
+      {...guestReason, requires_note: 'invalid'},
+    ].map(row => ({...repeat, reasons: [guestReason, row]})),
+  ])('reports malformed preflight %j before approval or printing', async message => {
+    vi.mocked(call.get).mockResolvedValue({message});
+    const print = vi.spyOn(printLib, 'printOrder').mockResolvedValue('socket');
+    renderDraft();
+    fireEvent.click(screen.getByRole('button', {name: 'Print bill'}));
+    await waitFor(() => expect(showToast.error).toHaveBeenCalledWith(expect.stringMatching(/bill print (policy|state)/i)));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(print).not.toHaveBeenCalled();
+  });
+
+  it('retries once without credentials when the refreshed policy allows printing', async () => {
+    vi.mocked(call.get).mockResolvedValue({message: first});
+    const print = vi.spyOn(printLib, 'printOrder')
+      .mockRejectedValueOnce(new Error('[POS-REASON-REQUIRED]')).mockResolvedValue('socket');
+    renderDraft();
+    fireEvent.click(screen.getByRole('button', {name: 'Print bill'}));
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(print.mock.calls[1][0].approvalToken).toBeUndefined();
+  });
+
+  it('refreshes the button to copy #2 after the first successful bill', async () => {
+    Object.assign(mockRootState.selectedOrder, {status:'Draft',docstatus:0});
+    mockRootState.selectedStatus = 'Draft';
+    const print = vi.spyOn(printLib,'printOrder').mockResolvedValue('socket');
+    vi.mocked(call.get).mockImplementation(async () => ({message: print.mock.calls.length ? repeat : first}));
+    render(<Orders />);
+    fireEvent.click(screen.getByRole('button',{name:'Print bill'}));
+    expect(await screen.findByRole('button',{name:'Reprint (copy #2)'})).toBeEnabled();
+    expect(print).toHaveBeenCalledOnce();
+  });
+
+  it.each(['self','manager'])('preflights the open bill in %s mode', async mode => {
+    Object.assign(mockRootState.selectedOrder, {status:'Draft',docstatus:0});
+    mockRootState.selectedStatus = 'Draft';
+    vi.mocked(call.get).mockResolvedValue({message:{...repeat, approval:mode, reasons:[{...guestReason, requires_note: 1}]}});
+    const print = vi.spyOn(printLib,'printOrder').mockResolvedValue('socket');
+    render(<Orders />);
+    fireEvent.click(await screen.findByRole('button',{name:'Reprint (copy #2)'}));
+    const approve = await screen.findByRole('button',{name:mode});
+    expect(print).not.toHaveBeenCalled();
+    fireEvent.click(approve);
+    await waitFor(() => expect(print).toHaveBeenCalledOnce());
+    expect(print.mock.calls[0][0].approvalToken).toBe(mode === 'self' ? undefined : 'signed');
+  });
   it.each([0, 1])("prints a draft with current printed flag %i through open-check authorization", async printed => {
+    vi.mocked(call.get).mockResolvedValue({message:first});
     mockRootState.selectedOrder.invoice_printed = printed;
     mockRootState.selectedStatus = "Draft";
     mockRootState.selectedOrder.status = "Draft";
@@ -418,3 +499,7 @@ describe("Orders settled receipt reprint (COPY #n + URY Bill Reprint Log)", () =
     expect(call.post).not.toHaveBeenCalledWith("ury.ury_pos.api.print_bill_copy", expect.anything());
   });
 });
+
+vi.mock('../components/ManagerApproval', () => ({default: ({open, approverMode, posProfile, title, onApproved, onCancel}: any) => open ? <div role="dialog" aria-label={title} data-profile={posProfile}>
+  <button onClick={() => onApproved(approverMode === 'self' ? {reason:'REPRINT-GUEST'} : {reason:'REPRINT-GUEST', token:'signed'})}>{approverMode}</button>
+  <button onClick={onCancel}>Cancel print</button></div> : null}));

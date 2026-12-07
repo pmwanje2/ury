@@ -38,6 +38,15 @@ class BillCopy(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError, r'^\[POS-COPY-001\] '): virtual.URYPrintJob.db_update(doc)
             save.assert_not_called()
 
+    def test_bill_retry_passes_the_stored_till_for_fresh_authorization(self):
+        from ury.ury.printing import api as printing
+        job = dict(job_type="BILL", invoice="INV", printer="Front", pos_profile="Main Till", print_format="Receipt")
+        with patch.object(printing, "get_job", return_value=job), patch.object(printing, "save_job"), patch(
+            "ury.ury.api.ury_print.network_printing", return_value={"status": "Success"}
+        ) as dispatch:
+            printing.retry_print_job("JOB")
+        dispatch.assert_called_once_with("POS Invoice", "INV", "Front", print_format="Receipt", pos_profile="Main Till")
+
     def test_copy_refusals_show_a_neutral_code(self):
         from ury.ury.doctype.ury_bill_reprint_log import ury_bill_reprint_log as reprint_log
         from ury.ury.printing import api as printing
