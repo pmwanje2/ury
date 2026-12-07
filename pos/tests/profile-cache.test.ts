@@ -882,6 +882,43 @@ test.each(['Retry', 'profile refresh', 'outlet selection'])('a stale initializat
   expect(screen.queryByTestId('register-toolbar')).toBeVisible();
 });
 
+test('a same-till refresh keeps the outlet switcher visible when startup’s outlet list arrives late', async () => {
+  mockOutletReads();
+  render(createElement(OutletSwitcher));
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null, is_active: name === 'Till A',
+  }));
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ message: outlets }));
+  const startupList = deferred<{ message: ReturnType<typeof selection>[] }>();
+  const read = client.call.get.getMockImplementation()!;
+  let listRequests = 0;
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.get_available_outlets')) {
+      return ++listRequests === 1 ? startupList.promise : { message: outlets };
+    }
+    return read(method, params);
+  });
+
+  let startup!: Promise<void>;
+  await act(async () => { startup = usePOSStore.getState().initializeApp(); });
+  await vi.waitFor(() => expect(usePOSStore.getState().posProfile?.name).toBe('Till A'));
+  expect(listRequests).toBe(1);
+  expect(usePOSStore.getState().availableOutlets).toEqual([]);
+
+  await act(() => usePOSStore.getState().fetchPosProfile(true));
+  expect.soft(screen.queryByTestId('outlet-switcher-button')).toBeVisible();
+  await act(async () => {
+    startupList.resolve({ message: [selection('Obsolete till')] });
+    await startup;
+  });
+
+  expect(usePOSStore.getState().posProfile?.name).toBe('Till A');
+  expect.soft(usePOSStore.getState().availableOutlets.map(outlet => outlet.pos_profile)).toEqual(['Till A', 'Till B']);
+  const switcher = screen.getByRole('button', { name: 'Till A (UGX)' });
+  await userEvent.setup().click(switcher);
+  expect(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeVisible();
+});
+
 test.each(['forced refresh', 'rejected outlet selection'])('a failing %s supersedes initialization before the old outlet list settles', async action => {
   mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till A');
