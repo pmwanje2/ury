@@ -43,6 +43,10 @@ function profile(name: string, branch = 'Primary', paidLimit = 10) {
   };
 }
 
+function selection(name: string) {
+  return { ...profile(name), pos_profile: name, active_outlet: name };
+}
+
 const profiles = {
   [cashier]: profile('Primary POS', 'Primary', 10),
   [trainee]: profile('Primary Training Till', 'Primary Training', 3),
@@ -160,7 +164,7 @@ test('only a fresh profile can enable floor PIN pairing during cache revalidatio
 test('a successful outlet switch immediately drops the old pairing target even if refresh fails', async () => {
   const old = { ...profiles[cashier], floor_pin_login: true };
   usePOSStore.setState({ posProfile: old as NonNullable<ReturnType<typeof usePOSStore.getState>['posProfile']> });
-  client.call.post.mockResolvedValue({ message: { pos_profile: 'Till B' } });
+  client.call.post.mockResolvedValue({ message: selection('Till B') });
   let fail!: (error: Error) => void;
   client.call.get.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
 
@@ -176,19 +180,84 @@ test('a successful outlet switch immediately drops the old pairing target even i
 test('a late profile from a previous switch cannot overwrite the current outlet or its cache', async () => {
   const a = { ...profile('Till A'), floor_pin_login: true };
   const b = { ...profile('Till B'), floor_pin_login: false };
-  client.call.post.mockResolvedValue({ message: {} });
+  client.call.post.mockImplementation(async (_method, { pos_profile }) => ({ message: selection(pos_profile) }));
   let finish!: (value: { message: typeof a }) => void;
-  client.call.get.mockResolvedValueOnce({ message: { ...a, pos_profile: a.name } })
-    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
-    .mockResolvedValueOnce({ message: { ...b, pos_profile: b.name } })
-    .mockResolvedValueOnce({ message: b });
+  let active = a.name;
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.getPosProfile')) return { message: selection(active) };
+    if (method.endsWith('.getPosProfileFull') && params.pos_profile === a.name) {
+      return new Promise(resolve => { finish = resolve; });
+    }
+    if (method.endsWith('.getPosProfileFull')) return { message: b };
+    return { message: [] };
+  });
   const first = usePOSStore.getState().switchOutlet(a.name);
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  active = b.name;
   await usePOSStore.getState().switchOutlet(b.name);
   finish({ message: a });
   await first;
   expect(usePOSStore.getState().posProfile).toMatchObject({ name: b.name, floor_pin_login: false });
   expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: b.name, floor_pin_login: false });
+});
+
+test('serializes outlet writes and publishes only the latest requested switch', async () => {
+  let active = 'Initial';
+  let release!: () => void;
+  client.call.post.mockImplementation(async (_method, { pos_profile }) => {
+    if (pos_profile === 'Till A') await new Promise<void>(resolve => { release = resolve; });
+    active = pos_profile;
+    return { message: selection(active) };
+  });
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.getPosProfile')) return { message: selection(active) };
+    if (method.endsWith('.getPosProfileFull')) {
+      return { message: { ...profile(params.pos_profile), floor_pin_login: params.pos_profile === 'Till A' } };
+    }
+    return { message: [] };
+  });
+  const published: string[] = [];
+  const onSwitch = (event: Event) => published.push((event as CustomEvent).detail.posProfile);
+  window.addEventListener('pos:outlet-switched', onSwitch);
+  try {
+    const first = usePOSStore.getState().switchOutlet('Till A');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    const second = usePOSStore.getState().switchOutlet('Till B');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const writesBeforeRelease = client.call.post.mock.calls.length;
+    release();
+    await Promise.all([first, second]);
+
+    expect(writesBeforeRelease).toBe(1);
+    expect(active).toBe('Till B');
+    expect(published).toEqual(['Till B']);
+    expect(usePOSStore.getState().posProfile).toMatchObject({ name: 'Till B', floor_pin_login: false });
+  } finally {
+    window.removeEventListener('pos:outlet-switched', onSwitch);
+  }
+});
+
+test.each([false, true])('uses the confirmed outlet when the unqualified profile is stale (wrong full response %s)', async wrongFull => {
+  client.call.post.mockResolvedValue({ message: selection('Till B') });
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.getPosProfile')) return { message: selection(params?.pos_profile ?? 'Till A') };
+    if (method.endsWith('.getPosProfileFull')) {
+      const name = wrongFull ? 'Till A' : params.pos_profile;
+      return { message: { ...profile(name), floor_pin_login: name === 'Till A' } };
+    }
+    return { message: [] };
+  });
+  await usePOSStore.getState().switchOutlet('Till B');
+
+  expect(client.call.get).toHaveBeenCalledWith('ury.ury_pos.api.getPosProfileFull', { pos_profile: 'Till B' });
+  const cached = JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`) ?? 'null');
+  if (wrongFull) {
+    expect(usePOSStore.getState().posProfile).toBeNull();
+    expect(cached).toBeNull();
+  } else {
+    expect(usePOSStore.getState().posProfile).toMatchObject({ name: 'Till B', floor_pin_login: false });
+    expect(cached).toMatchObject({ name: 'Till B', floor_pin_login: false });
+  }
 });
 
 test('v16 revalidates the current user cache without an identity request', async () => {
