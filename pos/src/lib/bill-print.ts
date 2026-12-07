@@ -15,6 +15,17 @@ export interface BillPrintState {
   settle_requires_print: boolean;
 }
 
+function isValidPrintReason(row: unknown): boolean {
+  if (row === null || typeof row !== 'object') return false;
+  const prototype = Object.getPrototypeOf(row);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+
+  const { code, description, requires_note } = row as Record<string, unknown>;
+  return typeof code === 'string' && code.trim().length > 0 &&
+    typeof description === 'string' && description.trim().length > 0 &&
+    (requires_note === 0 || requires_note === 1);
+}
+
 export async function fetchBillPrintState(invoice: string, posProfile?: string) {
   const response = await call.get<{message: BillPrintState | null}>('ury.ury_pos.floor_actions.bill_print_state', {
     invoice, ...(posProfile ? {pos_profile: posProfile} : {}),
@@ -24,7 +35,7 @@ export async function fetchBillPrintState(invoice: string, posProfile?: string) 
       !['none', 'self', 'manager'].includes(state.approval) ||
       typeof state.requires_reason !== 'boolean' || typeof state.is_reprint !== 'boolean' ||
       !Number.isInteger(state.next_print_number) || state.next_print_number < 1 ||
-      !Array.isArray(state.reasons) ||
+      !Array.isArray(state.reasons) || !state.reasons.every(isValidPrintReason) ||
       (state.pos_profile != null && typeof state.pos_profile !== 'string')) {
     throw new Error(t('order.print_state_unavailable'));
   }
