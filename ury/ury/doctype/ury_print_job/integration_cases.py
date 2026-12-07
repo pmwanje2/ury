@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Tridz Technologies Pvt. Ltd. and Contributors
 # See license.txt
 
+import errno
 import os
 import shutil
 import tempfile
@@ -13,7 +14,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from ury.ury.api.ury_print import get_print_job_status
 from ury.ury.doctype.ury_print_job.ury_print_job import URYPrintJob
-from ury.ury.printing.file_store import get_job
+from ury.ury.printing.file_store import get_job, read_job
 from ury.ury.printing.print_job_monitor import (
     get_due_print_jobs,
     register_print_job,
@@ -213,7 +214,8 @@ class TestURYPrintJob(FrappeTestCase):
         ) as scope:
             result = get_print_job_status(job_id)
         invoice.check_permission.assert_called_once_with("read")
-        scope.assert_called_once_with(invoice)
+        scope.assert_called_once()
+        self.assertIs(scope.call_args.args[0], invoice)
 
         self.assertEqual(result["status"], "Success")
         self.assertEqual(result["print_job"]["name"], job_id)
@@ -247,6 +249,23 @@ class TestURYPrintJob(FrappeTestCase):
                     ) as file_open:
                         self.assertEqual(get_print_job_status(job_id), missing)
                         file_open.assert_not_called()
+
+    def test_hidden_job_id_is_missing_before_directory_lookup(self):
+        with patch("ury.ury.printing.file_store.get_print_jobs_dir", return_value=self.jobs_dir) as directory, patch(
+            "ury.ury.printing.file_store.open", side_effect=FileNotFoundError
+        ) as file_open:
+            self.assertIsNone(read_job(".hidden"))
+            directory.assert_not_called()
+            file_open.assert_not_called()
+
+    def test_directory_record_is_missing_but_storage_errors_propagate(self):
+        for code in (errno.EIO, errno.EACCES, errno.EPERM):
+            with self.subTest(code=code), patch("ury.ury.printing.file_store.open", side_effect=OSError(code, "error")):
+                with self.assertRaises(OSError) as exc:
+                    read_job("PJ-ERROR")
+                self.assertEqual(exc.exception.errno, code)
+        (Path(self.jobs_dir) / "PJ-DIRECTORY.json").mkdir()
+        self.assertIsNone(read_job("PJ-DIRECTORY"))
 
     def test_job_store_io_failure_is_retryable(self):
         with patch("ury.ury.printing.file_store.open", side_effect=OSError("temporarily unavailable")):

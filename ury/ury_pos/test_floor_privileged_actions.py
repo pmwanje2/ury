@@ -839,7 +839,9 @@ class TestFloorPrivilegedActions(unittest.TestCase):
             "ury.ury.printing": ModuleType("ury.ury.printing"),
             "ury.ury.printing.file_store": SimpleNamespace(save_job=MagicMock(return_value=True)),
             "ury.ury.printing.service": SimpleNamespace(submit_and_monitor_print_job=self.mock_submit_print),
-            "ury.ury_pos.outlet_context": SimpleNamespace(assert_outlet_access=MagicMock()),
+            "ury.ury_pos.outlet_context": SimpleNamespace(
+                assert_outlet_access=MagicMock(), resolve_session_selected_branch=MagicMock(return_value=None)
+            ),
             "ury.ury.api.ury_bom_compiler": MagicMock(),
             "ury.ury.api.ury_production_context": SimpleNamespace(resolve_production_context=MagicMock(return_value=None)),
             "ury.ury.api.ury_inventory_projection": MagicMock(),
@@ -1025,6 +1027,25 @@ class TestFloorPrivilegedActions(unittest.TestCase):
             mismatch = self.ury_print.get_print_job_status(job.name, invoice="OTHER")
             self.assertEqual(mismatch["status"], "Failure")
             self.assertNotIn("print_job", mismatch)
+
+    def test_job_status_retries_failed_outlet_lookup_with_one_assigned_branch(self):
+        from ury.ury_pos import outlet_context
+
+        invoice = self.h.add_invoice()
+        job = FakeDoc(name="JOB", invoice=invoice.name)
+        docs = {("URY Print Job", job.name): job, ("POS Invoice", invoice.name): invoice}
+        with (
+            patch.object(self.h.frappe, "get_doc", side_effect=lambda dt, name: docs[dt, name]),
+            patch.object(self.h.frappe, "logger", create=True),
+            patch.object(self.api, "getBranch", self.resolve_branch),
+            patch.object(self.h.frappe.db, "sql", return_value=[FakeDoc(branch=invoice.branch)]),
+            patch.object(outlet_context, "resolve_session_selected_branch", side_effect=OSError("lookup failed")),
+        ):
+            self.assertEqual(self.api.getBranch(), invoice.branch)
+            for argument in (invoice.name, "OTHER"):
+                with self.subTest(invoice=argument):
+                    self.assertEqual(self.ury_print.get_print_job_status(job.name, invoice=argument),
+                                     {"status": "Failure", "message": "Unable to check print job status."})
 
     def test_job_status_without_selected_branch(self):
         invoice = self.h.add_invoice()
