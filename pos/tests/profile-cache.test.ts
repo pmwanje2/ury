@@ -919,6 +919,76 @@ test('a same-till refresh keeps the outlet switcher visible when startup’s out
   expect(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeVisible();
 });
 
+async function mountWithFailingOutletList() {
+  mockOutletReads();
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null, is_active: name === 'Till A',
+  }));
+  const firstList = deferred<{ message: ReturnType<typeof selection>[] }>();
+  const read = client.call.get.getMockImplementation()!;
+  let listRequests = 0;
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.get_available_outlets')) {
+      if (++listRequests === 1) return firstList.promise;
+      throw new Error('Outlet list unavailable');
+    }
+    return read(method, params);
+  });
+  let startup!: Promise<void>;
+  await act(async () => { startup = usePOSStore.getState().initializeApp(); });
+  await vi.waitFor(() => expect(usePOSStore.getState().posProfile?.name).toBe('Till A'));
+  mountCashierGuard();
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+  expect(listRequests).toBe(1);
+  return {
+    outlets,
+    settleStartup: () => act(async () => {
+      firstList.resolve({ message: [selection('Obsolete till')] });
+      await startup;
+    }),
+  };
+}
+
+test('a failed outlet list and live lookup offer an in-place Retry with no choices', async () => {
+  const { outlets, settleStartup } = await mountWithFailingOutletList();
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await act(async () => {
+    await expect(usePOSStore.getState().fetchPosProfile(true)).rejects.toThrow('HTTP 503');
+  });
+  await settleStartup();
+  expect(usePOSStore.getState()).toMatchObject({ posProfile: null, availableOutlets: [], requiresOutletSelection: true });
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(retry).toBeEnabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('HTTP 503');
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  const recovery = deferred<Response>();
+  vi.mocked(fetch).mockReturnValueOnce(recovery.promise);
+  await userEvent.setup().click(retry);
+  expect(usePOSStore.getState().isRetrying).toBe(true);
+  const pendingRetry = screen.queryByRole('button', { name: 'Retry' });
+  if (pendingRetry) expect(pendingRetry).toBeDisabled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => recovery.resolve(Response.json({ message: outlets })));
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+  expect(usePOSStore.getState()).toMatchObject({ posProfile: { name: 'Till A' }, error: null, isRetrying: false });
+  expect(await screen.findByRole('button', { name: 'Till A (UGX)' })).toBeVisible();
+});
+
+test('a failed outlet list leaves the live active till and both choices in the switcher', async () => {
+  const { outlets, settleStartup } = await mountWithFailingOutletList();
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ message: outlets }));
+  await act(() => usePOSStore.getState().fetchPosProfile(true));
+  expect.soft(usePOSStore.getState().availableOutlets).toEqual(outlets);
+  await settleStartup();
+
+  expect(usePOSStore.getState().posProfile?.name).toBe('Till A');
+  expect.soft(usePOSStore.getState().availableOutlets).toEqual(outlets);
+  const switcher = screen.getByRole('button', { name: 'Till A (UGX)' });
+  await userEvent.setup().click(switcher);
+  expect(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeEnabled();
+});
+
 test('a refresh superseding startup publishes both live choices to the mandatory picker', async () => {
   mockOutletReads();
   const choices = ['Till A', 'Till B'].map(name => ({
