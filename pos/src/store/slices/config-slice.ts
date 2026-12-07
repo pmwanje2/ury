@@ -1,6 +1,7 @@
 import { getSessionUser, ownedSessionKey } from '@ury/core';
 import { StateCreator } from 'zustand';
 import { bindOfflineUser } from '../../pwa/register-offline';
+import { usePOSStore } from '../pos-store';
 import { AuthSlice } from './auth-slice';
 import {
   getCombinedPosProfile,
@@ -79,6 +80,7 @@ const deriveAllowedRoles = (
 };
 
 export interface ConfigActions {
+  syncOutletProfile: () => void;
   checkAccess: () => void;
   setAllowedRoles: (roles: string[]) => void;
   fetchPosProfile: (forceRefresh?: boolean) => Promise<void>;
@@ -96,6 +98,15 @@ const initialState: ConfigState = {
   availableOutlets: [],
 };
 
+function profileConfig(profile: PosProfileCombined) {
+  return {
+    posProfile: profile, requiresOutletSelection: false, availableOutlets: [],
+    allowedRoles: deriveAllowedRoles(profile), isLoading: false, error: null,
+  };
+}
+
+let configRequestId = 0;
+
 export const createConfigSlice: StateCreator<
   ConfigSlice & AuthSlice,
   [],
@@ -104,30 +115,44 @@ export const createConfigSlice: StateCreator<
 > = (set, get) => ({
   ...initialState,
 
+  syncOutletProfile: () => {
+    const { confirmedOutlet, posProfile } = usePOSStore.getState();
+    const owner = getSessionUser();
+    if (!confirmedOutlet || confirmedOutlet.owner !== owner || get().user?.name !== owner ||
+        !posProfile || posProfile.name !== confirmedOutlet.selection.active_outlet) return;
+    ++configRequestId;
+    set(profileConfig(posProfile));
+    get().checkAccess();
+  },
+
   fetchPosProfile: async (forceRefresh = false) => {
+    const owner = getSessionUser();
+    const id = ++configRequestId;
+    const { outletGeneration, confirmedOutlet } = usePOSStore.getState();
+    const isCurrent = () => {
+      const current = usePOSStore.getState();
+      return id === configRequestId && owner === getSessionUser() &&
+        current.outletGeneration === outletGeneration && current.confirmedOutlet === confirmedOutlet;
+    };
     try {
       set({ isLoading: true, error: null });
 
       // Check session storage first if not forcing refresh
-      const owner = getSessionUser();
       await bindOfflineUser(owner);
-      if (owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
+      if (confirmedOutlet && confirmedOutlet.owner === owner) {
+        const pos = usePOSStore.getState();
+        if (forceRefresh || !pos.posProfile) await pos.fetchPosProfile();
+        if (isCurrent()) get().syncOutletProfile();
+        return;
+      }
       const key = ownedSessionKey('posProfile');
       const cached = key && sessionStorage.getItem(key);
       if (cached && !forceRefresh) {
         const profile = JSON.parse(cached);
         if (profile && profile.country && profile.enable_payment_without_printing !== undefined) {
-          set({
-            posProfile: profile,
-            requiresOutletSelection: false,
-            availableOutlets: [],
-          });
-          // Allowed to enter the app: any role this POS Profile references
-          // anywhere (billing, transfer, table-order-restricted) — see
-          // deriveAllowedRoles for why this isn't billing-role-only.
-          const allowedRoles = deriveAllowedRoles(profile);
-          get().setAllowedRoles(allowedRoles);
-          set({ isLoading: false });
+          set(profileConfig(profile));
+          get().checkAccess();
           return;
         }
       }
@@ -137,7 +162,7 @@ export const createConfigSlice: StateCreator<
         ? await getPosProfileOrSelection()
         : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
 
-      if (owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
 
       if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
         if (key) sessionStorage.removeItem(key);
@@ -154,17 +179,10 @@ export const createConfigSlice: StateCreator<
       const profile = bootstrap.profile;
       // Cache the profile
       if (key) sessionStorage.setItem(key, JSON.stringify(profile));
-      set({
-        posProfile: profile,
-        requiresOutletSelection: false,
-        availableOutlets: [],
-      });
-
-      // Allowed to enter the app: see deriveAllowedRoles.
-      const allowedRoles = deriveAllowedRoles(profile);
-      get().setAllowedRoles(allowedRoles);
-      set({ isLoading: false });
+      set(profileConfig(profile));
+      get().checkAccess();
     } catch (error) {
+      if (!isCurrent()) return;
       if (isOutletSelectionRequiredError(error)) {
         const key = ownedSessionKey('posProfile');
         if (key) sessionStorage.removeItem(key);
@@ -181,6 +199,8 @@ export const createConfigSlice: StateCreator<
         error: (error as Error).message,
         isLoading: false,
       });
+    } finally {
+      if (id === configRequestId && owner === getSessionUser() && get().isLoading) set({ isLoading: false });
     }
   },
 

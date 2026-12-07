@@ -145,6 +145,7 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
     isLoading: authLoading, 
     error: authError,
     fetchPosProfile,
+    syncOutletProfile,
     posProfile,
     requiresOutletSelection = false,
     availableOutlets = [],
@@ -284,15 +285,11 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
     }
   }, [user, fetchPosProfile]);
 
-  // Keep root-store profile synced when an already-loaded session switches outlets in Header
   useEffect(() => {
-    if (!user || !posProfile) return;
-    const handleOutletSwitched = () => {
-      void fetchPosProfile(true);
-    };
-    window.addEventListener('pos:outlet-switched', handleOutletSwitched);
-    return () => window.removeEventListener('pos:outlet-switched', handleOutletSwitched);
-  }, [user, posProfile, fetchPosProfile]);
+    if (!user) return;
+    window.addEventListener('pos:outlet-switched', syncOutletProfile);
+    return () => window.removeEventListener('pos:outlet-switched', syncOutletProfile);
+  }, [user, syncOutletProfile]);
 
   // Show loading state while either auth or config is loading
   if (gate === 'checking' || authLoading || (user && configLoading) || isRechecking) {
@@ -347,9 +344,6 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
           mandatory={true}
           outlets={availableOutlets}
           onOpenChange={() => {}}
-          onSwitched={async () => {
-            await fetchPosProfile(true);
-          }}
         />
       </Suspense></CashierWorkspace>
     );
