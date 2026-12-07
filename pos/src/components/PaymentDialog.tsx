@@ -214,8 +214,14 @@ function isSafeReferencePattern(raw: string): boolean {
 }
 
 function packageError(message: string): string {
-  const match = /HSP-PKG-(00[1-4])/.exec(message);
-  return match ? t(`payment.hotel_package_${match[1]}`) : message;
+  const match = /\b(HSP-PKG-(00[1-4]))\b(?:\s*[:–-]?\s*\1\b)*\s*[:–-]?\s*/.exec(message);
+  if (!match) return message;
+
+  const [, code, number] = match;
+  const title = t(`payment.hotel_package_${number}`);
+  const heading = title.includes(code) ? title : `${code}: ${title}`;
+  const detail = message.replace(match[0], '').trim();
+  return detail ? `${heading} ${detail}` : heading;
 }
 
 function matchesReferencePattern(value: string, pattern?: string | null): boolean {
@@ -443,6 +449,14 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   const [checkingAllowance, setCheckingAllowance] = useState(false);
   const allowanceKey = JSON.stringify([invoice, posProfile, roomNumber.trim()]);
   const activeAllowance = allowanceEnabled && allowance?.key === allowanceKey ? allowance : null;
+  const allowanceStatusRef = useRef<HTMLDivElement>(null);
+  const allowanceAlertRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!checkingAllowance) {
+      const result = allowanceAlertRef.current ?? allowanceStatusRef.current;
+      result?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [checkingAllowance, activeAllowance, allowanceError]);
   const [checkedRoomAmount, setCheckedRoomAmount] = useState<number | null>(null);
   const [roomCheck, setRoomCheck] = useState<RoomCheckState | null>(null);
   const [roomMatches, setRoomMatches] = useState<RoomMatchCandidate[]>([]);
@@ -1611,7 +1625,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                     {t('payment.check_allowance')}
                   </Button>
                 </div>
-                {activeAllowance && <div role="status">
+                {activeAllowance && <div ref={allowanceStatusRef} role="status">
                   <p>{activeAllowance.room_number} · {activeAllowance.guest_name}</p>
                   <p>{t('payment.gross_coverage')} {formatMoney(activeAllowance.covered_amount)}</p>
                   <label htmlFor="absorbed-amount">{t('payment.absorbed_amount')}</label>
@@ -1620,7 +1634,12 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                     onChange={e => setPaymentInputs(prev => ({ ...prev, 'Package Allowance': e.target.value }))} />
                   <p>{t('payment.allowance_excess')} {formatMoney(Math.max(0, balanceDue - allowanceAmount))}</p>
                 </div>}
-                {allowanceError && <p role="alert">{allowanceError}</p>}
+                {allowanceError && (
+                  <div ref={allowanceAlertRef} role="alert" aria-live="assertive"
+                    className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
+                    <p className="text-red-700 text-sm">{allowanceError}</p>
+                  </div>
+                )}
                 {allowanceAmount > 0 && <Button type="button" variant="outline" disabled={isProcessing}
                   onClick={() => { setAllowance(null); setAllowanceError('');
                     setPaymentInputs(prev => ({ ...prev, 'Package Allowance': '' })); }}>
