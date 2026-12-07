@@ -505,6 +505,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const generation = get().outletGeneration + 1;
     set({ outletGeneration: generation, switchingOutlet: posProfileName, switchError: null });
     const isCurrent = () => generation === get().outletGeneration && owner === getSessionUser();
+    let restoredOutletError: Error | undefined;
     try {
       // Serialize the session mutation, while allowing profile reads to overlap.
       const write = outletWrite.then(() => owner === getSessionUser() ? setActiveOutlet(posProfileName) : undefined);
@@ -591,6 +592,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       await get().fetchPosProfile(!posted, posted);
       if (!isCurrent()) return;
       if (get().posProfile?.name !== activeName) throw new Error(t('outlets.switch_failed'));
+      if (activeName !== posProfileName) {
+        restoredOutletError = extractOutletError(rejectedWrite?.error, t('outlets.switch_failed'));
+        set({ switchError: restoredOutletError.message });
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile: activeName } }));
       }
@@ -604,13 +609,14 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       ]);
 
       if (!isCurrent()) return;
-      if (activeName !== posProfileName) throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
     } catch (error) {
       if (isCurrent()) set({ switchError: extractOutletError(error, t('outlets.switch_failed')).message });
       throw error;
     } finally {
       if (generation === get().outletGeneration) set({ switchingOutlet: null });
     }
+    // The rejection is already visible and may have been dismissed during refresh.
+    if (restoredOutletError) throw restoredOutletError;
   },
 
   applyShiftSnapshot: (name, snapshot) => set(state => {
