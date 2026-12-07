@@ -854,7 +854,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({
           isInitializing: activeInitializations > 0,
           profileRetryTarget: get().posProfile ? null : liveTarget,
-          error: hasConfirmedProfile(get()) ? null : 'Failed to fetch POS profile',
+          error: hasConfirmedProfile(get()) ? null : extractOutletError(error, '').message.trim() || 'Failed to fetch POS profile',
           profileLoading: false
         });
         if (target) throw error;
