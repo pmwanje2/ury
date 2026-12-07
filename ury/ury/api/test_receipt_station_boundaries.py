@@ -65,6 +65,7 @@ class SiteContracts(TestCase):
         from ury.ury.hooks.ury_pos_invoice import validate_invoice_print
         from ury.ury_pos.floor_actions import bill_print_state
 
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
         profile = row("POS Profile", name=self.prefix, custom_enable_payment_without_printing=1)
         for i, (table, printed, optional) in enumerate((
             ("T1", 0, False), ("", 0, False), ("T1", 1, False), ("T1", 0, True),
