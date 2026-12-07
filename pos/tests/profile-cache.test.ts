@@ -949,6 +949,55 @@ async function mountWithFailingOutletList() {
   };
 }
 
+test.each(['Retry', 'fallback choices'])('a pending fallback list shows the lookup error immediately and recovers via %s', async recovery => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  mountCashierGuard();
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+  expect(usePOSStore.getState().availableOutlets).toEqual([]);
+
+  const choices = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null, is_active: name === 'Till A',
+  }));
+  const fallback = deferred<{ message: typeof choices }>();
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  client.call.get.mockImplementationOnce(() => fallback.promise);
+  let refresh!: Promise<void>;
+  await act(async () => {
+    refresh = usePOSStore.getState().fetchPosProfile(true).catch(() => {});
+  });
+  expect(client.call.get).toHaveBeenLastCalledWith('ury.ury_pos.outlet_context.get_available_outlets');
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(retry).toBeEnabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('HTTP 503');
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  if (recovery === 'Retry') {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ message: choices }));
+    await userEvent.setup().click(retry);
+    expect(await screen.findByText('Cashier workspace')).toBeVisible();
+    await act(async () => {
+      fallback.reject(new Error('Late fallback failure'));
+      await refresh;
+    });
+    expect(usePOSStore.getState().posProfile?.name).toBe('Till A');
+    expect(screen.getByText('Cashier workspace')).toBeVisible();
+  } else {
+    await act(async () => {
+      fallback.resolve({ message: choices });
+      await refresh;
+    });
+    const picker = within(await screen.findByRole('dialog'));
+    for (const outlet of choices) {
+      expect(picker.getByRole('button', { name: outlet.name + ' (UGX)' })).toBeEnabled();
+    }
+  }
+  expect(usePOSStore.getState()).toMatchObject({
+    availableOutlets: choices, error: null, profileLoadError: null, isRetrying: false,
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 test('a failed outlet list and live lookup offer an in-place Retry with no choices', async () => {
   const { outlets, settleStartup } = await mountWithFailingOutletList();
   vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
