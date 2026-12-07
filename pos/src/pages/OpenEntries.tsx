@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Card, CardContent, Spinner } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
 import { getOpenPosOpeningEntries, type OpenPosOpeningEntry } from '../lib/pos-closing-api';
@@ -12,7 +12,10 @@ export default function OpenEntries() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const deepLinkConsumed = useRef(false);
+
   useEffect(() => {
+    let active = true;
     async function fetchEntries() {
       if (!posProfile?.name) {
         setLoading(false);
@@ -23,16 +26,25 @@ export default function OpenEntries() {
       setError(null);
       try {
         const data = await getOpenPosOpeningEntries(posProfile.name);
+        if (!active) return;
         setEntries(data);
+        if (!deepLinkConsumed.current) {
+          deepLinkConsumed.current = true;
+          const requestedId = new URLSearchParams(window.location.search).get('entry');
+          const match = data.find(entry => entry.name === requestedId);
+          if (match) setSelected(match.name);
+        }
       } catch (err) {
+        if (!active) return;
         console.error('Error fetching open entries:', err);
         setError(t('open_entries.error_load'));
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
 
     fetchEntries();
+    return () => { active = false; };
   }, [posProfile?.name]);
 
   const formatDate = (dateString: string) => {
