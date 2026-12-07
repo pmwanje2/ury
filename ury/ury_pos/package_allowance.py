@@ -67,7 +67,9 @@ def allowance_balance(doc):
     if not ref:
         return None, 0
     stay = frappe.db.get_value("Reservation Package Allowance", ref, "reservation")
-    quote = _resolve_verifier(PREVIEW)(reservation=stay, business_date=str(day), company=doc.company)
+    quote = _resolve_verifier(PREVIEW)(
+        reservation=stay, business_date=str(day), company=doc.company, outlet=doc.pos_profile
+    )
     if not quote.get("meal_plan") or quote.get("currency") != doc.currency:
         frappe.throw(_("No eligible package allowance in the check currency."))
     return stay, quote["remaining_allowance"]
