@@ -166,10 +166,15 @@ it('retains the job printed from Orders when the cashier opens settlement', asyn
 });
 
 
-it.each(['cards', 'layout'])('opens guided settlement from the real %s control for an occupied unprinted check', async view => {
+it.each([
+  ['cards', 'reseated'], ['layout', 'reseated'], ['cards', 'split'], ['layout', 'split'],
+])('opens the current check from %s for a %s table', async (view, seating) => {
+  const split = seating === 'split';
+  const older = {...invoice, name: 'OLDER', invoice_printed: split ? 0 : 1};
+  const current = {...invoice, invoice_printed: split ? 1 : 0};
   const prior = usePOSStore.getState();
   const base = {restaurant_room: 'Main', table_shape: 'Rectangle', is_take_away: 0} as const;
-  const occupied = {...base, name: 'Table A', occupied: 1, latest_invoice_time: '10:00:00'};
+  const occupied = {...base, name: 'Table A', occupied: 1, custom_table_state: split ? 'Check Printed' as const : 'Seated' as const, latest_invoice_time: '10:00:00'};
   const empty = {...base, name: 'Empty', occupied: 0, latest_invoice_time: null};
   vi.spyOn(floor, 'getRooms').mockResolvedValue([{name: 'Main', branch: 'A'}]);
   vi.spyOn(floor, 'getTableCount').mockResolvedValue(3);
@@ -180,10 +185,10 @@ it.each(['cards', 'layout'])('opens guided settlement from the real %s control f
     posProfile: {name: 'Till', cashier: 'cashier', branch: 'A', role_allowed_for_billing: [{role: 'URY Cashier'}]} as typeof prior.posProfile});
   const get = vi.mocked(call.get).getMockImplementation()!;
   vi.mocked(call.get).mockImplementation(async (name, args) => {
-    if (name.endsWith('.get_order_invoice')) return {message: invoice};
-    if (name.endsWith('.searchPosInvoice')) return {message: {data: [invoice], next: false}};
-    if (name.endsWith('.bill_print_state')) return {message: {printed: false, is_reprint: false,
-      next_print_number: 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: true}};
+    if (name.endsWith('.get_order_invoice')) return {message: args?.is_payment === 'Floor Pay' ? current : older};
+    if (name.endsWith('.searchPosInvoice')) return {message: {data: [older, current].filter(row => row.name === args?.query), next: false}};
+    if (name.endsWith('.bill_print_state')) return {message: {printed: !!current.invoice_printed, is_reprint: !!current.invoice_printed,
+      next_print_number: 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: !current.invoice_printed}};
     return get(name, args);
   });
   invoice.invoice_printed = 0;
@@ -194,7 +199,7 @@ it.each(['cards', 'layout'])('opens guided settlement from the real %s control f
     if (view === 'layout') {
       await click(screen.getByRole('button', {name: 'Layout View'}));
       expect(screen.getByRole('button', {name: /Empty · Available/i})).toBeVisible();
-      expect(screen.getByRole('button', {name: /Table A · Occupied/i})).toBeVisible();
+      expect(screen.getByRole('button', {name: /Table A ·/})).toBeVisible();
     } else {
       const emptyCard = screen.getByText('Empty').closest('[role="button"]')!;
       expect(within(emptyCard as HTMLElement).queryByRole('button', {name: 'Pay'})).toBeNull();
@@ -202,8 +207,8 @@ it.each(['cards', 'layout'])('opens guided settlement from the real %s control f
     await act(async () => useRootStore.getState().setUser({name: 'server', roles: ['URY Captain']}));
     expect(screen.queryByRole('button', {name: 'Pay'})).toBeNull();
     await act(async () => useRootStore.getState().setUser({name: 'cashier', roles: ['URY Cashier']}));
-    await click(screen.getByRole('button', {name: 'Pay'}));
-    expect(call.get).toHaveBeenCalledWith(expect.stringContaining('get_order_invoice'), {table: 'Table A', is_payment: 'Payments'});
-    expect(within(screen.getByRole('dialog')).getByRole('button', {name: 'Print bill & settle'})).toBeVisible();
+    await click(view === 'layout' && split ? screen.getByRole('button', {name: /Table A ·/}) : screen.getByRole('button', {name: 'Pay'}));
+    expect(useRootStore.getState().selectedOrder?.name).toBe(current.name);
+    expect(within(screen.getByRole('dialog')).getByRole('button', {name: split ? /^Pay / : 'Print bill & settle'})).toBeVisible();
   } finally { invoice.invoice_printed = 1; usePOSStore.setState(prior, true); }
 });
