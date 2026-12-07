@@ -1000,6 +1000,24 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         doc.pos_profile = "Main Till"
         self.assertEqual(self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till"), state)
 
+    def test_completed_job_delivery_must_match_its_receipt_and_current_check(self):
+        doc = self.h.add_invoice()
+        self.ury_print.network_printing("POS Invoice", doc.name, "Printer", pos_profile="Main Till")
+        delivery = self.h.deliveries[-1]
+        job = FakeDoc(name="JOB", job_type="BILL", invoice=doc.name, delivery_id=delivery.name, status="COMPLETED")
+        get_doc = self.h.frappe.get_doc
+
+        def lookup(doctype, name=None, **kwargs):
+            return job if doctype == "URY Print Job" else get_doc(doctype, name, **kwargs)
+
+        with patch.object(self.h.frappe, "get_doc", side_effect=lookup):
+            def outcome():
+                return self.ury_print.get_print_job_status("JOB", invoice=doc.name)["print_job"]["delivery_outcome"]
+
+            self.assertEqual(outcome(), "delivered")
+            doc.grand_total += 1
+            self.assertEqual(outcome(), "superseded")
+
     def test_network_jobs_carry_the_authorized_till_into_tracking(self):
         for route in ("direct", "selected"):
             with self.subTest(route=route):

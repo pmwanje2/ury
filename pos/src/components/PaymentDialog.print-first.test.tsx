@@ -107,17 +107,19 @@ it('never settles a closed dialog when a print completes late', async () => {
   expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
 });
 
-it.each(['delivered', 'timeout', 'failed'])('tracks a queued network job through %s without printing twice', async outcome => {
+it.each(['delivered', 'timeout', 'failed', 'other terminal', 'superseded'])('tracks a queued network job through %s without printing twice', async outcome => {
   vi.mocked(bills.printBillGuarded).mockRestore();
   usePOSStore.setState({posProfile: {...profile, print_type: 'network', printer: 'Kitchen', cashier: 'C'} as typeof original.posProfile});
   const print = 'ury.ury.api.ury_print.network_printing';
   let delivered = false;
+  let otherPrinted = false;
   vi.mocked(call.post).mockImplementation(async name => ({message: name === print
     ? {status: 'Success', print_job_id: 'JOB-1'} : {}}));
   vi.mocked(call.get).mockImplementation(async name => name.endsWith('get_print_job_status')
-    ? {message: {status: 'Success', print_job: {status: outcome === 'failed' ? 'FAILED' : delivered ? 'COMPLETED' : 'QUEUED'}}}
-    : response(!delivered));
-  render(<PaymentDialog {...props} />);
+    ? {message: {status: 'Success', print_job: {status: outcome === 'failed' ? 'FAILED' : delivered || outcome === 'superseded' ? 'COMPLETED' : 'QUEUED',
+      delivery_outcome: outcome === 'superseded' ? 'superseded' : delivered ? 'delivered' : 'pending'}}}
+    : response(!(delivered || otherPrinted)));
+  render(<PaymentDialog {...props} invoice={`B1-${outcome}`} />);
   const button = await guided();
   fireEvent.click(screen.getByRole('checkbox'));
   vi.useFakeTimers();
@@ -126,8 +128,17 @@ it.each(['delivered', 'timeout', 'failed'])('tracks a queued network job through
     expect(call.post).toHaveBeenCalledWith(print, expect.anything());
     expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
     if (outcome === 'delivered') delivered = true;
+    if (outcome === 'other terminal') otherPrinted = true;
     await act(async () => vi.advanceTimersByTimeAsync(30000));
-    if (outcome === 'failed') {
+    if (outcome === 'other terminal') {
+      expect(button).toBeDisabled();
+      expect(screen.getByRole('button', {name: 'Check print status'})).toBeEnabled();
+    } else if (outcome === 'superseded') {
+      expect(document.body).toHaveTextContent(/print the updated bill/i);
+      expect(screen.queryByRole('button', {name: 'Check print status'})).toBeNull();
+      expect(screen.getByRole('button', {name: 'Print bill & settle'})).toBeEnabled();
+      expect(screen.getByRole('button', {name: 'Print bill'})).toBeEnabled();
+    } else if (outcome === 'failed') {
       expect(document.body).toHaveTextContent(/print job failed/i);
     } else if (outcome === 'timeout') {
       expect(button).toBeDisabled();

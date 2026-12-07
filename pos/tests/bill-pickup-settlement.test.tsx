@@ -27,7 +27,13 @@ beforeEach(async () => {
   useRootStore.setState(useRootStore.getInitialState());
   branch = 'A'; linkedInvoice = invoice.name;
   splitRead = vi.fn(async () => ({ message: { group: null, current: invoice.name, invoices: [] } }));
-  vi.spyOn(call, 'post').mockRejectedValue(Error('No writes expected'));
+  vi.spyOn(call, 'post').mockImplementation(async method => {
+    if (method === 'ury.ury_pos.api.preview_order_totals') return {message: {
+      net_total: 65, discount_amount: 0, grand_total: 65, rounded_total: 65,
+      tax_rows: [], item_taxes: [], efris_warnings: [],
+    }};
+    throw Error(`Unexpected write: ${method}`);
+  });
   vi.spyOn(call, 'get').mockImplementation(async (method, args: any) => {
     if (method === 'ury.ury_pos.api.getBranch') return { message: branch };
     if (method === 'ury.ury_pos.api.getModeOfPayment') return { message: [{ mode_of_payment: 'Cash' }] };
@@ -52,7 +58,9 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await act(async () => root.unmount()); host.remove();
-  expect(call.post).not.toHaveBeenCalled(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+  const writes = vi.mocked(call.post).mock.calls.filter(([name]) => name !== 'ury.ury_pos.api.preview_order_totals');
+  expect(writes).toEqual([]);
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 async function render() { await act(async () => root.render(<MemoryRouter><Orders /></MemoryRouter>)); }
 async function click(el: HTMLElement | null | undefined) {
@@ -126,4 +134,31 @@ it.each(['Orders', 'floor'])('updates the unprinted %s check and list after prin
     await click(dialog!.querySelector('button:has(svg.lucide-x)'));
     expect(host).toHaveTextContent(/Reprint \(copy #2\)/i);
   } finally { invoice.invoice_printed = 1; usePOSStore.setState(previous, true); }
+});
+
+
+it('retains the job printed from Orders when the cashier opens settlement', async () => {
+  const previous = usePOSStore.getState();
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn(),
+    posProfile: {name: 'Till', cashier: 'cashier', branch: 'A'} as typeof previous.posProfile});
+  const get = vi.mocked(call.get).getMockImplementation()!;
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
+    if (name.endsWith('.bill_print_state')) return {message: {printed: false, is_reprint: false,
+      next_print_number: 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: true}};
+    if (name.endsWith('.get_print_job_status')) return {message: {status:'Success', print_job: {status:'QUEUED'}}};
+    return get(name, args);
+  });
+  const print = vi.spyOn(bills, 'printBillGuarded').mockResolvedValue({pendingJobs:['ORDERS-JOB']});
+  try {
+    await render();
+    await click(host.querySelector('h3[title="PRIMARY"]'));
+    await click([...host.querySelectorAll('button')].find(b => b.textContent === 'Print bill'));
+    await click([...host.querySelectorAll('button')].find(b => b.textContent === 'Settle bill'));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await click([...dialog.querySelectorAll('button')].find(b => b.textContent === 'Check print status'));
+    expect(call.get).toHaveBeenCalledWith('ury.ury.api.ury_print.get_print_job_status',
+      expect.objectContaining({print_job_id:'ORDERS-JOB', invoice:'PRIMARY'}));
+    expect(dialog.querySelector('[data-testid="payment-submit-btn"]')).toBeDisabled();
+    expect(print).toHaveBeenCalledOnce();
+  } finally { usePOSStore.setState(previous, true); }
 });
