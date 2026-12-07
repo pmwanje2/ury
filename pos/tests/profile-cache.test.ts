@@ -376,6 +376,61 @@ test.each([true, false])('reconciles an ambiguous switch from the live session (
   }
 });
 
+test('the mandatory picker retains its outlets when the switch and live reconciliation fail', async () => {
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  client.call.get.mockResolvedValueOnce({ message: { requires_outlet_selection: true, available_outlets: outlets } });
+  await useRootStore.getState().fetchPosProfile();
+  expect(useRootStore.getState().availableOutlets).toEqual(outlets);
+  expect(usePOSStore.getState().availableOutlets).toEqual([]);
+
+  client.call.post.mockRejectedValueOnce(new Error('Switch response lost'));
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Offline')));
+  const sync = useRootStore.getState().syncOutletProfile;
+  window.addEventListener('pos:outlet-selection-required', sync);
+  try {
+    await expect(usePOSStore.getState().switchOutlet('Till B')).rejects.toThrow('Switch response lost');
+    expect(useRootStore.getState()).toMatchObject({
+      availableOutlets: outlets, requiresOutletSelection: true, posProfile: null,
+    });
+    expect(usePOSStore.getState().posProfile).toBeNull();
+    expect(sessionStorage.getItem(`posProfile:${cashier}`)).toBeNull();
+  } finally {
+    window.removeEventListener('pos:outlet-selection-required', sync);
+  }
+});
+
+test('a forced scoped refresh supersedes a pending ordinary read of the same outlet', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till B');
+  const scope = selection('Till B');
+  let release!: () => void;
+  client.call.get.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { message: { ...scope, floor_idle_signout_seconds: 30 } };
+  });
+  const ordinary = usePOSStore.getState().fetchPosProfile(false);
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+
+  client.call.post.mockResolvedValueOnce({ message: { ...scope, floor_idle_signout_seconds: 90 } });
+  const fetchProfile = vi.fn(usePOSStore.getState().fetchPosProfile);
+  usePOSStore.setState({ fetchPosProfile: fetchProfile });
+  const forced = useRootStore.getState().fetchPosProfile(true);
+  try {
+    await vi.waitFor(() => expect(fetchProfile).toHaveBeenCalledWith(true));
+  } finally {
+    release();
+    await Promise.all([ordinary, forced]);
+  }
+  for (const result of [useRootStore.getState().posProfile, usePOSStore.getState().posProfile,
+    JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!),
+  ]) {
+    expect(result).toMatchObject({ name: 'Till B', floor_idle_signout_seconds: 90 });
+  }
+  expect(client.call.post).toHaveBeenCalledWith('ury.ury_pos.api.getPosProfile', { pos_profile: 'Till B' });
+});
+
 test('a forced refresh reads current limited fields for the confirmed outlet', async () => {
   mockOutletReads();
   client.call.post.mockResolvedValueOnce({ message: { ...selection('Till B'), floor_idle_signout_seconds: 30 } });
