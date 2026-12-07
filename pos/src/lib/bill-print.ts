@@ -99,31 +99,51 @@ export const billJobMessage = {
   missing: 'payment.bill_job_expired',
 } as const;
 
-export async function trackedBillStatus(invoice: string, profile: string, jobs: string[]) {
+export async function trackedBillStatus(invoice: string, profile: string, jobs: string[], current = () => true) {
   type Job = {status: string; delivery_outcome?: 'delivered' | 'pending' | 'superseded'};
   type JobResponse = {status: string; code?: string; print_job?: Job};
-  const statuses = await Promise.all(jobs.map(async print_job_id => {
+  type Status = keyof typeof billJobMessage | 'delivered';
+  let finished = false;
+  let confirm!: (status: 'delivered') => void;
+  const delivered = new Promise<'delivered'>(resolve => { confirm = resolve; });
+  let policyCheck: Promise<Status> | undefined;
+  async function checkPolicy(): Promise<Status> {
+    try {
+      const policy = await fetchBillPrintState(invoice, profile);
+      if (!current()) return 'pending';
+      if (policy.settle_requires_print === false && policy.printed === true) {
+        finished = true;
+        confirm('delivered');
+        return 'delivered';
+      }
+      return policy.settle_requires_print === true ? 'superseded' : 'pending';
+    } catch {
+      return 'pending';
+    }
+  }
+
+  const checks = jobs.map(async (print_job_id): Promise<Status> => {
     const response = await call.get<{message: JobResponse}>(
       'ury.ury.api.ury_print.get_print_job_status', {print_job_id, invoice}).catch(() => undefined);
     const message = response?.message;
     if (message?.status === 'Failure' && message.code === 'JOB_NOT_FOUND') return 'missing';
     const job = message?.status === 'Success' ? message.print_job : undefined;
     if (job?.status === 'FAILED' || job?.status === 'CANCELED') return 'failed';
-    if (job?.status === 'COMPLETED' && (job.delivery_outcome === 'delivered' || job.delivery_outcome === 'superseded')) {
-      return job.delivery_outcome;
+    if (job?.status === 'COMPLETED') {
+      if (job.delivery_outcome === 'superseded') return 'superseded';
+      if (job.delivery_outcome === 'delivered' && !finished && current()) {
+        policyCheck ??= checkPolicy().finally(() => { policyCheck = undefined; });
+        return policyCheck;
+      }
     }
     return 'pending';
-  }));
-  // One delivered copy is sufficient if it still matches the current bill.
-  const delivered = statuses.includes('delivered');
-  if (delivered) {
-    const policy = await fetchBillPrintState(invoice, profile);
-    if (policy.settle_requires_print === false && policy.printed === true) return 'delivered';
-    if (policy.settle_requires_print !== true) return 'pending';
-  }
-  // Keep the entire dispatch reserved while any sibling is active or unreachable.
-  if (!statuses.length || statuses.includes('pending')) return 'pending';
-  if (delivered || statuses.includes('superseded')) return 'superseded';
-  if (statuses.includes('missing')) return 'missing';
-  return 'failed';
+  });
+
+  const all = Promise.all(checks).then((statuses): Status => {
+    if (!statuses.length || statuses.includes('pending')) return 'pending';
+    if (statuses.includes('superseded')) return 'superseded';
+    if (statuses.includes('missing')) return 'missing';
+    return 'failed';
+  });
+  return Promise.race([delivered, all]);
 }

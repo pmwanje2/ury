@@ -18,9 +18,10 @@ export function useTrackedBill(invoice: string, profile: string, cashier: string
     const deadline = new Promise<'pending'>(resolve => {
       timer = setTimeout(() => { expired = true; resolve('pending'); }, 5000);
     });
+    const current = () => mounted.current && pendingJobs(key) === ids && !expired;
     async function read() {
-      while (mounted.current && pendingJobs(key) === ids && !expired) {
-        const status = await trackedBillStatus(invoice, profile, ids).catch(() => 'pending' as const);
+      while (current()) {
+        const status = await trackedBillStatus(invoice, profile, ids, current).catch(() => 'pending' as const);
         if (!poll || status !== 'pending') return status;
         await new Promise(resolve => setTimeout(resolve, 750));
       }
