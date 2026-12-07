@@ -53,6 +53,19 @@ from ury.ury.api import ury_kot_execution_service as svc
 MODULE = "ury.ury.api.ury_kot_execution_service"
 
 
+def _patch_execution_doc(kot, fake_doc):
+	orig_get_doc = frappe.get_doc
+
+	def get_doc(*args, **kwargs):
+		if len(args) == 1 and isinstance(args[0], dict):
+			fields = args[0]
+			if fields.get("doctype") == svc.EXECUTION_DOCTYPE and fields.get("kot") == kot:
+				return fake_doc
+		return orig_get_doc(*args, **kwargs)
+
+	return patch.object(frappe, "get_doc", new=get_doc)
+
+
 class TicketPermissionFixture(FrappeTestCase):
 	def setUp(self):
 		super().setUp()
@@ -93,7 +106,7 @@ class TestMarkReadyManagerOverrideGate(TicketPermissionFixture):
 			patch(f"{MODULE}._kot_scope", return_value=("Branch A", "Company A", None)), \
 			patch(f"{MODULE}._require_kot_branch_scope"), \
 			patch(f"{MODULE}._lock_execution_row", return_value=None), \
-			patch(f"{MODULE}.frappe.get_doc", return_value=fake_doc), \
+			_patch_execution_doc("KOT-0001", fake_doc), \
 			patch(f"{MODULE}.append_audit"):
 			mock_session.user = "manager@ury.test"
 			result = svc.mark_ready("KOT-0001", "idem-1", manager_override=True)
@@ -168,7 +181,7 @@ class TestBranchScopeGapFinding(TicketPermissionFixture):
 			patch(f"{MODULE}._find_prior_result", return_value=None), \
 			patch(f"{MODULE}._kot_scope", return_value=("Branch A", "Company A", None)), \
 			patch(f"{MODULE}._lock_execution_row", return_value=None), \
-			patch(f"{MODULE}.frappe.get_doc", return_value=fake_doc), \
+			_patch_execution_doc("KOT-0001", fake_doc), \
 			patch(f"{MODULE}.append_audit"), \
 			patch("ury.ury.api.ury_kot_display.authorized_kitchen_branches", return_value={"Branch A"}):
 			mock_session.user = "waiter-in-branch-a@ury.test"
