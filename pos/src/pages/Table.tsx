@@ -28,7 +28,7 @@ import { WaitList } from '../components/WaitList';
 import { Button } from '@ury/ui';
 import { Badge } from '@ury/ui';
 import { DINE_IN } from '../data/order-types';
-import { getCaptainTransferCandidates, captainTransfer, getTableOrder, tableTransfer } from '../lib/order-api';
+import { getCaptainTransferCandidates, captainTransfer, getFloorPaymentCheck, getTableOrder, tableTransfer } from '../lib/order-api';
 import { useBillPrint } from '../lib/use-bill-print';
 import { searchPosInvoice, resolvePrintFormat } from '../lib/invoice-api';
 import { canCaptainTransfer, derivePOSCapabilities, isUserRestrictedFromTableOrders } from '@ury/core';
@@ -696,7 +696,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
 
   const payTable = async (table: Table) => {
     try {
-      const { message } = await getTableOrder(table.name, true, true);
+      const { message } = await getFloorPaymentCheck(table.name);
       if (!message?.name) {
         showToast.error(t('tables.no_active_order'));
         return;
