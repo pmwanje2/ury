@@ -650,7 +650,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
       if (!isCurrent()) return;
     } catch (error) {
-      if (isCurrent()) set({ switchError: extractOutletError(error, t('outlets.switch_failed')).message });
+      if (isCurrent()) set(state => ({
+        switchError: extractOutletError(error, t('outlets.switch_failed')).message,
+        profileRetryTarget: !state.posProfile && state.outletTarget?.name ? state.outletTarget : null,
+      }));
       throw error;
     } finally {
       if (generation === get().outletGeneration) set({ switchingOutlet: null });
