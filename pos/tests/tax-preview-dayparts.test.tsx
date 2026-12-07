@@ -1,3 +1,4 @@
+import '../src/test/confirmed-bill';
 import React from 'react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';

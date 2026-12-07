@@ -1,0 +1,108 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { call } from '@ury/core';
+import * as bills from '../lib/bill-print';
+import PaymentDialog from './PaymentDialog';
+import { usePOSStore } from '../store/pos-store';
+
+vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
+const profile = { name: 'Till', default_payment_mode: 'Cash', enable_payment_without_printing: 1 };
+const props = { invoice: 'B1', order: {invoice_printed: 1}, customer: 'Guest', posProfile: 'Till',
+  cashier: 'C', owner: 'C', table: null, grandTotal: 20, roundedTotal: 20, onClose: vi.fn(),
+  fetchOrders: vi.fn(), clearSelectedOrder: vi.fn() };
+const method = 'ury.ury_pos.floor_actions.bill_print_state';
+const make = 'ury.ury.doctype.ury_order.ury_order.make_invoice';
+function response(required: boolean) {
+  return {message: {printed: !required, approval: 'none', reasons: [], is_reprint: !required,
+    next_print_number: required ? 1 : 2, requires_reason: false, settle_requires_print: required}};
+}
+const guided = () => screen.findByRole('button', {name: 'Print bill & settle'});
+function pending<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return {promise, resolve};
+}
+const original = usePOSStore.getState();
+beforeEach(() => {
+  vi.clearAllMocks();
+  usePOSStore.setState({paymentModes: ['Cash'], posProfile: profile as typeof original.posProfile, fetchPaymentModes: vi.fn()});
+  vi.spyOn(call, 'get').mockResolvedValue(response(true));
+  vi.spyOn(call, 'post').mockResolvedValue({message: {}});
+  vi.spyOn(bills, 'printBillGuarded').mockResolvedValue(true);
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); usePOSStore.setState(original, true); });
+
+it('waits for one delivered bill before settling the entered tender', async () => {
+  const receipt = pending<boolean>();
+  vi.mocked(bills.printBillGuarded).mockReturnValue(receipt.promise);
+  render(<PaymentDialog {...props} />);
+  const button = await guided();
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(bills.printBillGuarded).toHaveBeenCalledOnce());
+  expect(call.get).toHaveBeenCalledWith(method, {invoice: 'B1', pos_profile: 'Till'});
+  expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+  await act(async () => receipt.resolve(true));
+  await waitFor(() => expect(call.post).toHaveBeenCalledWith(make, expect.objectContaining({payments: [{mode_of_payment: 'Cash', amount: 20}]})));
+});
+it('prints alone and leaves payment open', async () => {
+  render(<PaymentDialog {...props} />);
+  fireEvent.click(await screen.findByRole('button', {name: 'Print bill'}));
+  await waitFor(() => expect(screen.getByTestId('payment-submit-btn')).toHaveTextContent(/Pay/));
+  expect(props.onClose).not.toHaveBeenCalled();
+  expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+});
+it.each(['cancel', 'failure'])('keeps settlement retryable after print %s', async outcome => {
+  if (outcome === 'cancel') vi.mocked(bills.printBillGuarded).mockResolvedValue(false);
+  else vi.mocked(bills.printBillGuarded).mockRejectedValue(new Error('Printer offline'));
+  render(<PaymentDialog {...props} />);
+  fireEvent.click(await guided());
+  await waitFor(() => expect(bills.printBillGuarded).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.getByRole('button', {name: 'Print bill & settle'})).toBeEnabled());
+  expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+  expect(props.onClose).not.toHaveBeenCalled();
+});
+it('recovers a print-required refusal with fresh guided actions', async () => {
+  let required = false;
+  vi.mocked(call.get).mockImplementation(async () => response(required));
+  vi.mocked(call.post).mockImplementation(async () => { required = true; throw {httpStatus: 417, _server_messages: JSON.stringify([JSON.stringify({message: 'Error while settling order: [URY-PRINT-REQUIRED]'})])}; });
+  render(<PaymentDialog {...props} />);
+  const button = screen.getByTestId('payment-submit-btn');
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await guided();
+  expect(screen.getByRole('button', {name: 'Print bill'})).toBeEnabled();
+  expect(vi.mocked(call.get).mock.calls.filter(([name]) => name === method)).toHaveLength(2);
+  expect(document.body).not.toHaveTextContent(/URY-PRINT-REQUIRED|Error while settling/);
+});
+it('ignores a late response for the previous invoice', async () => {
+  const late = pending<ReturnType<typeof response>>();
+  vi.mocked(call.get).mockImplementation(async (name, args) =>
+    name === method && args.invoice === 'B1' ? late.promise : response(true));
+  const view = render(<PaymentDialog {...props} />);
+  view.rerender(<PaymentDialog {...props} invoice="B2" />);
+  await guided();
+  await act(async () => late.resolve(response(false)));
+  expect(await guided()).toBeEnabled();
+});
+it('allows retry after malformed preflight without settling', async () => {
+  vi.mocked(call.get).mockResolvedValue({message: {...response(true).message, settle_requires_print: 'no'}});
+  render(<PaymentDialog {...props} />);
+  const retry = await screen.findByRole('button', {name: 'Retry'});
+  expect(screen.getByTestId('payment-submit-btn')).toBeDisabled();
+  vi.mocked(call.get).mockResolvedValue(response(true));
+  fireEvent.click(retry);
+  expect(await guided()).toBeEnabled();
+});
+
+it('never settles a closed dialog when a print completes late', async () => {
+  const receipt = pending<boolean>();
+  vi.mocked(bills.printBillGuarded).mockReturnValue(receipt.promise);
+  const view = render(<PaymentDialog {...props} />);
+  fireEvent.click(await guided());
+  await waitFor(() => expect(bills.printBillGuarded).toHaveBeenCalledOnce());
+  view.unmount();
+  await act(async () => receipt.resolve(true));
+  expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+});

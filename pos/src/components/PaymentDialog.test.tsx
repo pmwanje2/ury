@@ -1,3 +1,4 @@
+import '../test/confirmed-bill';
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import PaymentDialog from "./PaymentDialog";
@@ -704,5 +705,3 @@ describe("PaymentDialog", () => {
     }
   });
 });
-
-

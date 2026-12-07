@@ -1,3 +1,4 @@
+import '../src/test/confirmed-bill';
 import fs from 'node:fs';
 import path from 'node:path';
 import { act } from 'react';

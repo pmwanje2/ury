@@ -1,3 +1,4 @@
+import '../test/confirmed-bill';
 /**
  * The receipt printed from the payment dialog is the post-settlement customer receipt.
  *

@@ -1,3 +1,4 @@
+import '../src/test/confirmed-bill';
 import { setFloorSessionMarker } from '../src/lib/floor-session';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';

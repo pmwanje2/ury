@@ -1,3 +1,4 @@
+import '../test/confirmed-bill';
 // Ported from fork pos/tests/PaymentDialog.test.tsx (#44: 06f1100f, 2dac7691,
 // 967956a7, 46345746). Offline-outbox cases belong to T5 and are not ported here.
 import { act } from 'react';
