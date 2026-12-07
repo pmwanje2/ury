@@ -512,11 +512,14 @@ export interface InvoicePrintAuth {
   reasonNote?: string;
 }
 
-export async function networkPrint(orderId: string, printer: string, printFormat: string, auth?: InvoicePrintAuth) {
+export async function networkPrint(
+  orderId: string, printer: string, printFormat: string, auth?: InvoicePrintAuth, posProfile?: string,
+) {
   const res = await call.post('ury.ury.api.ury_print.network_printing', {
     doctype: 'POS Invoice',
     name: orderId,
     printer_setting: printer,
+    ...(posProfile ? { pos_profile: posProfile } : {}),
     print_format: printFormat,
     ...(auth?.approvalToken ? { approval_token: auth.approvalToken } : {}),
     ...(auth?.reason ? { reason: auth.reason } : {}),

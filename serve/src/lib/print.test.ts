@@ -13,9 +13,9 @@ vi.mock('./invoice-api', async () => {
   return {
     ...actual,
     getInvoicePrintHtml: vi.fn(async () => '<html />'),
-    networkPrint: vi.fn(async () => 'Success'),
+    networkPrint: vi.fn(actual.networkPrint),
     selectNetworkPrinter: vi.fn(async () => 'Success'),
-    printPosPage: vi.fn(async () => undefined),
+    printPosPage: vi.fn(actual.printPosPage),
     updatePrintStatus: vi.fn(async () => undefined),
     assertNetworkPrintSuccess: actual.assertNetworkPrintSuccess,
   }
@@ -43,6 +43,7 @@ describe('printOrder transports', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(call.post).mockResolvedValue({message: 'Success'})
   })
 
   it('uses print_pos_page for socket print with safe custom format and does not mark via qz_print_update', async () => {
@@ -50,7 +51,8 @@ describe('printOrder transports', () => {
       orderId: 'INV-1',
       posProfile: { ...baseProfile, print_type: 'socket' },
     })
-    expect(printPosPage).toHaveBeenCalledWith('INV-1', 'Restaurant Receipt 80mm')
+    expect(call.post).toHaveBeenCalledWith('ury.ury.api.ury_print.print_pos_page',
+      expect.objectContaining({name: 'INV-1', print_format: 'Restaurant Receipt 80mm', pos_profile: baseProfile.name}))
     expect(updatePrintStatus).not.toHaveBeenCalled()
   })
 
@@ -59,7 +61,8 @@ describe('printOrder transports', () => {
       orderId: 'INV-UNSAFE',
       posProfile: { ...baseProfile, print_type: 'socket', print_format: 'POS Invoice Classic' },
     })
-    expect(printPosPage).toHaveBeenCalledWith('INV-UNSAFE', 'Merged POS Invoice Format')
+    expect(printPosPage).toHaveBeenCalledWith('INV-UNSAFE', 'Merged POS Invoice Format', baseProfile.name)
+    vi.mocked(call.post).mockClear()
 
     const copy = '<p>COPY #2 / REPRINT</p>'
     vi.mocked(call.post).mockResolvedValue({ message: { delivery_id: 'd', html: copy, invoice_revision: 'rev' } })
@@ -87,6 +90,8 @@ describe('printOrder transports', () => {
       posProfile: { ...baseProfile, print_type: 'network' },
     })
     expect(networkPrint).toHaveBeenCalled()
+    expect(call.post).toHaveBeenCalledWith('ury.ury.api.ury_print.network_printing',
+      expect.objectContaining({name: 'INV-2', printer_setting: 'Printer-1', pos_profile: baseProfile.name}))
     expect(updatePrintStatus).not.toHaveBeenCalled()
   })
 

@@ -29,7 +29,7 @@ import { Button } from '@ury/ui';
 import { Badge } from '@ury/ui';
 import { DINE_IN } from '../data/order-types';
 import { getCaptainTransferCandidates, captainTransfer, getTableOrder, tableTransfer } from '../lib/order-api';
-import { printOrder } from '../lib/print';
+import { useBillPrint } from '../lib/use-bill-print';
 import { searchPosInvoice, resolvePrintFormat } from '../lib/invoice-api';
 import { canCaptainTransfer, isUserRestrictedFromTableOrders } from '@ury/core';
 import { showToast } from '@ury/ui';
@@ -64,6 +64,8 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
   const [roomCounts, setRoomCounts] = useState<Record<string, number>>({});
 
   const [error, setError] = useState<string | null>(null);
+  const bill = useBillPrint(useMemo(() => ({tables, selectedRoom}), [tables, selectedRoom]), posProfile?.name);
+  const printLock = useRef(false);
   const [printingTable, setPrintingTable] = useState<string | null>(null);
   const [menuOpenForTable, setMenuOpenForTable] = useState<string | null>(null);
   const [eligibleMenu, setEligibleMenu] = useState<string | null>(null);
@@ -439,6 +441,8 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
       return;
     }
 
+    if (printLock.current) return;
+    printLock.current = true;
     setPrintingTable(table.name);
     try {
       const orderResponse = await getTableOrder(table.name);
@@ -449,19 +453,20 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
         return;
       }
 
-      await printOrder({
+      if (!await bill.print({
         orderId: invoiceId,
         posProfile,
         printFormat: resolvePrintFormat(
           orderResponse.message ?? {},
           posProfile.print_format
         ),
-      });
+      })) return;
       showToast.success(t('tables.printed_successfully'));
       await loadTables(table.restaurant_room, { useCache: false });
     } catch (error) {
       showToast.error(error instanceof Error ? error.message : 'Failed to print order');
     } finally {
+      printLock.current = false;
       setPrintingTable(null);
     }
   };
@@ -998,6 +1003,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
         seatLoading={seatLoading}
       />
 
+      {bill.dialog && <ManagerApproval {...bill.dialog} />}
       {pendingTableApproval && posProfile && (
         <ManagerApproval
           open

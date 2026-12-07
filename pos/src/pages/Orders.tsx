@@ -23,6 +23,7 @@ import OrderActionsMenu from '../components/OrderActionsMenu';
 import SplitGroupPanel from '../components/SplitGroupPanel';
 import MergedBillPanel from '../components/MergedBillPanel';
 import { usePendingBillCopies } from '../lib/pending-bill-copy';
+import { useBillLabel, useBillPrint } from '../lib/use-bill-print';
 import { printBillCopy, printOrder } from '../lib/print';
 import { call, db, getSessionUser, isLinkDown } from '@ury/core';
 import { splitBill, splitCheckMulti, cancelOrder, reprintKot } from '../lib/order-api';
@@ -215,6 +216,9 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     `${selectedStatus}|${orders.map((order) => `${order.name}:${order.invoice_printed}`).join(',')}`,
   );
   const posStore = usePOSStore();
+  const openInvoice = selectedOrder?.status === 'Draft' || selectedOrder?.status === 'Unbilled' ? selectedOrder.name : undefined;
+  const bill = useBillPrint(openInvoice, posStore.posProfile?.name);
+  const printLabel = useBillLabel(openInvoice, posStore.posProfile?.name, bill.revision);
   const profileCurrency = posStore.posProfile?.currency;
   const enabledKeys = workstation(posStore.posProfile?.custom_workstation_layout, profileCurrency || '').keys;
   const selectedOrderCurrency = selectedOrder?.currency || profileCurrency;
@@ -776,20 +780,17 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   }
 
   async function handlePrintOrder(approval?: ManagerApprovalResult, approvedKey?: string) {
-    if (!selectedOrder || !posStore.posProfile) return;
+    if (!selectedOrder || !posStore.posProfile || isPrinting) return;
     setIsPrinting(true);
     let key: string | undefined;
     try {
       const isOpenBill = selectedOrder.status === 'Draft' || selectedOrder.status === 'Unbilled';
       if (isOpenBill) {
-        await printOrder({
+        if (!await bill.print({
           orderId: selectedOrder.name,
           posProfile: posStore.posProfile,
           printFormat: resolvePrintFormat(selectedOrder, posStore.posProfile.print_format),
-          approvalToken: approval?.token,
-          reason: approval?.reason,
-          reasonNote: approval?.note,
-        });
+        })) return;
       } else {
         if (copies.verifySession) await copies.verifySession();
         key = copies.start(selectedOrder.name, displayedRetry, approvedKey);
@@ -823,7 +824,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
         }
       }
     } catch (err: any) {
-      if (!approval?.token && (isAuthRequiredError(err) || isReasonRequiredError(err))) {
+      if (!openInvoice && !approval?.token && (isAuthRequiredError(err) || isReasonRequiredError(err))) {
         const orderName = selectedOrder.name;
         const requestKey = key;
         const challenge = extractAuthChallenge(err);
@@ -1791,8 +1792,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                   disabled={isPrinting}
                 >
                   {isPrinting ? <Spinner className="w-5 h-5" hideMessage  message={t('common.loading')} /> : <Printer className="w-5 h-5" />}
-                  {t(selectedOrder.status === 'Draft' || selectedOrder.status === 'Unbilled'
-                    ? 'order.print_bill' : displayedRetry ? 'order.retry_copy' : 'order.print_receipt')}
+                  {openInvoice ? printLabel : t(displayedRetry ? 'order.retry_copy' : 'order.print_receipt')}
                 </Button>
                 {/* Open-Check Discount Key (Simphony/SAP: sits on the open check, not in PaymentDialog) */}
                 {isOrderEditable(selectedOrder.status) && (!onRegister || enabledKeys.includes('discount')) && (
@@ -2149,6 +2149,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
           }}
         />
       )}
+      {bill.dialog && <ManagerApproval {...bill.dialog} />}
       {pendingOrderApproval && (
         <ManagerApproval
           open

@@ -110,7 +110,7 @@ describe("TableCard", () => {
     );
 
     expect(screen.getByText("pos_ui.preview")).toBeInTheDocument();
-    expect(screen.getByText("pos_ui.print")).toBeInTheDocument();
+    expect(screen.getByText("order.print_bill")).toBeInTheDocument();
   });
 
   it("does not show preview and print buttons for available table", () => {

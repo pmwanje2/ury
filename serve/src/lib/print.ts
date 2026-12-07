@@ -36,7 +36,7 @@ export async function printOrder({
     }
     const result =
       cashier && !multiple_cashier
-        ? await networkPrint(orderId, printer as string, format as string)
+        ? await networkPrint(orderId, printer as string, format, name)
         : await selectNetworkPrinter(orderId, name, format)
     assertNetworkPrintSuccess(result)
     // network_printing / select_network_printer already set invoice_printed on Success
@@ -47,6 +47,6 @@ export async function printOrder({
   if (!format) {
     throw new Error('Print format is not set')
   }
-  await printPosPage(orderId, format as string)
+  await printPosPage(orderId, format, name)
   return 'socket'
 }

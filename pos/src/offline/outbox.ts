@@ -614,7 +614,14 @@ export class OfflineOutbox {
             if (!entry.settlement) { this.rememberOpen(entry); await remove(entry); continue; }
             if (!canRecoverOfflineTender(this.options.profile, this.options.user)) break;
             if (entry.phase === 'order') { entry.phase = 'print'; await save(entry); }
-            if (entry.phase === 'print') { await this.call('ury.ury.api.ury_print.qz_print_update', { invoice: entry.server_invoice }); entry.phase = 'settle'; await save(entry); }
+            if (entry.phase === 'print') {
+              await this.call('ury.ury.api.ury_print.qz_print_update', {
+                invoice: entry.server_invoice,
+                pos_profile: entry.profile,
+              });
+              entry.phase = 'settle';
+              await save(entry);
+            }
             const paymentRow: Record<string, unknown> = {
               mode_of_payment: entry.settlement.mode_of_payment,
               amount: entry.settlement.amount,

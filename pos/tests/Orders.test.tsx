@@ -92,6 +92,9 @@ beforeEach(async () => {
   state.order.custom_merged_total = 0;
   state.items = [{ name: 'ROW-1', item_name: 'Soup', qty: 2, rate: 20, amount: 40 }];
   vi.spyOn(call, 'get').mockImplementation(async (method) => {
+    if (method === 'ury.ury_pos.floor_actions.bill_print_state') {
+      return {message: {printed: false, next_print_number: 1, is_reprint: false, requires_reason: false, approval: 'none', reasons: [], settle_requires_print: false}};
+    }
     if (method === 'ury.ury_pos.api.getBranch') return { message: 'Branch A' };
     if (method === 'frappe.client.get_list') return { message: [] };
     if (method === 'ury.ury_pos.api.getPosInvoiceItems') return { message: [[], []] };

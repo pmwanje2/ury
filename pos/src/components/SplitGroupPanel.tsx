@@ -9,6 +9,12 @@ import { formatGuestSubtitle } from '../lib/order-display';
 import { Spinner } from '@ury/ui';
 import { Button } from '@ury/ui';
 
+import { useBillLabel } from '../lib/use-bill-print';
+
+function SplitPrintLabel({invoice, profile, revision}: {invoice: string; profile: string; revision?: number}) {
+  return <>{useBillLabel(invoice, profile, revision)}</>;
+}
+
 interface SplitGroupPanelProps {
   invoiceName: string;
   refreshVersion?: number;
@@ -17,10 +23,12 @@ interface SplitGroupPanelProps {
   onPrintInvoice?: (invoice: SplitGroupInvoice) => void | Promise<void>;
   onGroupChange?: (name: string, invoices: SplitGroupInvoice[]) => void;
   onRecombine?: (plan: RecombinePlan) => void;
+  billProfile?: string;
+  printRevision?: number;
   printingInvoiceName?: string | null;
 }
 
-const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice, onPrintInvoice, onRecombine, onGroupChange, printingInvoiceName }: SplitGroupPanelProps) => {
+const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice, onPrintInvoice, onRecombine, onGroupChange, printingInvoiceName, billProfile, printRevision }: SplitGroupPanelProps) => {
   const [group, setGroup] = useState<{ name: string; invoices: SplitGroupInvoice[] } | null>(null);
 
   useEffect(() => {
@@ -77,7 +85,7 @@ const SplitGroupPanel = ({ invoiceName, refreshVersion, currency, onOpenInvoice,
             </Button>
 
             {!current && onPrintInvoice && <Button size="sm" variant="outline" disabled={printingInvoiceName === invoice.name}
-              onClick={() => void onPrintInvoice(invoice)}>{t('order.print')}</Button>}
+              onClick={() => void onPrintInvoice(invoice)}>{billProfile ? <SplitPrintLabel invoice={invoice.name} profile={billProfile} revision={printRevision} /> : t('order.print')}</Button>}
           </div>;
         })}
       </div>

@@ -23,7 +23,7 @@ import {
   isLastItemCannotBeRemovedError,
 } from '../../lib/order-api';
 import { parseFrappeError } from '../../lib/pos-opening-api';
-import { printOrder } from '../../lib/print';
+import { useBillPrint, useBillLabel } from '../../lib/use-bill-print';
 import { useOnline } from '../../offline/use-online';
 import { submitOrderOfflineAware } from '../../offline/cashier';
 import { createOfflinePeerSync } from '../../offline/peer-sync';
@@ -452,6 +452,8 @@ export default function CaptainOrder() {
   const canTransferTable = permissions?.transfer_table ?? false;
   const canTransferCaptain = permissions?.transfer_captain ?? false;
   const canPrintBill = permissions?.print_bill ?? false;
+  const bill = useBillPrint(invoiceId, posProfile?.name);
+  const printLabel = useBillLabel(canPrintBill ? invoiceId : null, posProfile?.name, bill.revision);
   const online = useOnline();
   const canSplitBill = online && Boolean(permissions?.split_bill);
 
@@ -503,13 +505,14 @@ export default function CaptainOrder() {
       showToast.error(t('captain.pos_profile_not_found'));
       return;
     }
+    if (isPrintingBill || printingSplitInvoice) return;
     setIsPrintingBill(true);
     try {
-      await printOrder({
+      if (!await bill.print({
         orderId: invoiceId,
         posProfile,
         printFormat: resolvePrintFormat(context?.order ?? {}, posProfile.print_format),
-      });
+      })) return;
       showToast.success(t('captain.printed'));
     } catch (error) {
       showToast.error(error instanceof Error ? error.message : 'Failed to print bill.');
@@ -570,13 +573,14 @@ export default function CaptainOrder() {
       showToast.error('POS profile not found.');
       return;
     }
+    if (isPrintingBill || printingSplitInvoice) return;
     setPrintingSplitInvoice(invoice.name);
     try {
-      await printOrder({
+      if (!await bill.print({
         orderId: invoice.name,
         posProfile,
         printFormat: resolvePrintFormat(invoice, posProfile.print_format),
-      });
+      })) return;
       showToast.success(t('success.printed'));
     } catch (error) {
       showToast.error(error instanceof Error ? error.message : 'Failed to print bill.');
@@ -1033,6 +1037,7 @@ export default function CaptainOrder() {
             onTransferTable={handleOpenTransferTable}
             showTransferCaptain={canTransferCaptain}
             onTransferCaptain={handleOpenTransferCaptain}
+            printLabel={printLabel}
             showPrintBill={canPrintBill}
             onPrintBill={handlePrintBill}
             isPrintingBill={isPrintingBill}
@@ -1072,6 +1077,8 @@ export default function CaptainOrder() {
             key={`${invoiceId}-${splitGroupRefreshKey}`}
             invoiceName={invoiceId}
             onOpenInvoice={invoice => setViewingSibling({ source: invoiceId, invoice })}
+            billProfile={posProfile?.name}
+            printRevision={bill.revision}
             onPrintInvoice={canPrintBill ? handlePrintSplitInvoice : undefined}
             onRecombine={canSplitBill ? plan => setRecombinePrimary(plan.primary) : undefined}
             printingInvoiceName={printingSplitInvoice}
@@ -1196,6 +1203,7 @@ export default function CaptainOrder() {
         onConfirm={handleTableTransferConfirm}
       />
 
+      {bill.dialog && <ManagerApproval {...bill.dialog} />}
       {splitApproval && <ManagerApproval {...splitApproval} />}
       {transferApproval && <ManagerApproval {...transferApproval} />}
 
