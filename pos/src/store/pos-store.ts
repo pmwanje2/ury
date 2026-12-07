@@ -14,7 +14,7 @@ import type {
   SelectedModifier,
 } from '../lib/menu-api';
 import { type BusinessDateSnapshot, type PosProfileLimited, getLiveActiveOutlet, getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
-import { getAvailableOutlets, setActiveOutlet, type AvailableOutlet, type SetActiveOutletResponse } from '../lib/outlet-api';
+import { extractOutletError, getAvailableOutlets, setActiveOutlet, type AvailableOutlet, type SetActiveOutletResponse } from '../lib/outlet-api';
 import { getMenuCourses } from '../lib/menu-course-api';
 import { t } from '../i18n';
 import { getCustomerGroups, getCustomerTerritories } from '../lib/customer-api';
@@ -606,7 +606,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       if (!isCurrent()) return;
       if (activeName !== posProfileName) throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
     } catch (error) {
-      if (isCurrent()) set({ switchError: error instanceof Error ? error.message : t('outlets.switch_failed') });
+      if (isCurrent()) set({ switchError: extractOutletError(error, t('outlets.switch_failed')).message });
       throw error;
     } finally {
       if (generation === get().outletGeneration) set({ switchingOutlet: null });

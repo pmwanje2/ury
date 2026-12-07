@@ -65,19 +65,6 @@ export const OutletPickerDialog = ({
     }
   };
 
-  const handleSelect = (outlet: AvailableOutlet) => {
-    if (switching) return;
-    if (posProfile?.name && outlet.pos_profile === posProfile.name && !mandatory) {
-      onOpenChange(false);
-      return;
-    }
-    if (activeOrders.length > 0 && !mandatory) {
-      setPendingTarget(outlet);
-      return;
-    }
-    void executeSwitch(outlet);
-  };
-
   const handleClose = (next: boolean) => {
     if (switching) return;
     if (mandatory && !next) return;
@@ -87,6 +74,19 @@ export const OutletPickerDialog = ({
       if (switchError) usePOSStore.setState({ switchError: null });
     }
     onOpenChange(next);
+  };
+
+  const handleSelect = (outlet: AvailableOutlet) => {
+    if (switching) return;
+    if (posProfile?.name && outlet.pos_profile === posProfile.name && !mandatory) {
+      handleClose(false);
+      return;
+    }
+    if (activeOrders.length > 0 && !mandatory) {
+      setPendingTarget(outlet);
+      return;
+    }
+    void executeSwitch(outlet);
   };
 
   return (
@@ -227,9 +227,17 @@ const OutletSwitcher = ({ disabled = false }: OutletSwitcherProps) => {
   const availableOutlets = Array.isArray(rawAvailableOutlets) ? rawAvailableOutlets : [];
   const [open, setOpen] = useState(false);
 
-  if (availableOutlets.length <= 1) {
-    return null;
-  }
+  const switchError = usePOSStore(state => state.switchError);
+  const hasChoices = availableOutlets.length > 1;
+  const alert = switchError && !(open && hasChoices) ? (
+    <div role="alert" className="absolute inset-x-2 top-full mt-1 flex items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900 shadow-sm sm:start-auto sm:max-w-md">
+      <span className="min-w-0 break-words">{switchError}</span>
+      <Button type="button" variant="outline" size="sm" onClick={() => usePOSStore.setState({ switchError: null })}>
+        {t('common.dismiss')}
+      </Button>
+    </div>
+  ) : null;
+  if (!hasChoices) return alert;
 
   const activeName = posProfile?.name || availableOutlets[0]?.pos_profile || '';
   const activeCurrency = posProfile?.currency || availableOutlets[0]?.currency || '';
@@ -257,6 +265,7 @@ const OutletSwitcher = ({ disabled = false }: OutletSwitcherProps) => {
         <ChevronDown className="w-3.5 h-3.5 shrink-0 text-gray-400" />
       </Button>
 
+      {alert}
       <OutletPickerDialog open={open} onOpenChange={setOpen} />
     </>
   );
