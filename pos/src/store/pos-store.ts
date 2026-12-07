@@ -810,10 +810,22 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             // retry, but withdraw the unverified profile and its pairing permission.
             if (previousName) {
               target ??= { owner, name: previousName };
+              const lookupError = profileErrorMessage(error);
+              // The profile read has failed. Retry must not join its pending fallback list.
+              if (loadingOutlet?.promise === promise) loadingOutlet = undefined;
               set({ ...withdrawOutletProfile(), outletTarget: target, profileLoading: false,
-                requiresOutletSelection: true });
+                requiresOutletSelection: true, profileLoadError: lookupError, error: lookupError, isRetrying: false });
+              syncProfilePairing(null);
               window.dispatchEvent(new Event('pos:outlet-selection-required'));
-              if (!get().availableOutlets.length && isCurrent()) await get().fetchAvailableOutlets(startup);
+              if (!get().availableOutlets.length && isCurrent()) {
+                const fallback = startup ?? { owner, generation: initializationGeneration };
+                await get().fetchAvailableOutlets(fallback);
+                if (!isCurrent() || !initializationIsCurrent(fallback)) return;
+                if (get().availableOutlets.length) {
+                  set({ profileLoadError: null, error: null });
+                  return;
+                }
+              }
             }
             throw error;
           }

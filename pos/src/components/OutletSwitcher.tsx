@@ -30,8 +30,11 @@ export function OutletRecovery({ user, outlets }: { user: string; outlets: Avail
   const error = usePOSStore(state => state.error);
   const retrying = usePOSStore(state => state.isRetrying);
   const hasStoreChoices = usePOSStore(state => !!state.availableOutlets?.length);
-  if ((target?.owner === user && target.name) || retrying || (error && !outlets?.length && !hasStoreChoices)) {
+  if ((target?.owner === user && target.name) || retrying) {
     return error ? <POSLoadError error={error} /> : <Spinner message={t('common.loading')} />;
+  }
+  if (!outlets?.length && !hasStoreChoices) {
+    return <POSLoadError error={error || t('auth.profile_not_found')} />;
   }
   return <OutletPickerDialog open mandatory outlets={outlets} onOpenChange={() => {}} />;
 }
