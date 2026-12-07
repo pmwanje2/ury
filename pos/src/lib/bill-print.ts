@@ -1,7 +1,7 @@
 import { call } from '@ury/core';
 import type { PrivilegedActionAuth } from './privileged-actions-api';
 import { t } from '../i18n';
-import { isAuthRequiredError, isReasonRequiredError, type OverrideReason } from './override-api';
+import { extractAuthErrorCode, isReasonRequiredError, type OverrideReason } from './override-api';
 import { printOrder } from './print';
 
 export interface BillPrintState {
@@ -56,6 +56,12 @@ export interface PrintPrompt {
 }
 export type BillApproval = PrivilegedActionAuth;
 
+function isPrintPolicyRace(error: unknown): boolean {
+  if (isReasonRequiredError(error)) return true;
+  const code = extractAuthErrorCode(error);
+  return code === 'POS-AUTH-REQUIRED' || code === 'POS-AUTH-CHANGED';
+}
+
 export async function printBillGuarded(params: BillPrintParams,
   prompt: (request: PrintPrompt) => Promise<BillApproval | null>, current = () => true) {
   for (const retry of [false, true]) {
@@ -78,8 +84,7 @@ export async function printBillGuarded(params: BillPrintParams,
     } catch (error) {
       if (retry) throw error;
       const message = error instanceof Error ? error.message : '';
-      if (!isReasonRequiredError(message) && !isAuthRequiredError(message)
-          && !isReasonRequiredError(error) && !isAuthRequiredError(error)) throw error;
+      if (!isPrintPolicyRace(message) && !isPrintPolicyRace(error)) throw error;
     }
   }
   return false;
