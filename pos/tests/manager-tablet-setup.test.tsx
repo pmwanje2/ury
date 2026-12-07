@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Settings from '../src/pages/Settings';
 import Header from '../src/components/Header';
 import { initI18n, t } from '../src/i18n';
 
@@ -39,6 +40,8 @@ vi.mock('@ury/core', async (importOriginal) => ({
     return fallback;
   },
 }));
+vi.mock('../src/components/ReceiptCalibrationCard', () => ({ default: () => null }));
+vi.mock('../src/components/POSCloseFlow', () => ({ default: () => null }));
 vi.mock('../src/components/PrinterWatch', () => ({ PrinterStatusButton: () => null }));
 vi.mock('../src/store/root-store', () => ({
   useRootStore: (selector?: (state: typeof fixtures.root) => unknown) =>
@@ -67,7 +70,8 @@ beforeEach(async () => {
   localStorage.clear();
   sessionStorage.clear();
   await initI18n('en');
-  fixtures.pos.posProfile = { name: 'POS-1' };
+  fixtures.pos.posProfile = { name: 'POS-1', floor_pin_login: true };
+  vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: false });
   fixtures.callGet.mockImplementation(async (method: string) => {
     if (method === 'frappe.client.has_permission') return { message: { has_permission: true } };
     return { message: [] };
@@ -137,6 +141,14 @@ describe('POS Header manager tablet setup access', () => {
     expect(container.textContent).not.toContain('Pair this tablet');
   });
 
+  it.each([[false, false], [true, true]])('hides pairing with floor PIN %s and central login %s', async (enabled, central) => {
+    fixtures.pos.posProfile!.floor_pin_login = enabled;
+    vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: central });
+    await openManagerMenu();
+    expect(button(t('header.staff_pins'))).toBeDefined();
+    expect(container.textContent).not.toContain(t('header.pair_tablet'));
+  });
+
   it('unpairs a paired manager browser and returns to /pos', async () => {
     const assign = vi.fn();
     vi.stubGlobal('window', new Proxy(window, {
@@ -157,10 +169,30 @@ describe('POS Header manager tablet setup access', () => {
     await openManagerMenu();
 
     expect(button('Staff PINs')).toBeDefined();
-    expect(button('Pair this tablet')).toBeDefined();
+    expect(button('Pair this tablet').disabled).toBe(false);
     expect(fixtures.callGet).toHaveBeenCalledWith('frappe.client.has_permission', {
       doctype: 'POS Profile', docname: 'POS-1', perm_type: 'write',
     });
+  });
+});
+
+describe('Settings floor devices', () => {
+  async function openSettings() {
+    await render(<MemoryRouter initialEntries={['/settings']}><ApprovalPinProvider><Settings /></ApprovalPinProvider></MemoryRouter>);
+  }
+
+  it.each([true, false])('reflects floor PIN enablement (%s) and explains disabled pairing', async enabled => {
+    fixtures.pos.posProfile!.floor_pin_login = enabled;
+    await openSettings();
+    expect(button(t('header.pair_tablet')).disabled).toBe(!enabled);
+    expect(container.textContent?.includes(t('pair_tablet.login_disabled'))).toBe(!enabled);
+  });
+
+  it('hides the floor devices card under central login', async () => {
+    vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: true });
+    await openSettings();
+    expect(container.textContent).not.toContain(t('settings.floor_devices'));
+    expect(container.textContent).not.toContain(t('header.pair_tablet'));
   });
 });
 
@@ -261,9 +293,19 @@ describe('Staff PINs dialog', () => {
 });
 
 describe('Pair this tablet dialog', () => {
+  it('blocks a direct form submission when pairing becomes unavailable', async () => {
+    const PairTabletDialog = await dialog('PairTabletDialog');
+    await render(<PairTabletDialog pairingAvailable open onOpenChange={vi.fn()} posProfile="POS-1" />);
+    setInput(container.querySelector<HTMLInputElement>('input[name="tablet_label"]')!, 'Tablet');
+    await render(<PairTabletDialog pairingAvailable={false} open onOpenChange={vi.fn()} posProfile="POS-1" />);
+    await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    expect(fixtures.callPost).not.toHaveBeenCalled();
+    expect(button('Pair tablet').disabled).toBe(true);
+  });
+
   it('requires a non-blank label and refuses labels over 80 characters before posting', async () => {
     const PairTabletDialog = await dialog('PairTabletDialog');
-    await render(<PairTabletDialog open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
+    await render(<PairTabletDialog pairingAvailable open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
     expect(container.textContent).toContain('disables Sign in with Maximus');
     const input = container.querySelector<HTMLInputElement>('input[name="tablet_label"]')!;
     const form = container.querySelector('form')!;
@@ -290,7 +332,7 @@ describe('Pair this tablet dialog', () => {
         return Reflect.get(target, key, target);
       },
     }));
-    await render(<PairTabletDialog open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
+    await render(<PairTabletDialog pairingAvailable open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
     setInput(container.querySelector<HTMLInputElement>('input[name="tablet_label"]')!, 'Floor tablet 1');
 
     await act(async () => button('Pair tablet').click());
@@ -309,7 +351,7 @@ describe('Pair this tablet dialog', () => {
   ])('maps %s to stable localized copy', async (code, key) => {
     const PairTabletDialog = await dialog('PairTabletDialog');
     fixtures.callPost.mockRejectedValue({ message: `${code}: refused` });
-    await render(<PairTabletDialog open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
+    await render(<PairTabletDialog pairingAvailable open={true} onOpenChange={vi.fn()} posProfile="POS-1" />);
     setInput(container.querySelector<HTMLInputElement>('input[name="tablet_label"]')!, 'Floor tablet 1');
 
     await act(async () => button('Pair tablet').click());
