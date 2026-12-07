@@ -1,7 +1,7 @@
 import { floorFetch } from '@ury/core/floor-request';
 import type { CoversProfile } from '@ury/core/covers';
 import { DOCTYPES } from '../data/doctypes';
-import { call, db } from '@ury/core';
+import { call, db, isLinkDown } from '@ury/core';
 import type { DefaultCustomerEntry } from '@ury/core/default-customer';
 import type { AvailableOutlet } from './outlet-api';
 import type { ServiceChargeRule } from './service-charge';
@@ -482,7 +482,7 @@ export interface PosProfileBootstrapResult {
   profile: PosProfileCombined | null;
 }
 
-export async function getPosProfileOrSelection(
+async function loadProfileOrSelection(
   source?: PosProfileLimited | string, forceRefresh = false,
 ): Promise<PosProfileBootstrapResult> {
   let limitedProfile: PosProfileLimited;
@@ -502,11 +502,39 @@ export async function getPosProfileOrSelection(
     };
   }
   const fullProfile = await getPosProfileFull(limitedProfile.pos_profile);
+  if (fullProfile.name !== limitedProfile.pos_profile) throw new Error('Unexpected POS profile in outlet refresh');
   return {
     requiresOutletSelection: false,
     availableOutlets: [],
     profile: combinePosProfiles(limitedProfile, fullProfile),
   };
+}
+
+export async function getPosProfileOrSelection(
+  source?: PosProfileLimited | string, forceRefresh = false, offlineProfile?: PosProfileCombined | null,
+): Promise<PosProfileBootstrapResult> {
+  if (source || !offlineProfile?.name || offlineProfile.name !== offlineProfile.pos_profile) {
+    return loadProfileOrSelection(source, forceRefresh);
+  }
+  // Only a live session lookup may replace the hydrated outlet with a different one.
+  let live: PosProfileLimitedResponse;
+  try {
+    live = await call.post<PosProfileLimitedResponse>('ury.ury_pos.api.getPosProfile');
+  } catch (error) {
+    if (!isLinkDown(error)) throw error;
+    let profile = offlineProfile;
+    try {
+      const scoped = await loadProfileOrSelection(offlineProfile.name);
+      if (!scoped.profile) return scoped;
+      profile = scoped.profile;
+    } catch (scopedError) {
+      // After a switch the limited fields may have arrived only in the POST response.
+      if (!isLinkDown(scopedError)) throw scopedError;
+    }
+    return { requiresOutletSelection: false, availableOutlets: [], profile: { ...profile, floor_pin_login: false } };
+  }
+  if (!live?.message) throw new Error('Missing POS profile response');
+  return loadProfileOrSelection(live.message);
 }
 
 export async function getCurrencyInfo(currencyCode: string): Promise<Currency> {

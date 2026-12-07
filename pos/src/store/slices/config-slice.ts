@@ -1,6 +1,6 @@
 import { getSessionUser, ownedSessionKey } from '@ury/core';
 import { StateCreator } from 'zustand';
-import { bindOfflineUser } from '../../pwa/register-offline';
+import { bindOfflineUser, cachedOfflineProfile } from '../../pwa/register-offline';
 import { usePOSStore } from '../pos-store';
 import { AuthSlice } from './auth-slice';
 import {
@@ -156,7 +156,7 @@ export const createConfigSlice: StateCreator<
       if (cached && !forceRefresh) {
         const profile = JSON.parse(cached);
         if (profile && profile.country && profile.enable_payment_without_printing !== undefined) {
-          set(profileConfig(profile));
+          set(profileConfig({ ...profile, floor_pin_login: false }));
           get().checkAccess();
           return;
         }
@@ -164,7 +164,7 @@ export const createConfigSlice: StateCreator<
 
       // If not in cache or forcing refresh, fetch from API without calling getPosProfileFull(undefined)
       const bootstrap = typeof getPosProfileOrSelection === 'function'
-        ? await getPosProfileOrSelection()
+        ? await getPosProfileOrSelection(undefined, forceRefresh, cachedOfflineProfile(owner))
         : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
 
       if (!isCurrent()) return;

@@ -38,21 +38,30 @@ export const OutletPickerDialog = ({
   const switchOutlet = usePOSStore((state) => state.switchOutlet);
 
   const [pendingTarget, setPendingTarget] = useState<AvailableOutlet | null>(null);
-  const [switching, setSwitching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const switchingOutlet = usePOSStore(state => state.switchingOutlet);
+  const switchError = usePOSStore(state => state.switchError);
+  const [finishing, setFinishing] = useState(false);
+  const [callbackError, setCallbackError] = useState<string | null>(null);
+  const switching = Boolean(switchingOutlet) || finishing;
+  const error = switchError || callbackError;
 
   const executeSwitch = async (target: AvailableOutlet) => {
-    setSwitching(true);
-    setError(null);
+    setCallbackError(null);
     try {
       await switchOutlet(target.pos_profile);
+    } catch {
+      // The store publishes switch failures for every mounted picker.
+      return;
+    }
+    try {
+      setFinishing(true);
       await onSwitched?.(target.pos_profile);
       setPendingTarget(null);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('outlets.switch_failed'));
+      setCallbackError(err instanceof Error ? err.message : t('outlets.switch_failed'));
     } finally {
-      setSwitching(false);
+      setFinishing(false);
     }
   };
 
@@ -74,7 +83,8 @@ export const OutletPickerDialog = ({
     if (mandatory && !next) return;
     if (!next) {
       setPendingTarget(null);
-      setError(null);
+      setCallbackError(null);
+      if (switchError) usePOSStore.setState({ switchError: null });
     }
     onOpenChange(next);
   };
@@ -162,6 +172,9 @@ export const OutletPickerDialog = ({
             </div>
           )}
 
+          {switchingOutlet && !pendingTarget && (
+            <p role="status">{t('outlets.switching')} {switchingOutlet}</p>
+          )}
           {error && (
             <p className="text-sm font-medium text-red-600 break-words" role="alert">
               {error}

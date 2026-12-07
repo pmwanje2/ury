@@ -23,7 +23,7 @@ import { getCheckSeatNames, parseSeatNames } from '../lib/seat-names';
 import { getTableOrder, TableOrder } from '../lib/order-api';
 import { getPaymentModes, getPaymentModeDetails, type PaymentModeConfig } from '../lib/payment-api';
 import { beginOpenTableRead, openTableReadCurrent, rememberOpenTableCheck, forgetOpenTableCheck } from '../offline/open-table-checks';
-import { offlineCaptureEnabled } from '../pwa/runtime-caching';
+import { clearUnscopedProfileRead, offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { bindOfflineUser, cachedOfflineProfile, syncOfflineCapture } from '../pwa/register-offline';
 
 // Constants
@@ -209,6 +209,8 @@ interface OutletTarget {
 interface POSState {
   outletTarget: OutletTarget | null;
   outletGeneration: number;
+  switchingOutlet: string | null;
+  switchError: string | null;
   pendingErrorCorrects: ErrorCorrect[];
   menuItems: MenuItem[];
   categories: Category[];
@@ -417,6 +419,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   orders: [],
   outletTarget: null,
   outletGeneration: 0,
+  switchingOutlet: null,
+  switchError: null,
   posProfile: null,
   availableOutlets: [],
   requiresOutletSelection: false,
@@ -499,105 +503,114 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   switchOutlet: async (posProfileName: string) => {
     const owner = getSessionUser();
     const generation = get().outletGeneration + 1;
-    set({ outletGeneration: generation });
+    set({ outletGeneration: generation, switchingOutlet: posProfileName, switchError: null });
     const isCurrent = () => generation === get().outletGeneration && owner === getSessionUser();
-    // Serialize the session mutation, while allowing profile reads to overlap.
-    const write = outletWrite.then(() => owner === getSessionUser() ? setActiveOutlet(posProfileName) : undefined);
-    outletWrite = write.then(() => undefined, () => undefined);
-    let selection: SetActiveOutletResponse | undefined;
-    let rejectedWrite: { error: unknown } | undefined;
     try {
-      selection = await write;
-    } catch (error) {
-      rejectedWrite = { error };
-    }
-    if (owner !== getSessionUser()) return;
-    const posted = selection?.active_outlet === posProfileName && selection.pos_profile === posProfileName
-      ? selection : undefined;
-    const previousName = get().posProfile?.name;
-    let activeName = posted?.active_outlet ?? null;
-    // Invalidate profile reads and cached pairing permission before any reconciliation I/O.
-    ++profileRequestId;
-    ++tableLoadRequestId;
-    const profileKey = ownedSessionKey('posProfile');
-    if (profileKey) sessionStorage.removeItem(profileKey);
-    set({
-      outletTarget: { owner, name: activeName }, posProfile: null, latestShift: undefined,
-      requiresOutletSelection: !activeName, profileLoading: false, orderLoading: false,
-      ...(posted?.available_outlets?.length ? { availableOutlets: posted.available_outlets } : {}),
-    });
-    // The session may already have changed. Drop the previous profile in both stores before any read.
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('pos:outlet-selection-required'));
-    }
-    if (!activeName) {
-      if (!isCurrent()) return;
-      // The write may have committed before the response failed. Never infer the session outlet.
+      // Serialize the session mutation, while allowing profile reads to overlap.
+      const write = outletWrite.then(() => owner === getSessionUser() ? setActiveOutlet(posProfileName) : undefined);
+      outletWrite = write.then(() => undefined, () => undefined);
+      let selection: SetActiveOutletResponse | undefined;
+      let rejectedWrite: { error: unknown } | undefined;
       try {
-        activeName = await getLiveActiveOutlet();
-      } catch {
-        // Keep the unresolved target until the operator retries.
+        selection = await write;
+      } catch (error) {
+        rejectedWrite = { error };
+      }
+      if (owner !== getSessionUser()) return;
+      const posted = selection?.active_outlet === posProfileName && selection.pos_profile === posProfileName
+        ? selection : undefined;
+      const previousName = get().posProfile?.name;
+      let activeName = posted?.active_outlet ?? null;
+      // Invalidate profile reads and cached pairing permission before any reconciliation I/O.
+      ++profileRequestId;
+      ++tableLoadRequestId;
+      const profileKey = ownedSessionKey('posProfile');
+      if (profileKey) sessionStorage.removeItem(profileKey);
+      set({
+        outletTarget: { owner, name: activeName }, posProfile: null, latestShift: undefined,
+        requiresOutletSelection: !activeName, profileLoading: false, orderLoading: false,
+        ...(posted?.available_outlets?.length ? { availableOutlets: posted.available_outlets } : {}),
+      });
+      // The session may already have changed. Drop the previous profile in both stores before any read.
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('pos:outlet-selection-required'));
+      }
+      const clearingCache = clearUnscopedProfileRead();
+      if (!activeName) {
+        if (!isCurrent()) return;
+        // The write may have committed before the response failed. Never infer the session outlet.
+        try {
+          activeName = await getLiveActiveOutlet();
+        } catch {
+          // Keep the unresolved target until the operator retries.
+        }
+        if (!isCurrent()) return;
+        if (!activeName) {
+          throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
+        }
+        set({ outletTarget: { owner, name: activeName } });
+      }
+
+      // A rejected write that left the same outlet active need not discard its open order.
+      if (posted || previousName !== activeName) {
+        const paymentKey = ownedSessionKey('payment_modes');
+        if (paymentKey) sessionStorage.removeItem(paymentKey);
+        sessionStorage.removeItem('menuCategories');
+        storage.removeItem('currencySymbol');
+
+        set({
+          activeOrders: [],
+          activeSeat: 0,
+          selectedTable: null,
+          selectedRoom: null,
+          selectedAggregator: null,
+          tableOrder: null,
+          isUpdatingOrder: false,
+          editCustomer: null,
+          pendingErrorCorrects: [],
+          orderId: null,
+          originalSentItems: [],
+          orderComment: '',
+          seatNames: {},
+          loadedSeatNames: {},
+          dirtySeatNames: {},
+          guestLabel: '',
+          noOfPax: 1,
+          lastModifiedTime: null,
+          menuItems: [],
+          categories: [],
+          selectedCategory: '',
+          activeServingPeriod: null,
+          activeTaxSummary: null,
+          activePriceList: null,
+          currencySymbol: null,
+          error: null,
+        });
       }
       if (!isCurrent()) return;
-      if (!activeName) {
-        throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
+      await get().fetchPosProfile(!posted, posted);
+      if (!isCurrent()) return;
+      if (get().posProfile?.name !== activeName) throw new Error(t('outlets.switch_failed'));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile: activeName } }));
       }
-      set({ outletTarget: { owner, name: activeName } });
-    }
+      await Promise.allSettled([
+        clearingCache,
+        get().fetchAvailableOutlets(),
+        get().fetchMenuItems(),
+        get().fetchCategories(),
+        get().fetchPaymentModes(),
+        get().fetchCurrencySymbol(),
+      ]);
 
-    // A rejected write that left the same outlet active need not discard its open order.
-    if (posted || previousName !== activeName) {
-      const paymentKey = ownedSessionKey('payment_modes');
-      if (paymentKey) sessionStorage.removeItem(paymentKey);
-      sessionStorage.removeItem('menuCategories');
-      storage.removeItem('currencySymbol');
-
-      set({
-        activeOrders: [],
-        activeSeat: 0,
-        selectedTable: null,
-        selectedRoom: null,
-        selectedAggregator: null,
-        tableOrder: null,
-        isUpdatingOrder: false,
-        editCustomer: null,
-        pendingErrorCorrects: [],
-        orderId: null,
-        originalSentItems: [],
-        orderComment: '',
-        seatNames: {},
-        loadedSeatNames: {},
-        dirtySeatNames: {},
-        guestLabel: '',
-        noOfPax: 1,
-        lastModifiedTime: null,
-        menuItems: [],
-        categories: [],
-        selectedCategory: '',
-        activeServingPeriod: null,
-        activeTaxSummary: null,
-        activePriceList: null,
-        currencySymbol: null,
-        error: null,
-      });
+      if (!isCurrent()) return;
+      if (activeName !== posProfileName) throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
+    } catch (error) {
+      if (isCurrent()) set({ switchError: error instanceof Error ? error.message : t('outlets.switch_failed') });
+      throw error;
+    } finally {
+      if (generation === get().outletGeneration) set({ switchingOutlet: null });
     }
-    if (!isCurrent()) return;
-    await get().fetchPosProfile(!posted, posted);
-    if (!isCurrent()) return;
-    if (get().posProfile?.name !== activeName) throw new Error(t('outlets.switch_failed'));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile: activeName } }));
-    }
-    await Promise.allSettled([
-      get().fetchAvailableOutlets(),
-      get().fetchMenuItems(),
-      get().fetchCategories(),
-      get().fetchPaymentModes(),
-      get().fetchCurrencySymbol(),
-    ]);
-
-    if (!isCurrent()) return;
-    if (activeName !== posProfileName) throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
   },
 
   applyShiftSnapshot: (name, snapshot) => set(state => {
@@ -645,7 +658,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           set({ profileLoading: true, error: null });
         }
         const bootstrap = typeof getPosProfileOrSelection === 'function'
-          ? await getPosProfileOrSelection(switchProfile ?? target?.name ?? undefined, forceRefresh)
+          ? await getPosProfileOrSelection(switchProfile ?? target?.name ?? undefined, forceRefresh, cachedOfflineProfile(owner))
           : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
         if (!isCurrent()) return;
 
