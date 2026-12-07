@@ -170,12 +170,16 @@ it('offers the updated bill when one sibling is superseded and the other is queu
   expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
 });
 
-it.each([true, false])('rechecks a 503, then refreshes policy on job expiry (print required %s)', async required => {
-  const invoice = 'PRUNED-' + required;
+it.each([
+  {required: true, queuedSibling: false}, {required: false, queuedSibling: false},
+  {required: true, queuedSibling: true}, {required: false, queuedSibling: true},
+])('refreshes policy on job expiry (required=$required, queued sibling=$queuedSibling)', async ({required, queuedSibling}) => {
+  const invoice = `PRUNED-${required}-${queuedSibling}`;
   let expired = false;
-  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: ['JOB']});
-  vi.mocked(call.get).mockImplementation(async name => {
+  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: queuedSibling ? ['JOB', 'SIBLING'] : ['JOB']});
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
     if (name === method) return response(expired ? required : true);
+    if (args.print_job_id === 'SIBLING') return {message: {status: 'Success', print_job: {status: 'QUEUED'}}};
     if (!expired) throw Object.assign(new Error('Unavailable'), {httpStatus: 503});
     return {message: {status: 'Failure', code: 'JOB_NOT_FOUND'}};
   });

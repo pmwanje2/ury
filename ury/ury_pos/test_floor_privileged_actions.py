@@ -1011,20 +1011,38 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         with patch.object(self.h.frappe, "get_doc", side_effect=lookup):
             for reason in ("read", "branch"):
                 invoice.branch = self.h.branch_2 if reason == "branch" else self.h.branch
-                for argument in ({}, {"invoice": invoice.name}):
+                for argument in ({}, {"invoice": invoice.name}, {"invoice": "OTHER"}):
                     with self.subTest(reason=reason, argument=argument), patch.object(
                         FakeDoc, "check_permission", autospec=True,
                         side_effect=PermissionError_("private-printer") if reason == "read" else None,
                     ) as permission:
                         result = self.ury_print.get_print_job_status(job.name, **argument)
-                        self.assertEqual(result["status"], "Failure")
-                        self.assertNotIn("print_job", result)
-                        self.assertNotIn("private-printer", str(result))
+                        self.assertEqual(result, {"status": "Failure", "message": "Print job unavailable."})
                         permission.assert_called_once_with(invoice, "read")
 
+            invoice.branch = self.h.branch
             mismatch = self.ury_print.get_print_job_status(job.name, invoice="OTHER")
             self.assertEqual(mismatch["status"], "Failure")
             self.assertNotIn("print_job", mismatch)
+
+    def test_job_status_authorizes_the_recorded_document_type(self):
+        collision = self.h.add_invoice("SHARED-NAME", branch=self.h.branch_2)
+        source = FakeDoc(doctype="Sales Invoice", name=collision.name)
+        job = FakeDoc(name="JOB", job_type="BILL", status="QUEUED", invoice=collision.name,
+                      reference_doctype=source.doctype, reference_name=source.name)
+        docs = {("URY Print Job", job.name): job, ("Sales Invoice", source.name): source,
+                ("POS Invoice", collision.name): collision}
+        with patch.object(self.h.frappe, "get_doc", side_effect=lambda dt, name: docs[dt, name]), patch.object(
+            FakeDoc, "check_permission", autospec=True
+        ) as permission, patch.object(self.api, "check_pos_invoice_read_scope") as scope:
+            result = self.ury_print.get_print_job_status(job.name)
+            permission.assert_called_once_with(source, "read")
+            scope.assert_not_called()
+            self.assertEqual(result["status"], "Success")
+
+            permission.side_effect = PermissionError_("Denied")
+            self.assertEqual(self.ury_print.get_print_job_status(job.name),
+                             {"status": "Failure", "message": "Print job unavailable."})
 
     def test_completed_job_delivery_must_match_its_receipt_and_current_check(self):
         doc = self.h.add_invoice()
