@@ -115,6 +115,7 @@ class TestSelectNetworkPrinter(BillPrintTestCase):
 	):
 		"""Test that select_network_printer uses room printers if table has room."""
 		mock_invoice = _ordinary_invoice()
+		mock_invoice.pos_profile = "POS-1"
 		mock_invoice.restaurant_table = "T-01"
 		mock_get_doc.return_value = mock_invoice
 
@@ -145,6 +146,7 @@ class TestSelectNetworkPrinter(BillPrintTestCase):
 	):
 		"""Test that select_network_printer returns None when no printers found."""
 		mock_invoice = _ordinary_invoice()
+		mock_invoice.pos_profile = "POS-1"
 		mock_invoice.restaurant_table = "T-01"
 		mock_get_doc.return_value = mock_invoice
 
@@ -165,6 +167,7 @@ class TestSelectNetworkPrinter(BillPrintTestCase):
 	):
 		"""Test that select_network_printer uses POS profile printers if no table."""
 		mock_invoice = _ordinary_invoice()
+		mock_invoice.pos_profile = "POS-1"
 		mock_invoice.restaurant_table = None
 		mock_get_doc.return_value = mock_invoice
 

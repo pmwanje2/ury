@@ -52,6 +52,39 @@ class SiteContracts(TestCase):
                                 return_value={"html": "<p>Guest check</p>", "style": ""}))
         return receipts.prepare_receipt_delivery(self.invoice.name, str(uuid4()))
 
+    def test_profileless_receipt_requires_reason_at_zero_free_print_till(self):
+        from ury.ury_pos.floor_actions import bill_print_state
+
+        invoice = row("POS Invoice", name=self.prefix, branch="Main")
+        till = row("POS Profile", name=self.prefix, branch="Main", custom_max_free_bill_prints=0)
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
+        self.enterContext(patch("ury.ury_pos.outlet_context.assert_outlet_access"))
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        self.enterContext(patch("frappe.get_roles", return_value=["URY Cashier"]))
+        state = bill_print_state(invoice.name, pos_profile=till.name)
+        self.assertTrue(state["requires_reason"])
+        self.assertEqual(state["approval"], "manager")
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-REASON-REQUIRED"):
+            receipts.prepare_receipt_delivery(invoice.name, str(uuid4()), pos_profile=till.name)
+        self.assertFalse(frappe.db.exists("URY Receipt Delivery", {"invoice": invoice.name}))
+
+    def test_profileless_print_rejects_unauthorized_and_cross_branch_tills(self):
+        invoice = row("POS Invoice", name=self.prefix, branch="Main")
+        till = row("POS Profile", name=self.prefix, branch="Other")
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        access = self.enterContext(patch("ury.ury_pos.outlet_context.assert_outlet_access"))
+        for print_check in (
+            lambda: receipts.prepare_receipt_delivery(invoice.name, str(uuid4()), pos_profile=till.name),
+            lambda: receipts.select_network_printer(till.name, invoice.name),
+        ):
+            for authorized in (False, True):
+                with self.subTest(print_check=print_check, authorized=authorized):
+                    access.side_effect = None if authorized else frappe.PermissionError("Outlet denied")
+                    with self.assertRaises(frappe.PermissionError):
+                        print_check()
+        self.assertFalse(frappe.db.exists("URY Receipt Delivery", {"invoice": invoice.name}))
+
     def test_policy_self_print_with_required_reason_and_note(self):
         from ury.ury_pos import floor_actions
 
