@@ -52,7 +52,7 @@ def serve_kot(name, time=None):
         frappe.throw(_("KOT has been cancelled and cannot be served"), frappe.ValidationError)
 
     branch = getattr(kot_doc, "branch", None)
-    if isinstance(branch, str) and branch and not is_kitchen_admin() and getBranch() != branch:
+    if not _can_work_at_branch(branch):
         frappe.throw(_("You cannot bump orders from another outlet."), frappe.PermissionError)
 
     invoice = _lock_course_fire_order(getattr(kot_doc, "invoice", None), getattr(kot_doc, "pos_profile", None), ticket=name)
@@ -196,6 +196,28 @@ def is_kitchen_admin(user=None):
     return user == "Administrator" or "URY Admin" in frappe.get_roles(user)
 
 
+_ASSIGNED_BRANCHES_SQL = """
+    SELECT DISTINCT b.name AS branch FROM `tabURY User` AS u
+    JOIN `tabBranch` AS b ON b.name = u.parent
+    WHERE u.parenttype = 'Branch' AND u.user = %s
+"""
+
+
+def authorized_kitchen_branches(user=None):
+    """Return assigned outlets, or None for an unrestricted kitchen admin."""
+    user = user or frappe.session.user
+    if not user or user == "Guest":
+        raise frappe.PermissionError
+    if is_kitchen_admin(user):
+        return None
+    return {row["branch"] for row in frappe.db.sql(_ASSIGNED_BRANCHES_SQL, (user,), as_dict=True)}
+
+
+def _can_work_at_branch(branch):
+    branches = authorized_kitchen_branches()
+    return branches is None or branch in branches
+
+
 @frappe.whitelist(methods=["GET"])
 def get_production_scope():
     user = frappe.session.user
@@ -205,12 +227,7 @@ def get_production_scope():
     restriction = ""
     params = ()
     if not is_kitchen_admin():
-        restriction = """
-            WHERE EXISTS (
-                SELECT 1 FROM `tabURY User` AS u
-                WHERE u.parent = b.name AND u.parenttype = 'Branch' AND u.user = %s
-            )
-        """
+        restriction = f"WHERE b.name IN ({_ASSIGNED_BRANCHES_SQL})"
         params = (user,)
     rows = frappe.db.sql(f"""
         SELECT b.name, b.branch, b.company, c.company_name
@@ -246,9 +263,7 @@ def recall_kot(name):
             frappe.PermissionError,
         )
 
-    session_branch = None if is_kitchen_admin() else getBranch()
-
-    if session_branch and kot_doc.branch != session_branch:
+    if not _can_work_at_branch(kot_doc.branch):
         frappe.throw(
             coded_message("KOT-RECALL-OTHER-BRANCH", _("You do not have permission to modify KOTs from other branches.")),
             frappe.PermissionError,
@@ -297,13 +312,8 @@ def recall_kot(name):
 @frappe.whitelist()
 def recent_served_kots(branch=None, production=None):
     """Return served tickets still within the branch POS Profile recall window."""
-    session_branch = None if is_kitchen_admin() else getBranch()
-    if session_branch and branch and branch != session_branch:
-        frappe.throw(
-            coded_message("KOT-RECALL-OTHER-BRANCH", _("You do not have permission to read KOTs from other branches.")),
-            frappe.PermissionError,
-        )
-    effective_branch = session_branch or branch
+    branches = authorized_kitchen_branches()
+    effective_branch = branch
     unit_pos_profile = None
     if production:
         unit_doc = frappe.get_doc("URY Production Unit", production)
@@ -320,18 +330,22 @@ def recent_served_kots(branch=None, production=None):
             if hasattr(unit_doc, "get")
             else getattr(unit_doc, "branch", None)
         )
-        if session_branch and isinstance(unit_branch, str) and unit_branch and unit_branch != session_branch:
+        if not isinstance(unit_branch, str) or not unit_branch:
+            unit_branch = frappe.db.get_value("URY Production Unit", production, "branch")
+        if branches is not None and unit_branch and (unit_branch not in branches or (branch and branch != unit_branch)):
             frappe.throw(
                 coded_message("KOT-RECALL-OTHER-BRANCH", _("You do not have permission to read KOTs from other branches.")),
                 frappe.PermissionError,
             )
-        if not effective_branch:
-            effective_branch = (
-                unit_branch
-                if isinstance(unit_branch, str) and unit_branch
-                else frappe.db.get_value("URY Production Unit", production, "branch")
-            )
+        effective_branch = branch or unit_branch
         unit_pos_profile = frappe.db.get_value("URY Production Unit", production, "pos_profile")
+    if branches is not None:
+        effective_branch = effective_branch or getBranch()
+        if effective_branch not in branches:
+            frappe.throw(
+                coded_message("KOT-RECALL-OTHER-BRANCH", _("You do not have permission to read KOTs from other branches.")),
+                frappe.PermissionError,
+            )
     window_minutes = _kot_recall_window_minutes(
         branch=effective_branch, pos_profile=unit_pos_profile
     )
@@ -596,17 +610,16 @@ def expo_bump_order(invoice, production_unit=None, tickets=None):
             frappe.PermissionError,
         )
 
-    session_branch = None if is_kitchen_admin() else getBranch()
-    if session_branch:
-        if production_unit:
-            unit_branch = frappe.db.get_value("URY Production Unit", production_unit, "branch")
-            if isinstance(unit_branch, str) and unit_branch and unit_branch != session_branch:
-                frappe.throw(
-                    coded_message("KOT-EXPO-OTHER-BRANCH", _("You cannot bump orders from another branch.")),
-                    frappe.PermissionError,
-                )
-        inv_branch = frappe.db.get_value("POS Invoice", invoice, "branch")
-        if isinstance(inv_branch, str) and inv_branch and inv_branch != session_branch:
+    branches = authorized_kitchen_branches()
+    invoice_branch = None
+    if branches is not None:
+        invoice_branch = frappe.db.get_value("POS Invoice", invoice, "branch")
+        if invoice_branch not in branches:
+            frappe.throw(
+                coded_message("KOT-EXPO-OTHER-BRANCH", _("You cannot bump orders from another branch.")),
+                frappe.PermissionError,
+            )
+        if production_unit and frappe.db.get_value("URY Production Unit", production_unit, "branch") != invoice_branch:
             frappe.throw(
                 coded_message("KOT-EXPO-OTHER-BRANCH", _("You cannot bump orders from another branch.")),
                 frappe.PermissionError,
@@ -628,7 +641,7 @@ def expo_bump_order(invoice, production_unit=None, tickets=None):
 
     profile = frappe.db.get_value("POS Invoice", invoice, "pos_profile")
     locked_invoice = _lock_course_fire_order(invoice, profile)
-    if locked_invoice and session_branch and locked_invoice.branch != session_branch:
+    if locked_invoice and invoice_branch and locked_invoice.branch != invoice_branch:
         frappe.throw(_("You cannot bump orders from another outlet."), frappe.PermissionError)
 
     kots = owned_kots(frappe, locked_invoice or invoice, active=True, fields=["branch"],
@@ -640,7 +653,7 @@ def expo_bump_order(invoice, production_unit=None, tickets=None):
     for row in kots:
         kot_name = row.get("name") if isinstance(row, dict) else getattr(row, "name", None)
         kot_branch = row.get("branch") if isinstance(row, dict) else getattr(row, "branch", None)
-        if session_branch and isinstance(kot_branch, str) and kot_branch and kot_branch != session_branch:
+        if invoice_branch and isinstance(kot_branch, str) and kot_branch and kot_branch != invoice_branch:
             frappe.throw(
                 coded_message("KOT-EXPO-OTHER-BRANCH", _("You cannot bump orders from another branch.")),
                 frappe.PermissionError,
@@ -651,7 +664,7 @@ def expo_bump_order(invoice, production_unit=None, tickets=None):
                 coded_message("KOT-EXPO-NOT-PERMITTED", _("Not permitted to bump this order.")),
                 frappe.PermissionError,
             )
-        if session_branch and getattr(kot_doc, "branch", None) and kot_doc.branch != session_branch:
+        if invoice_branch and getattr(kot_doc, "branch", None) and kot_doc.branch != invoice_branch:
             frappe.throw(
                 coded_message("KOT-EXPO-OTHER-BRANCH", _("You cannot bump orders from another branch.")),
                 frappe.PermissionError,
@@ -769,8 +782,7 @@ def record_station_heartbeat(production_unit):
             coded_message("KOT-HEARTBEAT-NOT-PERMITTED", _("You do not have permission to update station heartbeat.")),
             frappe.PermissionError,
         )
-    session_branch = None if is_kitchen_admin() else getBranch()
-    if session_branch and getattr(unit_doc, "branch", None) and unit_doc.branch != session_branch:
+    if not _can_work_at_branch(unit_doc.branch):
         frappe.throw(
             coded_message("KOT-HEARTBEAT-OTHER-BRANCH", _("Cannot update station heartbeat for another branch.")),
             frappe.PermissionError,
@@ -877,13 +889,19 @@ def _require_station_scope(unit_doc):
 def get_production_units(company=None, branch=None):
     from ury.ury.doctype.ury_production_unit.station_scope import station_company
 
-    session_branch = None if is_kitchen_admin() else getBranch()
-    if session_branch and branch and branch != session_branch:
-        return []
-    selected_branch = session_branch or branch
+    branches = authorized_kitchen_branches()
+    filters = {}
+    if branch:
+        if branches is not None and branch not in branches:
+            return []
+        filters["branch"] = branch
+    elif branches is not None:
+        if not branches:
+            return []
+        filters["branch"] = ["in", sorted(branches)]
     rows = frappe.get_list(
         "URY Production Unit", fields=["name", "enabled", "branch", "company"],
-        filters={"branch": selected_branch} if selected_branch else {},
+        filters=filters,
         order_by="name asc", limit_page_length=0,
     )
     result = []
@@ -903,8 +921,7 @@ def _readable_station(production_unit, *, for_update=False):
             coded_message("KOT-DEVICE-NOT-PERMITTED", _("You do not have permission to read station settings.")),
             frappe.PermissionError,
         )
-    session_branch = None if is_kitchen_admin() else getBranch()
-    if session_branch and getattr(unit_doc, "branch", None) and unit_doc.branch != session_branch:
+    if not _can_work_at_branch(unit_doc.branch):
         frappe.throw(
             coded_message("KOT-DEVICE-OTHER-BRANCH", _("Cannot read station settings for another branch.")),
             frappe.PermissionError,
@@ -1581,27 +1598,28 @@ def production_unit_counts(units=None):
     """Active/served/total KOT counts per production unit, windowed like the unit view."""
     if isinstance(units, str):
         units = json.loads(units)
-    branch = None if is_kitchen_admin() else getBranch()
-    cancelled = _get_cancel_confirmed_original_kots(branch)
+    branches = authorized_kitchen_branches()
     production_filters = {}
 
-    def count(order_status):
+    def count(order_status, branch, cancelled, out):
         rows = frappe.get_list(
             "URY KOT",
             fields=["name", "production", "invoice"],
             filters=_kot_display_filters(order_status, branch),
             limit_page_length=0,
         )
-        out = {}
         for r in rows:
             if r.name in cancelled or not r.production:
                 continue
             if not _matches_production_order_type(r, production_filters):
                 continue
             out[r.production] = out.get(r.production, 0) + 1
-        return out
 
-    active, served = count("Ready For Prepare"), count("Served")
+    active, served = {}, {}
+    for branch in [None] if branches is None else sorted(branches):
+        cancelled = _get_cancel_confirmed_original_kots(branch)
+        count("Ready For Prepare", branch, cancelled, active)
+        count("Served", branch, cancelled, served)
     names = units or sorted(set(active) | set(served))
     return {
         u: {
@@ -1632,8 +1650,8 @@ def _matches_production_order_type(kot, production_filters):
 @frappe.whitelist()
 def kot_list(production_unit=None):
     today = frappe.utils.now()
-    branch = None if is_kitchen_admin() else getBranch()
-    availability_branch = branch
+    branches = authorized_kitchen_branches()
+    availability_branch = None
     if production_unit:
         unit_doc = frappe.get_doc("URY Production Unit", production_unit)
         _require_station_scope(unit_doc)
@@ -1650,20 +1668,20 @@ def kot_list(production_unit=None):
             if hasattr(unit_doc, "get")
             else getattr(unit_doc, "branch", None)
         )
-        if branch and isinstance(unit_branch, str) and unit_branch and unit_branch != branch:
+        availability_branch = (
+            unit_branch if isinstance(unit_branch, str) and unit_branch
+            else frappe.db.get_value("URY Production Unit", production_unit, "branch")
+        )
+
+    branch = None
+    if branches is not None:
+        branch = availability_branch or getBranch()
+        if branch not in branches:
             frappe.throw(
-                coded_message(
-                    "KOT-LIST-OTHER-BRANCH",
-                    _("You cannot view kitchen tickets or station settings for another branch."),
-                ),
+                coded_message("KOT-LIST-OTHER-BRANCH", _("You cannot view kitchen tickets or station settings for another branch.")),
                 frappe.PermissionError,
             )
-        if not availability_branch:
-            availability_branch = (
-                unit_branch
-                if isinstance(unit_branch, str) and unit_branch
-                else frappe.db.get_value("URY Production Unit", production_unit, "branch")
-            )
+        availability_branch = branch
 
     pos_profile_filters = {}
     if branch:
@@ -1779,8 +1797,7 @@ def kot_list(production_unit=None):
 @frappe.whitelist()
 def get_kds_summary(production_unit=None, branch=None):
     """Return All-Day aggregated item counts, course-grouped tickets, and Expo view."""
-    session_branch = None if is_kitchen_admin() else getBranch()
-    if session_branch and branch and branch != session_branch:
+    if branch and not _can_work_at_branch(branch):
         frappe.throw(
             coded_message("KOT-SUMMARY-OTHER-BRANCH", _("You cannot read kitchen summary for another branch.")),
             frappe.PermissionError,
