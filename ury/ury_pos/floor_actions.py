@@ -95,15 +95,15 @@ def _bill_print_claim(invoice, print_number):
     return {"action": "reprint_open_bill", "invoice": invoice, "print_number": print_number}
 
 
-def _bill_print_approval(doc, decision):
+def _bill_print_approval(doc, decision, pos_profile):
     if not decision["requires_approval"]:
         return "none"
-    company = doc.company if _is_valid_str(doc.company) else _profile_company(doc.pos_profile)
+    company = doc.company if _is_valid_str(doc.company) else _profile_company(pos_profile)
     if is_company_policy_active(company):
         override = _get_override_module()
         claim = _bill_print_claim(doc.name, decision["next_print_number"])
         allowed = override is not None and override.may_perform_claim(
-            "reprint_bill", doc.pos_profile, doc.name, claim
+            "reprint_bill", pos_profile, doc.name, claim
         )
     else:
         allowed = _fallback_allows(frappe.session.user, DEFAULT_MANAGER_ROLES)
@@ -111,24 +111,37 @@ def _bill_print_approval(doc, decision):
 
 
 @frappe.whitelist(methods=["GET"])
-def bill_print_state(invoice: str):
+def bill_print_state(invoice: str, pos_profile: str | None = None):
     from ury.ury_pos.api import check_pos_invoice_read_scope
     from ury.ury_pos.guest_check import bill_digest, delivery_history, legacy_print_count, print_required_for_settlement
 
     doc = frappe.get_doc("POS Invoice", invoice)
     doc.check_permission("read")
-    check_pos_invoice_read_scope(doc)
+    active_branch = check_pos_invoice_read_scope(doc)
+    resolved_profile = doc.pos_profile or pos_profile
+    if not doc.pos_profile and pos_profile:
+        from ury.ury_pos.outlet_context import assert_outlet_access
+
+        assert_outlet_access(pos_profile)
+        profile = frappe.get_doc("POS Profile", pos_profile)
+        profile.check_permission("read")
+        if ((active_branch and profile.branch != active_branch)
+                or (doc.branch and profile.branch != doc.branch)
+                or (doc.company and profile.company != doc.company)):
+            frappe.throw(_("The selected POS Profile is outside this check's outlet."), frappe.PermissionError)
+    else:
+        profile = _print_profile(resolved_profile)
     history = delivery_history(invoice, bill_digest(doc), for_update=False)
     legacy_count = legacy_print_count(doc, for_update=False)
     if legacy_count:
         history.append({"delivered": 1, "copies_represented": legacy_count})
-    decision = bill_print_decision(doc, _print_profile(doc.pos_profile), history)
+    decision = bill_print_decision(doc, profile, history)
     return {
         "printed": bool(cint(doc.invoice_printed)),
         "next_print_number": decision["next_print_number"],
         "is_reprint": decision["is_reprint"],
         "requires_reason": decision["requires_approval"],
-        "approval": _bill_print_approval(doc, decision),
+        "approval": _bill_print_approval(doc, decision, resolved_profile),
         "reasons": list_active_reasons("reprint_bill"),
         "settle_requires_print": print_required_for_settlement(doc),
     }

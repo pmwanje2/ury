@@ -737,6 +737,7 @@ def check_pos_invoice_read_scope(invoice):
     from ury.ury.doctype.ury_order.ury_order import check_split_target_access
 
     check_split_target_access(invoice, "read")
+    return user_branch
 
 
 @frappe.whitelist()

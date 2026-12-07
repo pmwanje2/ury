@@ -598,12 +598,17 @@ def authorize_or_perform(
                 _code("POS-AUTH-REQUIRED", auth_denied_msg),
                 frappe.PermissionError,
             )
+        # The token path binds the original claim. Only the self-print reason check
+        # needs the separately validated code and note.
+        self_claim = claim
+        if privilege == "reprint_bill":
+            self_claim = {**claim, "reason": validated_reason, "note": validated_note}
         try:
             override.require(
                 privilege,
                 pos_profile,
                 reference_name,
-                claim,
+                self_claim,
                 token=None,
                 percent=percent,
                 amount=amount,
