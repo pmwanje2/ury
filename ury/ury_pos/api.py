@@ -534,15 +534,20 @@ def getRoom():
     return room_details
 
 @frappe.whitelist()
-def getModeOfPayment():
-    posDetails = getPosProfile()
-    if (
-        not isinstance(posDetails, dict)
-        or posDetails.get("requires_outlet_selection")
-        or not posDetails.get("pos_profile")
-    ):
-        return []
-    return _profile_payment_modes(frappe.get_doc("POS Profile", posDetails["pos_profile"]), posDetails.get("room_charge_modes"))
+def getModeOfPayment(pos_profile=None, include_profile=0):
+    details = getPosProfile()
+    active = None
+    if isinstance(details, dict) and not details.get("requires_outlet_selection"):
+        active = details.get("pos_profile")
+    if pos_profile and pos_profile != active:
+        frappe.throw(_("The active POS Profile changed. Refresh the outlet before loading payment modes."))
+    modes = []
+    if active:
+        profile = frappe.get_doc("POS Profile", active)
+        modes = _profile_payment_modes(profile, details.get("room_charge_modes"))
+    if cint(include_profile):
+        return {"pos_profile": active, "modes": modes}
+    return modes
 
 
 def _profile_payment_modes(posProfiles, room_charge_modes=None):

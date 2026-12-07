@@ -1,5 +1,4 @@
-import { call, ownedSessionKey, getSessionUser } from '@ury/core';
-import { offlineShellActive } from '../pwa/register-offline';
+import { call, ownedSessionKey, getSessionUser, getOutletCacheGeneration } from '@ury/core';
 
 export interface PaymentModeConfig {
   mode_of_payment: string;
@@ -43,60 +42,72 @@ export interface PosFxRatesResponse {
   rates: Record<string, PosFxRateInfo>;
 }
 
-// A response started on the previous outlet must not repopulate either cache.
-let paymentGeneration = 0;
+interface OutletPayments {
+  pos_profile: string | null;
+  modes: PaymentModeConfig[];
+}
 
-export function clearOutletPaymentModes(): void {
-  ++paymentGeneration;
-  for (const field of ['payment_modes', 'payment_mode_details']) {
-    const key = ownedSessionKey(field);
-    if (key) sessionStorage.removeItem(key);
+export interface StartupPayments {
+  source: OutletPayments;
+  user: string | null;
+  generation: number;
+}
+
+const paymentMethod = 'ury.ury_pos.api.getModeOfPayment';
+
+// Start the till's payment read alongside profile discovery. The server identifies
+// the source in the same response, so a later profile can validate the result.
+export async function fetchStartupPayments(): Promise<StartupPayments | undefined> {
+  const user = getSessionUser();
+  const generation = getOutletCacheGeneration();
+  try {
+    const { message } = await call.get<{ message: OutletPayments }>(paymentMethod, { include_profile: 1 });
+    if (message?.pos_profile && Array.isArray(message.modes)) return { source: message, user, generation };
+  } catch {
+    // The confirmed profile can still have scoped session or offline-worker tenders.
   }
 }
 
-export const getPaymentModeDetails = async (forceRefresh = false): Promise<PaymentModeConfig[]> => {
-  const owner = getSessionUser();
-  const generation = paymentGeneration;
-  const detailsKey = ownedSessionKey('payment_mode_details');
-  const namesKey = ownedSessionKey('payment_modes');
-  if (!forceRefresh && detailsKey) {
-    const cached = sessionStorage.getItem(detailsKey);
-    if (cached) {
-      try {
-        return JSON.parse(cached) as PaymentModeConfig[];
-      } catch {
-        // Fall through and refetch.
-      }
-    }
+function paymentCache(profile: string) {
+  const names = ownedSessionKey('payment_modes');
+  const details = ownedSessionKey('payment_mode_details');
+  const outlet = ownedSessionKey('payment_modes_outlet');
+  if (outlet && sessionStorage.getItem(outlet) !== profile) {
+    for (const key of [names, details, outlet]) if (key) sessionStorage.removeItem(key);
+  }
+  return { names, details, outlet };
+}
+
+export async function getPaymentModeDetails(profile: string, startup?: StartupPayments): Promise<PaymentModeConfig[]> {
+  const user = getSessionUser();
+  const generation = getOutletCacheGeneration();
+  const cache = paymentCache(profile);
+  const cached = cache.details && sessionStorage.getItem(cache.details);
+  if (cached) {
+    try {
+      const rows = JSON.parse(cached);
+      if (Array.isArray(rows)) return rows;
+    } catch { /* Revalidate an unreadable entry. */ }
   }
 
-  // The worker's cached GET has no outlet in its key. After a switch, a cache miss
-  // must read live tenders before populating the new outlet's session entries.
-  const read = generation > 0 && offlineShellActive() ? call.post : call.get;
-  const response = await read<PaymentModeResponse>('ury.ury_pos.api.getModeOfPayment');
-  const rows = Array.isArray(response?.message) ? response.message : [];
-  if (generation === paymentGeneration && owner === getSessionUser()) {
-    if (detailsKey) sessionStorage.setItem(detailsKey, JSON.stringify(rows));
-    if (namesKey) sessionStorage.setItem(namesKey, JSON.stringify(rows.map((m) => m.mode_of_payment)));
+  const rows = startup && startup.user === user && startup.generation === generation && startup.source.pos_profile === profile
+    ? startup.source.modes
+    : (await call.get<PaymentModeResponse>(paymentMethod, { pos_profile: profile })).message;
+  if (!Array.isArray(rows)) throw new Error('Invalid payment mode response');
+  if (cache.names && cache.details && cache.outlet && user === getSessionUser() && generation === getOutletCacheGeneration()) {
+    sessionStorage.setItem(cache.details, JSON.stringify(rows));
+    sessionStorage.setItem(cache.names, JSON.stringify(rows.map(row => row.mode_of_payment)));
+    sessionStorage.setItem(cache.outlet, profile);
   }
   return rows;
-};
+}
 
-export const getPaymentModes = async (): Promise<string[]> => {
-  const key = ownedSessionKey('payment_modes');
-  const cached = key && sessionStorage.getItem(key);
-  if (cached) {
-    return JSON.parse(cached);
-  }
-
-  try {
-    const rows = await getPaymentModeDetails(true);
-    return rows.map((mode) => mode.mode_of_payment);
-  } catch (error) {
-    console.error('Failed to fetch payment modes:', error);
-    throw error;
-  }
-};
+export async function getPaymentModes(profile: string): Promise<string[]> {
+  const cache = paymentCache(profile);
+  const cached = cache.names && sessionStorage.getItem(cache.names);
+  if (cached) return JSON.parse(cached);
+  return (await getPaymentModeDetails(profile)).map(row => row.mode_of_payment);
+}
 
 export const getPosFxRates = async (posProfile: string, postingDate?: string): Promise<PosFxRatesResponse> => {
   const res = await call.get<{ message: PosFxRatesResponse }>('ury.ury_pos.fx.get_pos_fx_rates', {

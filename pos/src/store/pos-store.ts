@@ -2,7 +2,7 @@ import { checkCovers } from '../lib/check-covers';
 import { normalizeCovers } from '@ury/core/covers';
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
-import { ownedSessionKey, getSessionUser, isLinkDown, storage, siteCurrencyCode, currencyDisplaySymbol } from '@ury/core';
+import { clearStoredOutletProfile, getOutletCacheGeneration, ownedSessionKey, getSessionUser, isLinkDown, storage, siteCurrencyCode, currencyDisplaySymbol } from '@ury/core';
 // Subpath import: keeps this pure helper independent of tests that mock the '@ury/core' barrel.
 import { resolveDefaultCustomer, profileLacksDefaultCustomerConfig } from '@ury/core/default-customer';
 import * as menuApi from '../lib/menu-api';
@@ -21,7 +21,7 @@ import { getCustomerGroups, getCustomerTerritories } from '../lib/customer-api';
 import { DEFAULT_ORDER_TYPE, OrderType } from '../data/order-types';
 import { getCheckSeatNames, parseSeatNames } from '../lib/seat-names';
 import { getTableOrder, TableOrder } from '../lib/order-api';
-import { clearOutletPaymentModes, getPaymentModes, getPaymentModeDetails, type PaymentModeConfig } from '../lib/payment-api';
+import { fetchStartupPayments, getPaymentModes, getPaymentModeDetails, type PaymentModeConfig, type StartupPayments } from '../lib/payment-api';
 import { beginOpenTableRead, openTableReadCurrent, rememberOpenTableCheck, forgetOpenTableCheck } from '../offline/open-table-checks';
 import { clearUnscopedProfileRead, offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { bindOfflineUser, cachedOfflineProfile, syncOfflineCapture } from '../pwa/register-offline';
@@ -208,6 +208,8 @@ interface OutletTarget {
 
 interface POSState {
   outletTarget: OutletTarget | null;
+  // Owns the cart even if a failed request temporarily withdraws the usable profile.
+  lastConfirmedOutlet: { owner: string | null; name: string } | null;
   outletGeneration: number;
   switchingOutlet: string | null;
   switchError: string | null;
@@ -285,7 +287,7 @@ interface POSStore extends POSState {
   fetchMenuItems: () => Promise<void>;
   fetchAggregatorMenu: (aggregator: string) => Promise<void>;
   fetchCategories: () => Promise<void>;
-  fetchPaymentModes: () => Promise<void>;
+  fetchPaymentModes: (startup?: StartupPayments) => Promise<void>;
   addToOrder: (item: OrderItem) => Promise<void>;
   setActiveSeat: (seat: number) => void;
   setLinePlacement: (id: string, placement: Pick<OrderItem, 'seatNo' | 'courseOverride'>) => void;
@@ -392,14 +394,16 @@ let loadingOutlet: {
 } | undefined;
 let outletWrite: Promise<void> = Promise.resolve();
 
+export function withdrawOutletProfile() {
+  clearStoredOutletProfile();
+  return { posProfile: null, paymentModes: [], paymentModeDetails: {}, latestShift: undefined };
+}
+
 function resetOutletData(): Partial<POSState> {
-  clearOutletPaymentModes();
   sessionStorage.removeItem('menuCategories');
   storage.removeItem('currencySymbol');
   ++menuRequestVersion;
   return {
-    paymentModes: [],
-    paymentModeDetails: {},
     menuLoading: false,
     menuUnavailableOffline: false,
     categoriesDerived: false,
@@ -432,6 +436,14 @@ function resetOutletData(): Partial<POSState> {
     currencySymbol: null,
     error: null,
   };
+}
+
+function confirmOutlet(state: POSState, owner: string | null, name: string, previousName = state.posProfile?.name): Partial<POSState> {
+  const prior = state.lastConfirmedOutlet;
+  if (prior?.owner === owner && prior.name === name) return {};
+  const oldName = prior?.name ?? previousName;
+  const discard = !!prior || (oldName ? oldName !== name : state.activeOrders.length > 0);
+  return { ...(discard ? resetOutletData() : {}), lastConfirmedOutlet: { owner, name } };
 }
 
 function publishOutletProfile(posProfile: string) {
@@ -473,6 +485,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   paymentModeDetails: {},
   orders: [],
   outletTarget: null,
+  lastConfirmedOutlet: null,
   outletGeneration: 0,
   switchingOutlet: null,
   switchError: null,
@@ -508,12 +521,16 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ isInitializing: true, error: null });
       
       await bindOfflineUser(getSessionUser());
+      const profileRead = get().fetchPosProfile();
+      const payments = fetchStartupPayments();
       const [profileResult, _outletsResult, menuResult, categoriesResult, paymentModesResult] = await Promise.allSettled([
-        get().fetchPosProfile(),
+        profileRead,
         get().fetchAvailableOutlets(),
         get().fetchMenuItems(),
         get().fetchCategories(),
-        get().fetchPaymentModes()
+        Promise.all([profileRead, payments]).then(([, result]) => {
+          if (get().posProfile) return get().fetchPaymentModes(result);
+        }),
       ]);
 
       if (get().requiresOutletSelection) {
@@ -575,19 +592,14 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       if (owner !== getSessionUser()) return;
       const posted = selection?.active_outlet === posProfileName && selection.pos_profile === posProfileName
         ? selection : undefined;
-      const { posProfile, outletTarget } = get();
-      const previousName = posProfile?.name ?? (outletTarget?.owner === owner ? outletTarget.name : null);
       let activeName = posted?.active_outlet ?? null;
-      // The retry picker can confirm the same till after a failed lookup withdrew its profile.
-      const resumingDraft = !posProfile && activeName === previousName;
       // Invalidate profile reads and cached pairing permission before any reconciliation I/O.
       ++profileRequestId;
       ++tableLoadRequestId;
-      const profileKey = ownedSessionKey('posProfile');
-      if (profileKey) sessionStorage.removeItem(profileKey);
       set({
-        ...(posted && !resumingDraft ? resetOutletData() : {}),
-        outletTarget: { owner, name: activeName }, posProfile: null, latestShift: undefined,
+        ...withdrawOutletProfile(),
+        ...(activeName ? confirmOutlet(get(), owner, activeName) : {}),
+        outletTarget: { owner, name: activeName },
         requiresOutletSelection: !activeName, profileLoading: false, orderLoading: false,
         ...(posted?.available_outlets?.length ? { availableOutlets: posted.available_outlets } : {}),
       });
@@ -610,7 +622,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         }
         // Preserve the open order when the rejected write left its outlet active.
         set({
-          ...(previousName !== activeName ? resetOutletData() : {}),
+          ...confirmOutlet(get(), owner, activeName),
           outletTarget: { owner, name: activeName },
         });
       }
@@ -659,7 +671,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         const key = ownedSessionKey('posProfile');
         const cached = !target && key && sessionStorage.getItem(key);
         const storedProfile = cached ? JSON.parse(cached) : null;
-        const previousName = target?.name ?? get().posProfile?.name ?? storedProfile?.name;
+        const lastConfirmed = get().lastConfirmedOutlet;
+        const previousName = target?.name ?? (lastConfirmed?.owner === owner ? lastConfirmed.name : null)
+          ?? get().posProfile?.name ?? storedProfile?.name;
         let reloadOutletData = false;
         let profileName = target?.name;
         const changeOutlet = async (name: string | null) => {
@@ -670,10 +684,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             loadingOutlet.target = target;
             loadingOutlet.generation = generation;
           }
-          if (key) sessionStorage.removeItem(key);
           set({
-            ...(name ? resetOutletData() : {}),
-            outletTarget: target, outletGeneration: generation, posProfile: null, latestShift: undefined,
+            ...withdrawOutletProfile(),
+            ...(name ? confirmOutlet(get(), owner, name, previousName) : {}),
+            outletTarget: target, outletGeneration: generation,
             requiresOutletSelection: !name, profileLoading: Boolean(name), orderLoading: false,
           });
           window.dispatchEvent(new Event('pos:outlet-selection-required'));
@@ -691,7 +705,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               const profile = { ...offline, floor_pin_login: false };
               if (key) sessionStorage.setItem(key, JSON.stringify(profile));
               target ??= { owner, name: offline.name };
-              set({ outletTarget: target, posProfile: profile, profileLoading: false });
+              set({ ...confirmOutlet(get(), owner, offline.name), outletTarget: target, posProfile: profile, profileLoading: false });
               publishOutletProfile(offline.name);
               return;
             }
@@ -699,8 +713,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             // retry, but withdraw the unverified profile and its pairing permission.
             if (previousName) {
               target ??= { owner, name: previousName };
-              if (key) sessionStorage.removeItem(key);
-              set({ outletTarget: target, posProfile: null, latestShift: undefined, profileLoading: false,
+              set({ ...withdrawOutletProfile(), outletTarget: target, profileLoading: false,
                 requiresOutletSelection: true });
               window.dispatchEvent(new Event('pos:outlet-selection-required'));
             }
@@ -710,7 +723,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           if (!live && target && !target.name) return;
           profileName = live;
           reloadOutletData = live !== previousName || !get().posProfile;
-          if (live !== previousName) {
+          if (live !== previousName || (target && live !== target.name)) {
             await changeOutlet(live);
             if (!live || !isCurrent()) return;
           }
@@ -744,9 +757,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (!isCurrent()) return;
 
         if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
-          if (key) sessionStorage.removeItem(key);
           set({
-            posProfile: null,
+            ...withdrawOutletProfile(),
             requiresOutletSelection: true,
             availableOutlets: bootstrap.availableOutlets,
             profileLoading: false,
@@ -778,6 +790,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (!isCurrent()) return;
         if (key) sessionStorage.setItem(key, JSON.stringify(combinedProfile));
         set({
+          ...confirmOutlet(get(), owner, combinedProfile.name, previousName),
           posProfile: combinedProfile,
           requiresOutletSelection: false,
           profileLoading: false,
@@ -964,20 +977,28 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     }
   },
 
-  fetchPaymentModes: async () => {
-    const target = get().outletTarget;
+  fetchPaymentModes: async (startup) => {
+    const owner = getSessionUser();
     try {
-      const owner = getSessionUser();
+      if (get().lastConfirmedOutlet?.owner !== owner && !get().requiresOutletSelection) {
+        await get().fetchPosProfile();
+      }
+      const confirmed = get().lastConfirmedOutlet;
+      const profile = get().posProfile?.name;
+      if (!profile || confirmed?.name !== profile || confirmed.owner !== owner || owner !== getSessionUser()) return;
+      const generation = getOutletCacheGeneration();
+      const isCurrent = () => generation === getOutletCacheGeneration() && owner === getSessionUser()
+        && get().posProfile?.name === profile && get().lastConfirmedOutlet?.owner === owner;
       let details: PaymentModeConfig[] = [];
       let modes: string[] = [];
       try {
-        details = await getPaymentModeDetails();
+        details = await getPaymentModeDetails(profile, startup);
         modes = details.map((row) => row.mode_of_payment);
       } catch {
-        if (target !== get().outletTarget || owner !== getSessionUser()) return;
-        modes = await getPaymentModes();
+        if (!isCurrent()) return;
+        modes = await getPaymentModes(profile);
       }
-      if (target !== get().outletTarget || owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
       const detailsMap: Record<string, PaymentModeConfig> = {};
       for (const row of details) {
         if (row?.mode_of_payment) detailsMap[row.mode_of_payment] = row;

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { getSessionUser } from '@ury/core';
 import { Store, ChevronDown, Check, AlertTriangle } from 'lucide-react';
 import {
   Badge,
@@ -33,6 +34,11 @@ export const OutletPickerDialog = ({
   const rawStoreOutlets = usePOSStore((state) => state.availableOutlets);
   const storeOutlets = Array.isArray(rawStoreOutlets) ? rawStoreOutlets : [];
   const availableOutlets = Array.isArray(outlets) && outlets.length > 0 ? outlets : storeOutlets;
+  const draftOutlet = usePOSStore(state => {
+    const confirmed = state.lastConfirmedOutlet;
+    if (confirmed) return confirmed.owner === getSessionUser() ? confirmed.name : null;
+    return state.posProfile?.name;
+  });
   const rawActiveOrders = usePOSStore((state) => state.activeOrders);
   const activeOrders = Array.isArray(rawActiveOrders) ? rawActiveOrders : [];
   const switchOutlet = usePOSStore((state) => state.switchOutlet);
@@ -82,7 +88,7 @@ export const OutletPickerDialog = ({
       handleClose(false);
       return;
     }
-    if (activeOrders.length > 0 && !mandatory) {
+    if (activeOrders.length > 0 && outlet.pos_profile !== draftOutlet) {
       setPendingTarget(outlet);
       return;
     }

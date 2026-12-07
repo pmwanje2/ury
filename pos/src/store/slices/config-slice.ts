@@ -1,7 +1,7 @@
 import { getSessionUser, ownedSessionKey } from '@ury/core';
 import { StateCreator } from 'zustand';
 import { bindOfflineUser, cachedOfflineProfile } from '../../pwa/register-offline';
-import { usePOSStore } from '../pos-store';
+import { usePOSStore, withdrawOutletProfile } from '../pos-store';
 import { AuthSlice } from './auth-slice';
 import {
   getCombinedPosProfile,
@@ -175,7 +175,7 @@ export const createConfigSlice: StateCreator<
       if (!isCurrent()) return;
 
       if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
-        if (key) sessionStorage.removeItem(key);
+        usePOSStore.setState(withdrawOutletProfile());
         set({
           posProfile: null,
           requiresOutletSelection: true,
@@ -194,8 +194,7 @@ export const createConfigSlice: StateCreator<
     } catch (error) {
       if (!isCurrent()) return;
       if (isOutletSelectionRequiredError(error)) {
-        const key = ownedSessionKey('posProfile');
-        if (key) sessionStorage.removeItem(key);
+        usePOSStore.setState(withdrawOutletProfile());
         set({
           posProfile: null,
           requiresOutletSelection: true,
