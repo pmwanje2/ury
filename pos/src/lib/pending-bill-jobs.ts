@@ -8,13 +8,15 @@ type Reservation = { jobs: string[]; expiresAt: number };
 const pending = new Map<string, Reservation>();
 const listeners = new Set<() => void>();
 
-function persist() {
+function persist(now = Date.now()) {
   const entries = [];
-  const now = Date.now();
   for (const [key, reservation] of pending) {
     if (!reservation.jobs.length) continue;
     if (reservation.expiresAt <= now) pending.delete(key);
-    else entries.push({key, ...reservation});
+    else {
+      reservation.expiresAt = Math.min(reservation.expiresAt, now + jobLifetime);
+      entries.push({key, ...reservation});
+    }
   }
   try {
     if (entries.length) sessionStorage.setItem(storageKey, JSON.stringify(entries));
@@ -34,22 +36,24 @@ function restore() {
   let raw: string | null;
   try { raw = sessionStorage.getItem(storageKey); } catch { return; }
   if (raw === null) return;
+  const now = Date.now();
   try {
     const entries = JSON.parse(raw);
-    const now = Date.now();
     if (Array.isArray(entries)) {
+      let needsClamp = false;
       for (const entry of entries) {
         if (validKey(entry?.key) && Number.isFinite(entry.expiresAt) &&
-            entry.expiresAt > now && entry.expiresAt <= now + jobLifetime &&
+            entry.expiresAt > now &&
             Array.isArray(entry.jobs) && entry.jobs.length &&
             entry.jobs.every((job: unknown) => typeof job === 'string' && job.trim().length > 0)) {
+          needsClamp ||= entry.expiresAt > now + jobLifetime;
           pending.set(entry.key, {jobs: entry.jobs, expiresAt: entry.expiresAt});
         }
       }
-      if (pending.size === entries.length && entries.length) return;
+      if (!needsClamp && pending.size === entries.length && entries.length) return;
     }
   } catch { /* An unreadable snapshot must not prevent the POS from opening. */ }
-  persist();
+  persist(now);
 }
 
 restore();
@@ -60,9 +64,12 @@ export function billJobKey(invoice: string, profile: string, cashier?: string | 
 
 export function pendingJobs(key: string) {
   const reservation = pending.get(key);
-  if (reservation && reservation.expiresAt <= Date.now()) {
-    persist();
-    return undefined;
+  if (reservation?.jobs.length) {
+    const now = Date.now();
+    if (reservation.expiresAt <= now || reservation.expiresAt > now + jobLifetime) {
+      persist(now);
+      return pending.get(key)?.jobs;
+    }
   }
   return reservation?.jobs;
 }
