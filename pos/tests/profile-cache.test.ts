@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const session = vi.hoisted(() => ({
   get user(): string | null {
@@ -25,6 +25,7 @@ import { logout } from '../../packages/core/src/frappe/auth';
 import { getUserSessionStorageKey } from '../../packages/core/src/storage';
 import { usePOSStore } from '../src/store/pos-store';
 import { useRootStore } from '../src/store/root-store';
+import { matchOfflineRequest } from '../src/pwa/runtime-caching';
 import { getMergeBillCandidates } from '../src/lib/invoice-api';
 
 const cashier = 'cashier@example.invalid';
@@ -51,6 +52,8 @@ const profiles = {
   [cashier]: profile('Primary POS', 'Primary', 10),
   [trainee]: profile('Primary Training Till', 'Primary Training', 3),
 };
+
+afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -266,7 +269,7 @@ test.each([false, true])('uses the confirmed outlet when the unqualified profile
 function mockOutletReads() {
   client.call.post.mockImplementation(async (_method, params) => ({ message: selection(params.pos_profile) }));
   client.call.get.mockImplementation(async (method, params) => {
-    if (method.endsWith('.getPosProfile')) return { message: selection('Till A') };
+    if (method.endsWith('.getPosProfile')) return { message: selection(params?.pos_profile ?? 'Till A') };
     if (method.endsWith('.getPosProfileFull')) {
       const name = params.pos_profile;
       return { message: { ...profile(name), floor_pin_login: name === 'Till A' } };
@@ -313,6 +316,9 @@ test('a late root read and subsequent root refresh cannot replace a verified out
 
 test('a rejected queued POST restores the last server-confirmed outlet before rejecting', async () => {
   mockOutletReads();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    message: [{ pos_profile: 'Till A', is_active: true }],
+  })));
   let release!: () => void;
   client.call.post.mockImplementationOnce(async () => {
     await new Promise<void>(resolve => { release = resolve; });
@@ -325,6 +331,68 @@ test('a rejected queued POST restores the last server-confirmed outlet before re
   await Promise.all([first, expect(last).rejects.toThrow('Till B unavailable')]);
   expect(usePOSStore.getState().posProfile).toMatchObject({ name: 'Till A', floor_pin_login: true });
   expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till A' });
+});
+
+test.each([true, false])('reconciles an ambiguous switch from the live session (reachable %s)', async reachable => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const published: string[] = [];
+  const onSwitch = (event: Event) => published.push((event as CustomEvent).detail.posProfile);
+  window.addEventListener('pos:outlet-switched', onSwitch);
+  let liveOutlet = 'Till A';
+  client.call.post.mockImplementationOnce(async () => {
+    liveOutlet = 'Till B'; // The server changed the session before the response was lost.
+    throw new Error('Connection lost');
+  });
+  const network = vi.fn(async (path: string, init?: RequestInit) => {
+    const url = new URL(path, window.location.origin);
+    expect(url.pathname).toBe('/api/method/ury.ury_pos.outlet_context.get_available_outlets');
+    expect(init?.cache).toBe('no-store');
+    expect(matchOfflineRequest(url, 'GET', url.origin)).toBeUndefined();
+    if (!reachable) throw new Error('Offline');
+    return Response.json({ message: [{ pos_profile: liveOutlet, is_active: true }] });
+  });
+  vi.stubGlobal('fetch', network);
+  try {
+    const switched = usePOSStore.getState().switchOutlet('Till B');
+    if (reachable) {
+      await switched;
+      expect(usePOSStore.getState().posProfile?.name).toBe('Till B');
+      expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till B', floor_pin_login: false });
+      expect(published).toEqual(['Till B']);
+    } else {
+      await expect(switched).rejects.toThrow();
+      await usePOSStore.getState().fetchPosProfile();
+      await useRootStore.getState().fetchPosProfile(true);
+      expect(usePOSStore.getState().posProfile).toBeNull();
+      expect(usePOSStore.getState().requiresOutletSelection).toBe(true);
+      expect(useRootStore.getState().requiresOutletSelection).toBe(true);
+      expect(sessionStorage.getItem(`posProfile:${cashier}`)).toBeNull();
+      expect(published).toEqual([]);
+    }
+    expect(network).toHaveBeenCalled();
+  } finally {
+    window.removeEventListener('pos:outlet-switched', onSwitch);
+  }
+});
+
+test('a forced refresh reads current limited fields for the confirmed outlet', async () => {
+  mockOutletReads();
+  client.call.post.mockResolvedValueOnce({ message: { ...selection('Till B'), floor_idle_signout_seconds: 30 } });
+  await usePOSStore.getState().switchOutlet('Till B');
+  expect(usePOSStore.getState().posProfile?.floor_idle_signout_seconds).toBe(30);
+  const live = { ...selection('Till B'), floor_idle_signout_seconds: 90 };
+  client.call.post.mockImplementation(async (method, params) => {
+    expect(method).toBe('ury.ury_pos.api.getPosProfile');
+    expect(params).toEqual({ pos_profile: 'Till B' });
+    return { message: live };
+  });
+  await useRootStore.getState().fetchPosProfile(true);
+  for (const result of [useRootStore.getState().posProfile, usePOSStore.getState().posProfile,
+    JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!),
+  ]) {
+    expect(result).toMatchObject({ name: 'Till B', floor_idle_signout_seconds: 90 });
+  }
 });
 
 test('v16 revalidates the current user cache without an identity request', async () => {
