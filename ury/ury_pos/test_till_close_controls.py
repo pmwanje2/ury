@@ -479,6 +479,62 @@ class TestManagerClose(LoadedSlice2):
         self.assertEqual(self.cs.closings[result["name"]].custom_over_short_approver, "manager2@example.com")
 
 
+class TestOpeningEntryVisibility(LoadedSlice2):
+    def setUp(self):
+        super().setUp()
+        self.store.current_user = "manager@example.com"
+        self.frappe.has_permission = lambda *args, **kwargs: True
+        self.frappe.utils.nestedset = MagicMock()
+        self.frappe.utils.validate_phone_number = MagicMock()
+        spec = importlib.util.spec_from_file_location("opening_entries_api", APP / "ury_pos" / "api.py")
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        self.api.getBranch = self.tc.getBranch
+        sys.modules["ury.ury_pos.api"]._profile_payment_modes = lambda profile: []
+
+    def entries(self):
+        return [row.name for row in self.api.get_open_pos_opening_entries("Main Till")]
+
+    def test_manager_sees_cashier_shift(self):
+        self.assertIn("OPEN-MAIN-1", self.entries())
+
+    def test_cashier_sees_only_own_shift(self):
+        self.store.current_user = "cashier2@example.com"
+        self.store.openings["OWN"] = Row(self.store.openings["OPEN-MAIN-1"], name="OWN", user=self.store.current_user)
+        self.assertEqual(self.entries(), ["OWN"])
+        self.assertFalse(self.tc._may_perform_till_privilege(self.store.current_user, self.store.profiles["Main Till"],
+                                                            "close_other_till"))
+
+    def assert_scope_refused(self):
+        for endpoint in (self.entries, lambda: self.tc.get_target_close_context("OPEN-MAIN-1")):
+            with self.subTest(endpoint=endpoint), self.assertRaises(PermissionDenied):
+                endpoint()
+
+    def test_manager_outside_branch(self):
+        self.store.user_branches[self.store.current_user] = "Other Branch"
+        self.assert_scope_refused()
+
+    def test_manager_outside_company_even_with_matching_branch(self):
+        self.store.branches["Main Branch"].company = "Another Company"
+        self.assert_scope_refused()
+
+    def test_unconfigured_branch_company_refused(self):
+        for company in (None, "", "   "):
+            with self.subTest(company=company):
+                self.store.branches["Main Branch"].company = company
+                self.assert_scope_refused()
+
+    def test_inaccessible_profiles_share_one_refusal_before_doc_load(self):
+        self.store.user_branches[self.store.current_user] = "Other Branch"
+        for name in ("Main Till", "Missing Till", "", "  ", None):
+            with self.subTest(name=name):
+                self.frappe.get_doc.reset_mock()
+                with self.assertRaises(PermissionDenied) as refusal:
+                    self.api.get_open_pos_opening_entries(name)
+                self.assertEqual(str(refusal.exception), "Not permitted to access this till.")
+                self.frappe.get_doc.assert_not_called()
+
+
 class TestTargetCloseContext(LoadedSlice2):
     def setUp(self):
         super().setUp()
