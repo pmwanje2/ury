@@ -1,4 +1,7 @@
 import { createElement } from 'react';
+import { IDBFactory } from 'fake-indexeddb';
+import AuthGuard from '../src/components/AuthGuard';
+import { setFloorSessionMarker } from '../src/lib/floor-tab';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CustomerPicker } from '../src/components/CustomerPicker';
@@ -798,6 +801,64 @@ test('initialization reports a failed profile read after the live lookup withdre
   expect(isInitializing).toBe(false);
   expect(posProfile).toBeNull();
   expect(error).toBeTruthy();
+});
+
+function mountCashierGuard() {
+  vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: false });
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('frappe', { boot: { user: { full_name: 'Cashier', roles: ['URY Cashier'] } } });
+  setFloorSessionMarker(cashier, false);
+  return render(createElement(AuthGuard, { children: createElement('div', null, 'Cashier workspace') }));
+}
+
+test('the mounted guard offers in-place Retry after a confirmed till fails to reload', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  usePOSStore.setState({ availableOutlets: outlets, activeOrders: [draftTea] });
+  mountCashierGuard();
+  await screen.findByText('Cashier workspace');
+  await act(withdrawTillA);
+  expect(await screen.findByRole('button', { name: 'Till B (UGX)' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+  const full = 'ury.ury_pos.api.getPosProfileFull';
+  const read = client.call.get.getMockImplementation()!;
+  client.call.get.mockClear();
+  await client.call.get.withImplementation(async (method, params) => {
+    if (method === full) throw Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+    return read(method, params);
+  }, async () => {
+    await act(() => usePOSStore.getState().initializeApp());
+  });
+  expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
+  expect(usePOSStore.getState().error).toBeTruthy();
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('Cashier workspace')).toBeNull();
+
+  client.call.get.mockClear();
+  await userEvent.setup().click(retry);
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+  expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
+  expect(useRootStore.getState().posProfile?.name).toBe('Till A');
+  expect(usePOSStore.getState()).toMatchObject({ error: null, activeOrders: [draftTea] });
+});
+
+test('the mounted guard keeps the mandatory picker when the cashier has no selected outlet', async () => {
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  client.call.get.mockResolvedValue({ message: { requires_outlet_selection: true, available_outlets: outlets } });
+  mountCashierGuard();
+  const picker = within(await screen.findByRole('dialog'));
+  for (const outlet of outlets) {
+    expect(picker.getByRole('button', { name: outlet.name + ' (UGX)' })).toBeVisible();
+  }
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  expect(screen.queryByText('Cashier workspace')).toBeNull();
 });
 
 test('an offline-disabled till keeps its matching startup Cash tender when a scoped retry would return 503', async () => {
