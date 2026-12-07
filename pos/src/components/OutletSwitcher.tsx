@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import POSLoadError from './POSLoadError';
 import { getSessionUser } from '@ury/core';
 import { Store, ChevronDown, Check, AlertTriangle } from 'lucide-react';
 import {
@@ -10,6 +11,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Spinner,
 } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
 import type { AvailableOutlet } from '../lib/outlet-api';
@@ -21,6 +23,15 @@ interface OutletPickerDialogProps {
   mandatory?: boolean;
   outlets?: AvailableOutlet[];
   onSwitched?: (posProfileName: string) => void | Promise<void>;
+}
+
+export function OutletRecovery({ user, outlets }: { user: string; outlets: AvailableOutlet[] }) {
+  const target = usePOSStore(state => state.profileRetryTarget);
+  const error = usePOSStore(state => state.error);
+  if (target?.owner === user && target.name) {
+    return error ? <POSLoadError error={error} /> : <Spinner message={t('common.loading')} />;
+  }
+  return <OutletPickerDialog open mandatory outlets={outlets} onOpenChange={() => {}} />;
 }
 
 export const OutletPickerDialog = ({

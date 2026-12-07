@@ -209,6 +209,7 @@ interface OutletTarget {
 
 interface POSState {
   outletTarget: OutletTarget | null;
+  profileRetryTarget: OutletTarget | null;
   // Owns the cart even if a failed request temporarily withdraws the usable profile.
   lastConfirmedOutlet: { owner: string | null; name: string } | null;
   outletGeneration: number;
@@ -397,7 +398,7 @@ let outletWrite: Promise<void> = Promise.resolve();
 
 export function withdrawOutletProfile() {
   clearStoredOutletProfile();
-  return { posProfile: null, paymentModes: [], paymentModeDetails: {}, latestShift: undefined };
+  return { posProfile: null, profileRetryTarget: null, paymentModes: [], paymentModeDetails: {}, latestShift: undefined };
 }
 
 function resetOutletData(): Partial<POSState> {
@@ -491,6 +492,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   paymentModeDetails: {},
   orders: [],
   outletTarget: null,
+  profileRetryTarget: null,
   lastConfirmedOutlet: null,
   outletGeneration: 0,
   switchingOutlet: null,
@@ -553,7 +555,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           categoriesResult.status === 'rejected' ||
           paymentModesResult.status === 'rejected') {
         set({ 
-          error: 'Failed to initialize app. Please refresh the page.',
+          error: 'Failed to initialize app. Please retry.',
           isInitializing: false 
         });
         return;
@@ -562,7 +564,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ isInitializing: false });
     } catch (error) {
       set({ 
-        error: 'Failed to initialize app. Please refresh the page.',
+        error: 'Failed to initialize app. Please retry.',
         isInitializing: false 
       });
     }
@@ -675,6 +677,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const requestId = ++profileRequestId;
     const isCurrent = () => generation === get().outletGeneration && requestId === profileRequestId && owner === getSessionUser();
     const load = async () => {
+      let liveTarget: OutletTarget | null = null;
       try {
         let currencySymbolHandled = false;
         const key = ownedSessionKey('posProfile');
@@ -714,7 +717,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               const profile = { ...offline, floor_pin_login: false };
               if (key) sessionStorage.setItem(key, JSON.stringify(profile));
               target ??= { owner, name: offline.name };
-              set({ ...confirmOutlet(get(), owner, offline.name), outletTarget: target, posProfile: profile, profileLoading: false, error: null });
+              set({ ...confirmOutlet(get(), owner, offline.name), outletTarget: target, posProfile: profile, profileRetryTarget: null, profileLoading: false, error: null });
               syncProfilePairing(profile);
               publishOutletProfile(offline.name);
               return;
@@ -731,6 +734,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           }
           if (!isCurrent()) return;
           if (!live && target && !target.name) return;
+          if (live) liveTarget = { owner, name: live };
           profileName = live;
           reloadOutletData = live !== previousName || !get().posProfile;
           if (live !== previousName || (target && live !== target.name)) {
@@ -803,6 +807,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({
           ...confirmOutlet(get(), owner, combinedProfile.name, previousName),
           posProfile: combinedProfile,
+          profileRetryTarget: null,
           error: null,
           requiresOutletSelection: false,
           profileLoading: false,
@@ -826,6 +831,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         }
         console.error('Error fetching POS profile:', error);
         set({
+          profileRetryTarget: get().posProfile ? null : liveTarget,
           error: hasConfirmedProfile(get()) ? null : 'Failed to fetch POS profile',
           profileLoading: false
         });

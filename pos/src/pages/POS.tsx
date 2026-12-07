@@ -15,6 +15,7 @@ import { usePOSStore, type MenuItem, type OrderItem } from '../store/pos-store';
 import { cn } from '@ury/ui';
 import { Spinner } from '@ury/ui';
 import InitialLoader from '../components/InitialLoader';
+import POSLoadError from '../components/POSLoadError';
 import { useMenuAvailability } from '../lib/use-menu-availability';
 import { useRootStore } from '../store/root-store';
 import { availabilityPermissions, type AvailabilityChange } from '@ury/core/availability';
@@ -300,38 +301,12 @@ export default function POS({ onCheckAction, onRoundSent, onCashierCheck, lastRo
     return <InitialLoader />;
   }
 
-  if (error) {
-    return (
-      <div className="flex items-center justify-center h-screen">
-        <div className="text-center">
-          <p className="text-xl font-semibold text-red-600 mb-2">{t('pos.failed_to_load')}</p>
-          <p className="text-gray-600">{error}</p>
-          <button 
-            onClick={() => window.location.reload()}
-            className="mt-4 px-4 py-2 bg-primary-600 text-white rounded-md hover:bg-primary-700"
-          >
-            {t('common.retry')}
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (error) return <POSLoadError error={error} />;
 
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center">
         <Spinner message={t('common.loading_menu_items')} />
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <div className="text-center">
-          <p className="text-lg font-medium text-red-600">{t('common.error_loading_menu_items')}</p>
-          <p className="text-sm text-gray-500 mt-2">{error}</p>
-        </div>
       </div>
     );
   }

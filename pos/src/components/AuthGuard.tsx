@@ -28,8 +28,8 @@ import {
   useFloorIdle,
 } from '../lib/floor-session';
 
-const LazyOutletPickerDialog = React.lazy(() =>
-  import('./OutletSwitcher').then((mod) => ({ default: mod.OutletPickerDialog })),
+const LazyOutletRecovery = React.lazy(() =>
+  import('./OutletSwitcher').then((mod) => ({ default: mod.OutletRecovery })),
 );
 
 const SESSION_CHECK_INTERVAL_MS = 5000;
@@ -343,12 +343,7 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
           </div>
         }
       >
-        <LazyOutletPickerDialog
-          open={true}
-          mandatory={true}
-          outlets={availableOutlets}
-          onOpenChange={() => {}}
-        />
+        <LazyOutletRecovery user={user.name} outlets={availableOutlets} />
       </Suspense></CashierWorkspace>
     );
   }
