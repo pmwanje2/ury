@@ -238,6 +238,7 @@ interface POSState {
   orderLoading: boolean;
   profileLoading: boolean;
   error: string | null;
+  profileLoadError: string | null;
   paymentModes: string[];
   paymentModeDetails: Record<string, PaymentModeConfig>;
   orders: Order[];
@@ -313,7 +314,7 @@ interface POSStore extends POSState {
   updateOrderStatus: (orderId: string, status: Order['status']) => Promise<void>;
   latestShift?: {profile: PosProfileCombined; data: BusinessDateSnapshot};
   applyShiftSnapshot: (profile: string, snapshot: BusinessDateSnapshot) => void;
-  fetchPosProfile: (forceRefresh?: boolean, switchProfile?: PosProfileLimited) => Promise<void>;
+  fetchPosProfile: (forceRefresh?: boolean, switchProfile?: PosProfileLimited, rejectOnError?: boolean) => Promise<void>;
   fetchAvailableOutlets: () => Promise<void>;
   switchOutlet: (posProfileName: string) => Promise<void>;
   fetchCustomerGroups: () => Promise<void>;
@@ -402,7 +403,7 @@ let outletWrite: Promise<void> = Promise.resolve();
 
 export function withdrawOutletProfile() {
   clearStoredOutletProfile();
-  return { posProfile: null, profileRetryTarget: null, paymentModes: [], paymentModeDetails: {}, latestShift: undefined };
+  return { posProfile: null, profileRetryTarget: null, profileLoadError: null, paymentModes: [], paymentModeDetails: {}, latestShift: undefined };
 }
 
 function resetOutletData(): Partial<POSState> {
@@ -444,10 +445,15 @@ function resetOutletData(): Partial<POSState> {
   };
 }
 
+function profileErrorMessage(error: unknown): string {
+  return extractOutletError(error, '').message.trim() || 'Failed to fetch POS profile';
+}
+
 function recoveredProfileState(state: POSState, owner: string | null, name: string) {
   const requested = state.lastRequestedOutlet;
   return {
     profileRetryTarget: null,
+    profileLoadError: null,
     error: null,
     ...(requested && requested.owner === owner && requested.name === name ? { switchError: null } : {}),
   };
@@ -506,6 +512,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   orders: [],
   outletTarget: null,
   profileRetryTarget: null,
+  profileLoadError: null,
   lastConfirmedOutlet: null,
   outletGeneration: 0,
   switchingOutlet: null,
@@ -548,12 +555,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ isInitializing: true, error: null, ...(retry && { isRetrying: true }) });
       
       await bindOfflineUser(getSessionUser());
-      const profileRead = get().fetchPosProfile().then(() => true, error => {
-        if (!hasConfirmedProfile(get())) throw error;
-        return false; // Keep the usable profile and its tenders on a refresh failure.
-      }).finally(() => {
-        // Other startup reads can update the shared error after the profile read settles.
-        if (!hasConfirmedProfile(get())) profileError = get().error;
+      const profileRead = get().fetchPosProfile(false, undefined, true).then(() => true, error => {
+        if (hasConfirmedProfile(get())) return false; // Keep the usable profile and its tenders.
+        profileError = profileErrorMessage(error);
+        throw error;
       });
       const payments = fetchStartupPayments();
       const [profileResult, _outletsResult, menuResult, categoriesResult, paymentModesResult] = await Promise.allSettled([
@@ -579,7 +584,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({ error: profileError ?? 'Failed to initialize app. Please retry.' });
       }
     } catch {
-      set({ error: profileError ?? get().error ?? 'Failed to initialize app. Please retry.' });
+      set({ error: profileError ?? 'Failed to initialize app. Please retry.' });
     } finally {
       activeInitializations--;
       set({ isInitializing: activeInitializations > 0, ...(retry && { isRetrying: false }) });
@@ -686,7 +691,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     return {latestShift: {profile: state.posProfile, data: snapshot}};
   }),
 
-  fetchPosProfile: async (forceRefresh = false, switchProfile) => {
+  fetchPosProfile: async (forceRefresh = false, switchProfile, rejectOnError = false) => {
     const { outletTarget, switchingOutlet } = get();
     let generation = get().outletGeneration;
     const owner = getSessionUser();
@@ -778,6 +783,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               // Pairing requires confirmation from the current server response.
               posProfile: { ...profile, floor_pin_login: false },
               profileLoading: false,
+              profileLoadError: null,
               error: null,
               currency: profile.currency || siteCurrencyCode() || 'INR'
             });
@@ -851,17 +857,19 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (!isCurrent()) return;
         syncProfilePairing(null);
         if (!target && isLinkDown(error) && cachedOfflineProfile(getSessionUser()) && get().posProfile) {
-          set({ profileLoading: false, error: null });
+          set({ profileLoading: false, profileLoadError: null, error: null });
           return;
         }
         console.error('Error fetching POS profile:', error);
+        const profileLoadError = hasConfirmedProfile(get()) ? null : profileErrorMessage(error);
         set({
           isInitializing: activeInitializations > 0,
           profileRetryTarget: get().posProfile ? null : liveTarget,
-          error: hasConfirmedProfile(get()) ? null : extractOutletError(error, '').message.trim() || 'Failed to fetch POS profile',
+          profileLoadError,
+          error: profileLoadError,
           profileLoading: false
         });
-        if (target) throw error;
+        if (target || rejectOnError) throw error;
       }
     };
     const promise = load();
@@ -906,7 +914,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const version = ++menuRequestVersion;
 
     try {
-      set({ menuLoading: true, menuUnavailableOffline: false, error: null });
+      set({ menuLoading: true, menuUnavailableOffline: false, error: get().profileLoadError });
       const payload = Object.prototype.hasOwnProperty.call(menuApi, 'getRestaurantMenuWithMeta')
         ? await menuApi.getRestaurantMenuWithMeta(
             posProfile.name,
@@ -963,7 +971,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({ menuUnavailableOffline: true });
         return;
       }
-      set({ error: 'Failed to load menu items' });
+      set({ error: get().profileLoadError ?? 'Failed to load menu items' });
       console.error('Error loading menu items:', error);
     } finally {
       if (version === menuRequestVersion) set({ menuLoading: false });
@@ -973,7 +981,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   fetchAggregatorMenu: async (aggregator: string) => {
     const version = ++menuRequestVersion;
     try {
-      set({ menuLoading: true, menuUnavailableOffline: false, error: null });
+      set({ menuLoading: true, menuUnavailableOffline: false, error: get().profileLoadError });
       const items = await menuApi.getAggregatorMenu(aggregator, get().posProfile?.name);
       if (version !== menuRequestVersion) return;
       
@@ -989,7 +997,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set((state) => ({ ...withMenuItems(state, menuItems), menuLoading: false }));
     } catch (error) {
       if (version !== menuRequestVersion) return;
-      set({ error: 'Failed to load aggregator menu', menuLoading: false });
+      set({ error: get().profileLoadError ?? 'Failed to load aggregator menu', menuLoading: false });
       console.error('Error loading aggregator menu:', error);
     }
   },
@@ -1018,7 +1026,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }));
     } catch (error) {
       if (target !== get().outletTarget) return;
-      set({ error: 'Failed to load menu categories' });
+      set({ error: get().profileLoadError ?? 'Failed to load menu categories' });
       throw error;
     }
   },
@@ -1112,9 +1120,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }
     } catch (error) {
       if (error instanceof CartError) {
-        set({ error: error.message });
+        set({ error: get().profileLoadError ?? error.message });
       } else {
-        set({ error: 'Failed to add item to cart' });
+        set({ error: get().profileLoadError ?? 'Failed to add item to cart' });
       }
     }
   },
@@ -1214,9 +1222,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ activeOrders: nextOrders });
     } catch (error) {
       if (error instanceof CartError) {
-        set({ error: error.message });
+        set({ error: get().profileLoadError ?? error.message });
       } else {
-        set({ error: 'Failed to add configured item to cart' });
+        set({ error: get().profileLoadError ?? 'Failed to add configured item to cart' });
       }
     }
   },
@@ -1231,7 +1239,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       );
       set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
     } catch (error) {
-      set({ error: 'Failed to remove item from cart' });
+      set({ error: get().profileLoadError ?? 'Failed to remove item from cart' });
     }
   },
 
@@ -1259,9 +1267,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
     } catch (error) {
       if (error instanceof CartError) {
-        set({ error: error.message });
+        set({ error: get().profileLoadError ?? error.message });
       } else {
-        set({ error: 'Failed to update quantity' });
+        set({ error: get().profileLoadError ?? 'Failed to update quantity' });
       }
     }
   },
@@ -1290,7 +1298,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     try {
       set({ activeOrders: [], pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,get().activeOrders,[]) });
     } catch (error) {
-      set({ error: 'Failed to clear cart' });
+      set({ error: get().profileLoadError ?? 'Failed to clear cart' });
     }
   },
 
@@ -1391,7 +1399,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       
       await get().clearOrder();
     } catch (error) {
-      set({ error: (error as Error).message });
+      set({ error: get().profileLoadError ?? (error as Error).message });
     }
   },
 
@@ -1404,7 +1412,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       );
       set({ orders: newOrders });
     } catch (error) {
-      set({ error: (error as Error).message });
+      set({ error: get().profileLoadError ?? (error as Error).message });
     }
   },
 
@@ -1484,7 +1492,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const read = beginOpenTableRead(getSessionUser());
     const stale = () => requestId !== tableLoadRequestId || (read ? !openTableReadCurrent(read, getSessionUser()) : !!getSessionUser());
     try {
-      set({ orderLoading: true, error: null });
+      set({ orderLoading: true, error: get().profileLoadError });
       const response = await getTableOrder(table, true);
       if (stale()) return;
       const order = response.message;
@@ -1609,7 +1617,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       if (stale()) return;
       const down = isLinkDown(error) && offlineCaptureEnabled(get().posProfile);
       set({
-        error: down ? null : 'Failed to load table order',
+        error: get().profileLoadError ?? (down ? null : 'Failed to load table order'),
         tableOrder: null,
         activeOrders: [],
         selectedCustomer: null,
@@ -1709,7 +1717,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       selectedItem: null,
       orderLoading: false,
       menuItems: [],
-      error: null,
+      error: get().profileLoadError,
       selectedOrderType: DEFAULT_ORDER_TYPE,
       orderComment: '',
       seatNames: {},
