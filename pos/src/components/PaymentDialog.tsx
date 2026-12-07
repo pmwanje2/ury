@@ -214,7 +214,7 @@ function isSafeReferencePattern(raw: string): boolean {
 }
 
 function packageError(message: string): string {
-  const match = /\b(HSP-PKG-(00[1-4]))\b\s*[:–-]?\s*/.exec(message);
+  const match = /\b(HSP-PKG-(00[1-4]))\b(?:\s*[:–-]?\s*\1\b)*\s*[:–-]?\s*/.exec(message);
   if (!match) return message;
 
   const [, code, number] = match;
