@@ -6,10 +6,7 @@ import { call } from '@ury/core';
  * V3-34 `departmentStock.ts` service convention: this module never calls a
  * mutating endpoint, only the two whitelisted read functions below.
  *
- * The backend omits cost/profit fields ENTIRELY from each row for a
- * quantity-only tier (Chef/Production) rather than sending zero/null, so
- * every cost/profit field here is typed optional and callers must check
- * for its presence, not falsiness, before rendering it.
+ * Quantity-only responses omit revenue, cost and profit amounts.
  */
 
 export interface DepartmentProfitabilityFilters {
@@ -27,7 +24,7 @@ export interface ProfitabilityRow {
   item_or_component: string;
   production_policy?: string;
   source_document: string;
-  net_revenue: number;
+  net_revenue?: number;
   // Present only for a tier authorized to see cost/profit. Absent (not
   // zero, not null) for a quantity-only caller.
   posted_cost?: number;
@@ -42,7 +39,7 @@ export interface ProfitabilityRow {
 export interface UnattributedRevenueRow {
   item_or_component: string;
   source_document: string;
-  net_revenue: number;
+  net_revenue?: number;
   reason: string;
 }
 

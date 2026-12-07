@@ -76,8 +76,7 @@ const populatedProfitabilityNoCost = {
       item_or_component: 'Burger',
       source_document: 'POS-INV-001',
       net_revenue: 500,
-      // no cost/profit keys -- matches what the server actually sends for
-      // a quantity-only tier.
+      // A stale financial payload must still be hidden from this tier.
     },
   ],
 };
@@ -134,9 +133,9 @@ describe('DepartmentProfitabilityPage', () => {
     await waitFor(() => expect(screen.getByTestId('profitability-empty')).toBeInTheDocument());
   });
 
-  it('renders a populated state with cost columns for an authorized role', async () => {
+  it.each([['Finance'], ['URY Manager', 'URY Cashier']].map(roles => ({ roles })))('renders cost columns for $roles', async ({ roles }) => {
     mockedGetLoggedUser.mockResolvedValue('finance@ury.test');
-    mockedGetUserRoles.mockResolvedValue({ roles: ['Finance'], full_name: 'Finance User' });
+    mockedGetUserRoles.mockResolvedValue({ roles, full_name: 'Report User' });
     mockedGetProfitability.mockResolvedValue(populatedProfitability);
     mockedGetPlanVsActual.mockResolvedValue(emptyPlan);
 
@@ -151,7 +150,7 @@ describe('DepartmentProfitabilityPage', () => {
 
   it('hides cost/profit columns entirely for a quantity-only role (Chef)', async () => {
     mockedGetLoggedUser.mockResolvedValue('chef@ury.test');
-    mockedGetUserRoles.mockResolvedValue({ roles: ['Chef'], full_name: 'Chef User' });
+    mockedGetUserRoles.mockResolvedValue({ roles: ['Chef', 'URY Cashier'], full_name: 'Chef User' });
     mockedGetProfitability.mockResolvedValue(populatedProfitabilityNoCost);
     mockedGetPlanVsActual.mockResolvedValue(emptyPlan);
 
@@ -163,6 +162,8 @@ describe('DepartmentProfitabilityPage', () => {
     // Cost/profit column headers must not be in the DOM at all for this role,
     // scoped to the profitability table (the separate plan-vs-actual table
     // has its own unrelated "Variance" column).
+    expect(table.queryByText('Net Revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('500.00')).not.toBeInTheDocument();
     expect(table.queryByText('Posted Cost')).not.toBeInTheDocument();
     expect(table.queryByText('Theoretical Cost')).not.toBeInTheDocument();
     expect(table.queryByText('Posted GP')).not.toBeInTheDocument();
@@ -180,7 +181,7 @@ describe('DepartmentProfitabilityPage', () => {
 
     await waitFor(() => expect(screen.getByTestId('profitability-reason')).toBeInTheDocument());
     expect(screen.getByTestId('profitability-reason')).toHaveTextContent(
-      'Theoretical cost only — no stock has been posted to ERPNext for this item yet.',
+      'Theoretical cost only — no stock has been posted to stock for this item yet.',
     );
     expect(screen.queryByText('UNATTRIBUTED_COST')).not.toBeInTheDocument();
   });
@@ -200,7 +201,7 @@ describe('DepartmentProfitabilityPage', () => {
     // report-level banner (every row shares the same reason) and once in
     // the row's own Reason cell -- both are expected, not a duplicate bug.
     expect(
-      table.getAllByText('Theoretical cost only — no stock has been posted to ERPNext for this item yet.'),
+      table.getAllByText('Theoretical cost only — no stock has been posted to stock for this item yet.'),
     ).toHaveLength(2);
   });
 
@@ -230,7 +231,7 @@ describe('DepartmentProfitabilityPage', () => {
 
   it('denies access outright for Cashier/Captain roles without calling the backend', async () => {
     mockedGetLoggedUser.mockResolvedValue('cashier@ury.test');
-    mockedGetUserRoles.mockResolvedValue({ roles: ['Cashier'], full_name: 'Cashier User' });
+    mockedGetUserRoles.mockResolvedValue({ roles: ['URY Cashier'], full_name: 'Cashier User' });
 
     render(<DepartmentProfitabilityPage />);
 

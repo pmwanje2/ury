@@ -1,7 +1,9 @@
+import { canSeeCost, isProfitabilityDenied, resolveProfitabilityTier } from '../../lib/reportAccess';
 import React, { useEffect, useState } from 'react';
 import { formatFixedAmount } from '@ury/core';
 import { Page, PageHeader, Section, Panel, Spinner, Input, Button, Select, DatePicker, DataTable, type DataTableColumn } from '@ury/ui';
-import { call, getLoggedUser, getUserRoles } from '@ury/core';
+import { call } from '@ury/core';
+import { useReportRoles } from '../../context/ReportRoles';
 import { useBranchContext } from '../../context/BranchContext';
 import {
   departmentProfitabilityService,
@@ -33,40 +35,14 @@ import { __ } from '../../i18n';
  * (`departmentStockService.listDepartments`).
  */
 
-const NO_ACCESS_ROLES = new Set(['Cashier', 'URY Cashier', 'Captain', 'URY Captain']);
-const QUANTITY_ONLY_ROLES = new Set(['Chef', 'URY Chef', 'Production', 'URY Production']);
-const FULL_ACCESS_ROLES = new Set(['Administrator', 'System Manager']);
-
 type LoadState = 'loading' | 'empty' | 'populated' | 'error' | 'denied';
-
-const useCurrentRoles = () => {
-  const [roles, setRoles] = useState<string[] | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const email = await getLoggedUser();
-      if (!email) {
-        if (!cancelled) setRoles([]);
-        return;
-      }
-      const { roles: userRoles } = await getUserRoles(email);
-      if (!cancelled) setRoles(userRoles);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  return roles;
-};
 
 const formatCurrency = (value: number | undefined): string =>
   value === undefined ? '—' : formatFixedAmount(value);
 
 export const DepartmentProfitabilityPage: React.FC = () => {
   const { activeBranch, selectedBranch } = useBranchContext();
-  const roles = useCurrentRoles();
+  const roles = useReportRoles();
 
   const [company, setCompany] = useState<string>('');
   const [serviceDate, setServiceDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
@@ -78,9 +54,8 @@ export const DepartmentProfitabilityPage: React.FC = () => {
   const [state, setState] = useState<LoadState>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  const hasFullAccess = roles !== null && roles.some((r) => FULL_ACCESS_ROLES.has(r));
-  const isDenied = roles !== null && !hasFullAccess && roles.some((r) => NO_ACCESS_ROLES.has(r));
-  const canSeeCost = roles !== null && (hasFullAccess || !roles.some((r) => QUANTITY_ONLY_ROLES.has(r)));
+  const tier = resolveProfitabilityTier(roles ?? []);
+  const isDenied = isProfitabilityDenied(tier);
 
   const branch = selectedBranch !== 'all' ? selectedBranch : activeBranch?.id || '';
 
@@ -284,7 +259,6 @@ export const DepartmentProfitabilityPage: React.FC = () => {
             const baseProfitColumns: DataTableColumn<ProfitabilityRow>[] = [
               { key: 'department', header: __('Department') },
               { key: 'item_or_component', header: __('Item') },
-              { key: 'net_revenue', header: __('Net Revenue'), render: (row) => formatCurrency(row.net_revenue) },
             ];
             // A row's own reason (e.g. UNATTRIBUTED_COST) can differ from
             // the report-level banner above -- shown per row too so a mix
@@ -296,8 +270,9 @@ export const DepartmentProfitabilityPage: React.FC = () => {
                 render: (row) => (row.reason ? describeProfitabilityReason(row.reason) : '—'),
               });
             }
-            const costColumns: DataTableColumn<ProfitabilityRow>[] = canSeeCost
+            const financialColumns: DataTableColumn<ProfitabilityRow>[] = canSeeCost(tier)
               ? [
+                  { key: 'net_revenue', header: __('Net Revenue'), render: (row) => formatCurrency(row.net_revenue) },
                   { key: 'posted_cost', header: __('Posted Cost'), render: (row) => formatCurrency(row.posted_cost) },
                   { key: 'theoretical_cost', header: __('Theoretical Cost'), render: (row) => formatCurrency(row.theoretical_cost) },
                   {
@@ -315,7 +290,7 @@ export const DepartmentProfitabilityPage: React.FC = () => {
               : [];
             return (
               <DataTable
-                columns={[...baseProfitColumns, ...costColumns]}
+                columns={[...baseProfitColumns, ...financialColumns]}
                 rows={profitability.rows}
                 emptyMessage={__('No profitability data found.')}
               />

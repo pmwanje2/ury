@@ -3,6 +3,7 @@ import re
 
 import frappe
 
+from ury.ury.api.ury_department_profitability import branch_profitability_tier
 from ury.ury.report_api.utils import require_manager
 
 # ury_daily_p_and_l.py's before_submit() builds `remarks` as an HTML blob
@@ -52,7 +53,7 @@ SUMMARY_FIELDS = [
 
 
 @frappe.whitelist()
-def get_daily_pnl(date, branch):
+def get_daily_pnl(date, branch: str | None = None):
 	"""Structured JSON view of a submitted "URY Daily P and L" document.
 
 	This is the one Wave 4 report that is NOT a Query Report — it's an
@@ -72,7 +73,12 @@ def get_daily_pnl(date, branch):
 	document exists for the branch/date — that's an expected, common state
 	(the doc must be manually created and submitted each day), not a bug.
 	"""
-	require_manager()
+	roles = set(frappe.get_roles(frappe.session.user))
+	if not branch_profitability_tier(roles, branch):
+		frappe.throw(frappe._("Not permitted to view branch profit and loss"), frappe.PermissionError)
+
+	if not branch or not branch.strip():
+		frappe.throw(frappe._("Branch is required"), frappe.ValidationError)
 
 	name = frappe.db.get_value(
 		"URY Daily P and L",

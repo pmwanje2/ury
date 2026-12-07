@@ -1,5 +1,7 @@
+import { getUserRoles } from '@ury/core';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { departmentProfitabilityService } from '../../services/departmentProfitability';
 import DayClosePage from './DayClosePage';
 import { uryDashboardService } from '../../services/dashboard';
 
@@ -69,6 +71,30 @@ vi.mock('../../services/departmentProfitability', async (importOriginal) => {
 describe('DayClosePage', () => {
   beforeEach(() => {
     cleanup();
+  });
+
+  it('loads the checklist for a manager who also operates a till', async () => {
+    vi.mocked(getUserRoles).mockResolvedValueOnce({ roles: ['URY Manager', 'URY Cashier'], full_name: 'Manager' });
+    render(<DayClosePage />);
+    expect(await screen.findByText('Jane')).toBeInTheDocument();
+  });
+
+  it('loads the operational checklist without a profitability request for a POS admin', async () => {
+    vi.mocked(getUserRoles).mockResolvedValueOnce({ roles: ['URY Admin', 'URY Cashier'], full_name: 'Admin' });
+    vi.mocked(departmentProfitabilityService.getPlanVsActual).mockClear();
+    vi.mocked(uryDashboardService.getDailyPnlSummary).mockClear();
+    render(<DayClosePage />);
+    expect(await screen.findByText('Jane')).toBeInTheDocument();
+    expect(departmentProfitabilityService.getPlanVsActual).not.toHaveBeenCalled();
+    expect(uryDashboardService.getDailyPnlSummary).not.toHaveBeenCalled();
+  });
+
+  it('denies a cashier before loading the checklist', async () => {
+    vi.mocked(getUserRoles).mockResolvedValueOnce({ roles: ['URY Cashier'], full_name: 'Cashier' });
+    vi.mocked(uryDashboardService.getCloseDayChecklist).mockClear();
+    render(<DayClosePage />);
+    expect(await screen.findByTestId('close-day-denied')).toBeInTheDocument();
+    expect(uryDashboardService.getCloseDayChecklist).not.toHaveBeenCalled();
   });
 
   it('renders without crashing', async () => {

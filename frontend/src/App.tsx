@@ -38,6 +38,8 @@ import { KotErrorLogPage } from './pages/Dashboard/KotErrorLogPage';
 import { StockReservationPage } from './pages/Dashboard/StockReservationPage';
 import { PaymentTerminalPage } from './pages/Dashboard/PaymentTerminalPage';
 import { PrinterConfigPage } from './pages/Dashboard/PrinterConfigPage';
+import { ReportRolesContext, useReportRoles } from './context/ReportRoles';
+import { canAccessDayClose, isProfitabilityDenied, resolveProfitabilityTier } from './lib/reportAccess';
 import { RoleGuard } from './components/RoleGuard';
 import { AuthGuard } from './components/AuthGuard';
 import { Landing } from './components/Landing';
@@ -88,7 +90,7 @@ const CaptainRouteGuard = lazy(() => import('./pages/Pos/captain/components/Capt
 const CaptainTables = lazy(() => import('./pages/Pos/captain/pages/CaptainTables'));
 const CaptainOrder = lazy(() => import('./pages/Pos/captain/pages/CaptainOrder'));
 
-function PosRouteFallback() {
+function RouteFallback() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-background">
       <div className="flex flex-col items-center gap-3">
@@ -217,10 +219,27 @@ function App() {
   );
 }
 
+function ReportLayout({ allowed }: { allowed: (roles: readonly string[]) => boolean }) {
+  const roles = useReportRoles();
+  if (roles === null) return <RouteFallback />;
+  if (!allowed(roles)) return <NoAccess />;
+  return (
+    <ReportRolesContext.Provider value={roles}>
+      <DashboardLayout />
+    </ReportRolesContext.Provider>
+  );
+}
+
 function AppRoutes() {
   return (
     <Routes>
       <Route element={<SetupGuard />}>
+        <Route element={<ReportLayout allowed={canAccessDayClose} />}>
+          <Route path="close-day" element={<DayClosePage />} />
+        </Route>
+        <Route element={<ReportLayout allowed={roles => !isProfitabilityDenied(resolveProfitabilityTier(roles))} />}>
+          <Route path="department-profitability" element={<DepartmentProfitabilityPage />} />
+        </Route>
         <Route element={<RoleGuard key="void-audit" voidAudit><DashboardLayout /></RoleGuard>}>
           <Route path="reports/cancelled-invoices" element={<ReportsLayout />}>
             <Route index element={<CancelledInvoices />} />
@@ -279,11 +298,6 @@ function AppRoutes() {
           <Route path="menu-routing" element={<MenuRoutingPage />} />
           <Route path="store-issue" element={<StoreIssuePage />} />
           <Route path="wastage" element={<WastagePage />} />
-          <Route
-            path="department-profitability"
-            element={<DepartmentProfitabilityPage />}
-          />
-          <Route path="close-day" element={<DayClosePage />} />
 
           <Route
             path="kot-error-log"
@@ -389,7 +403,7 @@ function AppRoutes() {
         <Route
           path="pos"
           element={
-            <Suspense fallback={<PosRouteFallback />}>
+            <Suspense fallback={<RouteFallback />}>
               <PosLayout />
             </Suspense>
           }
@@ -405,7 +419,7 @@ function AppRoutes() {
         <Route
           path="pos/order"
           element={
-            <Suspense fallback={<PosRouteFallback />}>
+            <Suspense fallback={<RouteFallback />}>
               <CaptainRouteGuard>
                 <CaptainTables />
               </CaptainRouteGuard>
@@ -415,7 +429,7 @@ function AppRoutes() {
         <Route
           path="pos/order/table/:table"
           element={
-            <Suspense fallback={<PosRouteFallback />}>
+            <Suspense fallback={<RouteFallback />}>
               <CaptainRouteGuard>
                 <CaptainOrder />
               </CaptainRouteGuard>
