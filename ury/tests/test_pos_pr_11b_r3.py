@@ -47,12 +47,14 @@ class CourseFlowTests(fixture.HoldFireTests):
 
     def run_bump_with_failed_release(self, *, expo):
         display = self.load_module("ury.ury.api.ury_kot_display", "ury_kot_display.py")
-        display.getBranch.return_value = self.invoice.branch
+        display.getBranch.return_value = "Default Outlet"
+        self.framework.db.sql.return_value = [{"branch": "Default Outlet"}, {"branch": self.invoice.branch}]
+        self.framework.db.sql.side_effect = None
         kot = fixture.Row(name="earlier", invoice=self.invoice.name, type="New Order",
                           branch=self.invoice.branch, pos_profile=self.pos_profile.name,
                           creation=datetime(2026, 10, 16, 12))
         self.historical_tickets[kot.name] = kot
-        self.framework.get_all.return_value = [{"name": kot.name, "branch": kot.branch}]
+        self.framework.get_all.return_value = [fixture.Row(name=kot.name, branch=kot.branch)]
         self.framework.get_all.side_effect = None
         self.framework.db.get_value.return_value = "Ready For Prepare"
         self.framework.db.get_value.side_effect = None

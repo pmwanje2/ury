@@ -38,6 +38,7 @@ class TestKotItemExecutionAuthorization(FrappeTestCase):
 			self.assertFalse(permission.get("write", 0), permission["role"])
 
 	def test_transition_is_service_owned_and_uses_permission_bypass(self):
+		self.enterContext(patch(f"{MODULE}.frappe.db.get_values", return_value=[]))
 		harness = _ExecutionHarness()
 		with patch(f"{MODULE}.frappe.db.exists", side_effect=harness.exists), patch(
 			f"{MODULE}.frappe.get_doc", side_effect=harness.get_doc
@@ -113,6 +114,8 @@ class _ExecutionHarness:
 		return self._select(doctype, filters=filters, fields=fields, limit=limit)
 
 	def sql(self, query, values=None, as_dict=False, pluck=None, **kwargs):
+		if "tabURY User" in query:
+			return [{"branch": "BR-1"}, {"branch": "BR-3"}]
 		if not values:
 			return []
 		if "kot_item" in values:
@@ -232,24 +235,25 @@ class TestKotItemExecution(FrappeTestCase):
 			f"{MODULE}.frappe.get_doc", side_effect=harness.get_doc
 		), patch(f"{MODULE}.frappe.get_all", side_effect=harness.get_all), patch(
 			f"{MODULE}.frappe.db.sql", side_effect=harness.sql
-		), patch(f"{MODULE}.frappe.db.get_value", return_value=frappe._dict({"branch": "BR-1", "production": "PU-1"})), patch(
+		), patch(f"{MODULE}.frappe.db.get_value", return_value=frappe._dict({"branch": "BR-3", "production": "PU-3"})), patch(
 			f"{MODULE}._attach_ready_posting_intent", side_effect=lambda result, actor: result
 		) as mock_ready_posting, patch(
 			f"{MODULE}.frappe.get_roles", return_value=["Restaurant Kitchen"]
 		), patch(
 			"ury.ury_pos.api.getBranch", return_value="BR-1"
-		) as active_branch, patch(
+		), patch(
 			f"{MODULE}.frappe.session"
 		) as session:
 			session.user = "chef@example.com"
 			self.assertIn("Restaurant Kitchen", EXECUTION_ROLES)
 			seed_kot_item_executions("URY KOT-1")
-			start_item_execution("KOTITEM-1", idempotency_key="start-1")
 			mark_item_ready("KOTITEM-1", idempotency_key="ready-1")
-			active_branch.return_value = "BR-2"
+			frappe.db.get_value.return_value = frappe._dict(branch="BR-2", production="PU-2")
 			with self.assertRaises(frappe.PermissionError):
 				mark_item_ready("KOTITEM-1", idempotency_key="ready-1")
-			active_branch.return_value = "BR-1"
+			with self.assertRaises(frappe.PermissionError):
+				serve_item_execution("KOTITEM-1", idempotency_key="serve-2")
+			frappe.db.get_value.return_value = frappe._dict(branch="BR-3", production="PU-3")
 			serve_item_execution("KOTITEM-1", idempotency_key="serve-1")
 			self.assertEqual(get_kot_execution_state("URY KOT-1"), READY)
 		mock_ready_posting.assert_called_once()
@@ -258,6 +262,7 @@ class TestKotItemExecution(FrappeTestCase):
 
 	def _drive_lifecycle(self, harness, calls):
 		"""Seed one KOT and run `calls` (fn, idempotency_key) against item 1."""
+		self.enterContext(patch(f"{MODULE}.frappe.db.get_values", return_value=[]))
 		with patch(f"{MODULE}.frappe.db.exists", side_effect=harness.exists), patch(
 			f"{MODULE}.frappe.get_doc", side_effect=harness.get_doc
 		), patch(f"{MODULE}.frappe.get_all", side_effect=harness.get_all), patch(

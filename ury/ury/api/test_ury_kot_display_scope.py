@@ -36,6 +36,18 @@ class ProductionScope(unittest.TestCase):
                          {"name": "B3", "branch": "Third", "company": "C1"}],
         })
 
+    def test_station_selection_uses_all_and_only_assigned_branches(self):
+        self.enterContext(patch.object(display, "getBranch", return_value="B1"))
+        station = frappe._dict(name="Kitchen 3", branch="B3", company="C1", enabled=1)
+        self.enterContext(patch("ury.ury.doctype.ury_production_unit.station_scope.station_company",
+                                side_effect=lambda unit: unit.company))
+        stations = self.enterContext(patch.object(frappe, "get_list", return_value=[station]))
+        self.assertEqual(display.get_production_units("C1", "B3"), [{"name": "Kitchen 3", "enabled": 1}])
+        self.assertEqual(stations.call_args.kwargs["filters"], {"branch": "B3"})
+        stations.reset_mock()
+        self.assertEqual(display.get_production_units("C2", "B2"), [])
+        stations.assert_not_called()
+
     def test_kitchen_admin(self):
         self.roles.return_value = ["URY Admin"]
         scope = display.get_production_scope()
