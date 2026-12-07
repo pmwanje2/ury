@@ -321,6 +321,11 @@
     "order_actions": "Acciones del pedido"
   },
   "payment": {
+    "checking_bill": "Comprobando el estado de impresión de la cuenta…",
+    "print_and_settle": "Imprimir cuenta y cobrar",
+    "print_before_settle": "Imprime la cuenta antes de cobrar.",
+    "bill_not_delivered": "No se imprimió la cuenta. Revisa la impresora e inténtalo de nuevo.",
+    "retry_policy": "Reintentar",
     "title": "Pago",
     "apply_discount": "Aplicar descuento",
     "discount_placeholder": "Ingresa %",

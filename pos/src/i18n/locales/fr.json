@@ -331,6 +331,11 @@
     "settle_bill": "Régler l’addition"
   },
   "payment": {
+    "checking_bill": "Vérification de l’impression de l’addition…",
+    "print_and_settle": "Imprimer l’addition et encaisser",
+    "print_before_settle": "Imprimez l’addition avant d’encaisser.",
+    "bill_not_delivered": "L’addition n’a pas été imprimée. Vérifiez l’imprimante et réessayez.",
+    "retry_policy": "Réessayer",
     "title": "Paiement",
     "apply_discount": "Appliquer une remise",
     "discount_placeholder": "Entrer %",

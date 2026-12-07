@@ -1037,11 +1037,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
       if (canSplitBill) setShowSplitDialog(true);
       else showToast.error(t('checks.split_notice'));
     }
-    if (intent.action === 'pay') {
-      if (!Number(selectedOrder.invoice_printed) && !Number(posStore.posProfile?.enable_payment_without_printing) &&
-        !Number((posStore.posProfile as any)?.custom_enable_payment_without_printing)) showToast.error(t('errors.please_print_first'));
-      else setShowPaymentDialog(true);
-    }
+    if (intent.action === 'pay') setShowPaymentDialog(true);
   },[intent,selectedOrder,selectedOrderLoading,selectedOrderError,canSplitBill,consumeIntent]);
   const detailStatus = selectedOrder && cardStatus(selectedOrder);
   const detailPrintState = selectedOrder && printStateLabel(selectedOrder);
@@ -1820,17 +1816,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                 {isOrderEditable(selectedOrder.status) && (
                   <Button
                     className="min-h-11 flex-1"
-                    onClick={() => {
-                      const enablePaymentWithoutPrinting = Boolean(
-                        Number(posStore.posProfile?.enable_payment_without_printing) === 1 ||
-                        Number((posStore.posProfile as any)?.custom_enable_payment_without_printing) === 1
-                      );
-                      if (String(selectedOrder.invoice_printed) === '0' && !enablePaymentWithoutPrinting) {
-                        showToast.error(t('errors.please_print_first'));
-                        return;
-                      }
-                      setShowPaymentDialog(true);
-                    }}
+                    onClick={() => setShowPaymentDialog(true)}
                   >
                     {t('order.settle_bill')}
                   </Button>

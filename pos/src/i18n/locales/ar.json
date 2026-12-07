@@ -352,6 +352,11 @@
     "settle_bill": "تسوية الفاتورة"
   },
   "payment": {
+    "checking_bill": "جارٍ التحقق من حالة طباعة الفاتورة…",
+    "print_and_settle": "طباعة الفاتورة وتسويتها",
+    "print_before_settle": "اطبع الفاتورة قبل تسوية الحساب.",
+    "bill_not_delivered": "لم تتم طباعة الفاتورة. تحقق من الطابعة وحاول مجددًا.",
+    "retry_policy": "إعادة المحاولة",
     "title": "الدفع",
     "apply_discount": "تطبيق الخصم",
     "discount_placeholder": "أدخل نسبة %",

@@ -397,6 +397,11 @@
     "settle_bill": "Settle bill"
   },
   "payment": {
+    "checking_bill": "Checking bill print status…",
+    "print_and_settle": "Print bill & settle",
+    "print_before_settle": "Print the bill before settling this check.",
+    "bill_not_delivered": "The bill was not delivered. Check the printer and try again.",
+    "retry_policy": "Retry",
     "account_amount": "On account: {{amount}}",
     "charge_account": "Charge to account",
     "credit_hold": "Credit hold",

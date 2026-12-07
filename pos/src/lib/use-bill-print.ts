@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { billPrintLabel, fetchBillPrintState, printBillGuarded, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
 import type { ManagerApprovalProps, SelfApprovalProps } from '../components/ManagerApproval';
 
@@ -65,4 +65,32 @@ export function useBillPrint(scope: unknown, profile?: string) {
     }
   }
   return {print, dialog, revision};
+}
+
+
+type SettlementPrintStatus = 'loading' | 'required' | 'ready' | 'unavailable';
+
+export function useSettlementPrintState(invoice: string, profile: string) {
+  const [status, setStatus] = useState<SettlementPrintStatus>('loading');
+  const sequence = useRef(0);
+  const refresh = useCallback(async () => {
+    const request = ++sequence.current;
+    setStatus('loading');
+    try {
+      const state = profile && await fetchBillPrintState(invoice, profile);
+      if (request !== sequence.current) return;
+      if (!state || typeof state.settle_requires_print !== 'boolean' || typeof state.printed !== 'boolean') {
+        setStatus('unavailable');
+        return;
+      }
+      setStatus(state.settle_requires_print ? 'required' : 'ready');
+    } catch {
+      if (request === sequence.current) setStatus('unavailable');
+    }
+  }, [invoice, profile]);
+  useLayoutEffect(() => {
+    void refresh();
+    return () => { sequence.current++; };
+  }, [refresh]);
+  return {status, refresh, delivered: () => setStatus('ready')};
 }
