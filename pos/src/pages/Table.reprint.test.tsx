@@ -82,6 +82,7 @@ vi.mock("react-router-dom", () => ({
 vi.mock("@ury/core", () => ({
   call: {get: vi.fn()},
   formatCurrency: (amount: number) => `Rs. ${amount}`,
+  derivePOSCapabilities: () => ({canSettlePayment: false}),
   canCaptainTransfer: vi.fn(() => false),
   isUserRestrictedFromTableOrders: vi.fn(() => false),
 }));
@@ -122,9 +123,9 @@ vi.mock("../components/CaptainTransferDialog", () => ({
 }));
 
 vi.mock("../components/TableCard", () => ({
-  default: ({ table, onPrint, onPay }: any) => (
+  default: ({ table, onPrint }: any) => (
     <div data-testid={`table-${table.name}`} onClick={onPrint}>
-      {table.name}<button onClick={e => {e.stopPropagation(); onPay();}}>Pay {table.name}</button>
+      {table.name}
     </div>
   ),
   TABLE_STATE_STYLES: {},
@@ -194,14 +195,6 @@ it.each(['first','repeat','race','cancel'])('guards Table printing for %s', asyn
   if (scenario !== 'first') expect(print.mock.lastCall?.[0].reason).toBe('REPRINT-GUEST');
   expect(call.get).toHaveBeenCalledWith('ury.ury_pos.floor_actions.bill_print_state', expect.objectContaining({invoice:'INV'}));
 });
-
-it('hands the active unprinted check to Orders for floor Pay', async () => {
-  getSetup();
-  render(<Table />);
-  fireEvent.click(await screen.findByText('Pay T2'));
-  await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/orders', {state: {floorPaymentCheck: expect.objectContaining({name:'INV', invoice_printed:0})}}));
-});
-
 
 it('releases the table print lock after five seconds and keeps the stalled invoice reserved', async () => {
   getSetup();

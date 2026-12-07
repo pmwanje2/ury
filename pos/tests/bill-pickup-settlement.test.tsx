@@ -1,12 +1,14 @@
 import { act } from 'react';
-import { fireEvent } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { usePOSStore } from '../src/store/pos-store';
 import * as bills from '../src/lib/bill-print';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { call, formatCurrency } from '@ury/core';
 import { initI18n } from '../src/i18n';
+import TablePage from '../src/pages/Table';
+import * as floor from '../src/lib/table-api';
 import Orders from '../src/pages/Orders';
 import { useRootStore } from '../src/store/root-store';
 
@@ -161,4 +163,47 @@ it('retains the job printed from Orders when the cashier opens settlement', asyn
     expect(dialog.querySelector('[data-testid="payment-submit-btn"]')).toBeDisabled();
     expect(print).toHaveBeenCalledOnce();
   } finally { usePOSStore.setState(previous, true); }
+});
+
+
+it.each(['cards', 'layout'])('opens guided settlement from the real %s control for an occupied unprinted check', async view => {
+  const prior = usePOSStore.getState();
+  const base = {restaurant_room: 'Main', table_shape: 'Rectangle', is_take_away: 0} as const;
+  const occupied = {...base, name: 'Table A', occupied: 1, latest_invoice_time: '10:00:00'};
+  const empty = {...base, name: 'Empty', occupied: 0, latest_invoice_time: null};
+  vi.spyOn(floor, 'getRooms').mockResolvedValue([{name: 'Main', branch: 'A'}]);
+  vi.spyOn(floor, 'getTableCount').mockResolvedValue(3);
+  vi.spyOn(floor, 'getTables').mockResolvedValue([occupied, empty, {...occupied, name: 'Takeaway', is_take_away: 1}]);
+  vi.spyOn(floor, 'getBranchReservationSettings').mockResolvedValue(null);
+  useRootStore.getState().setUser({name: 'cashier', roles: ['URY Cashier']});
+  usePOSStore.setState({paymentModes: ['Cash'], fetchPaymentModes: vi.fn(),
+    posProfile: {name: 'Till', cashier: 'cashier', branch: 'A', role_allowed_for_billing: [{role: 'URY Cashier'}]} as typeof prior.posProfile});
+  const get = vi.mocked(call.get).getMockImplementation()!;
+  vi.mocked(call.get).mockImplementation(async (name, args) => {
+    if (name.endsWith('.get_order_invoice')) return {message: invoice};
+    if (name.endsWith('.searchPosInvoice')) return {message: {data: [invoice], next: false}};
+    if (name.endsWith('.bill_print_state')) return {message: {printed: false, is_reprint: false,
+      next_print_number: 1, requires_reason: false, reasons: [], approval: 'none', settle_requires_print: true}};
+    return get(name, args);
+  });
+  invoice.invoice_printed = 0;
+  try {
+    await act(async () => root.render(<MemoryRouter initialEntries={['/tables']}><Routes>
+      <Route path="/tables" element={<TablePage />} /><Route path="/orders" element={<Orders />} />
+    </Routes></MemoryRouter>));
+    if (view === 'layout') {
+      await click(screen.getByRole('button', {name: 'Layout View'}));
+      expect(screen.getByRole('button', {name: /Empty · Available/i})).toBeVisible();
+      expect(screen.getByRole('button', {name: /Table A · Occupied/i})).toBeVisible();
+    } else {
+      const emptyCard = screen.getByText('Empty').closest('[role="button"]')!;
+      expect(within(emptyCard as HTMLElement).queryByRole('button', {name: 'Pay'})).toBeNull();
+    }
+    await act(async () => useRootStore.getState().setUser({name: 'server', roles: ['URY Captain']}));
+    expect(screen.queryByRole('button', {name: 'Pay'})).toBeNull();
+    await act(async () => useRootStore.getState().setUser({name: 'cashier', roles: ['URY Cashier']}));
+    await click(screen.getByRole('button', {name: 'Pay'}));
+    expect(call.get).toHaveBeenCalledWith(expect.stringContaining('get_order_invoice'), {table: 'Table A', is_payment: 'Payments'});
+    expect(within(screen.getByRole('dialog')).getByRole('button', {name: 'Print bill & settle'})).toBeVisible();
+  } finally { invoice.invoice_printed = 1; usePOSStore.setState(prior, true); }
 });

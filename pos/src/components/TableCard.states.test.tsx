@@ -45,7 +45,7 @@ it('renders occupied and pay-only floor cards without per-card order or print-st
     show('Check Printed', 1, 'T3', {billProfile: 'Main Till'});
   });
   expect(screen.getAllByRole('button', {name: 'order.print_bill'})).toHaveLength(2);
-  expect(screen.getByRole('button', {name: 'floor.pay'})).toBeVisible();
+  expect(screen.getAllByRole('button', {name: 'floor.pay'})).toHaveLength(3);
   expect(order).not.toHaveBeenCalled();
   expect(get).not.toHaveBeenCalledWith('ury.ury_pos.floor_actions.bill_print_state', expect.anything());
 });
