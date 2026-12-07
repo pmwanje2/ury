@@ -243,6 +243,7 @@ class MemoryStore:
             "manager2@example.com": ["URY Manager"],
             "waiter@example.com": ["URY Captain"],
         }
+        self.branches = {"Main Branch": Row(name="Main Branch", company="Hotel Co")}
         self.user_branches: dict[str, str] = {
             "cashier@example.com": "Main Branch",
             "cashier2@example.com": "Main Branch",
@@ -503,6 +504,8 @@ def _build_env():
     frappe_mod.get_roles = lambda user=None: list(store.user_roles.get(user or store.current_user, []))
 
     def _table_docs(doctype):
+        if doctype == "Branch":
+            return list(store.branches.values())
         if doctype == "POS Privilege Rule":
             return [dict(row, company=company) for company, rules in store.privilege_rules.items() for row in rules]
         if doctype == "POS Profile":

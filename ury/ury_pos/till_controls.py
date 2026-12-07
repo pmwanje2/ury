@@ -249,6 +249,16 @@ def parse_positive_amount(raw_amount: Any, currency: str | None) -> float:
 	return int(rounded) if precision == 0 else rounded
 
 
+def _check_branch_company(branch, profile, *, allow_blank=False):
+	company = frappe.db.get_value("Branch", branch, "company") if branch else None
+	if (company or "").strip():
+		if company == profile.company:
+			return
+	elif allow_blank:
+		return
+	frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
+
+
 def _check_profile_access(profile):
 	user = frappe.session.user
 	if user == "Administrator":
@@ -259,6 +269,7 @@ def _check_profile_access(profile):
 	user_branch = getBranch()
 	if profile.get("branch") and user_branch != profile.get("branch"):
 		frappe.throw(_("Not permitted outside your branch."), frappe.PermissionError)
+	_check_branch_company(user_branch, profile)
 	allowed = set(TILL_OPERATOR_ROLES)
 	approver_role = profile.get("custom_cash_movement_approver_role")
 	if approver_role:
