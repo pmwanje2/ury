@@ -1,10 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { BrowserRouter, Link } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import OpenEntries from './OpenEntries';
 import { getOpenPosOpeningEntries } from '../lib/pos-closing-api';
 
 vi.mock('../lib/pos-closing-api', () => ({ getOpenPosOpeningEntries: vi.fn() }));
-vi.mock('../store/pos-store', () => ({ usePOSStore: () => ({ posProfile: { name: 'POS-001' } }) }));
+let profile = 'POS-001';
+vi.mock('../store/pos-store', () => ({ usePOSStore: () => ({ posProfile: { name: profile } }) }));
 vi.mock('../i18n', () => ({ t: (key: string) => key }));
 vi.mock('../components/POSClosingDialog', () => ({
   default: ({ open, requiredOpeningId, onOpenChange }: {
@@ -26,10 +28,22 @@ const originalUrl = window.location.href;
 
 function visit(entry: string) {
   window.history.replaceState(null, '', `/pos/open-entries?entry=${entry}`);
-  return render(<OpenEntries />);
+  return render(<OpenEntries />, {
+    wrapper: ({ children }) => (
+      <BrowserRouter>
+        <Link to={`?entry=${targetId}`}>Target</Link>
+        <Link to="?entry=UNKNOWN">Unknown</Link>
+        <Link to="/pos/open-entries">Clear</Link>
+        {children}
+      </BrowserRouter>
+    ),
+  });
 }
 
-beforeEach(() => vi.mocked(getOpenPosOpeningEntries).mockResolvedValue(entries));
+beforeEach(() => {
+  profile = 'POS-001';
+  vi.mocked(getOpenPosOpeningEntries).mockResolvedValue(entries);
+});
 afterEach(() => window.history.replaceState(null, '', originalUrl));
 
 it('opens the matching entry after the authorized rows load', async () => {
@@ -49,5 +63,39 @@ it('keeps the dialog dismissed across a re-render', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
   view.rerender(<OpenEntries />);
   expect(screen.getByRole('table')).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('switches the open dialog when the entry query changes on the mounted page', async () => {
+  visit(entries[0].name);
+  await screen.findByRole('dialog', { name: entries[0].name });
+  fireEvent.click(screen.getByRole('link', { name: 'Target' }));
+  expect(await screen.findByRole('dialog', { name: targetId })).toBeInTheDocument();
+});
+
+it.each(['Unknown', 'Clear'])('closes the linked dialog on %s navigation', async link => {
+  visit(entries[0].name);
+  await screen.findByRole('dialog', { name: entries[0].name });
+  fireEvent.click(screen.getByRole('link', { name: link }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('table')).toBeInTheDocument();
+});
+
+it('matches the same link against a new profile after an empty result', async () => {
+  vi.mocked(getOpenPosOpeningEntries).mockResolvedValueOnce([]);
+  const view = visit(targetId);
+  await screen.findByText('open_entries.no_sessions');
+  profile = 'POS-002';
+  vi.mocked(getOpenPosOpeningEntries).mockResolvedValueOnce([{ ...entries[1], pos_profile: profile }]);
+  view.rerender(<OpenEntries />);
+  expect(await screen.findByRole('dialog', { name: targetId })).toBeInTheDocument();
+});
+
+it('clears the previous profile’s dialog while the new profile is loading', async () => {
+  const view = visit(targetId);
+  await screen.findByRole('dialog', { name: targetId });
+  profile = 'POS-002';
+  vi.mocked(getOpenPosOpeningEntries).mockReturnValueOnce(new Promise(() => {}));
+  view.rerender(<OpenEntries />);
   expect(screen.queryByRole('dialog')).toBeNull();
 });
