@@ -145,10 +145,15 @@ export const createConfigSlice: StateCreator<
       // Check session storage first if not forcing refresh
       await bindOfflineUser(owner);
       if (!isCurrent()) return;
-      if (outletTarget && outletTarget.owner === owner) {
-        const pos = usePOSStore.getState();
-        if (forceRefresh || !pos.posProfile) await pos.fetchPosProfile(forceRefresh);
-        if (isCurrent()) get().syncOutletProfile();
+      const pos = usePOSStore.getState();
+      if ((outletTarget && outletTarget.owner === owner) ||
+          (forceRefresh && !outletTarget && (pos.posProfile || get().posProfile))) {
+        try {
+          if (forceRefresh || !pos.posProfile) await pos.fetchPosProfile(forceRefresh);
+        } finally {
+          // Reconciliation may change the generation or withdraw an unverified profile.
+          if (id === configRequestId && owner === getSessionUser()) get().syncOutletProfile();
+        }
         return;
       }
       const key = ownedSessionKey('posProfile');

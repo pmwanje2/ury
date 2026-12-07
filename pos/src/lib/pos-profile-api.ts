@@ -297,7 +297,9 @@ export async function getLiveActiveOutlet(): Promise<string | null> {
   const response = await floorFetch('/api/method/ury.ury_pos.outlet_context.get_available_outlets', {
     cache: 'no-store', credentials: 'same-origin',
   });
-  if (!response.ok) return null;
+  if (!response.ok) {
+    throw Object.assign(new Error(`Outlet lookup failed (HTTP ${response.status})`), { httpStatus: response.status });
+  }
   const { message } = await response.json() as { message?: AvailableOutlet[] };
   const active = message?.filter(outlet => outlet.is_active === true);
   return active?.length === 1 ? active[0].pos_profile || null : null;

@@ -411,6 +411,8 @@ function resetOutletData(): Partial<POSState> {
     tableOrder: null,
     isUpdatingOrder: false,
     editCustomer: null,
+    selectedCustomer: null,
+    customerSource: 'auto',
     pendingErrorCorrects: [],
     orderId: null,
     originalSentItems: [],
@@ -573,15 +575,18 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       if (owner !== getSessionUser()) return;
       const posted = selection?.active_outlet === posProfileName && selection.pos_profile === posProfileName
         ? selection : undefined;
-      const previousName = get().posProfile?.name;
+      const { posProfile, outletTarget } = get();
+      const previousName = posProfile?.name ?? (outletTarget?.owner === owner ? outletTarget.name : null);
       let activeName = posted?.active_outlet ?? null;
+      // The retry picker can confirm the same till after a failed lookup withdrew its profile.
+      const resumingDraft = !posProfile && activeName === previousName;
       // Invalidate profile reads and cached pairing permission before any reconciliation I/O.
       ++profileRequestId;
       ++tableLoadRequestId;
       const profileKey = ownedSessionKey('posProfile');
       if (profileKey) sessionStorage.removeItem(profileKey);
       set({
-        ...(posted ? resetOutletData() : {}),
+        ...(posted && !resumingDraft ? resetOutletData() : {}),
         outletTarget: { owner, name: activeName }, posProfile: null, latestShift: undefined,
         requiresOutletSelection: !activeName, profileLoading: false, orderLoading: false,
         ...(posted?.available_outlets?.length ? { availableOutlets: posted.available_outlets } : {}),
@@ -652,9 +657,28 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       try {
         let currencySymbolHandled = false;
         const key = ownedSessionKey('posProfile');
-        const previousName = target?.name ?? get().posProfile?.name;
+        const cached = !target && key && sessionStorage.getItem(key);
+        const storedProfile = cached ? JSON.parse(cached) : null;
+        const previousName = target?.name ?? get().posProfile?.name ?? storedProfile?.name;
         let reloadOutletData = false;
         let profileName = target?.name;
+        const changeOutlet = async (name: string | null) => {
+          target = { owner, name };
+          ++generation;
+          ++tableLoadRequestId;
+          if (loadingOutlet?.promise === promise) {
+            loadingOutlet.target = target;
+            loadingOutlet.generation = generation;
+          }
+          if (key) sessionStorage.removeItem(key);
+          set({
+            ...(name ? resetOutletData() : {}),
+            outletTarget: target, outletGeneration: generation, posProfile: null, latestShift: undefined,
+            requiresOutletSelection: !name, profileLoading: Boolean(name), orderLoading: false,
+          });
+          window.dispatchEvent(new Event('pos:outlet-selection-required'));
+          await clearUnscopedProfileRead();
+        };
         if (!switchingOutlet && (target || (forceRefresh && previousName))) {
           // Other tabs share the server session. Only an ongoing switch has a confirmed target.
           let live: string | null;
@@ -666,39 +690,34 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             if (isLinkDown(error) && offline?.name && offline.name === previousName) {
               const profile = { ...offline, floor_pin_login: false };
               if (key) sessionStorage.setItem(key, JSON.stringify(profile));
-              set({ posProfile: profile, profileLoading: false });
-              if (target) publishOutletProfile(offline.name);
+              target ??= { owner, name: offline.name };
+              set({ outletTarget: target, posProfile: profile, profileLoading: false });
+              publishOutletProfile(offline.name);
               return;
             }
-            live = null;
+            // A failed lookup cannot establish a change of outlet. Keep the identity for
+            // retry, but withdraw the unverified profile and its pairing permission.
+            if (previousName) {
+              target ??= { owner, name: previousName };
+              if (key) sessionStorage.removeItem(key);
+              set({ outletTarget: target, posProfile: null, latestShift: undefined, profileLoading: false,
+                requiresOutletSelection: true });
+              window.dispatchEvent(new Event('pos:outlet-selection-required'));
+            }
+            throw error;
           }
           if (!isCurrent()) return;
           if (!live && target && !target.name) return;
           profileName = live;
           reloadOutletData = live !== previousName || !get().posProfile;
           if (live !== previousName) {
-            target = { owner, name: live };
-            ++generation;
-            ++tableLoadRequestId;
-            if (loadingOutlet?.promise === promise) {
-              loadingOutlet.target = target;
-              loadingOutlet.generation = generation;
-            }
-            if (key) sessionStorage.removeItem(key);
-            set({
-              ...(live ? resetOutletData() : {}),
-              outletTarget: target, outletGeneration: generation, posProfile: null, latestShift: undefined,
-              requiresOutletSelection: !live, profileLoading: Boolean(live), orderLoading: false,
-            });
-            window.dispatchEvent(new Event('pos:outlet-selection-required'));
-            await clearUnscopedProfileRead();
+            await changeOutlet(live);
             if (!live || !isCurrent()) return;
           }
         }
-        const cached = !profileName && key && sessionStorage.getItem(key);
-        if (cached) {
-          const profile = JSON.parse(cached);
-          if (profile && profile.country && 'custom_invoice_warning_time' in profile && !profileLacksDefaultCustomerConfig(profile) && profile.enable_payment_without_printing !== undefined) {
+        if (!profileName && storedProfile) {
+          const profile = storedProfile;
+          if (profile.country && 'custom_invoice_warning_time' in profile && !profileLacksDefaultCustomerConfig(profile) && profile.enable_payment_without_printing !== undefined) {
             // Stale-while-revalidate: populate state from the cache immediately so
             // the UI stays responsive, then fall through and revalidate against
             // the server so desk configuration changes take effect on reload.
@@ -739,6 +758,15 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         const combinedProfile = bootstrap.profile;
         if (target && (combinedProfile.name !== target.name || combinedProfile.pos_profile !== target.name)) {
           throw new Error(t('outlets.switch_failed'));
+        }
+        if (!target && previousName && combinedProfile.name !== previousName) {
+          // A cold boot can resolve a different till after payment reads started from session storage.
+          await changeOutlet(combinedProfile.name);
+          if (!isCurrent()) return;
+          reloadOutletData = true;
+        } else if (forceRefresh && !target) {
+          target = { owner, name: combinedProfile.name };
+          set({ outletTarget: target });
         }
         // The loaded till's ury_offline_capture decides the /pos worker; off unregisters it.
         try {
