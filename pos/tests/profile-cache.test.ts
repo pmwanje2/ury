@@ -884,6 +884,44 @@ test.each(['startup', 'picker confirmation', 'picker reconciliation'])('the moun
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+test('Retry restores Till A with Till B’s rejection when the first reconciliation profile read fails', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  usePOSStore.setState({ availableOutlets: outlets });
+  mountCashierGuard();
+  await screen.findByText('Cashier workspace');
+
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId('outlet-switcher-button'));
+  const rejection = 'Till B is closed';
+  client.call.post.mockRejectedValueOnce(new Error(rejection));
+  const pending = deferred<never>();
+  client.call.get.mockClear();
+  client.call.get.mockImplementationOnce(() => pending.promise);
+  await user.click(screen.getByRole('button', { name: 'Till B (UGX)' }));
+  await vi.waitFor(() => expect(client.call.get).toHaveBeenCalledWith(
+    'ury.ury_pos.api.getPosProfileFull', { pos_profile: 'Till A' },
+  ));
+  expect.soft(usePOSStore.getState().switchError).toBe(rejection);
+  await act(async () => pending.reject(Object.assign(new Error('Service Unavailable'), { httpStatus: 503 })));
+
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(usePOSStore.getState().error).toBeTruthy();
+  expect(usePOSStore.getState().profileRetryTarget?.name).toBe('Till A');
+  expect.soft(usePOSStore.getState().switchError).toBe(rejection);
+  await user.click(retry);
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+  expect(usePOSStore.getState()).toMatchObject({
+    posProfile: { name: 'Till A' }, error: null, profileRetryTarget: null,
+  });
+  const alert = screen.getByRole('alert');
+  expect(alert).toHaveTextContent(rejection);
+  expect(alert).not.toHaveTextContent('Service Unavailable');
+});
+
 test('the mounted guard keeps the mandatory picker when the cashier has no selected outlet', async () => {
   const outlets = ['Till A', 'Till B'].map(name => ({
     ...selection(name), has_open_shift: false, open_entry: null,
