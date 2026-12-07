@@ -871,6 +871,50 @@ test('the mounted guard keeps the mandatory picker when the cashier has no selec
   expect(screen.queryByText('Cashier workspace')).toBeNull();
 });
 
+test('a fresh-tab cashier can retry a failed picker selection and retry again after a second 503', async () => {
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  client.call.get.mockResolvedValue({ message: { requires_outlet_selection: true, available_outlets: outlets } });
+  mountCashierGuard();
+  const till = await screen.findByRole('button', { name: 'Till A (UGX)' });
+  expect(usePOSStore.getState().isInitializing).toBe(true);
+
+  mockOutletReads();
+  const full = 'ury.ury_pos.api.getPosProfileFull';
+  const unavailable = Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+  const user = userEvent.setup();
+  client.call.get.mockRejectedValueOnce(unavailable);
+  await user.click(till);
+  expect(client.call.post).toHaveBeenCalledWith('ury.ury_pos.outlet_context.set_active_outlet', { pos_profile: 'Till A' });
+  expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(retry).toBeEnabled();
+  expect(usePOSStore.getState().isInitializing).toBe(false);
+
+  const outletList = deferred<{ message: [] }>();
+  const read = client.call.get.getMockImplementation()!;
+  await client.call.get.withImplementation(async (method, params) => {
+    if (method === full) throw unavailable;
+    if (method.endsWith('.get_available_outlets')) return outletList.promise;
+    return read(method, params);
+  }, async () => {
+    await user.click(retry);
+    // The profile error is visible again while the rest of the same retry is pending.
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeDisabled();
+    await act(async () => outletList.resolve({ message: [] }));
+  });
+  const nextRetry = screen.getByRole('button', { name: 'Retry' });
+  await vi.waitFor(() => expect(nextRetry).toBeEnabled());
+
+  client.call.get.mockClear();
+  await user.click(nextRetry);
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+  expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
+  expect(useRootStore.getState().posProfile?.name).toBe('Till A');
+  await vi.waitFor(() => expect(usePOSStore.getState()).toMatchObject({ isInitializing: false, error: null }));
+});
+
 test('an offline-disabled till keeps its matching startup Cash tender when a scoped retry would return 503', async () => {
   const openingKey = `ury_offline_opening:${cashier}`;
   sessionStorage.setItem(openingKey, 'previous offline opening');
