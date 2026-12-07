@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import App from "./App";
+import { useRootStore } from "./store/root-store";
 
 // Mock window.location
 const mockLocation = {
@@ -62,6 +63,10 @@ vi.mock("./components/ScreenSizeProvider", () => ({
   default: ({ children }: { children: React.ReactNode }) => <div data-testid="screen-size-provider">{children}</div>,
 }));
 
+vi.mock("./components/PrinterWatch", () => ({
+  PrinterWatchProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 vi.mock("./components/KotAlertListener", () => ({
   default: () => null,
 }));
@@ -111,12 +116,14 @@ const { mockCall } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@ury/core", () => ({
+vi.mock("@ury/core", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@ury/core")>(),
   call: mockCall,
 }));
 
 describe("App", () => {
   beforeEach(() => {
+    useRootStore.setState({ user: null });
     vi.clearAllMocks();
     mockCall.get.mockResolvedValue({ message: { enabled: false } });
   });
@@ -125,6 +132,19 @@ describe("App", () => {
     await act(async () => { render(<App />); });
     expect(initialize).not.toHaveBeenCalled();
     expect(mockCall.get).not.toHaveBeenCalledWith("ury.ury.api.ury_ai_settings.get_ai_settings");
+  });
+
+  it.each([
+    ["URY Cashier", 0], ["URY Captain", 0], ["URY Manager", 1], ["URY Admin", 1],
+    ["Manager", 1], ["System Manager", 1], ["Administrator", 1],
+  ] as const)("requests AI settings for %s the expected number of times", async (role, calls) => {
+    useRootStore.setState({ user: { name: "staff", roles: [role] } });
+    const errors = vi.spyOn(console, "error");
+    await act(async () => { render(<App />); });
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+    expect(mockCall.get).toHaveBeenCalledTimes(calls);
+    if (calls) expect(mockCall.get).toHaveBeenCalledWith("ury.ury.api.ury_ai_settings.get_ai_settings");
   });
 
   it("renders toast provider", () => {
