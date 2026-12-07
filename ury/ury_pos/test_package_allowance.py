@@ -77,6 +77,8 @@ class TestHotelSettlement(unittest.TestCase):
     def test_vat_preview_uses_gross_coverage(self):
         self.doc.docstatus = 0
         quote = self.api.preview(self.doc.name, "101")
+        self.quote.assert_called_once_with(reservation="Stay", business_date=self.doc.posting_date,
+                                          company=self.doc.company, outlet=self.doc.pos_profile)
         self.assertEqual(quote["covered_amount"], 38000)
         self.assertEqual(quote["remaining_allowance"], 32203)
         self.split.execute_doc.assert_called_once_with(self.doc)
@@ -102,7 +104,8 @@ class TestHotelSettlement(unittest.TestCase):
 
     def test_posted_check_accepts_gross_coverage(self):
         self.api.validate(self.doc)
-        self.quote.assert_called_once_with(reservation="Stay", business_date=self.doc.posting_date, company="Hotel")
+        self.quote.assert_called_once_with(reservation="Stay", business_date=self.doc.posting_date,
+                                          company=self.doc.company, outlet=self.doc.pos_profile)
 
     def test_prepare_converts_only_package_rows(self):
         rows = [Record(mode_of_payment="Package Allowance", amount=38000), Record(mode_of_payment="Card", amount=100)]
