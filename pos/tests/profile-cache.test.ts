@@ -289,7 +289,8 @@ function mockOutletReads(initialOutlet = 'Till A') {
       return { message: { ...profile(name), default_customer: { customer: name + ' Walk-in' }, floor_pin_login: name === 'Till A' } };
     }
     if (method.endsWith('.getModeOfPayment')) {
-      return { message: [{ mode_of_payment: active === 'Till A' ? 'Till A Cash' : 'Till B Card' }] };
+      const modes = [{ mode_of_payment: active === 'Till A' ? 'Till A Cash' : 'Till B Card' }];
+      return { message: params?.include_profile ? { pos_profile: active, modes } : modes };
     }
     return { message: [] };
   });
@@ -685,6 +686,99 @@ test('recovering on the same outlet after a 503 from the live lookup preserves t
   expect(usePOSStore.getState().activeOrders).toEqual([line]);
 });
 
+const draftTea = { item: 'Tea', item_name: 'Tea', id: 'Tea', name: 'Tea', course: 'Drinks',
+  image: null, price: 100, quantity: 1, uniqueId: 'draft-tea' };
+
+async function withdrawTillA() {
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await expect(usePOSStore.getState().fetchPosProfile(true)).rejects.toThrow();
+  expect(usePOSStore.getState().posProfile).toBeNull();
+}
+
+test('withdrawing the profile invalidates saved and pending tenders before a cross-tab reload', async () => {
+  const changeOnServer = mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const namesKey = `payment_modes:${cashier}`;
+  const detailsKey = `payment_mode_details:${cashier}`;
+  sessionStorage.removeItem(detailsKey);
+  const old = deferred<{ message: { mode_of_payment: string }[] }>();
+  client.call.get.mockImplementationOnce(() => old.promise);
+  const read = usePOSStore.getState().fetchPaymentModes();
+  await withdrawTillA();
+  expect(sessionStorage.getItem(`posProfile:${cashier}`)).toBeNull();
+  expect.soft(sessionStorage.getItem(namesKey)).toBeNull();
+  old.resolve({ message: [{ mode_of_payment: 'Till A Cash' }] });
+  await read;
+  expect.soft(sessionStorage.getItem(detailsKey)).toBeNull();
+  expect.soft(usePOSStore.getState().paymentModes).toEqual([]);
+
+  changeOnServer('Till B');
+  usePOSStore.setState(usePOSStore.getInitialState());
+  await usePOSStore.getState().initializeApp();
+  expect(usePOSStore.getState().posProfile?.name).toBe('Till B');
+  expect(usePOSStore.getState().paymentModes).toEqual(['Till B Card']);
+  expect(JSON.parse(sessionStorage.getItem(detailsKey)!)).toEqual([{ mode_of_payment: 'Till B Card' }]);
+});
+
+test.each([null, 'Till A'])('ignores payment data with outlet owner %s on confirmed Till B', async tag => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till B');
+  const ownerKey = `payment_modes_outlet:${cashier}`;
+  if (tag) sessionStorage.setItem(ownerKey, tag);
+  else sessionStorage.removeItem(ownerKey);
+  sessionStorage.setItem(`payment_modes:${cashier}`, '["Till A Cash"]');
+  sessionStorage.setItem(`payment_mode_details:${cashier}`, '[{"mode_of_payment":"Till A Cash"}]');
+  await usePOSStore.getState().fetchPaymentModes();
+  expect(usePOSStore.getState().paymentModes).toEqual(['Till B Card']);
+  expect(sessionStorage.getItem(ownerKey)).toBe('Till B');
+});
+
+test('repeated failed selections preserve the draft until its owning outlet is confirmed again', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  usePOSStore.setState({ activeOrders: [draftTea] });
+  await withdrawTillA();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    client.call.post.mockRejectedValueOnce(new Error('Switch failed'));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await expect(usePOSStore.getState().switchOutlet('Till A')).rejects.toThrow('Switch failed');
+    expect(usePOSStore.getState().activeOrders).toEqual([draftTea]);
+  }
+  await usePOSStore.getState().switchOutlet('Till A');
+  expect(usePOSStore.getState().activeOrders).toEqual([draftTea]);
+});
+
+test('the recovery picker confirms discarding only when the target differs from the draft owner', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  usePOSStore.setState({ activeOrders: [draftTea] });
+  await withdrawTillA();
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  const user = userEvent.setup();
+  const view = render(createElement(OutletPickerDialog, { open: true, mandatory: true, outlets, onOpenChange: vi.fn() }));
+  try {
+    client.call.post.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Till B (UGX)' }));
+    expect(screen.getByRole('button', { name: 'Discard & Switch' })).toBeVisible();
+    expect(client.call.post).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(usePOSStore.getState().activeOrders).toEqual([draftTea]);
+
+    await user.click(screen.getByRole('button', { name: 'Till A (UGX)' }));
+    await vi.waitFor(() => expect(usePOSStore.getState().posProfile?.name).toBe('Till A'));
+    expect(usePOSStore.getState().activeOrders).toEqual([draftTea]);
+    await act(withdrawTillA);
+    await user.click(screen.getByRole('button', { name: 'Till B (UGX)' }));
+    await user.click(screen.getByRole('button', { name: 'Discard & Switch' }));
+    await vi.waitFor(() => expect(usePOSStore.getState().posProfile?.name).toBe('Till B'));
+    expect(usePOSStore.getState().activeOrders).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test('a confirmed switch clears both payment caches and in-memory tenders before loading the new till', async () => {
   mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till A');
@@ -840,7 +934,9 @@ test('legacy payment modes are ignored', async () => {
   expect(sessionStorage.getItem('payment_modes')).toBeNull();
 });
 
-test('matching user payment modes are reused', async () => {
+test('matching user and outlet payment modes are reused', async () => {
+  await usePOSStore.getState().fetchPosProfile();
+  sessionStorage.setItem(`payment_modes_outlet:${cashier}`, 'Primary POS');
   sessionStorage.setItem('payment_modes', '["stale legacy entry"]');
   sessionStorage.setItem(`payment_modes:${cashier}`, '["Cash"]');
   client.call.get.mockRejectedValue(new Error('Payment modes request should not be needed'));
@@ -931,7 +1027,7 @@ test('bill merge candidates take their branch from the current session cache', a
 
 test('logout removes all user-scoped application caches but preserves unrelated storage', async () => {
   for (const user of [cashier, trainee]) {
-    for (const key of ['posProfile', 'payment_modes', 'customerGroups', 'territories']) {
+    for (const key of ['posProfile', 'payment_modes', 'payment_mode_details', 'payment_modes_outlet', 'customerGroups', 'territories']) {
       sessionStorage.setItem(`${key}:${user}`, 'cached');
     }
   }
