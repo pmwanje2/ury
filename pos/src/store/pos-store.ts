@@ -1,4 +1,3 @@
-import { clearPendingBillJobs } from '../lib/pending-bill-jobs';
 import { checkCovers } from '../lib/check-covers';
 import { normalizeCovers } from '@ury/core/covers';
 import { create } from 'zustand';
@@ -485,7 +484,6 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     await setActiveOutlet(posProfileName);
     if (owner !== getSessionUser()) return;
 
-    clearPendingBillJobs();
     // Clear outlet-scoped browser caches so every panel reloads for the new outlet.
     const profileKey = ownedSessionKey('posProfile');
     if (profileKey) sessionStorage.removeItem(profileKey);

@@ -2,7 +2,7 @@ import { isLinkDown } from '@ury/core';
 import { showToast } from '@ury/ui';
 import { t } from '../i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { billJobMessage, billPrintLabel, fetchBillPrintState, printBillGuarded, trackedBillStatus, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
+import { billJobMessage, billPrintLabel, fetchBillPrintState, printBillGuarded, trackedBillStatus, withBillStatusDeadline, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
 import { billJobKey, pendingJobs, replaceJobs } from './pending-bill-jobs';
 import type { ManagerApprovalProps, SelfApprovalProps } from '../components/ManagerApproval';
 
@@ -42,7 +42,10 @@ export function useBillPrint(scope: unknown, profile?: string, cashier?: string 
     try {
       const existing = pendingJobs(key);
       if (existing) {
-        const status = existing.length ? await trackedBillStatus(params.orderId, params.posProfile.name, existing) : 'pending';
+        const status = existing.length ? await withBillStatusDeadline(
+          current => trackedBillStatus(params.orderId, params.posProfile.name, existing, current),
+          () => session.active && pendingJobs(key) === existing,
+        ) : 'pending';
         if (!session.active || pendingJobs(key) !== existing) return false;
         if (status !== 'pending') replaceJobs(key, existing);
         if (status === 'delivered') { setRevision(n => n + 1); return true; }

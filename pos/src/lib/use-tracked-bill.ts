@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { trackedBillStatus } from './bill-print';
+import { trackedBillStatus, withBillStatusDeadline } from './bill-print';
 import { billJobKey, pendingJobs, replaceJobs, subscribeJobs } from './pending-bill-jobs';
 
 export function useTrackedBill(invoice: string, profile: string, cashier: string, refreshPolicy: () => Promise<void>) {
@@ -13,27 +13,18 @@ export function useTrackedBill(invoice: string, profile: string, cashier: string
   }, []);
 
   async function check(ids: string[], poll: boolean) {
-    let expired = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const deadline = new Promise<'pending'>(resolve => {
-      timer = setTimeout(() => { expired = true; resolve('pending'); }, 5000);
-    });
-    const current = () => mounted.current && pendingJobs(key) === ids && !expired;
-    async function read() {
+    const status = await withBillStatusDeadline(async current => {
       while (current()) {
         const status = await trackedBillStatus(invoice, profile, ids, current).catch(() => 'pending' as const);
         if (!poll || status !== 'pending') return status;
         await new Promise(resolve => setTimeout(resolve, 750));
       }
-      return 'pending' as const;
-    }
-    try {
-      const status = await Promise.race([read(), deadline]);
-      if (!mounted.current || status === 'pending' || !replaceJobs(key, ids)) return false;
-      setTerminal(status === 'delivered' ? undefined : status);
-      if (status === 'missing') await refreshPolicy();
-      return status === 'delivered';
-    } finally { expired = true; clearTimeout(timer!); }
+      return 'pending';
+    }, () => mounted.current && pendingJobs(key) === ids);
+    if (!mounted.current || status === 'pending' || !replaceJobs(key, ids)) return false;
+    setTerminal(status === 'delivered' ? undefined : status);
+    if (status === 'missing') await refreshPolicy();
+    return status === 'delivered';
   }
 
   function clear() { setTerminal(undefined); }

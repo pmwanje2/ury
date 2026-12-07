@@ -99,15 +99,33 @@ export const billJobMessage = {
   missing: 'payment.bill_job_expired',
 } as const;
 
+type BillJobStatus = keyof typeof billJobMessage | 'delivered';
+
+export async function withBillStatusDeadline(
+  read: (current: () => boolean) => Promise<BillJobStatus>,
+  active: () => boolean,
+): Promise<BillJobStatus> {
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<'pending'>(resolve => {
+    timer = setTimeout(() => resolve('pending'), 5000);
+  });
+  try {
+    return await Promise.race([read(() => !finished && active()), deadline]);
+  } finally {
+    finished = true;
+    clearTimeout(timer!);
+  }
+}
+
 export async function trackedBillStatus(invoice: string, profile: string, jobs: string[], current = () => true) {
   type Job = {status: string; delivery_outcome?: 'delivered' | 'pending' | 'superseded'};
   type JobResponse = {status: string; code?: string; print_job?: Job};
-  type Status = keyof typeof billJobMessage | 'delivered';
   let finished = false;
   let confirm!: (status: 'delivered') => void;
   const delivered = new Promise<'delivered'>(resolve => { confirm = resolve; });
-  let policyCheck: Promise<Status> | undefined;
-  async function checkPolicy(): Promise<Status> {
+  let policyCheck: Promise<BillJobStatus> | undefined;
+  async function checkPolicy(): Promise<BillJobStatus> {
     try {
       const policy = await fetchBillPrintState(invoice, profile);
       if (!current()) return 'pending';
@@ -122,7 +140,7 @@ export async function trackedBillStatus(invoice: string, profile: string, jobs: 
     }
   }
 
-  const checks = jobs.map(async (print_job_id): Promise<Status> => {
+  const checks = jobs.map(async (print_job_id): Promise<BillJobStatus> => {
     const response = await call.get<{message: JobResponse}>(
       'ury.ury.api.ury_print.get_print_job_status', {print_job_id, invoice}).catch(() => undefined);
     const message = response?.message;
@@ -139,7 +157,7 @@ export async function trackedBillStatus(invoice: string, profile: string, jobs: 
     return 'pending';
   });
 
-  const all = Promise.all(checks).then((statuses): Status => {
+  const all = Promise.all(checks).then((statuses): BillJobStatus => {
     if (!statuses.length || statuses.includes('pending')) return 'pending';
     if (statuses.includes('superseded')) return 'superseded';
     if (statuses.includes('missing')) return 'missing';
