@@ -447,6 +447,11 @@ function confirmOutlet(state: POSState, owner: string | null, name: string, prev
   return { ...(discard ? resetOutletData() : {}), lastConfirmedOutlet: { owner, name } };
 }
 
+function hasConfirmedProfile({ posProfile, lastConfirmedOutlet }: POSState): boolean {
+  return !!lastConfirmedOutlet && lastConfirmedOutlet.owner === getSessionUser()
+    && lastConfirmedOutlet.name === posProfile?.name;
+}
+
 function publishOutletProfile(posProfile: string) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile } }));
@@ -522,15 +527,18 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ isInitializing: true, error: null });
       
       await bindOfflineUser(getSessionUser());
-      const profileRead = get().fetchPosProfile();
+      const profileRead = get().fetchPosProfile().then(() => true, error => {
+        if (!hasConfirmedProfile(get())) throw error;
+        return false; // Keep the usable profile and its tenders on a refresh failure.
+      });
       const payments = fetchStartupPayments();
       const [profileResult, _outletsResult, menuResult, categoriesResult, paymentModesResult] = await Promise.allSettled([
         profileRead,
         get().fetchAvailableOutlets(),
         get().fetchMenuItems(),
         get().fetchCategories(),
-        Promise.all([profileRead, payments]).then(([, result]) => {
-          if (get().posProfile) return get().fetchPaymentModes(result);
+        Promise.all([profileRead, payments]).then(([refreshed, result]) => {
+          if (refreshed && get().posProfile) return get().fetchPaymentModes(result);
         }),
       ]);
 
@@ -706,7 +714,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               const profile = { ...offline, floor_pin_login: false };
               if (key) sessionStorage.setItem(key, JSON.stringify(profile));
               target ??= { owner, name: offline.name };
-              set({ ...confirmOutlet(get(), owner, offline.name), outletTarget: target, posProfile: profile, profileLoading: false });
+              set({ ...confirmOutlet(get(), owner, offline.name), outletTarget: target, posProfile: profile, profileLoading: false, error: null });
               syncProfilePairing(profile);
               publishOutletProfile(offline.name);
               return;
@@ -740,6 +748,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               // Pairing requires confirmation from the current server response.
               posProfile: { ...profile, floor_pin_login: false },
               profileLoading: false,
+              error: null,
               currency: profile.currency || siteCurrencyCode() || 'INR'
             });
             get().applyAutoCustomer();
@@ -794,6 +803,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({
           ...confirmOutlet(get(), owner, combinedProfile.name, previousName),
           posProfile: combinedProfile,
+          error: null,
           requiresOutletSelection: false,
           profileLoading: false,
           currency: combinedProfile.currency || siteCurrencyCode() || 'INR'
@@ -811,12 +821,12 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (!isCurrent()) return;
         syncProfilePairing(null);
         if (!target && isLinkDown(error) && cachedOfflineProfile(getSessionUser()) && get().posProfile) {
-          set({ profileLoading: false });
+          set({ profileLoading: false, error: null });
           return;
         }
         console.error('Error fetching POS profile:', error);
         set({
-          error: 'Failed to fetch POS profile',
+          error: hasConfirmedProfile(get()) ? null : 'Failed to fetch POS profile',
           profileLoading: false
         });
         if (target) throw error;
