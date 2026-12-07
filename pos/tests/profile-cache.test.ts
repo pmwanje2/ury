@@ -882,6 +882,56 @@ test.each(['Retry', 'profile refresh', 'outlet selection'])('a stale initializat
   expect(screen.queryByTestId('register-toolbar')).toBeVisible();
 });
 
+test.each(['forced refresh', 'rejected outlet selection'])('a failing %s supersedes initialization before the old outlet list settles', async action => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  await withdrawTillA();
+  mountCashierGuard();
+
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  usePOSStore.setState({ availableOutlets: outlets });
+  const list = deferred<{ message: ReturnType<typeof selection>[] }>();
+  const secondRead = deferred<never>();
+  const read = client.call.get.getMockImplementation()!;
+  let profileReads = 0;
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.get_available_outlets')) return list.promise;
+    if (method.endsWith('.getPosProfileFull')) {
+      if (++profileReads === 1) throw Object.assign(new Error('First 503'), { httpStatus: 503 });
+      return secondRead.promise;
+    }
+    return read(method, params);
+  });
+
+  let original!: Promise<void>;
+  await act(async () => { original = usePOSStore.getState().initializeApp(); });
+  expect(await screen.findByRole('alert')).toHaveTextContent('First 503');
+  expect(usePOSStore.getState().isInitializing).toBe(true);
+
+  await act(async () => {
+    if (action === 'rejected outlet selection') {
+      client.call.post.mockRejectedValueOnce(new Error('Selection response lost'));
+    }
+    const store = usePOSStore.getState();
+    const newer = action === 'forced refresh' ? store.fetchPosProfile(true) : store.switchOutlet('Till A');
+    expect.soft(usePOSStore.getState().isInitializing).toBe(false);
+    await vi.waitFor(() => expect(profileReads).toBe(2));
+    secondRead.reject(Object.assign(new Error('Second 502'), { httpStatus: 502 }));
+    await expect(newer).rejects.toThrow('Second 502');
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('Second 502');
+
+  await act(async () => {
+    list.resolve({ message: [selection('Obsolete till')] });
+    await original;
+  });
+  expect.soft(usePOSStore.getState().availableOutlets).toEqual(outlets);
+  expect.soft(usePOSStore.getState().error).toBe('Second 502');
+  expect(screen.getByRole('alert')).toHaveTextContent('Second 502');
+});
+
 test.each(['startup', 'picker confirmation', 'picker reconciliation'])('the mounted guard offers in-place Retry after a confirmed till fails to reload via %s', async path => {
   mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till A');
