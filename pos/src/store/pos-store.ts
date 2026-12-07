@@ -542,7 +542,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         }),
       ]);
 
-      if (get().requiresOutletSelection) {
+      if (profileResult.status === 'fulfilled' && profileResult.value && get().requiresOutletSelection) {
         set({ isInitializing: false, error: null });
         return;
       }
