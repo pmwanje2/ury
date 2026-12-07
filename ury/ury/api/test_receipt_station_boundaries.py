@@ -52,6 +52,34 @@ class SiteContracts(TestCase):
                                 return_value={"html": "<p>Guest check</p>", "style": ""}))
         return receipts.prepare_receipt_delivery(self.invoice.name, str(uuid4()))
 
+    def test_print_required_error_carries_code(self):
+        from ury.ury.hooks.ury_pos_invoice import validate_invoice_print
+
+        doc = row("POS Invoice", name=self.prefix, restaurant_table="T1", invoice_printed=0)
+        with self.assertRaises(frappe.ValidationError) as raised:
+            validate_invoice_print(doc, None)
+        self.assertEqual(str(raised.exception), "[URY-PRINT-REQUIRED] Printing the invoice is mandatory "
+                         "before submitting. Please print the invoice.")
+
+    def test_settle_requires_print_matches_validate_invoice_print(self):
+        from ury.ury.hooks.ury_pos_invoice import validate_invoice_print
+        from ury.ury_pos.floor_actions import bill_print_state
+
+        profile = row("POS Profile", name=self.prefix, custom_enable_payment_without_printing=1)
+        for i, (table, printed, optional) in enumerate((
+            ("T1", 0, False), ("", 0, False), ("T1", 1, False), ("T1", 0, True),
+        )):
+            with self.subTest(table=table, printed=printed, optional=optional):
+                doc = row("POS Invoice", name=f"{self.prefix}-{i}", restaurant_table=table,
+                          invoice_printed=printed, pos_profile=profile.name if optional else None)
+                try:
+                    validate_invoice_print(doc, None)
+                except frappe.ValidationError:
+                    required = True
+                else:
+                    required = False
+                self.assertEqual(bill_print_state(doc.name)["settle_requires_print"], required)
+
     def test_open_bill_retry_and_duplicate_authorization(self):
         self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
         first = self.prepare(docstatus=0)

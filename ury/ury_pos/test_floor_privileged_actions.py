@@ -900,6 +900,58 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         else:
             self.floor = None
 
+    def test_bill_print_state_reports_reprint_reason_before_print(self):
+        doc = self.h.add_invoice()
+        self.h.frappe.session.user = "manager@example.com"
+        with patch.object(FakeDoc, "check_permission", autospec=True) as permission:
+            first = self.floor.bill_print_state(doc.name)
+            permission.assert_called_once_with(doc, "read")
+        self.assertFalse(first["is_reprint"])
+        self.assertFalse(first["requires_reason"])
+        self.assertEqual(first["approval"], "none")
+        self.assertEqual(first["next_print_number"], 1)
+        self.floor.authorize_and_count_bill_print(doc.name)
+        state = self.floor.bill_print_state(doc.name)
+        self.assertTrue(state["is_reprint"])
+        self.assertTrue(state["requires_reason"])
+        self.assertEqual(state["next_print_number"], 2)
+        self.assertEqual(state["approval"], "self")
+        self.assertEqual({r["code"] for r in state["reasons"]}, {"GUEST_REQUEST", "PRINTER_JAM"})
+        self.h.frappe.session.user = "cashier@example.com"
+        self.assertEqual(self.floor.bill_print_state(doc.name)["approval"], "manager")
+        self._add_rule("transfer_check", "URY Manager")
+        self.h.frappe.session.user = "manager@example.com"
+        self.assertEqual(self.floor.bill_print_state(doc.name)["approval"], "manager")
+
+    def test_bill_print_state_has_no_side_effects(self):
+        doc = self.h.add_invoice(invoice_printed=1, custom_bill_print_count=3)
+        for _ in range(2):
+            state = self.floor.bill_print_state(doc.name)
+            self.assertTrue(state["printed"])
+            self.assertTrue(state["requires_reason"])
+            self.assertEqual(state["next_print_number"], 4)
+        self.assertEqual(self.h.deliveries, [])
+        self.assertEqual(doc.custom_bill_print_count, 3)
+
+    def test_state_and_gate_agree(self):
+        from ury.ury_pos.guest_check import bill_digest
+
+        for free, delivered, pending in ((0, 0, 0), (1, 0, 1), (2, 1, 0), (2, 2, 0), (3, 0, 2)):
+            with self.subTest(free=free, delivered=delivered, pending=pending):
+                doc = self.h.add_invoice(f"INV-{free}-{delivered}-{pending}")
+                self.h.profiles[doc.pos_profile].custom_max_free_bill_prints = free
+                for flag in [1] * delivered + [0] * pending:
+                    self.h.deliveries.append(FakeDoc(invoice=doc.name, financial_digest=bill_digest(doc),
+                                                     delivered=flag, copies_represented=1))
+                state = self.floor.bill_print_state(doc.name)
+                try:
+                    self.floor.authorize_and_count_bill_print(doc.name)
+                except ValidationError as exc:
+                    self.assertIn("[POS-REASON-REQUIRED]", str(exc))
+                    self.assertTrue(state["requires_reason"])
+                else:
+                    self.assertFalse(state["requires_reason"])
+
     def _add_rule(self, privilege, role, may_perform=0, may_authorise=0, requires_reason=0):
         self.h.rules.append(
             FakeDoc(
