@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import Table from "./Table";
 
@@ -69,7 +69,7 @@ vi.mock("../store/pos-store", () => ({
 }));
 
 vi.mock("../store/root-store", () => ({
-  useRootStore: () => mockRootStore,
+  useRootStore: (select: (state: typeof mockRootStore) => unknown) => select(mockRootStore),
 }));
 
 // Mock react-router-dom
@@ -96,6 +96,7 @@ vi.mock("@ury/ui", () => ({
   ),
   Badge: ({ children }: any) => <span data-testid="badge">{children}</span>,
   showToast: {
+    info: vi.fn(),
     success: vi.fn(),
     error: vi.fn(),
   },
@@ -160,6 +161,9 @@ function getSetup() {
     ]);
 }
 import { call } from '@ury/core';
+import { showToast } from '@ury/ui';
+import { getTableOrder } from '../lib/order-api';
+import { billJobKey, pendingJobs, replaceJobs } from '../lib/pending-bill-jobs';
 import { printOrder } from '../lib/print';
 vi.mock('../components/ManagerApproval', () => ({default: ({open, approverMode, onApproved, onCancel}: any) => open ? <div role="dialog">
   <button onClick={() => onApproved(approverMode === 'self' ? {reason:'REPRINT-GUEST'} : {reason:'REPRINT-GUEST', token:'signed'})}>{approverMode}</button>
@@ -196,4 +200,31 @@ it('hands the active unprinted check to Orders for floor Pay', async () => {
   render(<Table />);
   fireEvent.click(await screen.findByText('Pay T2'));
   await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/orders', {state: {floorPaymentCheck: expect.objectContaining({name:'INV', invoice_printed:0})}}));
+});
+
+
+it('releases the table print lock after five seconds and keeps the stalled invoice reserved', async () => {
+  getSetup();
+  const ids = ['stalled-job'];
+  const key = billJobKey('INV', 'POS-001', 'user1');
+  replaceJobs(key, undefined, ids);
+  vi.mocked(getTableOrder).mockResolvedValueOnce({message: {name: 'INV'}} as Awaited<ReturnType<typeof getTableOrder>>)
+    .mockResolvedValueOnce({message: {name: 'OTHER'}} as Awaited<ReturnType<typeof getTableOrder>>);
+  vi.mocked(call.get).mockImplementation(async name => name.endsWith('get_print_job_status')
+    ? new Promise<never>(() => {}) : {message: first});
+  vi.mocked(printOrder).mockResolvedValue('network');
+  render(<Table />);
+  const stalled = await screen.findByTestId('table-T2');
+  vi.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(stalled));
+    expect(call.get).toHaveBeenCalledWith(expect.stringContaining('get_print_job_status'), {invoice: 'INV', print_job_id: ids[0]});
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(showToast.info).toHaveBeenCalledWith('payment.bill_pending');
+    expect(pendingJobs(key)).toBe(ids);
+    expect(printOrder).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByTestId('table-T1')));
+    expect(printOrder).toHaveBeenCalledWith(expect.objectContaining({orderId: 'OTHER'}));
+    expect(pendingJobs(key)).toBe(ids);
+  } finally { vi.useRealTimers(); replaceJobs(key, ids); }
 });

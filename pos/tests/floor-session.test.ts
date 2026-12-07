@@ -1,3 +1,4 @@
+import { billJobKey, pendingJobs, replaceJobs } from '../src/lib/pending-bill-jobs';
 import { testLocks } from './offline-locks';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -62,9 +63,12 @@ afterEach(() => {
 });
 
 it('clears the tab, disconnects QZ and returns to the pad after a logout failure', async () => {
+  const key = billJobKey('INV', 'A', 'waiter@example.test');
+  replaceJobs(key, undefined, ['job-a']);
   boundary.logout.mockRejectedValue(new Error('logout failed online'));
   const { floorSignOut } = await floorSession();
   await floorSignOut();
+  expect(pendingJobs(key)).toBeUndefined();
   expect(boundary.logout).toHaveBeenCalledOnce();
   expect(sessionStorage.getItem('userAuth')).toBeNull();
   expect(sessionStorage.getItem('posProfile')).toBeNull();
