@@ -988,6 +988,55 @@ test.each([
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+test.each(['before', 'after'])('a category failure %s initialization settles preserves the profile Retry message', async timing => {
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  client.call.get.mockResolvedValue({ message: { requires_outlet_selection: true, available_outlets: outlets } });
+  mountCashierGuard();
+  const till = await screen.findByRole('button', { name: 'Till A (UGX)' });
+  mockOutletReads();
+  const unavailable = Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+  client.call.get.mockRejectedValueOnce(unavailable);
+  const user = userEvent.setup();
+  await user.click(till);
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+
+  const categories = deferred<never>();
+  const outletList = deferred<{ message: [] }>();
+  let holdCategoryRead = true;
+  const read = client.call.get.getMockImplementation()!;
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.getPosProfileFull')) throw unavailable;
+    if (method.endsWith('.get_available_outlets')) return outletList.promise;
+    if (holdCategoryRead && method.endsWith('.getMenuCourses')) return categories.promise;
+    return read(method, params);
+  });
+  // An independent read can outlive Retry. Let the startup category read succeed in that case.
+  let independentRead: Promise<unknown> | undefined;
+  if (timing === 'after') {
+    independentRead = usePOSStore.getState().fetchCategories().catch(error => error);
+    holdCategoryRead = false;
+  }
+  await user.click(retry);
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('Service Unavailable');
+  const categoryError = new Error('Categories unavailable');
+  if (timing === 'before') {
+    await act(async () => categories.reject(categoryError));
+    expect.soft(screen.getByRole('alert')).toHaveTextContent('Service Unavailable');
+  }
+  await act(async () => outletList.resolve({ message: [] }));
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled());
+  if (independentRead) {
+    await act(async () => {
+      categories.reject(categoryError);
+      expect(await independentRead).toBe(categoryError);
+    });
+  }
+  expect(screen.getByRole('alert')).toHaveTextContent('Service Unavailable');
+});
+
 test('an offline-disabled till keeps its matching startup Cash tender when a scoped retry would return 503', async () => {
   const openingKey = `ury_offline_opening:${cashier}`;
   sessionStorage.setItem(openingKey, 'previous offline opening');
