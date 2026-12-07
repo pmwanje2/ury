@@ -39,6 +39,7 @@ except ImportError:  # pragma: no cover - partial frappe.utils stubs in site-les
         return round(num, int(precision)) if precision is not None else num
 
 from ury.ury_pos.auth_challenge import attach_auth_challenge
+from ury.ury_pos.reason_notes import MIN_REASON_NOTE_LENGTH, REQUIRED_NOTE_MESSAGE
 
 DEFAULT_MANAGER_ROLES = frozenset({"URY Manager", "URY Admin"})
 
@@ -268,10 +269,12 @@ def validate_pos_reason(
                     frappe.ValidationError,
                 )
             effective_note = note or extracted_note
-            if cint(found.get("requires_note")) == 1 and len(effective_note) < 3:
+            min_length = MIN_REASON_NOTE_LENGTH if privilege == "reprint_bill" else 3
+            if cint(found.get("requires_note")) == 1 and len(effective_note) < min_length:
                 frappe.throw(
                     _code(
                         "POS-REASON-NOTE-REQUIRED",
+                        _(REQUIRED_NOTE_MESSAGE) if privilege == "reprint_bill" else
                         _("Enter a note (at least 3 characters) for the selected reason."),
                     ),
                     frappe.ValidationError,

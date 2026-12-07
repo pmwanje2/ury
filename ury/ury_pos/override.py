@@ -65,6 +65,7 @@ from ury.ury_pos.approval_currency import (
     profile_approval_currency,
 )
 from ury.ury_pos.discount_authority import active_approval_limit
+from ury.ury_pos.reason_notes import MIN_REASON_NOTE_LENGTH, REQUIRED_NOTE_MESSAGE
 
 
 def _get_fullname(user: str) -> str:
@@ -110,7 +111,6 @@ DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_LOCK_MINUTES = 15
 DEFAULT_PASSWORD_MAX_ATTEMPTS = 5
 DEFAULT_PASSWORD_LOCK_MINUTES = 15
-MIN_REASON_NOTE_LENGTH = 4
 PIN_PATTERN = re.compile(r"^[0-9]{4,8}$")
 
 PIN_AUTH_DOCTYPE = "POS Override PIN"
@@ -1195,7 +1195,7 @@ def _validate_reason(pos_profile: str, privilege: str, parsed_claim: dict[str, A
     if cint(matched.get("requires_note")) == 1 and len(extracted_note.strip()) < MIN_REASON_NOTE_LENGTH:
         _refuse(
             "POS-AUTH-REASON",
-            "Add a short note (at least 4 characters) explaining the reason.",
+            REQUIRED_NOTE_MESSAGE,
             frappe.ValidationError,
         )
 
