@@ -747,7 +747,7 @@ def get_split_group(invoice):
     if not frappe.has_permission("POS Invoice", "read", doc=pos_invoice):
         frappe.throw(frappe._("Not permitted to view this order"), frappe.PermissionError)
         
-    check_pos_invoice_read_scope(pos_invoice)
+    user_branch = check_pos_invoice_read_scope(pos_invoice)
     group = pos_invoice.custom_split_group
     if not group:
         split_from = frappe.db.get_value("POS Invoice", invoice, "custom_split_from")

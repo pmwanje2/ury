@@ -221,9 +221,9 @@ def select_network_printer(
         from ury.ury_pos.tax_determination import validate_efris_readiness
 
         validate_efris_readiness(invoice_doc, throw=True)
-    from ury.ury_pos.floor_actions import authorize_and_count_bill_print
+    from ury.ury_pos.floor_actions import authorize_and_count_bill_print, resolve_bill_print_profile
 
-    pos_profile = getattr(invoice_doc, "pos_profile", None) or pos_profile
+    pos_profile = resolve_bill_print_profile(invoice_doc, pos_profile)
 
     table = frappe.db.get_value("POS Invoice", invoice_id, "restaurant_table")
     from ury.ury.print_format.defaults import (
@@ -290,7 +290,7 @@ def _receipt_invoice(invoice):
     return invoice_doc
 
 
-def _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note, *, defer_count=False):
+def _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note, *, pos_profile=None, defer_count=False):
     from ury.ury_pos.floor_actions import authorize_and_count_bill_print
 
     return authorize_and_count_bill_print(
@@ -298,7 +298,7 @@ def _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note
         approval_token=approval_token,
         reason=reason,
         reason_note=reason_note,
-        pos_profile=getattr(invoice_doc, "pos_profile", None),
+        pos_profile=invoice_doc.pos_profile or pos_profile,
         defer_count=defer_count, invoice_doc=invoice_doc,
     )
 
@@ -399,15 +399,18 @@ def _claim_network_delivery(doc, delivery_id):
 
 @frappe.whitelist(methods=["POST"])
 def prepare_receipt_delivery(invoice: str, request_id: str, approval_token=None, reason=None,
-                            reason_note=None, print_format: str | None = None, letterhead: str | None = None):
+                            reason_note=None, print_format: str | None = None, letterhead: str | None = None,
+                            pos_profile: str | None = None):
     from html import escape
     import json
     from uuid import NAMESPACE_URL, UUID, uuid5
 
     from ury.ury.print_format.defaults import resolve_safe_pos_print_format, validate_pos_invoice_print_format
     from frappe.www.printview import get_html_and_style
+    from ury.ury_pos.floor_actions import resolve_bill_print_profile
 
     invoice_doc = _receipt_invoice(invoice)
+    resolved_profile = resolve_bill_print_profile(invoice_doc, pos_profile)
     try:
         request = str(UUID(request_id))
     except (AttributeError, TypeError, ValueError):
@@ -427,7 +430,9 @@ def prepare_receipt_delivery(invoice: str, request_id: str, approval_token=None,
 
     print_format = print_format or resolve_safe_pos_print_format()
     validate_pos_invoice_print_format(invoice_doc, print_format)
-    meta = _authorize_receipt(invoice_doc, invoice, approval_token, reason, reason_note, defer_count=True)
+    meta = _authorize_receipt(
+        invoice_doc, invoice, approval_token, reason, reason_note, pos_profile=resolved_profile, defer_count=True
+    )
     rendered = get_html_and_style(invoice_doc.as_dict(), print_format=print_format,
                                   no_letterhead=not bool(letterhead), letterhead=letterhead)
     if not rendered.get("html"):

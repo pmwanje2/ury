@@ -110,6 +110,28 @@ def _bill_print_approval(doc, decision, pos_profile):
     return "self" if allowed else "manager"
 
 
+def resolve_bill_print_profile(doc, fallback, *, active_branch=None):
+    """Use the saved till, or verify a caller-supplied till before applying its policy."""
+    if doc.pos_profile or not fallback:
+        return doc.pos_profile
+
+    from ury.ury_pos.api import getBranch
+    from ury.ury_pos.outlet_context import assert_outlet_access
+
+    assert_outlet_access(fallback)
+    profile = frappe.get_doc("POS Profile", fallback)
+    profile.check_permission("read")
+    if active_branch is None:
+        active_branch = getBranch()
+    if (
+        (active_branch and profile.branch != active_branch)
+        or (doc.branch and profile.branch != doc.branch)
+        or (doc.company and profile.company != doc.company)
+    ):
+        frappe.throw(_("The selected POS Profile is outside this check's outlet."), frappe.PermissionError)
+    return profile.name
+
+
 @frappe.whitelist(methods=["GET"])
 def bill_print_state(invoice: str, pos_profile: str | None = None):
     from ury.ury_pos.api import check_pos_invoice_read_scope
@@ -118,24 +140,12 @@ def bill_print_state(invoice: str, pos_profile: str | None = None):
     doc = frappe.get_doc("POS Invoice", invoice)
     doc.check_permission("read")
     active_branch = check_pos_invoice_read_scope(doc)
-    resolved_profile = doc.pos_profile or pos_profile
-    if not doc.pos_profile and pos_profile:
-        from ury.ury_pos.outlet_context import assert_outlet_access
-
-        assert_outlet_access(pos_profile)
-        profile = frappe.get_doc("POS Profile", pos_profile)
-        profile.check_permission("read")
-        if ((active_branch and profile.branch != active_branch)
-                or (doc.branch and profile.branch != doc.branch)
-                or (doc.company and profile.company != doc.company)):
-            frappe.throw(_("The selected POS Profile is outside this check's outlet."), frappe.PermissionError)
-    else:
-        profile = _print_profile(resolved_profile)
+    resolved_profile = resolve_bill_print_profile(doc, pos_profile, active_branch=active_branch)
     history = delivery_history(invoice, bill_digest(doc), for_update=False)
     legacy_count = legacy_print_count(doc, for_update=False)
     if legacy_count:
         history.append({"delivered": 1, "copies_represented": legacy_count})
-    decision = bill_print_decision(doc, profile, history)
+    decision = bill_print_decision(doc, _print_profile(resolved_profile), history)
     return {
         "printed": bool(cint(doc.invoice_printed)),
         "next_print_number": decision["next_print_number"],
