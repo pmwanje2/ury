@@ -628,8 +628,11 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   fetchAvailableOutlets: async (attempt) => {
     try {
       const owner = getSessionUser();
+      const requestId = profileRequestId;
+      const generation = get().outletGeneration;
       const outlets = await getAvailableOutlets();
-      if (owner !== getSessionUser() || !initializationIsCurrent(attempt)) return;
+      if (owner !== getSessionUser() || !initializationIsCurrent(attempt) ||
+          requestId !== profileRequestId || generation !== get().outletGeneration) return;
       if (outlets.length > 0) {
         set({ availableOutlets: outlets });
       }
@@ -737,7 +740,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       if (startup) startup.profileRequestId = profileRequestId;
       return loadingOutlet.promise;
     }
-    if (activeInitialization && activeInitialization !== startup) set(supersedeInitialization());
+    const supersedesStartup = !!activeInitialization && activeInitialization !== startup;
+    if (supersedesStartup) set(supersedeInitialization());
     const requestId = ++profileRequestId;
     if (startup) startup.profileRequestId = requestId;
     const isCurrent = () => generation === get().outletGeneration && requestId === profileRequestId && owner === getSessionUser();
@@ -889,8 +893,12 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (reloadOutletData) {
           publishOutletProfile(combinedProfile.name);
           await refreshOutletData(get(), profileStartup);
-        } else if (!currencySymbolHandled && !storage.getItem('currencySymbol')) {
-          await get().fetchCurrencySymbol(profileStartup);
+        } else {
+          const needsOutletList = supersedesStartup || (forceRefresh && !get().availableOutlets.length);
+          await Promise.all([
+            needsOutletList && !switchingOutlet && get().fetchAvailableOutlets(profileStartup),
+            !currencySymbolHandled && !storage.getItem('currencySymbol') && get().fetchCurrencySymbol(profileStartup),
+          ]);
         }
       } catch (error) {
         if (!isCurrent()) return;
