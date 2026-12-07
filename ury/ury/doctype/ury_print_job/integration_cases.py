@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import time
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import frappe
@@ -226,6 +227,26 @@ class TestURYPrintJob(FrappeTestCase):
         self.assertEqual(result["status"], "Failure")
         self.assertIn("not found", result["message"])
         self.assertEqual(result.get("code"), "JOB_NOT_FOUND")
+
+    def test_invalid_job_ids_match_missing_without_opening_a_file(self):
+        missing = get_print_job_status("PJ-MISSING")
+        self.assertEqual(missing.get("code"), "JOB_NOT_FOUND")
+        with tempfile.TemporaryDirectory() as root:
+            jobs = Path(root) / "jobs"
+            jobs.mkdir()
+            fixture = Path(root) / "fixture.json"
+            fixture.write_text("{}", encoding="utf-8")
+            (jobs / "linked.json").symlink_to(fixture)
+            fixture_id = fixture.with_suffix("")
+            invalid_ids = (str(fixture_id), os.path.relpath(fixture_id, jobs), ".", "..",
+                           "sub/file", r"sub\file", "linked")
+            with patch("ury.ury.printing.file_store.get_print_jobs_dir", return_value=str(jobs)):
+                for job_id in invalid_ids:
+                    with self.subTest(job_id=job_id), patch(
+                        "ury.ury.printing.file_store.open", side_effect=FileNotFoundError
+                    ) as file_open:
+                        self.assertEqual(get_print_job_status(job_id), missing)
+                        file_open.assert_not_called()
 
     def test_job_store_io_failure_is_retryable(self):
         with patch("ury.ury.printing.file_store.open", side_effect=OSError("temporarily unavailable")):
