@@ -14,7 +14,7 @@ import type {
   BundleOverride,
   SelectedModifier,
 } from '../lib/menu-api';
-import { type BusinessDateSnapshot, type PosProfileLimited, getLiveActiveOutlet, getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
+import { type BusinessDateSnapshot, type PosProfileLimited, getLiveOutletSelection, getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
 import { extractOutletError, getAvailableOutlets, setActiveOutlet, type AvailableOutlet, type SetActiveOutletResponse } from '../lib/outlet-api';
 import { getMenuCourses } from '../lib/menu-course-api';
 import { t } from '../i18n';
@@ -635,6 +635,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           requestId !== profileRequestId || generation !== get().outletGeneration) return;
       if (outlets.length > 0) {
         set({ availableOutlets: outlets });
+        if (get().requiresOutletSelection) window.dispatchEvent(new Event('pos:outlet-selection-required'));
       }
     } catch (error) {
       console.error('Error fetching available outlets:', error);
@@ -685,7 +686,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (!isCurrent()) return;
         // The write may have committed before the response failed. Never infer the session outlet.
         try {
-          activeName = await getLiveActiveOutlet();
+          activeName = (await getLiveOutletSelection()).activeName;
         } catch {
           // Keep the unresolved target until the operator retries.
         }
@@ -741,7 +742,13 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       return loadingOutlet.promise;
     }
     const supersedesStartup = !!activeInitialization && activeInitialization !== startup;
-    if (supersedesStartup) set(supersedeInitialization());
+    if (supersedesStartup) {
+      const released = supersedeInitialization();
+      // The refresh takes ownership of the bootstrap reads until its replacements settle.
+      startup = { generation: initializationGeneration, owner };
+      activeInitialization = startup;
+      set(released);
+    }
     const requestId = ++profileRequestId;
     if (startup) startup.profileRequestId = requestId;
     const isCurrent = () => generation === get().outletGeneration && requestId === profileRequestId && owner === getSessionUser();
@@ -757,7 +764,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           ?? get().posProfile?.name ?? storedProfile?.name;
         let reloadOutletData = false;
         let profileName = target?.name;
-        const changeOutlet = async (name: string | null) => {
+        const changeOutlet = async (name: string | null, choices?: AvailableOutlet[]) => {
           target = { owner, name };
           ++generation;
           ++tableLoadRequestId;
@@ -769,6 +776,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             ...withdrawOutletProfile(),
             ...(name ? confirmOutlet(get(), owner, name, previousName) : {}),
             outletTarget: target, outletGeneration: generation,
+            ...(choices && { availableOutlets: choices, error: null }),
             requiresOutletSelection: !name, profileLoading: Boolean(name), orderLoading: false,
           });
           window.dispatchEvent(new Event('pos:outlet-selection-required'));
@@ -776,9 +784,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         };
         if (!switchingOutlet && (target || (forceRefresh && previousName))) {
           // Other tabs share the server session. Only an ongoing switch has a confirmed target.
-          let live: string | null;
+          let selection: Awaited<ReturnType<typeof getLiveOutletSelection>>;
           try {
-            live = await getLiveActiveOutlet();
+            selection = await getLiveOutletSelection();
           } catch (error) {
             if (!isCurrent()) return;
             const offline = cachedOfflineProfile(owner);
@@ -793,6 +801,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               });
               syncProfilePairing(profile);
               publishOutletProfile(offline.name);
+              if (supersedesStartup) await refreshOutletData(get(), startup);
               return;
             }
             // A failed lookup cannot establish a change of outlet. Keep the identity for
@@ -802,17 +811,22 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               set({ ...withdrawOutletProfile(), outletTarget: target, profileLoading: false,
                 requiresOutletSelection: true });
               window.dispatchEvent(new Event('pos:outlet-selection-required'));
+              if (!get().availableOutlets.length && isCurrent()) await get().fetchAvailableOutlets(startup);
             }
             throw error;
           }
           if (!isCurrent()) return;
-          if (!live && target && !target.name) return;
-          if (live) liveTarget = { owner, name: live };
+          const live = selection.activeName;
+          if (!live) {
+            await changeOutlet(null, selection.outlets);
+            return;
+          }
+          liveTarget = { owner, name: live };
           profileName = live;
           reloadOutletData = live !== previousName || !get().posProfile;
           if (live !== previousName || (target && live !== target.name)) {
             await changeOutlet(live);
-            if (!live || !isCurrent()) return;
+            if (!isCurrent()) return;
           }
         }
         if (!profileName && storedProfile) {
@@ -846,13 +860,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (!isCurrent()) return;
 
         if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
-          set({
-            ...withdrawOutletProfile(),
-            requiresOutletSelection: true,
-            availableOutlets: bootstrap.availableOutlets,
-            profileLoading: false,
-            error: null,
-          });
+          await changeOutlet(null, bootstrap.availableOutlets);
+          if (!bootstrap.availableOutlets.length && isCurrent()) await get().fetchAvailableOutlets(startup);
           return;
         }
 
@@ -890,11 +899,11 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         get().applyAutoCustomer();
 
         syncProfilePairing(combinedProfile);
-        if (reloadOutletData) {
-          publishOutletProfile(combinedProfile.name);
+        if (reloadOutletData) publishOutletProfile(combinedProfile.name);
+        if (reloadOutletData || supersedesStartup) {
           await refreshOutletData(get(), profileStartup);
         } else {
-          const needsOutletList = supersedesStartup || (forceRefresh && !get().availableOutlets.length);
+          const needsOutletList = forceRefresh && !get().availableOutlets.length;
           await Promise.all([
             needsOutletList && !switchingOutlet && get().fetchAvailableOutlets(profileStartup),
             !currencySymbolHandled && !storage.getItem('currencySymbol') && get().fetchCurrencySymbol(profileStartup),
@@ -910,7 +919,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         console.error('Error fetching POS profile:', error);
         const profileLoadError = hasConfirmedProfile(get()) ? null : profileErrorMessage(error);
         set({
-          isInitializing: !!activeInitialization,
+          isInitializing: !!activeInitialization && !supersedesStartup,
           profileRetryTarget: get().posProfile ? null : liveTarget,
           profileLoadError,
           error: profileLoadError,
@@ -930,6 +939,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }
     } finally {
       if (loadingOutlet?.promise === promise) loadingOutlet = undefined;
+      if (supersedesStartup && activeInitialization === startup) activeInitialization = undefined;
     }
   },
 

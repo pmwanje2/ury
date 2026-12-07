@@ -293,7 +293,7 @@ export interface PosProfileFullResponse {
 }
 
 // This endpoint reports the session-cached active outlet and is outside the worker's read cache.
-export async function getLiveActiveOutlet(): Promise<string | null> {
+export async function getLiveOutletSelection(): Promise<{ activeName: string | null; outlets: AvailableOutlet[] }> {
   const response = await floorFetch('/api/method/ury.ury_pos.outlet_context.get_available_outlets', {
     cache: 'no-store', credentials: 'same-origin',
   });
@@ -301,8 +301,9 @@ export async function getLiveActiveOutlet(): Promise<string | null> {
     throw Object.assign(new Error(`Outlet lookup failed (HTTP ${response.status})`), { httpStatus: response.status });
   }
   const { message } = await response.json() as { message?: AvailableOutlet[] };
-  const active = message?.filter(outlet => outlet.is_active === true);
-  return active?.length === 1 ? active[0].pos_profile || null : null;
+  const outlets = message ?? [];
+  const active = outlets.filter(outlet => outlet.is_active === true);
+  return { activeName: active.length === 1 ? active[0].pos_profile || null : null, outlets };
 }
 
 export async function getPosProfileLimitedFields(): Promise<PosProfileLimited> {
