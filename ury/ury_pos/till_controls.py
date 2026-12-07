@@ -249,11 +249,14 @@ def parse_positive_amount(raw_amount: Any, currency: str | None) -> float:
 	return int(rounded) if precision == 0 else rounded
 
 
-def _check_branch_company(branch, profile):
-	if branch:
-		company = frappe.db.get_value("Branch", branch, "company")
-		if company and profile.company != company:
-			frappe.throw(_("Not permitted outside your company."), frappe.PermissionError)
+def _check_branch_company(branch, profile, *, allow_blank=False):
+	company = frappe.db.get_value("Branch", branch, "company") if branch else None
+	if (company or "").strip():
+		if company == profile.company:
+			return
+	elif allow_blank:
+		return
+	frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
 
 
 def _check_profile_access(profile):

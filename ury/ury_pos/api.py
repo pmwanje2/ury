@@ -2144,7 +2144,7 @@ def get_till_invoices(start, end, pos_profile, user):
 
 
 @frappe.whitelist()
-def get_open_pos_opening_entries(pos_profile):
+def get_open_pos_opening_entries(pos_profile=None):
     """Currently open (status=Open, submitted) POS Opening Entries for the
     given POS Profile. Backs the React Closing flow (pos-closing-api.ts's
     getOpenPosOpeningEntries) so it can find the requesting user's own
@@ -2164,37 +2164,28 @@ def get_open_pos_opening_entries(pos_profile):
     if not frappe.has_permission("POS Opening Entry", "read"):
         frappe.throw(_("Not permitted to view POS Opening Entries."), frappe.PermissionError)
 
+    denial = _("Not permitted to access this till.")
+    if not isinstance(pos_profile, str) or not pos_profile.strip():
+        frappe.throw(denial, frappe.PermissionError)
+
     session_user = frappe.session.user
     is_system_manager = session_user == "Administrator" or "System Manager" in frappe.get_roles()
-
     try:
         session_branch = getBranch()
     except frappe.ValidationError:
-        if is_system_manager:
-            # Supervisors may not be mapped to a branch
-            session_branch = None
-        else:
-            raise
+        if not is_system_manager:
+            frappe.throw(denial, frappe.PermissionError)
+        session_branch = None
 
-    profile = frappe.get_doc("POS Profile", pos_profile)
-    profile_branch = profile.get("branch")
+    scope = frappe.db.get_value("POS Profile", pos_profile, ["branch", "company"], as_dict=True)
+    if not scope or not scope.branch or (session_branch and scope.branch != session_branch):
+        frappe.throw(denial, frappe.PermissionError)
 
-    if not profile_branch:
-        frappe.throw(
-            _("POS Profile {0} not found.").format(pos_profile),
-            frappe.DoesNotExistError,
-        )
+    _check_branch_company(session_branch, scope, allow_blank=is_system_manager)
 
-    if session_branch and profile_branch != session_branch:
-        frappe.throw(
-            _("You do not have permission to access opening entries for POS Profile {0}.").format(
-                pos_profile
-            ),
-            frappe.PermissionError,
-        )
-
-    _check_branch_company(session_branch, profile)
-    may_see_all = is_system_manager or _may_perform_till_privilege(session_user, profile, "close_other_till")
+    may_see_all = is_system_manager or _may_perform_till_privilege(
+        session_user, frappe.get_doc("POS Profile", pos_profile), "close_other_till"
+    )
 
     filters = {
         "pos_profile": pos_profile,
