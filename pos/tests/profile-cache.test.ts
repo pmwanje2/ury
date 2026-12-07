@@ -1,3 +1,7 @@
+import { createElement } from 'react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { CustomerPicker } from '../src/components/CustomerPicker';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const session = vi.hoisted(() => ({
@@ -277,6 +281,61 @@ function mockOutletReads() {
     return { message: [] };
   });
 }
+
+test('a confirmed outlet invalidates the previous profile for access and customer creation before loading', async () => {
+  mockOutletReads();
+  const outlets = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null,
+  }));
+  const sync = useRootStore.getState().syncOutletProfile;
+  window.addEventListener('pos:outlet-switched', sync);
+  window.addEventListener('pos:outlet-selection-required', sync);
+  try {
+    await usePOSStore.getState().switchOutlet('Till A');
+    expect(useRootStore.getState()).toMatchObject({ posProfile: { name: 'Till A' }, hasAccess: true });
+    useRootStore.setState({ availableOutlets: outlets });
+
+    let failRead!: (error: Error) => void;
+    client.call.get.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRead = reject; }));
+    const switchB = usePOSStore.getState().switchOutlet('Till B');
+    await vi.waitFor(() => expect(failRead).toBeTypeOf('function'));
+    expect(client.call.get).toHaveBeenLastCalledWith('ury.ury_pos.api.getPosProfileFull', { pos_profile: 'Till B' });
+    const pending = useRootStore.getState();
+    failRead(new Error('Till B profile unavailable'));
+    await expect(switchB).rejects.toThrow('Till B profile unavailable');
+
+    for (const state of [pending, useRootStore.getState()]) {
+      expect.soft(state.posProfile?.name).toBeUndefined();
+      expect.soft(state.hasAccess).toBe(false);
+      expect.soft(state.allowedRoles).toEqual([]);
+      expect.soft(state.requiresOutletSelection).toBe(true);
+      expect(state.availableOutlets).toEqual(outlets);
+    }
+    expect(usePOSStore.getState().posProfile).toBeNull();
+
+    const user = userEvent.setup();
+    const picker = render(createElement(CustomerPicker, { value: null, onChange: vi.fn() }));
+    await user.click(screen.getByPlaceholderText('Search customer...'));
+    await user.click(screen.getByRole('button', { name: 'Add New Customer' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByLabelText('Name'), 'Test Customer');
+    const phone = dialog.getByLabelText('Phone');
+    await user.clear(phone);
+    await user.type(phone, '+256772123456');
+    client.call.post.mockResolvedValueOnce({ message: { status: 'success', name: 'CUST-1' } });
+    await user.click(dialog.getByRole('button', { name: 'Add Customer' }));
+    expect(client.call.post).not.toHaveBeenCalledWith('ury.ury_pos.api.create_customer',
+      expect.objectContaining({ pos_profile: 'Till A' }));
+    picker.unmount();
+
+    await usePOSStore.getState().switchOutlet('Till B');
+    expect(useRootStore.getState()).toMatchObject({ posProfile: { name: 'Till B' }, hasAccess: true });
+    expect(usePOSStore.getState().posProfile?.name).toBe('Till B');
+  } finally {
+    window.removeEventListener('pos:outlet-selection-required', sync);
+    window.removeEventListener('pos:outlet-switched', sync);
+  }
+});
 
 test('a concurrent POS refresh shares the confirmed outlet while the switch profile is loading', async () => {
   mockOutletReads();
