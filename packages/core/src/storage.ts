@@ -178,8 +178,9 @@ async function settle(step: () => Promise<unknown>): Promise<void> {
 
 // Ends the POS worker session, deletes ury-pos-* caches, unregisters only the
 // /pos worker and drops the offline per-user session keys. Never rejects.
-export async function purgeOfflineSession(): Promise<void> {
-  ++outletCacheGeneration;
+export async function purgeOfflineSession(reason: 'session-ended' | 'capture-disabled' = 'session-ended'): Promise<void> {
+  // Disabling offline capture on a confirmed till keeps its in-flight payment reads valid.
+  if (reason === 'session-ended') ++outletCacheGeneration;
   removeStorageKeys('sessionStorage', [], key =>
     OFFLINE_SESSION_PREFIXES.some(prefix => key.startsWith(prefix + ':')));
   let registrations: ServiceWorkerRegistration[] = [];
