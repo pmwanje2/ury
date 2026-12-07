@@ -1,3 +1,4 @@
+import { syncProfilePairing } from '../profile-pairing';
 import { getSessionUser, ownedSessionKey } from '@ury/core';
 import { StateCreator } from 'zustand';
 import { bindOfflineUser, cachedOfflineProfile } from '../../pwa/register-offline';
@@ -191,6 +192,7 @@ export const createConfigSlice: StateCreator<
       if (key) sessionStorage.setItem(key, JSON.stringify(profile));
       set(profileConfig(profile));
       get().checkAccess();
+      syncProfilePairing(profile);
     } catch (error) {
       if (!isCurrent()) return;
       if (isOutletSelectionRequiredError(error)) {
@@ -204,7 +206,8 @@ export const createConfigSlice: StateCreator<
         });
         return;
       }
-      set({ 
+      syncProfilePairing(null);
+      set({
         error: (error as Error).message,
         isLoading: false,
       });

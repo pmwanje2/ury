@@ -1,3 +1,4 @@
+import { onProfilePairing } from './profile-pairing';
 import { create } from 'zustand';
 import { createAuthSlice, AuthSlice } from './slices/auth-slice';
 import { createConfigSlice, ConfigSlice } from './slices/config-slice';
@@ -9,4 +10,10 @@ export const useRootStore = create<RootState>()((...args) => ({
   ...createAuthSlice(...args),
   ...createConfigSlice(...args),
   ...createOrdersSlice(...args),
-})); 
+}));
+
+onProfilePairing(update => {
+  const { user, posProfile } = useRootStore.getState();
+  const retained = update(posProfile, user?.name);
+  if (retained !== posProfile) useRootStore.setState({ posProfile: retained });
+});

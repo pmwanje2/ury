@@ -1,3 +1,4 @@
+import { onProfilePairing, syncProfilePairing } from './profile-pairing';
 import { checkCovers } from '../lib/check-covers';
 import { normalizeCovers } from '@ury/core/covers';
 import { create } from 'zustand';
@@ -706,6 +707,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               if (key) sessionStorage.setItem(key, JSON.stringify(profile));
               target ??= { owner, name: offline.name };
               set({ ...confirmOutlet(get(), owner, offline.name), outletTarget: target, posProfile: profile, profileLoading: false });
+              syncProfilePairing(profile);
               publishOutletProfile(offline.name);
               return;
             }
@@ -798,6 +800,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         });
         get().applyAutoCustomer();
 
+        syncProfilePairing(combinedProfile);
         if (reloadOutletData) {
           publishOutletProfile(combinedProfile.name);
           await refreshOutletData(get());
@@ -806,6 +809,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         }
       } catch (error) {
         if (!isCurrent()) return;
+        syncProfilePairing(null);
         if (!target && isLinkDown(error) && cachedOfflineProfile(getSessionUser()) && get().posProfile) {
           set({ profileLoading: false });
           return;
@@ -1686,4 +1690,17 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const state = get();
     return state.orderLoading;
   }
-})); 
+}));
+
+onProfilePairing(update => {
+  const { posProfile, lastConfirmedOutlet, latestShift } = usePOSStore.getState();
+  const owner = lastConfirmedOutlet?.owner;
+  const retained = update(posProfile, owner);
+  const shiftProfile = latestShift?.profile === posProfile ? retained : update(latestShift?.profile ?? null, owner);
+  if (retained !== posProfile || (latestShift && shiftProfile !== latestShift.profile)) {
+    usePOSStore.setState({
+      posProfile: retained,
+      ...(latestShift && shiftProfile ? { latestShift: { ...latestShift, profile: shiftProfile } } : {}),
+    });
+  }
+});
