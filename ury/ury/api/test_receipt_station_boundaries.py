@@ -52,6 +52,92 @@ class SiteContracts(TestCase):
                                 return_value={"html": "<p>Guest check</p>", "style": ""}))
         return receipts.prepare_receipt_delivery(self.invoice.name, str(uuid4()))
 
+    def test_profileless_receipt_requires_reason_at_zero_free_print_till(self):
+        from ury.ury_pos.floor_actions import bill_print_state
+
+        invoice = row("POS Invoice", name=self.prefix, branch="Main")
+        till = row("POS Profile", name=self.prefix, branch="Main", custom_max_free_bill_prints=0)
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
+        self.enterContext(patch("ury.ury_pos.outlet_context.assert_outlet_access"))
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        self.enterContext(patch("frappe.get_roles", return_value=["URY Cashier"]))
+        state = bill_print_state(invoice.name, pos_profile=till.name)
+        self.assertTrue(state["requires_reason"])
+        self.assertEqual(state["approval"], "manager")
+        with self.assertRaisesRegex(frappe.ValidationError, "POS-REASON-REQUIRED"):
+            receipts.prepare_receipt_delivery(invoice.name, str(uuid4()), pos_profile=till.name)
+        self.assertFalse(frappe.db.exists("URY Receipt Delivery", {"invoice": invoice.name}))
+
+    def test_profileless_print_rejects_unauthorized_and_cross_branch_tills(self):
+        invoice = row("POS Invoice", name=self.prefix, branch="Main")
+        till = row("POS Profile", name=self.prefix, branch="Other")
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
+        self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
+        access = self.enterContext(patch("ury.ury_pos.outlet_context.assert_outlet_access"))
+        for print_check in (
+            lambda: receipts.prepare_receipt_delivery(invoice.name, str(uuid4()), pos_profile=till.name),
+            lambda: receipts.select_network_printer(till.name, invoice.name),
+        ):
+            for authorized in (False, True):
+                with self.subTest(print_check=print_check, authorized=authorized):
+                    access.side_effect = None if authorized else frappe.PermissionError("Outlet denied")
+                    with self.assertRaises(frappe.PermissionError):
+                        print_check()
+        self.assertFalse(frappe.db.exists("URY Receipt Delivery", {"invoice": invoice.name}))
+
+    def test_policy_self_print_with_required_reason_and_note(self):
+        from ury.ury_pos import floor_actions
+
+        company = row("Company", name=self.prefix, company_name=self.prefix)
+        cashier = row("User", name=self.prefix + "@example.com", enabled=1)
+        profile = row("POS Profile", name=self.prefix, company=company.name, custom_max_free_bill_prints=0)
+        doc = row("POS Invoice", name=self.prefix, company=company.name, pos_profile=profile.name)
+        row("POS Privilege Rule", name=self.prefix, company=company.name, pos_profile=profile.name,
+            role="URY Cashier", privilege="reprint_bill", may_perform=1, requires_reason=1)
+        row("POS Reason", name=self.prefix, code=self.prefix, description="Duplicate requested",
+            applies_to="reprint_bill", requires_note=1, disabled=0)
+
+        self.enterContext(patch.dict(frappe.session, user=cashier.name))
+        self.enterContext(patch("frappe.get_roles", return_value=["URY Cashier"]))
+        self.enterContext(patch("ury.ury_pos.override._is_outlet_member", return_value=True))
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
+        self.enterContext(patch.object(type(doc), "check_permission"))
+        self.assertEqual(floor_actions.bill_print_state(doc.name)["approval"], "self")
+        with self.assertRaisesRegex(frappe.ValidationError, r"\[POS-REASON-NOTE-REQUIRED\].*at least 4 characters"):
+            floor_actions.authorize_and_count_bill_print(doc.name, reason=self.prefix, reason_note="Jam")
+        result = floor_actions.authorize_and_count_bill_print(doc.name, reason=self.prefix, reason_note="Jams")
+        self.assertEqual(result["approver"], cashier.name)
+        self.assertEqual(result["reason"], self.prefix)
+
+    def test_print_required_error_carries_code(self):
+        from ury.ury.hooks.ury_pos_invoice import validate_invoice_print
+
+        doc = row("POS Invoice", name=self.prefix, restaurant_table="T1", invoice_printed=0)
+        with self.assertRaises(frappe.ValidationError) as raised:
+            validate_invoice_print(doc, None)
+        self.assertEqual(str(raised.exception), "[URY-PRINT-REQUIRED] Printing the invoice is mandatory "
+                         "before submitting. Please print the invoice.")
+
+    def test_settle_requires_print_matches_validate_invoice_print(self):
+        from ury.ury.hooks.ury_pos_invoice import validate_invoice_print
+        from ury.ury_pos.floor_actions import bill_print_state
+
+        self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
+        profile = row("POS Profile", name=self.prefix, custom_enable_payment_without_printing=1)
+        for i, (table, printed, optional) in enumerate((
+            ("T1", 0, False), ("", 0, False), ("T1", 1, False), ("T1", 0, True),
+        )):
+            with self.subTest(table=table, printed=printed, optional=optional):
+                doc = row("POS Invoice", name=f"{self.prefix}-{i}", restaurant_table=table,
+                          invoice_printed=printed, pos_profile=profile.name if optional else None)
+                try:
+                    validate_invoice_print(doc, None)
+                except frappe.ValidationError:
+                    required = True
+                else:
+                    required = False
+                self.assertEqual(bill_print_state(doc.name)["settle_requires_print"], required)
+
     def test_open_bill_retry_and_duplicate_authorization(self):
         self.enterContext(patch("ury.ury_pos.tax_determination.validate_efris_readiness"))
         first = self.prepare(docstatus=0)

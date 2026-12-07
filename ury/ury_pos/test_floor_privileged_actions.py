@@ -220,6 +220,9 @@ class FakeOverride:
             return True
         return False
 
+    def may_perform_claim(self, privilege, pos_profile, reference_name, parsed_claim, **limits):
+        return self.may_perform(self.h.frappe.session.user, pos_profile, privilege, **limits)
+
     def consume(self, token, privilege, pos_profile, reference_name, claim, *, approval_amount=None, reference_doctype="POS Invoice"):
         rec = self.tokens.get(token)
         if not rec or rec["used"]:
@@ -900,6 +903,142 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         else:
             self.floor = None
 
+    def test_bill_print_state_reports_reprint_reason_before_print(self):
+        doc = self.h.add_invoice()
+        self.h.frappe.session.user = "manager@example.com"
+        with patch.object(FakeDoc, "check_permission", autospec=True) as permission:
+            first = self.floor.bill_print_state(doc.name)
+            permission.assert_called_once_with(doc, "read")
+        self.assertFalse(first["is_reprint"])
+        self.assertFalse(first["requires_reason"])
+        self.assertEqual(first["approval"], "none")
+        self.assertEqual(first["next_print_number"], 1)
+        self.floor.authorize_and_count_bill_print(doc.name)
+        state = self.floor.bill_print_state(doc.name)
+        self.assertTrue(state["is_reprint"])
+        self.assertTrue(state["requires_reason"])
+        self.assertEqual(state["next_print_number"], 2)
+        self.assertEqual(state["approval"], "self")
+        self.assertEqual({r["code"] for r in state["reasons"]}, {"GUEST_REQUEST", "PRINTER_JAM"})
+        self.h.frappe.session.user = "cashier@example.com"
+        self.assertEqual(self.floor.bill_print_state(doc.name)["approval"], "manager")
+        self._add_rule("transfer_check", "URY Manager")
+        self.h.frappe.session.user = "manager@example.com"
+        self.assertEqual(self.floor.bill_print_state(doc.name)["approval"], "manager")
+
+    def test_bill_print_state_denies_other_branch_before_reading_history(self):
+        from ury.ury_pos import guest_check
+
+        doc = self.h.add_invoice(branch=self.h.branch_2)
+        with patch.object(FakeDoc, "check_permission", autospec=True) as permission, patch.object(
+            guest_check, "delivery_history", wraps=guest_check.delivery_history
+        ) as history:
+            with self.assertRaises(PermissionError_):
+                self.floor.bill_print_state(doc.name)
+            permission.assert_called_once_with(doc, "read")
+            history.assert_not_called()
+
+    def test_bill_print_state_denies_out_of_scope_split_before_reading_history(self):
+        from ury.ury_pos import guest_check
+
+        doc = self.h.add_invoice(custom_split_from="OTHER-CHECK")
+        with patch.object(FakeDoc, "check_permission", autospec=True) as permission, patch.object(
+            self.order, "_enforce_order_access", side_effect=PermissionError_("Split access denied")
+        ), patch.object(guest_check, "delivery_history", wraps=guest_check.delivery_history) as history:
+            with self.assertRaisesRegex(PermissionError_, "Split access denied"):
+                self.floor.bill_print_state(doc.name)
+            permission.assert_called_once_with(doc, "read")
+            history.assert_not_called()
+
+    def test_bill_print_state_approval_matches_free_print_limit(self):
+        self.h.frappe.session.user = "cashier@example.com"
+        for free, approval in ((0, "manager"), (2, "none")):
+            with self.subTest(free=free):
+                doc = self.h.add_invoice(f"LIMIT-{free}")
+                self.h.profiles[doc.pos_profile].custom_max_free_bill_prints = free
+                if free == 2:
+                    self.floor.authorize_and_count_bill_print(doc.name)
+                state = self.floor.bill_print_state(doc.name)
+                if free == 0:
+                    with self.assertRaises(PermissionError_):
+                        self.floor.authorize_and_count_bill_print(doc.name, reason="GUEST_REQUEST")
+                else:
+                    self.assertIsNone(self.floor.authorize_and_count_bill_print(doc.name)["approver"])
+                self.assertEqual(state["approval"], approval)
+
+    def test_bill_print_state_approval_matches_cashier_policy(self):
+        user = self.h.frappe.session.user = "cashier@example.com"
+        self._add_rule("reprint_bill", "URY Cashier")
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed):
+                doc = self.h.add_invoice(f"POLICY-{allowed}")
+                self.h.rules[0].may_perform = int(allowed)
+                self.floor.authorize_and_count_bill_print(doc.name)
+                state = self.floor.bill_print_state(doc.name)
+                if allowed:
+                    result = self.floor.authorize_and_count_bill_print(doc.name, reason="GUEST_REQUEST")
+                    self.assertEqual(result["approver"], user)
+                    self.assertEqual(state["approval"], "self")
+                else:
+                    with self.assertRaisesRegex(PermissionError_, "POS-AUTH-REQUIRED"):
+                        self.floor.authorize_and_count_bill_print(doc.name, reason="GUEST_REQUEST")
+                    self.assertEqual(state["approval"], "manager")
+
+    def test_bill_print_state_uses_network_printer_fallback_profile(self):
+        self.h.frappe.session.user = "cashier@example.com"
+        doc = self.h.add_invoice(pos_profile=None)
+        self.h.profiles["Main Till"].custom_max_free_bill_prints = 0
+        self._add_rule("reprint_bill", "URY Cashier", may_perform=1)
+        self.h.rules[0].pos_profile = "Main Till"
+        with self.assertRaisesRegex(ValidationError, "POS-REASON-REQUIRED"):
+            self.ury_print.select_network_printer("Main Till", doc.name)
+        state = self.floor.bill_print_state(doc.name, pos_profile="Main Till")
+        self.assertTrue(state["requires_reason"])
+        self.assertEqual(state["approval"], "self")
+        doc.pos_profile = "Main Till"
+        self.assertEqual(self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till"), state)
+
+    def test_bill_print_state_rejects_out_of_scope_fallback(self):
+        doc = self.h.add_invoice(pos_profile=None)
+        with self.assertRaises(PermissionError_):
+            self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till")
+        def check_read(target, permission):
+            if target is self.h.profiles["Main Till"] and permission == "read":
+                raise PermissionError_("Profile read denied")
+
+        with patch.object(FakeDoc, "check_permission", check_read):
+            with self.assertRaisesRegex(PermissionError_, "Profile read denied"):
+                self.floor.bill_print_state(doc.name, pos_profile="Main Till")
+
+    def test_bill_print_state_has_no_side_effects(self):
+        doc = self.h.add_invoice(invoice_printed=1, custom_bill_print_count=3)
+        for _ in range(2):
+            state = self.floor.bill_print_state(doc.name)
+            self.assertTrue(state["printed"])
+            self.assertTrue(state["requires_reason"])
+            self.assertEqual(state["next_print_number"], 4)
+        self.assertEqual(self.h.deliveries, [])
+        self.assertEqual(doc.custom_bill_print_count, 3)
+
+    def test_state_and_gate_agree(self):
+        from ury.ury_pos.guest_check import bill_digest
+
+        for free, delivered, pending in ((0, 0, 0), (1, 0, 1), (2, 1, 0), (2, 2, 0), (3, 0, 2)):
+            with self.subTest(free=free, delivered=delivered, pending=pending):
+                doc = self.h.add_invoice(f"INV-{free}-{delivered}-{pending}")
+                self.h.profiles[doc.pos_profile].custom_max_free_bill_prints = free
+                for flag in [1] * delivered + [0] * pending:
+                    self.h.deliveries.append(FakeDoc(invoice=doc.name, financial_digest=bill_digest(doc),
+                                                     delivered=flag, copies_represented=1))
+                state = self.floor.bill_print_state(doc.name)
+                try:
+                    self.floor.authorize_and_count_bill_print(doc.name)
+                except ValidationError as exc:
+                    self.assertIn("[POS-REASON-REQUIRED]", str(exc))
+                    self.assertTrue(state["requires_reason"])
+                else:
+                    self.assertFalse(state["requires_reason"])
+
     def _add_rule(self, privilege, role, may_perform=0, may_authorise=0, requires_reason=0):
         self.h.rules.append(
             FakeDoc(
@@ -1492,6 +1631,7 @@ class TestFloorPrivilegedActions(unittest.TestCase):
             reason="GUEST_REQUEST",
         )
         self.ury_print.select_network_printer("Main Till", "INV-1", approval_token=tok, reason="GUEST_REQUEST")
+        self.assertEqual(self.h.override.consumed[-1]["claim"], self.h.override.tokens[tok]["claim"])
         self.assertEqual(inv.custom_bill_print_count, 2)
         meta = self.h.printer_calls[-1]["extra_metadata"]
         self.assertTrue(meta.get("is_reprint"))

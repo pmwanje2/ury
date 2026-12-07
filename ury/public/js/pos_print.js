@@ -13,7 +13,7 @@ async function printDeskQzInvoice(invoice, profile, safePrintFormat, configuredL
         const receipt = await import('/assets/ury/js/receipt-delivery.js');
         const post = (method, args) => frappe.call({ method, args, silent: true });
         await receipt.dispatchReceipt(post, {
-            invoice, print_format: safePrintFormat, letterhead: configuredLetterHead,
+            invoice, pos_profile: profile.name, print_format: safePrintFormat, letterhead: configuredLetterHead,
         }, html => signing.runSignedQz(qz, post, async () => {
             await signing.connectQz(qz, async () => {
                 const { message } = await frappe.call({ method: "ury.ury.api.ury_print.qz_certificate" });

@@ -209,7 +209,7 @@ export async function printOrder({
   }
   if (!skipStatusUpdate) {
     const receipt = await prepareReceipt(receiptRequest, {
-      invoice: orderId, print_format: format, letterhead: letter_head,
+      invoice: orderId, pos_profile: name, print_format: format, letterhead: letter_head,
       approval_token: approvalToken, reason, reason_note: reasonNote,
     });
     if (receipt.delivered) return print_type === 'qz' ? 'qz' : 'socket';

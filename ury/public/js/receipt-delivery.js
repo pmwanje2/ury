@@ -11,8 +11,10 @@ function requestId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-export async function prepareReceipt(post, args) {
-  const { message } = await post(api + 'prepare_receipt_delivery', { ...args, request_id: requestId() });
+export async function prepareReceipt(post, { pos_profile, ...args }) {
+  const { message } = await post(api + 'prepare_receipt_delivery', {
+    ...args, ...(pos_profile ? { pos_profile } : {}), request_id: requestId(),
+  });
   if (!message?.delivery_id || !message.html || !message.invoice_revision) {
     throw new Error('Receipt authorization was unavailable.');
   }

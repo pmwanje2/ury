@@ -729,6 +729,17 @@ def _invoice_item_shares(invoice):
     ).get("share") for row in invoice.items}
 
 
+def check_pos_invoice_read_scope(invoice):
+    user_branch = getBranch()
+    if invoice.branch and user_branch and invoice.branch != user_branch:
+        frappe.throw(frappe._("Not permitted to view orders outside your active branch"), frappe.PermissionError)
+
+    from ury.ury.doctype.ury_order.ury_order import check_split_target_access
+
+    check_split_target_access(invoice, "read")
+    return user_branch
+
+
 @frappe.whitelist()
 def get_split_group(invoice):
     pos_invoice = frappe.get_doc("POS Invoice", invoice)
@@ -736,13 +747,7 @@ def get_split_group(invoice):
     if not frappe.has_permission("POS Invoice", "read", doc=pos_invoice):
         frappe.throw(frappe._("Not permitted to view this order"), frappe.PermissionError)
         
-    user_branch = getBranch()
-    if pos_invoice.branch and user_branch and pos_invoice.branch != user_branch:
-        frappe.throw(frappe._("Not permitted to view orders outside your active branch"), frappe.PermissionError)
-
-    from ury.ury.doctype.ury_order.ury_order import check_split_target_access
-
-    check_split_target_access(pos_invoice, "read")
+    user_branch = check_pos_invoice_read_scope(pos_invoice)
     group = pos_invoice.custom_split_group
     if not group:
         split_from = frappe.db.get_value("POS Invoice", invoice, "custom_split_from")
@@ -820,6 +825,8 @@ def get_split_group(invoice):
         if inv.name != invoice:
             try:
                 member = frappe.get_doc("POS Invoice", inv.name)
+                from ury.ury.doctype.ury_order.ury_order import check_split_target_access
+
                 check_split_target_access(member, "read")
             except _permission_error_types():
                 frappe.clear_last_message()
@@ -1644,13 +1651,7 @@ def getPosInvoiceItems(invoice):
     if not frappe.has_permission("POS Invoice", "read", doc=orderdItems):
         frappe.throw(frappe._("Not permitted to view this order"), frappe.PermissionError)
         
-    user_branch = getBranch()
-    if orderdItems.branch and user_branch and orderdItems.branch != user_branch:
-        frappe.throw(frappe._("Not permitted to view orders outside your active branch"), frappe.PermissionError)
-
-    from ury.ury.doctype.ury_order.ury_order import check_split_target_access
-
-    check_split_target_access(orderdItems, "read")
+    check_pos_invoice_read_scope(orderdItems)
     shares = _invoice_item_shares(orderdItems)
     posItems = orderdItems.items
     for items in posItems:

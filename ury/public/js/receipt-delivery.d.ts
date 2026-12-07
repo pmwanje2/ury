@@ -1,5 +1,5 @@
 type Post = (path: string, args: Record<string, unknown>) => Promise<{ message: unknown }>;
-type ReceiptArgs = { invoice: string; print_format?: string | null; letterhead?: string | null;
+type ReceiptArgs = { invoice: string; pos_profile?: string; print_format?: string | null; letterhead?: string | null;
   approval_token?: string; reason?: string; reason_note?: string };
 interface Delivery {
   delivery_id: string;
