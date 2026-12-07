@@ -777,6 +777,29 @@ async function withdrawTillA() {
   expect(usePOSStore.getState().posProfile).toBeNull();
 }
 
+test('initialization reports a failed profile read after the live lookup withdrew the till', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  await withdrawTillA();
+  expect(usePOSStore.getState().requiresOutletSelection).toBe(true);
+
+  const full = 'ury.ury_pos.api.getPosProfileFull';
+  const read = client.call.get.getMockImplementation()!;
+  client.call.get.mockClear();
+  vi.mocked(fetch).mockClear();
+  await client.call.get.withImplementation(async (method, params) => {
+    if (method === full) throw Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+    return read(method, params);
+  }, () => usePOSStore.getState().initializeApp());
+
+  expect(fetch).toHaveBeenCalledWith('/api/method/ury.ury_pos.outlet_context.get_available_outlets', expect.anything());
+  expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
+  const { posProfile, error, isInitializing } = usePOSStore.getState();
+  expect(isInitializing).toBe(false);
+  expect(posProfile).toBeNull();
+  expect(error).toBeTruthy();
+});
+
 test('an offline-disabled till keeps its matching startup Cash tender when a scoped retry would return 503', async () => {
   const openingKey = `ury_offline_opening:${cashier}`;
   sessionStorage.setItem(openingKey, 'previous offline opening');
