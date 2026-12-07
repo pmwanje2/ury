@@ -183,6 +183,7 @@ export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   /** One configured void reason per line. Absent on sites without the field. */
   custom_workstation_layout?: string | null;
   custom_void_reasons?: string | null;
+  floor_pin_login?: boolean;
   /** Roles exempt from floor-tablet sign-out (POS Profile.custom_floor_stay_signed_in_roles). */
   custom_floor_stay_signed_in_roles?: Array<{ role: string }>;
   offline_tender_limit?: number;

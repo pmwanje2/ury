@@ -17,6 +17,7 @@ const FLOOR_HOME = '/pos';
 const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customerGroups', 'territories'];
 
 export interface FloorPadContext {
+  floor_pin_login?: boolean;
   central_login?: boolean;
   policy_error?: boolean;
   idp_logout_url: string | null;

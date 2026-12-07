@@ -73,6 +73,8 @@ const Header = () => {
   const [showTillCash, setShowTillCash] = useState(false);
   const { openDialog, canManagePins } = useApprovalPin();
   const [showShiftReport, setShowShiftReport] = useState(false);
+  const floorPad = getFloorPad();
+  const pairingAvailable = canManagePins && posProfile?.floor_pin_login === true && !floorPad.central_login;
   const posProfileName = posProfile?.name;
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
   const {data} = useBusinessDateRefresh(posProfileName, posProfile?.branch, true, applyShiftSnapshot);
@@ -414,26 +416,26 @@ const Header = () => {
                     <RefreshCw className="w-4 h-4 me-3" />
                     {t('header.clear_cache')}
                   </Button>
-                  {canManagePins && getFloorPad().paired && user && <UnpairDeviceButton user={user.name} />}
+                  {canManagePins && floorPad.paired && user && <UnpairDeviceButton user={user.name} />}
+                  {pairingAvailable && (
+                    <Button
+                      variant="ghost"
+                      className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
+                      onClick={() => { setShowUserMenu(false); setShowPairTablet(true); }}
+                    >
+                      <Monitor className="w-4 h-4 me-3" />
+                      {t('header.pair_tablet')}
+                    </Button>
+                  )}
                   {canManagePins && (
-                    <>
-                      <Button
-                        variant="ghost"
-                        className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
-                        onClick={() => { setShowUserMenu(false); setShowPairTablet(true); }}
-                      >
-                        <Monitor className="w-4 h-4 me-3" />
-                        {t('header.pair_tablet')}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
-                        onClick={() => { setShowUserMenu(false); setShowStaffPins(true); }}
-                      >
-                        <User className="w-4 h-4 me-3" />
-                        {t('header.staff_pins')}
-                      </Button>
-                    </>
+                    <Button
+                      variant="ghost"
+                      className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
+                      onClick={() => { setShowUserMenu(false); setShowStaffPins(true); }}
+                    >
+                      <User className="w-4 h-4 me-3" />
+                      {t('header.staff_pins')}
+                    </Button>
                   )}
                   <Button
                     variant="ghost"
@@ -465,7 +467,7 @@ const Header = () => {
     {canManagePins && posProfileName && (
       <>
         {showStaffPins && <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open onOpenChange={setShowStaffPins} />}
-        <PairTabletDialog open={showPairTablet} onOpenChange={setShowPairTablet} posProfile={posProfileName} />
+        <PairTabletDialog pairingAvailable={pairingAvailable} open={showPairTablet} onOpenChange={setShowPairTablet} posProfile={posProfileName} />
       </>
     )}
     </>

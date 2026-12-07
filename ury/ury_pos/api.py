@@ -1534,8 +1534,16 @@ def getPosProfileFull(pos_profile):
     from ury.ury_pos.covers import covers_config
     from ury.ury.print_format.thermal_layout import profile_fields, resolve_thermal_print_config
 
+    floor_pin_login = False
+    if profile.get("custom_floor_pin_login"):
+        from ury.login_policy import central_login_policy
+        from ury.ury_pos.floor_pin import floor_pin_available
+
+        floor_pin_login = floor_pin_available(profile, central_login=central_login_policy() is not False)
+
     return {
         "name": profile.name,
+        "floor_pin_login": floor_pin_login,
         **profile_fields(resolve_thermal_print_config(pos_profile=profile)),
         **covers_config(profile),
         "owner": profile.owner,
