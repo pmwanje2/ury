@@ -25,7 +25,7 @@ export async function printOrder({
   const format = resolvePrintFormat({ custom_merged_pos_invoice: null }, printFormat || print_format)
 
   if (print_type === 'qz') {
-    await dispatchReceipt(call.post, { invoice: orderId, print_format: format, letterhead: letter_head },
+    await dispatchReceipt(call.post, { invoice: orderId, pos_profile: name, print_format: format, letterhead: letter_head },
       html => printWithQz(qz_host || 'localhost', html, printer));
     return 'qz'
   }

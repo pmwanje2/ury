@@ -74,28 +74,40 @@ def matches_legacy_network_snapshot(doc, digest):
     return hashlib.sha256(json.dumps(snapshot, default=str).encode()).hexdigest() == digest
 
 
-def delivery_history(invoice, digest):
+def delivery_history(invoice, digest, *, for_update=True):
     import frappe
 
-    # Current read under the invoice lock, including concurrent tills' commits.
-    return frappe.db.get_all(
-        "URY Receipt Delivery", filters={"invoice": invoice, "financial_digest": digest},
-        fields=["delivered", "copies_represented"], run=False,
-    ).for_update().run(as_dict=True)
+    filters = {"invoice": invoice, "financial_digest": digest}
+    fields = ["delivered", "copies_represented"]
+    if for_update:
+        # The gate needs a current read under the invoice lock across tills.
+        return frappe.db.get_all(
+            "URY Receipt Delivery", filters=filters, fields=fields, run=False,
+        ).for_update().run(as_dict=True)
+    return frappe.db.get_all("URY Receipt Delivery", filters=filters, fields=fields)
+
+
+
+def legacy_print_count(doc, *, for_update):
+    import frappe
+
+    if not doc.get("invoice_printed"):
+        return 0
+    if frappe.db.get_value(
+        "URY Receipt Delivery", {"invoice": doc.name, "delivered": 1, "financial_digest": ["is", "set"]},
+        "name", for_update=for_update,
+    ):
+        return 0
+    return max(1, int(doc.get("custom_bill_print_count") or 0))
 
 
 def remember_legacy_print(doc):
     """Anchor a pre-upgrade printed bill before its first edit or authorization."""
     import frappe
 
-    if not doc.get("invoice_printed"):
+    count = legacy_print_count(doc, for_update=True)
+    if not count:
         return
-    if frappe.db.get_value(
-        "URY Receipt Delivery", {"invoice": doc.name, "delivered": 1, "financial_digest": ["is", "set"]},
-        "name", for_update=True,
-    ):
-        return
-    count = max(1, int(doc.get("custom_bill_print_count") or 0))
     frappe.get_doc({
         "doctype": "URY Receipt Delivery", "invoice": doc.name, "financial_digest": bill_digest(doc),
         "print_number": count, "copies_represented": count, "delivered": 1,
@@ -117,3 +129,25 @@ def refresh_print_state(doc, method=None):
             doc.custom_bill_print_count = 1
         doc.invoice_printed = 0
         doc.custom_printing_time = None
+
+
+def print_required_for_settlement(doc) -> bool:
+    import frappe
+
+    if not doc.restaurant_table:
+        return False
+
+    pos_profile = getattr(doc, "pos_profile", None)
+    if pos_profile:
+        enable_pwp = frappe.db.get_value(
+            "POS Profile", pos_profile, "custom_enable_payment_without_printing"
+        )
+        if enable_pwp:
+            return False
+
+    invoice_printed = frappe.db.get_value("POS Invoice", doc.name, "invoice_printed") or 0
+
+    before = doc.get_doc_before_save()
+    return not invoice_printed or bool(
+        before and not is_settling(doc) and bill_contents(before) != bill_contents(doc)
+    )

@@ -26,7 +26,7 @@ export async function printOrder({ orderId, posProfile, printFormat }: PrintOrde
     return 'network';
   }
 
-  const receipt = await prepareReceipt(call.post, { invoice: orderId, print_format: format, letterhead: letter_head });
+  const receipt = await prepareReceipt(call.post, { invoice: orderId, pos_profile: name, print_format: format, letterhead: letter_head });
   if (!receipt.delivered) {
     if (print_type === 'qz') {
       await printWithQz(qz_host || 'localhost', receipt.html, printer);
