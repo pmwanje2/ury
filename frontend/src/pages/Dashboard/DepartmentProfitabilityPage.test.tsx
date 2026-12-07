@@ -134,9 +134,9 @@ describe('DepartmentProfitabilityPage', () => {
     await waitFor(() => expect(screen.getByTestId('profitability-empty')).toBeInTheDocument());
   });
 
-  it('renders a populated state with cost columns for an authorized role', async () => {
+  it.each([['Finance'], ['URY Manager', 'URY Cashier']].map(roles => ({ roles })))('renders cost columns for $roles', async ({ roles }) => {
     mockedGetLoggedUser.mockResolvedValue('finance@ury.test');
-    mockedGetUserRoles.mockResolvedValue({ roles: ['Finance'], full_name: 'Finance User' });
+    mockedGetUserRoles.mockResolvedValue({ roles, full_name: 'Report User' });
     mockedGetProfitability.mockResolvedValue(populatedProfitability);
     mockedGetPlanVsActual.mockResolvedValue(emptyPlan);
 
@@ -180,7 +180,7 @@ describe('DepartmentProfitabilityPage', () => {
 
     await waitFor(() => expect(screen.getByTestId('profitability-reason')).toBeInTheDocument());
     expect(screen.getByTestId('profitability-reason')).toHaveTextContent(
-      'Theoretical cost only — no stock has been posted to ERPNext for this item yet.',
+      'Theoretical cost only — no stock has been posted to stock for this item yet.',
     );
     expect(screen.queryByText('UNATTRIBUTED_COST')).not.toBeInTheDocument();
   });
@@ -200,7 +200,7 @@ describe('DepartmentProfitabilityPage', () => {
     // report-level banner (every row shares the same reason) and once in
     // the row's own Reason cell -- both are expected, not a duplicate bug.
     expect(
-      table.getAllByText('Theoretical cost only — no stock has been posted to ERPNext for this item yet.'),
+      table.getAllByText('Theoretical cost only — no stock has been posted to stock for this item yet.'),
     ).toHaveLength(2);
   });
 
@@ -230,7 +230,7 @@ describe('DepartmentProfitabilityPage', () => {
 
   it('denies access outright for Cashier/Captain roles without calling the backend', async () => {
     mockedGetLoggedUser.mockResolvedValue('cashier@ury.test');
-    mockedGetUserRoles.mockResolvedValue({ roles: ['Cashier'], full_name: 'Cashier User' });
+    mockedGetUserRoles.mockResolvedValue({ roles: ['URY Cashier'], full_name: 'Cashier User' });
 
     render(<DepartmentProfitabilityPage />);
 
