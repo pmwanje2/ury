@@ -1000,6 +1000,46 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         doc.pos_profile = "Main Till"
         self.assertEqual(self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till"), state)
 
+    def test_network_jobs_carry_the_authorized_till_into_tracking(self):
+        for route in ("direct", "selected"):
+            with self.subTest(route=route):
+                doc = self.h.add_invoice("INV-" + route, pos_profile=None)
+                if route == "direct":
+                    self.ury_print.network_printing("POS Invoice", doc.name, "Printer", pos_profile="Main Till")
+                else:
+                    with patch.object(self.ury_print, "_bill_printers", return_value=["Front", "Back"]):
+                        self.ury_print.select_network_printer("Main Till", doc.name)
+                jobs = [job for job in self.h.printer_calls if job["name"] == doc.name]
+                self.assertEqual(len(jobs), 1 if route == "direct" else 2)
+                for job in jobs:
+                    self.assertEqual(job["extra_metadata"].get("pos_profile"), "Main Till")
+                self.assertEqual(doc.custom_bill_print_count, 1)
+
+    def test_profileless_socket_and_qz_reprint_use_the_authorized_till(self):
+        self.h.profiles["Main Till"].custom_max_free_bill_prints = 2
+        for route in ("socket", "qz"):
+            with self.subTest(route=route):
+                doc = self.h.add_invoice("INV-" + route, pos_profile=None)
+                self.ury_print.select_network_printer("Main Till", doc.name)
+                if route == "socket":
+                    self.ury_print.print_pos_page("POS Invoice", doc.name, None, pos_profile="Main Till")
+                else:
+                    self.ury_print.qz_print_update(doc.name, pos_profile="Main Till")
+                self.assertEqual(doc.custom_bill_print_count, 2)
+
+    def test_profileless_socket_and_qz_print_check_fallback_access_before_recording(self):
+        doc = self.h.add_invoice(pos_profile=None)
+        for endpoint, args in ((self.ury_print.print_pos_page, ("POS Invoice", doc.name, None)),
+                               (self.ury_print.qz_print_update, (doc.name,))):
+            with self.subTest(endpoint=endpoint.__name__, denial="branch"), self.assertRaises(PermissionError_):
+                endpoint(*args, pos_profile="Rooftop Till")
+            with patch("ury.ury_pos.outlet_context.assert_outlet_access", side_effect=PermissionError_("Outlet denied")):
+                with self.subTest(endpoint=endpoint.__name__, denial="access"), self.assertRaisesRegex(PermissionError_, "Outlet denied"):
+                    endpoint(*args, pos_profile="Main Till")
+        self.assertEqual(doc.custom_bill_print_count, 0)
+        self.assertFalse(self.h.deliveries)
+        self.h.frappe.publish_realtime.assert_not_called()
+
     def test_direct_network_reprint_uses_profileless_invoices_selected_till(self):
         doc = self.h.add_invoice(pos_profile=None)
         till = "Main Till"
