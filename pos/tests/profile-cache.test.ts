@@ -937,7 +937,10 @@ test('the mounted guard keeps the mandatory picker when the cashier has no selec
   expect(screen.queryByText('Cashier workspace')).toBeNull();
 });
 
-test('a fresh-tab cashier can retry a failed picker selection and retry again after a second 503', async () => {
+test.each([
+  ['Service Unavailable', 'Service Unavailable'],
+  ['', 'Failed to fetch POS profile'],
+])('a fresh-tab cashier sees "%s" or its fallback after a second 503 and can retry again', async (message, expectedAlert) => {
   const outlets = ['Till A', 'Till B'].map(name => ({
     ...selection(name), has_open_shift: false, open_entry: null,
   }));
@@ -948,7 +951,7 @@ test('a fresh-tab cashier can retry a failed picker selection and retry again af
 
   mockOutletReads();
   const full = 'ury.ury_pos.api.getPosProfileFull';
-  const unavailable = Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+  const unavailable = Object.assign(new Error(message), { httpStatus: 503 });
   const user = userEvent.setup();
   client.call.get.mockRejectedValueOnce(unavailable);
   await user.click(till);
@@ -956,6 +959,7 @@ test('a fresh-tab cashier can retry a failed picker selection and retry again af
   expect(client.call.get).toHaveBeenCalledWith(full, { pos_profile: 'Till A' });
   const retry = await screen.findByRole('button', { name: 'Retry' });
   expect(retry).toBeEnabled();
+  expect(screen.getByRole('alert')).toHaveTextContent(expectedAlert);
   expect(usePOSStore.getState().isInitializing).toBe(false);
 
   const outletList = deferred<{ message: [] }>();
@@ -972,6 +976,7 @@ test('a fresh-tab cashier can retry a failed picker selection and retry again af
   });
   const nextRetry = screen.getByRole('button', { name: 'Retry' });
   await vi.waitFor(() => expect(nextRetry).toBeEnabled());
+  expect(screen.getByRole('alert')).toHaveTextContent(expectedAlert);
 
   client.call.get.mockClear();
   await user.click(nextRetry);
