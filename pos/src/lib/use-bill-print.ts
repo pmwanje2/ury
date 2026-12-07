@@ -2,7 +2,8 @@ import { isLinkDown } from '@ury/core';
 import { showToast } from '@ury/ui';
 import { t } from '../i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { billPrintLabel, fetchBillPrintState, printBillGuarded, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
+import { billPrintLabel, fetchBillPrintState, printBillGuarded, trackedBillStatus, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
+import { billJobKey, pendingJobs, replaceJobs } from './pending-bill-jobs';
 import type { ManagerApprovalProps, SelfApprovalProps } from '../components/ManagerApproval';
 
 export function useBillLabel(invoice?: string | null, profile?: string, revision?: unknown) {
@@ -19,8 +20,8 @@ export function useBillLabel(invoice?: string | null, profile?: string, revision
   return billPrintLabel(label?.invoice === invoice && label?.profile === profile ? label?.state : undefined);
 }
 
-export function useBillPrint(scope: unknown, profile?: string) {
-  const session = useMemo(() => ({active: false}), [scope, profile]);
+export function useBillPrint(scope: unknown, profile?: string, cashier?: string | null) {
+  const session = useMemo(() => ({active: false}), [scope, profile, cashier]);
   const locked = useRef(false);
   const cancel = useRef<(() => void) | undefined>(undefined);
   const [dialog, setDialog] = useState<ManagerApprovalProps | SelfApprovalProps | null>(null);
@@ -36,7 +37,20 @@ export function useBillPrint(scope: unknown, profile?: string) {
   async function print(params: BillPrintParams, confirmQueued?: (jobs: string[]) => Promise<boolean>) {
     if (locked.current || !session.active) return false;
     locked.current = true;
+    const key = billJobKey(params.orderId, params.posProfile.name, cashier);
+    const reservation: string[] = [];
     try {
+      const existing = pendingJobs(key);
+      if (existing) {
+        const status = existing.length ? await trackedBillStatus(params.orderId, params.posProfile.name, existing) : 'pending';
+        if (!session.active || pendingJobs(key) !== existing) return false;
+        if (status !== 'pending') replaceJobs(key, existing);
+        if (status === 'delivered') { setRevision(n => n + 1); return true; }
+        showToast.info(t(status === 'failed' ? 'payment.bill_job_failed' :
+          status === 'superseded' ? 'payment.bill_superseded' : 'payment.bill_pending'));
+        return false;
+      }
+      replaceJobs(key, undefined, reservation);
       const printed = await printBillGuarded(params, request => new Promise(resolve => {
         const dismiss = () => finish(null);
         function finish(value: BillApproval | null) {
@@ -57,18 +71,25 @@ export function useBillPrint(scope: unknown, profile?: string) {
           : {...common, approverMode: 'manager', onApproved: result => finish({
               approvalToken: result.token, reason: result.reason, reasonNote: result.note,
             })});
-      }), () => session.active);
-      if (typeof printed === 'object' && !confirmQueued) {
-        showToast.info(t('payment.bill_pending'));
-        return false;
+      }), () => session.active && pendingJobs(key) === reservation);
+      let delivered: boolean;
+      if (typeof printed === 'object') {
+        if (!replaceJobs(key, reservation, printed.pendingJobs) || !session.active) return false;
+        if (!confirmQueued) {
+          showToast.info(t('payment.bill_pending'));
+          return false;
+        }
+        delivered = await confirmQueued(printed.pendingJobs);
+      } else {
+        delivered = printed && pendingJobs(key) === reservation;
       }
-      const delivered = typeof printed === 'object' ? await confirmQueued!(printed.pendingJobs) : printed;
       if (delivered && session.active) setRevision(n => n + 1);
       return delivered && session.active;
     } catch (error) {
       if (!session.active) return false;
       throw error;
     } finally {
+      replaceJobs(key, reservation);
       locked.current = false;
     }
   }

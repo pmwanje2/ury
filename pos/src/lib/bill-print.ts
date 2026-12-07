@@ -80,8 +80,8 @@ export async function printBillGuarded(params: BillPrintParams,
     }
     try {
       const receipt = await printOrder({...params, ...approval});
-      if (!current()) return false;
-      return typeof receipt === 'object' ? receipt : true;
+      // A tracked job already exists even when the initiating view has closed.
+      return typeof receipt === 'object' ? receipt : current();
     } catch (error) {
       if (retry) throw error;
       const message = error instanceof Error ? error.message : '';
@@ -93,13 +93,20 @@ export async function printBillGuarded(params: BillPrintParams,
 
 
 export async function trackedBillStatus(invoice: string, profile: string, jobs: string[]) {
-  const policy = await fetchBillPrintState(invoice, profile);
-  if (policy.settle_requires_print === false && policy.printed === true) return 'delivered';
+  type Job = {status: string; delivery_outcome?: 'delivered' | 'pending' | 'superseded'};
   const statuses = await Promise.all(jobs.map(async print_job_id => {
-    const {message} = await call.get<{message: {status: string; print_job?: {status: string}}}>(
-      'ury.ury.api.ury_print.get_print_job_status', {print_job_id});
-    return message?.status === 'Success' ? message.print_job?.status : undefined;
+    const {message} = await call.get<{message: {status: string; print_job?: Job}}>(
+      'ury.ury.api.ury_print.get_print_job_status', {print_job_id, invoice});
+    const job = message?.status === 'Success' ? message.print_job : undefined;
+    if (job?.status === 'FAILED' || job?.status === 'CANCELED') return 'failed';
+    return job?.status === 'COMPLETED' ? job.delivery_outcome ?? 'pending' : 'pending';
   }));
-  return statuses.length && statuses.every(status => status === 'FAILED' || status === 'CANCELED')
-    ? 'failed' : 'pending';
+  // Selected printers share one receipt delivery. One confirmed copy satisfies the bill.
+  if (statuses.includes('delivered')) {
+    const policy = await fetchBillPrintState(invoice, profile);
+    if (policy.settle_requires_print === false && policy.printed === true) return 'delivered';
+    if (policy.settle_requires_print === true) return 'superseded';
+  }
+  if (!statuses.length || statuses.includes('pending')) return 'pending';
+  return statuses.includes('superseded') ? 'superseded' : statuses.every(s => s === 'failed') ? 'failed' : 'pending';
 }

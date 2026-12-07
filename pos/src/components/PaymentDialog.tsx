@@ -768,7 +768,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   const recoveryOutbox = useOutbox(recovery || localIdentity ? paymentProfile : null, user);
   const tenderBlocked = recovery || !shift;
   const policy = useSettlementPrintState(invoice, posProfile);
-  const bill = useBillPrint(invoice, posProfile);
+  const bill = useBillPrint(invoice, posProfile, user?.name || cashier);
   const active = useRef(false);
   React.useLayoutEffect(() => {
     active.current = true;
@@ -793,7 +793,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   const queueOnly = unavailable && offlineEvidence && confirmedOpening() && canSettleOffline(paymentProfile, user) &&
     !!paymentProfile && !!tender && !allowanceAmount && !totalDiscount && !tipAmount && !overHaloTenders.length &&
     !isShort && !!resolveOfflineTender(paymentProfile, tender.mode_of_payment, totalTendered, tender.reference_no);
-  const guided = policy.status === 'required' && !tracked.jobs;
+  const guided = (policy.status === 'required' || tracked.terminal === 'superseded') && !tracked.jobs;
   const policyPending = !!tracked.jobs || (unavailable && !queueOnly) || policy.status === 'loading';
   const allowanceInvalid = allowanceAmount > 0 && (!activeAllowance || !activeAllowance.reservation ||
     allowanceAmount > Math.min(activeAllowance.covered_amount, balanceDue) || isShort);
@@ -1948,14 +1948,11 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
           </>}
           {tracked.jobs && <div role="status">
             {t('payment.bill_pending')}
-            <Button type="button" variant="outline" disabled={isProcessing} onClick={() => void printOnly(true)}>{t('payment.check_print_status')}</Button>
+            <Button type="button" variant="outline" disabled={isProcessing || !tracked.jobs.length} onClick={() => void printOnly(true)}>{t('payment.check_print_status')}</Button>
           </div>}
-          {tracked.failed && <>
-            <p role="alert">{t('payment.bill_job_failed')}</p>
-            <Button type="button" variant="outline" disabled={isProcessing || tenderBlocked} onClick={() => void printOnly()}>
-              {t('order.print_bill')}
-            </Button>
-          </>}
+          {tracked.terminal && <p role="alert">
+            {t(tracked.terminal === 'failed' ? 'payment.bill_job_failed' : 'payment.bill_superseded')}
+          </p>}
           {unavailable && !queueOnly && !tracked.jobs && <div role="alert">
             {t('order.print_state_unavailable')}
             <Button type="button" variant="outline" onClick={policy.refresh}>{t('payment.retry_policy')}</Button>

@@ -452,7 +452,7 @@ export default function CaptainOrder() {
   const canTransferTable = permissions?.transfer_table ?? false;
   const canTransferCaptain = permissions?.transfer_captain ?? false;
   const canPrintBill = permissions?.print_bill ?? false;
-  const bill = useBillPrint(invoiceId, posProfile?.name);
+  const bill = useBillPrint(invoiceId, posProfile?.name, user?.name);
   const printLabel = useBillLabel(canPrintBill ? invoiceId : null, posProfile?.name, bill.revision);
   const online = useOnline();
   const canSplitBill = online && Boolean(permissions?.split_bill);

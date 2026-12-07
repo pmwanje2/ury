@@ -372,10 +372,10 @@ def _delivery_response(delivery, prepared_html=None):
     }
 
 
-def _latest_delivery(invoice):
+def _latest_delivery(invoice, *, for_update=True):
     return frappe.db.get_value(
         "URY Receipt Delivery", {"invoice": invoice}, "name",
-        order_by="creation desc, name desc", for_update=True,
+        order_by="creation desc, name desc", for_update=for_update,
     )
 
 
@@ -384,18 +384,29 @@ def _require_latest_delivery(invoice, delivery_id):
         frappe.throw(_("This receipt was replaced. Use the latest receipt from the till."))
 
 
-def _claim_network_delivery(doc, delivery_id):
-    """Confirm a logical bill once, under the caller's invoice lock."""
+def _network_delivery_state(doc, delivery_id, *, for_update):
+    """Match this dispatch's receipt to the invoice snapshot, including after a later edit."""
     row = frappe.db.get_value(
         "URY Receipt Delivery", {"name": delivery_id, "invoice": doc.name},
-        ["delivered", "print_number", "financial_digest"], as_dict=True, for_update=True,
+        ["delivered", "print_number", "financial_digest"], as_dict=True, for_update=for_update,
     )
+    if not row or row.financial_digest != bill_digest(doc):
+        return "superseded", row
+    if row.delivered:
+        return "delivered", row
+    prior = max(doc.get("custom_bill_print_count") or 0, doc.get("invoice_printed") or 0)
+    if row.print_number != prior + 1 or _latest_delivery(doc.name, for_update=for_update) != delivery_id:
+        return "superseded", row
+    return "pending", row
+
+
+def _claim_network_delivery(doc, delivery_id):
+    """Confirm a logical bill once, under the caller's invoice lock."""
+    state, row = _network_delivery_state(doc, delivery_id, for_update=True)
     if row and row.delivered:
         return "already confirmed"
-    prior = max(doc.get("custom_bill_print_count") or 0, doc.get("invoice_printed") or 0)
-    if (not row or row.financial_digest != bill_digest(doc) or row.print_number != prior + 1
-            or _latest_delivery(doc.name) != delivery_id):
-        return "superseded"
+    if state == "superseded":
+        return state
     frappe.db.set_value("URY Receipt Delivery", delivery_id, "delivered", 1)
     frappe.db.set_value("POS Invoice", doc.name, "custom_bill_print_count", row.print_number, update_modified=False)
     return "confirmed"
@@ -709,7 +720,7 @@ def signature_promise(toSign=None):
 
 
 @frappe.whitelist()
-def get_print_job_status(print_job_id):
+def get_print_job_status(print_job_id, invoice=None):
     """Return the current metadata for a URY Print Job.
 
     The job is a Virtual DocType backed by JSON files. If the job is not
@@ -720,10 +731,18 @@ def get_print_job_status(print_job_id):
 
     try:
         doc = frappe.get_doc("URY Print Job", print_job_id)
-        return {
-            "status": "Success",
-            "print_job": doc.as_dict(),
-        }
+        job = doc.as_dict()
+        if invoice:
+            if doc.get("job_type") != "BILL" or doc.get("invoice") != invoice:
+                return {"status": "Failure", "message": _("Print job does not match this invoice.")}
+            if doc.get("status") == "COMPLETED" and doc.get("delivery_id"):
+                from ury.ury_pos.api import check_pos_invoice_read_scope
+
+                check = frappe.get_doc("POS Invoice", invoice)
+                check.check_permission("read")
+                check_pos_invoice_read_scope(check)
+                job["delivery_outcome"], _row = _network_delivery_state(check, doc.delivery_id, for_update=False)
+        return {"status": "Success", "print_job": job}
     except frappe.DoesNotExistError:
         return {
             "status": "Failure",

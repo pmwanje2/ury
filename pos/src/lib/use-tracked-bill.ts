@@ -1,13 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { trackedBillStatus } from './bill-print';
-
-// Keep a queued job available if the cashier closes and reopens this invoice.
-const queuedBills = new Map<string, string[]>();
+import { billJobKey, pendingJobs, replaceJobs, subscribeJobs } from './pending-bill-jobs';
 
 export function useTrackedBill(invoice: string, profile: string, cashier: string) {
-  const key = JSON.stringify([cashier, profile, invoice]);
-  const [jobs, setJobs] = useState(() => queuedBills.get(key));
-  const [failed, setFailed] = useState(false);
+  const key = billJobKey(invoice, profile, cashier);
+  const jobs = useSyncExternalStore(subscribeJobs, () => pendingJobs(key));
+  const [terminal, setTerminal] = useState<'failed' | 'superseded'>();
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -21,7 +19,7 @@ export function useTrackedBill(invoice: string, profile: string, cashier: string
       timer = setTimeout(() => { expired = true; resolve('pending'); }, 5000);
     });
     async function read() {
-      while (mounted.current && !expired) {
+      while (mounted.current && pendingJobs(key) === ids && !expired) {
         const status = await trackedBillStatus(invoice, profile, ids).catch(() => 'pending' as const);
         if (!poll || status !== 'pending') return status;
         await new Promise(resolve => setTimeout(resolve, 750));
@@ -30,25 +28,16 @@ export function useTrackedBill(invoice: string, profile: string, cashier: string
     }
     try {
       const status = await Promise.race([read(), deadline]);
-      if (!mounted.current || status === 'pending') return false;
-      setFailed(status === 'failed');
-      if (status === 'failed') return false;
-      clear();
-      return true;
+      if (!mounted.current || status === 'pending' || !replaceJobs(key, ids)) return false;
+      setTerminal(status === 'delivered' ? undefined : status);
+      return status === 'delivered';
     } finally { expired = true; clearTimeout(timer!); }
   }
 
-  function clear() {
-    queuedBills.delete(key);
-    setJobs(undefined);
-    setFailed(false);
-  }
-
+  function clear() { setTerminal(undefined); }
   async function confirmQueued(ids: string[]) {
-    queuedBills.set(key, ids);
-    setJobs(ids);
-    setFailed(false);
+    clear();
     return check(ids, true);
   }
-  return {jobs, failed, clear, confirmQueued, recheck: () => jobs ? check(jobs, false) : Promise.resolve(false)};
+  return {jobs, terminal, clear, confirmQueued, recheck: () => jobs?.length ? check(jobs, false) : Promise.resolve(false)};
 }

@@ -64,7 +64,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
   const [roomCounts, setRoomCounts] = useState<Record<string, number>>({});
 
   const [error, setError] = useState<string | null>(null);
-  const bill = useBillPrint(useMemo(() => ({tables, selectedRoom}), [tables, selectedRoom]), posProfile?.name);
+  const bill = useBillPrint(useMemo(() => ({tables, selectedRoom}), [tables, selectedRoom]), posProfile?.name, user?.name);
   const printLock = useRef(false);
   const [printingTable, setPrintingTable] = useState<string | null>(null);
   const [menuOpenForTable, setMenuOpenForTable] = useState<string | null>(null);

@@ -217,7 +217,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
   );
   const posStore = usePOSStore();
   const openInvoice = selectedOrder?.status === 'Draft' || selectedOrder?.status === 'Unbilled' ? selectedOrder.name : undefined;
-  const bill = useBillPrint(openInvoice, posStore.posProfile?.name);
+  const bill = useBillPrint(openInvoice, posStore.posProfile?.name, owner);
   const [deliveredBills, setDeliveredBills] = React.useState(0);
   const printLabel = useBillLabel(openInvoice, posStore.posProfile?.name, bill.revision + deliveredBills);
 
