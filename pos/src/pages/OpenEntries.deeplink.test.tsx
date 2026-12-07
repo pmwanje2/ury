@@ -100,8 +100,8 @@ it('clears the previous profile’s dialog while the new profile is loading', as
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it('preserves a manually opened dialog when an empty entry parameter is removed', async () => {
-  visit('');
+it.each(['', '%20%20'])('preserves a manually opened dialog when ?entry=%s is removed', async entry => {
+  visit(entry);
   const row = await screen.findByRole('row', { name: /cashier-1/ });
   fireEvent.click(within(row).getByRole('button', { name: 'common.close' }));
   const dialog = screen.getByRole('dialog', { name: targetId });
