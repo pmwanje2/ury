@@ -909,7 +909,8 @@ test('Retry restores Till A with Till B’s rejection when the first reconciliat
   await act(async () => pending.reject(Object.assign(new Error('Service Unavailable'), { httpStatus: 503 })));
 
   const retry = await screen.findByRole('button', { name: 'Retry' });
-  expect(usePOSStore.getState().error).toBeTruthy();
+  expect.soft(usePOSStore.getState().error).toBe('Service Unavailable');
+  expect(screen.getByRole('alert')).toHaveTextContent('Service Unavailable');
   expect(usePOSStore.getState().profileRetryTarget?.name).toBe('Till A');
   expect.soft(usePOSStore.getState().switchError).toBe(rejection);
   await user.click(retry);
