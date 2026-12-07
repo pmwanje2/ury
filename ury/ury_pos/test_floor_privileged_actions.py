@@ -907,7 +907,8 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         doc = self.h.add_invoice()
         self.h.frappe.session.user = "manager@example.com"
         with patch.object(FakeDoc, "check_permission", autospec=True) as permission:
-            first = self.floor.bill_print_state(doc.name)
+            first = self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till")
+            self.assertEqual(first["pos_profile"], doc.pos_profile)
             permission.assert_called_once_with(doc, "read")
         self.assertFalse(first["is_reprint"])
         self.assertFalse(first["requires_reason"])
@@ -993,6 +994,7 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "POS-REASON-REQUIRED"):
             self.ury_print.select_network_printer("Main Till", doc.name)
         state = self.floor.bill_print_state(doc.name, pos_profile="Main Till")
+        self.assertEqual(state["pos_profile"], "Main Till")
         self.assertTrue(state["requires_reason"])
         self.assertEqual(state["approval"], "self")
         doc.pos_profile = "Main Till"
