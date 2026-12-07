@@ -247,3 +247,35 @@ it.each(['current', 'stale', 'unavailable'])('handles a %s bill with a slow seco
     }
   } finally { vi.useRealTimers(); }
 });
+
+it('unlocks Close and retries policy when an expired print job triggers a stalled refresh', async () => {
+  const stalled = pending<ReturnType<typeof response>>();
+  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: ['expired-job']});
+  render(<PaymentDialog {...props} invoice="EXPIRED-REFRESH" />);
+  const submit = await guided();
+  const close = screen.getByRole('heading', {level: 2}).parentElement!.querySelector('button')!;
+  const refresh = vi.fn().mockReturnValueOnce(stalled.promise).mockResolvedValue(response(false));
+  vi.mocked(call.get).mockImplementation(async name => name === method ? refresh() :
+    {message: {status: 'Failure', code: 'JOB_NOT_FOUND'}});
+
+  vi.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(submit));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(close).toBeDisabled();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(close).toBeEnabled();
+    expect(submit).toBeDisabled();
+    expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+
+    await act(async () => fireEvent.click(screen.getByRole('button', {name: 'Retry'})));
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(submit).toBeEnabled();
+    expect(submit).toHaveTextContent(/Pay/);
+    await act(async () => stalled.resolve(response(true)));
+    expect(submit).toBeEnabled();
+    expect(submit).toHaveTextContent(/Pay/);
+    fireEvent.click(close);
+    expect(props.onClose).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
