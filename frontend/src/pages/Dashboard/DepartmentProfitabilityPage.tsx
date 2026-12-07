@@ -1,3 +1,4 @@
+import { canSeeCost, isProfitabilityDenied, resolveProfitabilityTier } from '../../lib/reportAccess';
 import React, { useEffect, useState } from 'react';
 import { formatFixedAmount } from '@ury/core';
 import { Page, PageHeader, Section, Panel, Spinner, Input, Button, Select, DatePicker, DataTable, type DataTableColumn } from '@ury/ui';
@@ -33,10 +34,6 @@ import { __ } from '../../i18n';
  * (`departmentStockService.listDepartments`).
  */
 
-const NO_ACCESS_ROLES = new Set(['Cashier', 'URY Cashier', 'Captain', 'URY Captain']);
-const QUANTITY_ONLY_ROLES = new Set(['Chef', 'URY Chef', 'Production', 'URY Production']);
-const FULL_ACCESS_ROLES = new Set(['Administrator', 'System Manager']);
-
 type LoadState = 'loading' | 'empty' | 'populated' | 'error' | 'denied';
 
 const useCurrentRoles = () => {
@@ -51,7 +48,7 @@ const useCurrentRoles = () => {
         return;
       }
       const { roles: userRoles } = await getUserRoles(email);
-      if (!cancelled) setRoles(userRoles);
+      if (!cancelled) setRoles(email === 'Administrator' ? ['Administrator'] : userRoles);
     })();
     return () => {
       cancelled = true;
@@ -78,9 +75,8 @@ export const DepartmentProfitabilityPage: React.FC = () => {
   const [state, setState] = useState<LoadState>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  const hasFullAccess = roles !== null && roles.some((r) => FULL_ACCESS_ROLES.has(r));
-  const isDenied = roles !== null && !hasFullAccess && roles.some((r) => NO_ACCESS_ROLES.has(r));
-  const canSeeCost = roles !== null && (hasFullAccess || !roles.some((r) => QUANTITY_ONLY_ROLES.has(r)));
+  const tier = resolveProfitabilityTier(roles ?? []);
+  const isDenied = isProfitabilityDenied(tier);
 
   const branch = selectedBranch !== 'all' ? selectedBranch : activeBranch?.id || '';
 
@@ -296,7 +292,7 @@ export const DepartmentProfitabilityPage: React.FC = () => {
                 render: (row) => (row.reason ? describeProfitabilityReason(row.reason) : '—'),
               });
             }
-            const costColumns: DataTableColumn<ProfitabilityRow>[] = canSeeCost
+            const costColumns: DataTableColumn<ProfitabilityRow>[] = canSeeCost(tier)
               ? [
                   { key: 'posted_cost', header: __('Posted Cost'), render: (row) => formatCurrency(row.posted_cost) },
                   { key: 'theoretical_cost', header: __('Theoretical Cost'), render: (row) => formatCurrency(row.theoretical_cost) },

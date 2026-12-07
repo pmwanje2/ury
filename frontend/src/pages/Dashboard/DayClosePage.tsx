@@ -1,3 +1,4 @@
+import { canSeeCost, isDayCloseDenied, isProfitabilityDenied, resolveProfitabilityTier } from '../../lib/reportAccess';
 import React, { useEffect, useState } from 'react';
 import { formatFixedAmount } from '@ury/core';
 import { Page, Section, Panel, Spinner, Input, Button, DatePicker, KpiStrip, DataTable, StatusDot, numericCellClass, type DataTableColumn, type KpiItemProps } from '@ury/ui';
@@ -31,9 +32,6 @@ import { __ } from '../../i18n';
  * text.
  */
 
-const NO_ACCESS_ROLES = new Set(['Cashier', 'URY Cashier', 'Captain', 'URY Captain']);
-const FULL_ACCESS_ROLES = new Set(['Administrator', 'System Manager']);
-
 type LoadState = 'loading' | 'empty' | 'populated' | 'error' | 'denied';
 
 const useCurrentRoles = () => {
@@ -48,7 +46,7 @@ const useCurrentRoles = () => {
         return;
       }
       const { roles: userRoles } = await getUserRoles(email);
-      if (!cancelled) setRoles(userRoles);
+      if (!cancelled) setRoles(email === 'Administrator' ? ['Administrator'] : userRoles);
     })();
     return () => {
       cancelled = true;
@@ -112,7 +110,8 @@ export const DayClosePage: React.FC = () => {
   const [state, setState] = useState<LoadState>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  const isDenied = roles !== null && !roles.some((r) => FULL_ACCESS_ROLES.has(r)) && roles.some((r) => NO_ACCESS_ROLES.has(r));
+  const isDenied = roles !== null && isDayCloseDenied(roles);
+  const tier = resolveProfitabilityTier(roles ?? []);
 
   const branch = selectedBranch !== 'all' ? selectedBranch : activeBranch?.id || '';
 
@@ -154,9 +153,9 @@ export const DayClosePage: React.FC = () => {
     setErrorMessage('');
     try {
       const [pnlResult, planStatusResult, planVsActualResult] = await Promise.all([
-        uryDashboardService.getDailyPnlSummary(branch, serviceDate),
+        canSeeCost(tier) ? uryDashboardService.getDailyPnlSummary(branch, serviceDate) : null,
         uryDashboardService.getPlanStatus(branch, serviceDate),
-        departmentProfitabilityService.getPlanVsActual({
+        isProfitabilityDenied(tier) ? null : departmentProfitabilityService.getPlanVsActual({
           company,
           branch,
           service_date_or_period: serviceDate,
@@ -165,7 +164,7 @@ export const DayClosePage: React.FC = () => {
       setPnlSummary(pnlResult);
       setPlanStatus(planStatusResult);
       setPlanVsActual(planVsActualResult);
-      const hasRows = (planVsActualResult.rows?.length || 0) > 0;
+      const hasRows = (planVsActualResult?.rows?.length || 0) > 0;
       setState(hasRows || pnlResult?.exists ? 'populated' : 'empty');
     } catch (err) {
       const message = err instanceof Error ? err.message : __('Failed to load day-close data');
@@ -231,13 +230,13 @@ export const DayClosePage: React.FC = () => {
         value: formatCurrency(field.amount),
         hint: `${field.percent.toFixed(1)}% of sales`,
       }))
-    : [
+    : canSeeCost(tier) ? [
         {
           label: __('Daily P&L'),
           value: '—',
           hint: pnlSummary ? __('No P&L posted for this date yet') : undefined,
         },
-      ];
+      ] : [];
 
   kpiItems.push({
     label: __('Sales Plan Status'),
@@ -298,7 +297,7 @@ export const DayClosePage: React.FC = () => {
         </Panel></Section>
       )}
 
-      {state === 'empty' && (
+      {state === 'empty' && !isProfitabilityDenied(tier) && (
         <Section>
           <Panel pad data-testid="close-day-empty">
             <p className="text-sm text-muted-foreground">
