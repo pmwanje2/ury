@@ -18,6 +18,7 @@ const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customer
 
 export interface FloorPadContext {
   floor_pin_login?: boolean;
+  has_paired_cookie?: boolean;
   central_login?: boolean;
   policy_error?: boolean;
   idp_logout_url: string | null;
@@ -56,6 +57,7 @@ export function getFloorPad(): FloorPadContext {
   const policy = centralLoginPolicy(boot, pad?.central_login);
   return {
     paired: false, till_open: false, ...pad, central_login: policy === true,
+    has_paired_cookie: pad?.has_paired_cookie ?? pad?.paired ?? false,
     policy_error: !!pad?.policy_error || policy === null ||
       typeof pad?.paired !== 'boolean' || typeof pad?.till_open !== 'boolean',
     idp_logout_url: pad?.idp_logout_url ?? null,

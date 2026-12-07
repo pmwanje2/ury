@@ -416,7 +416,7 @@ const Header = () => {
                     <RefreshCw className="w-4 h-4 me-3" />
                     {t('header.clear_cache')}
                   </Button>
-                  {canManagePins && floorPad.paired && user && <UnpairDeviceButton user={user.name} />}
+                  {canManagePins && floorPad.has_paired_cookie && user && <UnpairDeviceButton user={user.name} />}
                   {pairingAvailable && (
                     <Button
                       variant="ghost"

@@ -558,7 +558,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           // the UI stays responsive, then fall through and revalidate against
           // the server so desk configuration changes take effect on reload.
           set({
-            posProfile: profile,
+            // Pairing requires confirmation from the current server response.
+            posProfile: { ...profile, floor_pin_login: false },
             profileLoading: false,
             currency: profile.currency || siteCurrencyCode() || 'INR'
           });

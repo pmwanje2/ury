@@ -36,7 +36,7 @@ function SecurityControls({ userName, posProfileName, floorPinLogin }: { userNam
           </CardContent>
         </Card>
       )}
-      {canManagePins && floorPad.paired && <UnpairDeviceButton user={userName} />}
+      {canManagePins && floorPad.has_paired_cookie && <UnpairDeviceButton user={userName} />}
       {canManagePins && posProfileName && !floorPad.central_login && (
         <Card>
           <CardContent className="space-y-3 p-4">

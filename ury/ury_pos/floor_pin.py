@@ -386,6 +386,7 @@ def get_floor_pad():
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
 	# _device only returns a pairing for a currently enabled profile.
 	context["floor_pin_login"] = bool(device)
+	context["has_paired_cookie"] = bool(frappe.request and frappe.request.cookies.get(DEVICE_COOKIE))
 	context["idp_logout_url"] = _idp_logout_url()
 	if central:
 		context["central_login"] = True
