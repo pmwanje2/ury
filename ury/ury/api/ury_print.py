@@ -730,30 +730,39 @@ def get_print_job_status(print_job_id, invoice=None):
         return {"status": "Failure", "message": "print_job_id is required"}
 
     try:
-        doc = frappe.get_doc("URY Print Job", print_job_id)
-        job = doc.as_dict()
-        if invoice:
-            if doc.get("job_type") != "BILL" or doc.get("invoice") != invoice:
-                return {"status": "Failure", "message": _("Print job does not match this invoice.")}
-            if doc.get("status") == "COMPLETED" and doc.get("delivery_id"):
-                from ury.ury_pos.api import check_pos_invoice_read_scope
+        try:
+            doc = frappe.get_doc("URY Print Job", print_job_id)
+        except frappe.DoesNotExistError:
+            return {"status": "Failure", "code": "JOB_NOT_FOUND", "message": _("Print job not found.")}
 
-                check = frappe.get_doc("POS Invoice", invoice)
-                check.check_permission("read")
-                check_pos_invoice_read_scope(check)
-                job["delivery_outcome"], _row = _network_delivery_state(check, doc.delivery_id, for_update=False)
+        # Older bill records predate job_type. Scope the lookup to the invoice on disk.
+        job_type = doc.get("job_type") or "BILL"
+        recorded_invoice = doc.get("invoice")
+        is_bill = job_type in ("BILL", "BILL_COPY")
+        if invoice is not None and (not is_bill or invoice != recorded_invoice):
+            return {"status": "Failure", "message": _("Print job does not match this invoice.")}
+
+        if is_bill:
+            from ury.ury_pos.api import check_pos_invoice_read_scope
+
+            if not recorded_invoice:
+                return {"status": "Failure", "message": _("Print job unavailable.")}
+            check = frappe.get_doc("POS Invoice", recorded_invoice)
+            check.check_permission("read")
+            check_pos_invoice_read_scope(check)
+
+        job = doc.as_dict()
+        if job_type == "BILL" and doc.get("status") == "COMPLETED" and doc.get("delivery_id"):
+            job["delivery_outcome"], _row = _network_delivery_state(check, doc.delivery_id, for_update=False)
         return {"status": "Success", "print_job": job}
-    except frappe.DoesNotExistError:
-        return {
-            "status": "Failure",
-            "message": f"Print job {print_job_id} not found",
-        }
-    except Exception as e:
+    except (frappe.PermissionError, frappe.DoesNotExistError):
+        return {"status": "Failure", "message": _("Print job unavailable.")}
+    except Exception:
         frappe.logger("printing").warning(
             {"event": "get_print_job_status_failed", "print_job_id": print_job_id},
             exc_info=True,
         )
-        return {"status": "Failure", "message": str(e)}
+        return {"status": "Failure", "message": _("Unable to check print job status.")}
 
 
 def _assert_drawer_profile_access(pos_profile: str):

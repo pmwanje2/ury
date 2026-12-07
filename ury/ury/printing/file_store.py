@@ -111,25 +111,24 @@ def save_job(print_job_id: str, data: dict) -> bool:
         return False
 
 
-def get_job(print_job_id: str) -> Optional[dict]:
-    """Load job metadata from its JSON file.
-
-    Args:
-        print_job_id: The URY Print Job identifier.
-
-    Returns:
-        The persisted metadata dictionary, or ``None`` if the file is missing
-        or unreadable.
-    """
+def read_job(print_job_id: str) -> Optional[dict]:
+    """Return None only for a missing record. Let callers distinguish storage errors."""
     if not print_job_id:
         return None
-
-    target_path = _job_path(print_job_id)
     try:
-        with open(target_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        with open(_job_path(print_job_id), "r", encoding="utf-8") as f:
+            data = json.load(f)
     except FileNotFoundError:
         return None
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Invalid print job metadata")
+    return data
+
+
+def get_job(print_job_id: str) -> Optional[dict]:
+    """Best-effort lookup used by monitoring and cleanup."""
+    try:
+        return read_job(print_job_id)
     except json.JSONDecodeError:
         frappe.logger("printing").warning(
             {"event": "file_store_corrupt_job", "print_job_id": print_job_id}

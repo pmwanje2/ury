@@ -2,10 +2,10 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { trackedBillStatus } from './bill-print';
 import { billJobKey, pendingJobs, replaceJobs, subscribeJobs } from './pending-bill-jobs';
 
-export function useTrackedBill(invoice: string, profile: string, cashier: string) {
+export function useTrackedBill(invoice: string, profile: string, cashier: string, refreshPolicy: () => Promise<void>) {
   const key = billJobKey(invoice, profile, cashier);
   const jobs = useSyncExternalStore(subscribeJobs, () => pendingJobs(key));
-  const [terminal, setTerminal] = useState<'failed' | 'superseded'>();
+  const [terminal, setTerminal] = useState<'failed' | 'superseded' | 'missing'>();
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -30,6 +30,7 @@ export function useTrackedBill(invoice: string, profile: string, cashier: string
       const status = await Promise.race([read(), deadline]);
       if (!mounted.current || status === 'pending' || !replaceJobs(key, ids)) return false;
       setTerminal(status === 'delivered' ? undefined : status);
+      if (status === 'missing') await refreshPolicy();
       return status === 'delivered';
     } finally { expired = true; clearTimeout(timer!); }
   }

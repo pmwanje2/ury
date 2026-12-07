@@ -92,15 +92,26 @@ export async function printBillGuarded(params: BillPrintParams,
 }
 
 
+export const billJobMessage = {
+  pending: 'payment.bill_pending',
+  failed: 'payment.bill_job_failed',
+  superseded: 'payment.bill_superseded',
+  missing: 'payment.bill_job_expired',
+} as const;
+
 export async function trackedBillStatus(invoice: string, profile: string, jobs: string[]) {
   type Job = {status: string; delivery_outcome?: 'delivered' | 'pending' | 'superseded'};
+  type JobResponse = {status: string; code?: string; print_job?: Job};
   const statuses = await Promise.all(jobs.map(async print_job_id => {
-    const {message} = await call.get<{message: {status: string; print_job?: Job}}>(
-      'ury.ury.api.ury_print.get_print_job_status', {print_job_id, invoice});
+    const response = await call.get<{message: JobResponse}>(
+      'ury.ury.api.ury_print.get_print_job_status', {print_job_id, invoice}).catch(() => undefined);
+    const message = response?.message;
+    if (message?.status === 'Failure' && message.code === 'JOB_NOT_FOUND') return 'missing';
     const job = message?.status === 'Success' ? message.print_job : undefined;
     if (job?.status === 'FAILED' || job?.status === 'CANCELED') return 'failed';
     return job?.status === 'COMPLETED' ? job.delivery_outcome ?? 'pending' : 'pending';
   }));
+  if (statuses.includes('superseded')) return 'superseded';
   // Selected printers share one receipt delivery. One confirmed copy satisfies the bill.
   if (statuses.includes('delivered')) {
     const policy = await fetchBillPrintState(invoice, profile);
@@ -108,5 +119,6 @@ export async function trackedBillStatus(invoice: string, profile: string, jobs: 
     if (policy.settle_requires_print === true) return 'superseded';
   }
   if (!statuses.length || statuses.includes('pending')) return 'pending';
-  return statuses.includes('superseded') ? 'superseded' : statuses.every(s => s === 'failed') ? 'failed' : 'pending';
+  if (statuses.includes('missing')) return 'missing';
+  return statuses.every(status => status === 'failed') ? 'failed' : 'pending';
 }

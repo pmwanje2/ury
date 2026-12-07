@@ -323,6 +323,7 @@
   "payment": {
     "bill_pending": "Cuenta en cola. Esperando la confirmación de la impresora.",
     "check_print_status": "Comprobar estado de impresión",
+    "bill_job_expired": "El registro de impresión ha caducado. Revisa la cuenta antes de volver a imprimirla.",
     "bill_superseded": "Esta copia ha quedado desactualizada. Imprime la cuenta actualizada.",
     "bill_job_failed": "La impresión falló. Revisa la impresora antes de volver a imprimir.",
     "checking_bill": "Comprobando el estado de impresión de la cuenta…",

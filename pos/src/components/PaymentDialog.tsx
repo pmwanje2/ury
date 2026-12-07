@@ -14,6 +14,7 @@ import { workstation } from '../lib/workstation';
 import { assertOfflineActionAllowed, resolveOfflineTender, submitSettlementOfflineAware } from '../offline/cashier';
 import { canSettleOffline } from '../offline/outbox';
 import { useRootStore } from '../store/root-store';
+import { billJobMessage } from '../lib/bill-print';
 import { useTrackedBill } from '../lib/use-tracked-bill';
 import { useBillPrint, useSettlementPrintState } from '../lib/use-bill-print';
 import { printOrder } from '../lib/print';
@@ -774,7 +775,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     active.current = true;
     return () => { active.current = false; };
   }, []);
-  const tracked = useTrackedBill(invoice, posProfile, user?.name || cashier);
+  const tracked = useTrackedBill(invoice, posProfile, user?.name || cashier, policy.refresh);
   const localInvoice = localIdentity && recoveryOutbox.rows.some(row =>
     row.client_order_id === invoice && !row.server_invoice && row.state === 'pending' &&
     !row.settlement && row.next_round === 0);
@@ -1951,7 +1952,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
             <Button type="button" variant="outline" disabled={isProcessing || !tracked.jobs.length} onClick={() => void printOnly(true)}>{t('payment.check_print_status')}</Button>
           </div>}
           {tracked.terminal && <p role="alert">
-            {t(tracked.terminal === 'failed' ? 'payment.bill_job_failed' : 'payment.bill_superseded')}
+            {t(billJobMessage[tracked.terminal])}
           </p>}
           {unavailable && !queueOnly && !tracked.jobs && <div role="alert">
             {t('order.print_state_unavailable')}

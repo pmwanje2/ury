@@ -2,7 +2,7 @@ import { isLinkDown } from '@ury/core';
 import { showToast } from '@ury/ui';
 import { t } from '../i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { billPrintLabel, fetchBillPrintState, printBillGuarded, trackedBillStatus, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
+import { billJobMessage, billPrintLabel, fetchBillPrintState, printBillGuarded, trackedBillStatus, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
 import { billJobKey, pendingJobs, replaceJobs } from './pending-bill-jobs';
 import type { ManagerApprovalProps, SelfApprovalProps } from '../components/ManagerApproval';
 
@@ -46,8 +46,8 @@ export function useBillPrint(scope: unknown, profile?: string, cashier?: string 
         if (!session.active || pendingJobs(key) !== existing) return false;
         if (status !== 'pending') replaceJobs(key, existing);
         if (status === 'delivered') { setRevision(n => n + 1); return true; }
-        showToast.info(t(status === 'failed' ? 'payment.bill_job_failed' :
-          status === 'superseded' ? 'payment.bill_superseded' : 'payment.bill_pending'));
+        if (status === 'missing') setRevision(n => n + 1);
+        showToast.info(t(billJobMessage[status]));
         return false;
       }
       replaceJobs(key, undefined, reservation);
