@@ -66,6 +66,20 @@ class TestDailyPnlScope(unittest.TestCase):
 		self.roles.return_value = ["URY Manager", "URY Cashier"]
 		self.assertFalse(financial.get_daily_pnl("2026-01-01", "Main")["exists"])
 
+	def test_manager_must_supply_a_branch(self):
+		self.roles.return_value = ["URY Manager"]
+		for kwargs in ({}, {"branch": None}, {"branch": ""}, {"branch": "   "}):
+			with self.subTest(kwargs=kwargs), self.assertRaises(frappe.PermissionError):
+				financial.get_daily_pnl(date="2026-01-01", **kwargs)
+		self.assertFalse(any(call.args[0] == "URY Daily P and L" for call in self.value.call_args_list))
+
+	def test_finance_must_supply_a_nonblank_branch(self):
+		self.roles.return_value = ["Finance"]
+		for kwargs in ({}, {"branch": "   "}):
+			with self.subTest(kwargs=kwargs), self.assertRaises(frappe.ValidationError):
+				financial.get_daily_pnl(date="2026-01-01", **kwargs)
+		self.value.assert_not_called()
+
 	def test_manager_requires_matching_employee_branch(self):
 		self.roles.return_value = ["URY Manager", "URY Cashier"]
 		for self.assigned_branch in ("Other", None):

@@ -161,10 +161,10 @@ class TestPermissionTiers(unittest.TestCase):
             "theoretical_cost": 100.0,
             "posted_cost": 100.0,
         }
-        patches = _base_patches()
+        patches = _base_patches(invoice_lines=[_invoice_line(), _invoice_line(item_code="Unmapped")])
         _start_all(patches)
         try:
-            with _RolesPatch(["Chef"]):
+            with _RolesPatch(["Chef", "URY Cashier"]):
                 result = get_department_profitability("URY Co", "URY Branch", "2026-08-28")
         finally:
             _stop_all(patches)
@@ -175,6 +175,10 @@ class TestPermissionTiers(unittest.TestCase):
             self.assertNotIn(field, row, f"{field} must be absent, not zeroed, for Chef/Production tier")
         self.assertIn("item_or_component", row)
         self.assertIn("department", row)
+        for key in ("rows", "unattributed_revenue"):
+            with self.subTest(key=key):
+                self.assertEqual(len(result[key]), 1)
+                self.assertNotIn("net_revenue", result[key][0])
 
     @patch(f"{MOD}.compute_variance")
     def test_finance_gets_full_cost_fields(self, mock_variance):
@@ -283,7 +287,7 @@ class TestPermissionTiers(unittest.TestCase):
         row = result["rows"][0]
         for field in ("posted_cost", "theoretical_cost", "posted_gross_profit", "theoretical_gross_profit", "variance"):
             self.assertNotIn(field, row)
-        self.assertEqual(row["net_revenue"], 500.0)
+        self.assertNotIn("net_revenue", row)
 
     @patch(f"{MOD}.compute_variance")
     def test_missing_theoretical_cost_falls_back_to_missing_cost_attribution(self, mock_variance):

@@ -30,8 +30,8 @@ vi.mock('./services/dashboard', () => ({
 }));
 vi.mock('./services/departmentProfitability', () => ({
   departmentProfitabilityService: {
-    getPlanVsActual: vi.fn().mockResolvedValue({ rows: [] }),
-    getDepartmentProfitability: vi.fn().mockResolvedValue({ rows: [{ item_or_component: 'Soup' }] }),
+    getPlanVsActual: vi.fn().mockResolvedValue({ rows: [{ item_or_component: 'Soup', actual_qty: 17 }] }),
+    getDepartmentProfitability: vi.fn().mockResolvedValue({ rows: [{ item_or_component: 'Soup', net_revenue: 420 }] }),
   },
 }));
 vi.mock('./services/departmentStock', () => ({
@@ -56,6 +56,9 @@ describe('report routes under SetupGuard', () => {
     visit('department-profitability', [role, 'URY Cashier']);
     const table = within(await screen.findByTestId('profitability-table'));
     expect(table.getByText('Soup')).toBeInTheDocument();
+    expect(within(screen.getByTestId('plan-vs-actual-table')).getByText('17')).toBeInTheDocument();
+    expect(!!table.queryByText('Net Revenue')).toBe(role === 'URY Manager');
+    expect(!!table.queryByText('420.00')).toBe(role === 'URY Manager');
     expect(!!table.queryByText('Posted Cost')).toBe(role === 'URY Manager');
   });
 
