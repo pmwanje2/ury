@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { BrowserRouter, Link } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import OpenEntries from './OpenEntries';
@@ -98,4 +98,15 @@ it('clears the previous profile’s dialog while the new profile is loading', as
   vi.mocked(getOpenPosOpeningEntries).mockReturnValueOnce(new Promise(() => {}));
   view.rerender(<OpenEntries />);
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('preserves a manually opened dialog when an empty entry parameter is removed', async () => {
+  visit('');
+  const row = await screen.findByRole('row', { name: /cashier-1/ });
+  fireEvent.click(within(row).getByRole('button', { name: 'common.close' }));
+  const dialog = screen.getByRole('dialog', { name: targetId });
+
+  fireEvent.click(screen.getByRole('link', { name: 'Clear' }));
+  expect(window.location.search).toBe('');
+  expect(dialog).toBeInTheDocument();
 });
