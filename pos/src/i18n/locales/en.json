@@ -366,6 +366,7 @@
     "name_seat": "Name S{{seat}}"
   },
   "order": {
+    "print_state_unavailable": "Bill print policy is unavailable. Try again.",
     "reprint_copy": "Reprint (copy #{{number}})",
     "retry_copy": "Retry copy",
     "check_copy": "Check / retry copy",

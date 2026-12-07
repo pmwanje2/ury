@@ -303,6 +303,7 @@
     "name_seat": "Nombrar S{{seat}}"
   },
   "order": {
+    "print_state_unavailable": "No se pudieron cargar las reglas de impresión de la cuenta. Inténtelo de nuevo.",
     "print_bill": "Imprimir cuenta",
     "reprint_copy": "Reimprimir (copia n.º {{number}})",
     "print_receipt": "Imprimir copia",

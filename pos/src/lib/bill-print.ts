@@ -5,6 +5,7 @@ import { isAuthRequiredError, isReasonRequiredError, type OverrideReason } from 
 import { printOrder } from './print';
 
 export interface BillPrintState {
+  pos_profile?: string | null;
   printed: boolean;
   next_print_number: number;
   is_reprint: boolean;
@@ -15,10 +16,19 @@ export interface BillPrintState {
 }
 
 export async function fetchBillPrintState(invoice: string, posProfile?: string) {
-  const { message } = await call.get<{message: BillPrintState}>('ury.ury_pos.floor_actions.bill_print_state', {
+  const response = await call.get<{message: BillPrintState | null}>('ury.ury_pos.floor_actions.bill_print_state', {
     invoice, ...(posProfile ? {pos_profile: posProfile} : {}),
   });
-  return message;
+  const state = response?.message;
+  if (!state || typeof state !== 'object' ||
+      !['none', 'self', 'manager'].includes(state.approval) ||
+      typeof state.requires_reason !== 'boolean' || typeof state.is_reprint !== 'boolean' ||
+      !Number.isInteger(state.next_print_number) || state.next_print_number < 1 ||
+      !Array.isArray(state.reasons) ||
+      (state.pos_profile != null && typeof state.pos_profile !== 'string')) {
+    throw new Error(t('order.print_state_unavailable'));
+  }
+  return state;
 }
 
 export function billPrintLabel(state?: BillPrintState | null) {
@@ -27,6 +37,8 @@ export function billPrintLabel(state?: BillPrintState | null) {
 
 export type BillPrintParams = Pick<Parameters<typeof printOrder>[0], 'orderId' | 'posProfile' | 'printFormat'>;
 export interface PrintPrompt {
+  posProfile: string;
+  title: string;
   approverMode: 'self' | 'manager';
   reasons: OverrideReason[];
   printNumber: number;
@@ -39,8 +51,10 @@ export async function printBillGuarded(params: BillPrintParams,
     const state = await fetchBillPrintState(params.orderId, params.posProfile.name);
     if (!current()) return false;
     let approval: BillApproval = {};
-    if (retry || state.requires_reason || state.approval !== 'none') {
+    if (state.requires_reason || state.approval !== 'none') {
       const result = await prompt({
+        posProfile: state.pos_profile || params.posProfile.name,
+        title: billPrintLabel(state),
         approverMode: state.approval === 'self' ? 'self' : 'manager',
         reasons: state.reasons, printNumber: state.next_print_number,
       });

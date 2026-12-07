@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { billPrintLabel, fetchBillPrintState, printBillGuarded, type BillApproval, type BillPrintParams, type BillPrintState } from './bill-print';
 import type { ManagerApprovalProps, SelfApprovalProps } from '../components/ManagerApproval';
-import { t } from '../i18n';
 
 export function useBillLabel(invoice?: string | null, profile?: string, revision?: unknown) {
   const [label, setLabel] = useState<{invoice: string; profile: string; state: BillPrintState}>();
@@ -45,9 +44,9 @@ export function useBillPrint(scope: unknown, profile?: string) {
         }
         cancel.current = dismiss;
         const common = {
-          open: true, privilege: 'reprint_bill', reference: params.orderId, posProfile: params.posProfile.name,
+          open: true, privilege: 'reprint_bill', reference: params.orderId, posProfile: request.posProfile,
           claim: {action: 'reprint_open_bill', invoice: params.orderId, print_number: request.printNumber},
-          title: t('order.reprint_copy', {number: request.printNumber}), summaryLines: [params.orderId],
+          title: request.title, summaryLines: [params.orderId],
           requireReason: true, reasons: request.reasons, onCancel: dismiss,
         };
         setDialog(request.approverMode === 'self'

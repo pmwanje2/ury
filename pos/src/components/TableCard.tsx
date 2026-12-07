@@ -1,6 +1,4 @@
-import { getTableOrder } from '../lib/order-api';
-import { useBillLabel } from '../lib/use-bill-print';
-import { useEffect, useState, type MouseEvent } from 'react';
+import type { MouseEvent } from 'react';
 import { AlertTriangle, CheckCircle2, CreditCard, Eye, Loader2, Printer, Sparkles, Users } from 'lucide-react';
 import { cn } from '@ury/ui';
 import { formatInvoiceTime } from '@ury/core';
@@ -38,8 +36,6 @@ interface TableCardProps {
   onPreview: (event: MouseEvent<HTMLButtonElement>) => void;
   onPrint: (event: MouseEvent<HTMLButtonElement>) => void;
   isPrinting: boolean;
-  billProfile?: string;
-  printRevision?: number;
   onReserve?: () => void;
   onMarkClean?: () => void;
   onPay?: () => void;
@@ -66,8 +62,6 @@ const TableCard = ({
   onPreview,
   onPrint,
   isPrinting,
-  billProfile,
-  printRevision,
   onReserve,
   onMarkClean,
   onPay,
@@ -79,17 +73,6 @@ const TableCard = ({
   const dirty = table.custom_table_state === 'Dirty';
   const printed = table.custom_table_state === 'Check Printed';
   const isOccupied = !dirty && (table.occupied === 1 || printed);
-  const [check, setCheck] = useState<{table: Table; invoice?: string}>();
-  useEffect(() => {
-    let current = true;
-    if (isOccupied && billProfile) {
-      getTableOrder(table.name).then(({message}) => {
-        if (current) setCheck({table, invoice: message?.name});
-      }).catch(() => {});
-    }
-    return () => { current = false; };
-  }, [table, isOccupied, billProfile]);
-  const printLabel = useBillLabel(check?.table === table ? check.invoice : undefined, billProfile, printRevision);
   const canNavigate = !isOccupied && !dirty;
   const isLockedByReservation =
     isReserved &&
@@ -276,7 +259,7 @@ const TableCard = ({
               ) : (
                 <>
                   <Printer className="h-3 w-3" />
-                  {printLabel}
+                  {t('order.print_bill')}
                 </>
               )}
             </button>

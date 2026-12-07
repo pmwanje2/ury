@@ -739,8 +739,6 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
       onReserve={isReservationEnabled ? () => setReservationTable(table) : undefined}
       onNavigate={() => handleNavigateToPOS(table.name)}
       onPreview={(event) => handlePreviewTable(table, event)}
-      billProfile={posProfile?.name}
-      printRevision={bill.revision}
       onPrint={(event) => handlePrintTable(table, event)}
       serviceRequest={serviceRequestTables.get(table.name) ?? null}
       onResolveServiceRequest={() => {

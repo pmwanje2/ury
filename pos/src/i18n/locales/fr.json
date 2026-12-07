@@ -304,6 +304,7 @@
     "name_seat": "Nommer S{{seat}}"
   },
   "order": {
+    "print_state_unavailable": "Impossible de charger les règles d’impression de l’addition. Réessayez.",
     "reprint_copy": "Réimprimer (copie n°{{number}})",
     "retry_copy": "Réessayer la copie",
     "check_copy": "Vérifier la copie ou réessayer",
