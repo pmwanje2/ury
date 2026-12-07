@@ -328,9 +328,9 @@ describe("Package Allowance", () => {
     expect(screen.getByLabelText("room_charge_over_limit")).toHaveTextContent(/^90$/);
   });
 
-  function failAllowance(message: string) {
+  function failAllowance(error: { message: string } | { _server_messages: string }) {
     setProfile({ package_allowance_enabled: true });
-    vi.mocked(call.get).mockRejectedValue({ message });
+    vi.mocked(call.get).mockRejectedValue(error);
     renderDialog();
     fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
     fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
@@ -342,11 +342,24 @@ describe("Package Allowance", () => {
     ["HSP-PKG-003", "Refresh the check and verify the breakfast allowance again.", "Allowance balance changed."],
     ["HSP-PKG-004", "The hotel could not reconcile the package payment.", "Reconcile the signed package split."],
   ])("shows the %s title and server detail", async (code, title, detail) => {
-    failAllowance(`${code}: ${detail}`);
+    failAllowance({ message: `${code}: ${detail}` });
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(title);
     expect(alert).toHaveTextContent(detail);
     expect(alert.textContent?.split(code)).toHaveLength(2);
+  });
+
+  it.each([
+    "Reconcile the signed split.",
+    "Reconcile the signed split. See HSP-PKG-004 in the log.",
+  ])("collapses repeated structured error prefixes while keeping the detail: %s", async detail => {
+    const code = "HSP-PKG-004";
+    const entry = { title: code, message: `${code}: ${detail}` };
+    failAllowance({ _server_messages: JSON.stringify([JSON.stringify(entry)]) });
+
+    const alert = await screen.findByRole("alert");
+    const title = "The hotel could not reconcile the package payment. Check the room split and settle any tip separately.";
+    expect(alert.textContent).toBe(`${code}: ${title} ${detail}`);
   });
 
   describe("scrolling to the allowance result", () => {
@@ -372,7 +385,7 @@ describe("Package Allowance", () => {
     });
 
     it("reveals the assertive alert and preserves an uncoded error", async () => {
-      failAllowance("Stay lookup timed out.");
+      failAllowance({ message: "Stay lookup timed out." });
       const alert = await screen.findByRole("alert");
       expect(alert.textContent).toBe("Stay lookup timed out.");
       expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
