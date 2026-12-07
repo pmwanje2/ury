@@ -239,6 +239,9 @@ def _can_read_station(unit):
 
 @frappe.whitelist(methods=["GET"])
 def get_production_scope():
+    from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+    from ury.ury.doctype.ury_production_unit.station_scope import _allowed
+
     user = frappe.session.user
     if not user or user == "Guest":
         raise frappe.PermissionError
@@ -255,14 +258,24 @@ def get_production_scope():
         {restriction}
         ORDER BY b.name
     """, params, as_dict=True)
+    # The query already resolved each branch's owning company. Apply the same
+    # effective restrictions as station_company without fetching each branch again.
+    permissions = get_user_permissions(user)
+    allowed_branches = _allowed(permissions, "Branch")
+    allowed_companies = _allowed(permissions, "Company")
     companies = {}
+    branches = []
     for row in rows:
-        label = row.pop("company_name")
-        if row["company"]:
-            companies[row["company"]] = label
+        company = row["company"]
+        if not company or (allowed_companies and company not in allowed_companies):
+            continue
+        if allowed_branches and row["name"] not in allowed_branches:
+            continue
+        companies[company] = row.pop("company_name")
+        branches.append(row)
     return {
         "companies": [{"name": name, "company_name": companies[name]} for name in sorted(companies)],
-        "branches": rows,
+        "branches": branches,
     }
 
 
