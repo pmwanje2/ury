@@ -283,10 +283,10 @@ function mockOutletReads(initialOutlet = 'Till A') {
     return { message: selection(params.pos_profile) };
   });
   client.call.get.mockImplementation(async (method, params) => {
-    if (method.endsWith('.getPosProfile')) return { message: selection(params?.pos_profile ?? 'Till A') };
+    if (method.endsWith('.getPosProfile')) return { message: selection(params?.pos_profile ?? active) };
     if (method.endsWith('.getPosProfileFull')) {
       const name = params.pos_profile;
-      return { message: { ...profile(name), floor_pin_login: name === 'Till A' } };
+      return { message: { ...profile(name), default_customer: { customer: name + ' Walk-in' }, floor_pin_login: name === 'Till A' } };
     }
     if (method.endsWith('.getModeOfPayment')) {
       return { message: [{ mode_of_payment: active === 'Till A' ? 'Till A Cash' : 'Till B Card' }] };
@@ -625,6 +625,64 @@ test("a forced refresh follows another tab's live outlet without issuing a switc
     window.removeEventListener('pos:outlet-selection-required', sync);
     window.removeEventListener('pos:outlet-switched', sync);
   }
+});
+
+test('a forced root refresh moves both stores from an automatically resolved outlet to the live outlet', async () => {
+  const changeOnServer = mockOutletReads();
+  await usePOSStore.getState().fetchPosProfile();
+  await useRootStore.getState().fetchPosProfile();
+  expect(useRootStore.getState().posProfile?.name).toBe('Till A');
+  expect(usePOSStore.getState().outletTarget).toBeNull();
+
+  changeOnServer('Till B');
+  await useRootStore.getState().fetchPosProfile(true);
+  for (const result of [useRootStore.getState().posProfile, usePOSStore.getState().posProfile,
+    JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!),
+  ]) {
+    expect(result).toMatchObject({ name: 'Till B', floor_pin_login: false });
+  }
+});
+
+test('a cold reload replaces the cached tenders when the server session moved to a different outlet', async () => {
+  const changeOnServer = mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  expect(usePOSStore.getState().paymentModes).toEqual(['Till A Cash']);
+  changeOnServer('Till B');
+  usePOSStore.setState(usePOSStore.getInitialState());
+
+  await usePOSStore.getState().initializeApp();
+  expect(usePOSStore.getState().posProfile?.name).toBe('Till B');
+  expect(usePOSStore.getState().paymentModes).toEqual(['Till B Card']);
+  expect(Object.keys(usePOSStore.getState().paymentModeDetails)).toEqual(['Till B Card']);
+  expect(JSON.parse(sessionStorage.getItem(`payment_modes:${cashier}`)!)).toEqual(['Till B Card']);
+  expect(JSON.parse(sessionStorage.getItem(`payment_mode_details:${cashier}`)!))
+    .toEqual([{ mode_of_payment: 'Till B Card' }]);
+});
+
+test('a cross-tab change replaces a manually selected customer with the new outlet default', async () => {
+  const changeOnServer = mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  usePOSStore.getState().setSelectedCustomer({ id: 'Alice', name: 'Alice', phone: '' });
+
+  changeOnServer('Till B');
+  await usePOSStore.getState().fetchPosProfile(true);
+  expect(usePOSStore.getState()).toMatchObject({
+    posProfile: { name: 'Till B' }, customerSource: 'auto', selectedCustomer: { id: 'Till B Walk-in' },
+  });
+});
+
+test('recovering on the same outlet after a 503 from the live lookup preserves the open draft', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const line = { item: 'Tea', item_name: 'Tea', id: 'Tea', name: 'Tea', course: 'Drinks',
+    image: null, price: 100, quantity: 1, uniqueId: 'draft-tea' };
+  usePOSStore.setState({ activeOrders: [line] });
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  // A refresh may report the transport error to the caller. Retry after the service recovers.
+  await Promise.allSettled([usePOSStore.getState().fetchPosProfile(true)]);
+  await usePOSStore.getState().fetchPosProfile(true);
+  expect(usePOSStore.getState().posProfile?.name).toBe('Till A');
+  expect(usePOSStore.getState().activeOrders).toEqual([line]);
 });
 
 test('a confirmed switch clears both payment caches and in-memory tenders before loading the new till', async () => {
