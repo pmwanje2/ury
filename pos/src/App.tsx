@@ -1,5 +1,5 @@
 import { floorFetch } from '@ury/core/floor-request';
-import { getSessionUser } from '@ury/core';
+import { canReadAiSettings, getSessionUser } from '@ury/core';
 import type { POSInvoice } from './lib/invoice-api';
 import type { RegisterAction } from './components/OrderPanel';
 import { BrowserRouter as Router, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
@@ -33,14 +33,15 @@ import ChatWidget, {
   type ChatWidgetHandle,
 } from './components/chat/ChatWidget';
 
-function useAiSettings(authenticated: boolean) {
+function useAiSettings(reader: boolean) {
   // Fail-closed: no AI surface renders until the backend explicitly says
   // {enabled: true}. Any fetch failure (network, permissions, etc.) leaves
   // this false rather than defaulting open.
   const [aiEnabled, setAiEnabled] = useState(false);
 
   useEffect(() => {
-    if (!authenticated) return;
+    setAiEnabled(false);
+    if (!reader) return;
     let cancelled = false;
 
     (async () => {
@@ -59,9 +60,9 @@ function useAiSettings(authenticated: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [authenticated]);
+  }, [reader]);
 
-  return authenticated && aiEnabled;
+  return reader && aiEnabled;
 }
 
 
@@ -153,7 +154,7 @@ function Workspace() {
   } = usePOSStore();
   const chatRef = useRef<ChatWidgetHandle>(null);
   const authenticated = !!user && user.name !== 'Guest' && !user.provisional;
-  const aiEnabled = useAiSettings(authenticated);
+  const aiEnabled = useAiSettings(authenticated && (user.name === 'Administrator' || canReadAiSettings(user.roles)));
   const provisional = useRootStore((state) => state.user?.provisional);
 
   useEffect(() => {

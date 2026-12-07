@@ -1,6 +1,15 @@
 import type { PosProfileCombined } from '../types';
 import type { User } from '../types';
 
+// Mirrors require_manager in ury/ury/report_api/utils.py.
+export const AI_SETTINGS_READER_ROLES: readonly string[] = [
+  'URY Manager', 'URY Admin', 'Manager', 'System Manager', 'Administrator',
+];
+
+export function canReadAiSettings(roles: readonly string[] = []): boolean {
+  return roles.some(role => AI_SETTINGS_READER_ROLES.includes(role));
+}
+
 export const isUserRestrictedFromTableOrders = (
   user: User | null,
   posProfile: PosProfileCombined | null

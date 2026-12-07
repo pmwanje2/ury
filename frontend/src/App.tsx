@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, Outlet } from 'react-router-dom';
-import { call } from '@ury/core';
+import { call, canReadAiSettings } from '@ury/core';
 import SetupPage from './pages/Setup/SetupPage';
 import ConfigurePage from './pages/Setup/ConfigurePage';
 import DashboardLayout from './components/layout/DashboardLayout';
@@ -175,11 +175,14 @@ function useAiSettings() {
   const [aiEnabled, setAiEnabled] = useState(false);
 
   useEffect(() => {
+    const boot = (window as Window & {
+      frappe?: { boot?: { user?: { name?: string; roles?: string[] }; user_roles?: string[] } };
+    }).frappe?.boot;
+    if (boot?.user?.name !== 'Administrator' && !canReadAiSettings(boot?.user?.roles ?? boot?.user_roles)) return;
     let cancelled = false;
 
     (async () => {
       try {
-        const { call } = await import('@ury/core');
         const res = await call.get('ury.ury.api.ury_ai_settings.get_ai_settings');
         const data = res?.message ?? res;
         if (!cancelled && data?.enabled === true) {
