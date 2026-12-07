@@ -689,6 +689,54 @@ test('recovering on the same outlet after a 503 from the live lookup preserves t
 const draftTea = { item: 'Tea', item_name: 'Tea', id: 'Tea', name: 'Tea', course: 'Drinks',
   image: null, price: 100, quantity: 1, uniqueId: 'draft-tea' };
 
+test.each(['POS', 'root'])('a failed same-till full-profile refresh from %s revokes pairing until a fresh response', async caller => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  useRootStore.getState().syncOutletProfile();
+  usePOSStore.setState({ activeOrders: [draftTea] });
+  const key = `posProfile:${cashier}`;
+  function expectPairing(enabled: boolean) {
+    for (const profile of [usePOSStore.getState().posProfile, useRootStore.getState().posProfile,
+      JSON.parse(sessionStorage.getItem(key)!)]) {
+      expect.soft(profile).toMatchObject({ name: 'Till A', floor_pin_login: enabled });
+    }
+  }
+  expectPairing(true);
+
+  const full = deferred<never>();
+  client.call.get.mockImplementationOnce(() => full.promise);
+  const refresh = () => caller === 'POS'
+    ? usePOSStore.getState().fetchPosProfile(true)
+    : useRootStore.getState().fetchPosProfile(true);
+  client.call.get.mockClear();
+  const pending = refresh();
+  await vi.waitFor(() => expect(client.call.get).toHaveBeenCalledWith(
+    'ury.ury_pos.api.getPosProfileFull', { pos_profile: 'Till A' },
+  ));
+  const failure = Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+  full.reject(failure);
+  if (caller === 'POS') await expect(pending).rejects.toBe(failure);
+  else await pending;
+  expectPairing(false);
+  expect(usePOSStore.getState().activeOrders).toEqual([draftTea]);
+  expect(usePOSStore.getState().paymentModes).toEqual(['Till A Cash']);
+
+  await refresh();
+  expectPairing(true);
+  expect(usePOSStore.getState().activeOrders).toEqual([draftTea]);
+});
+
+test('a root-only retained profile loses pairing when its first scoped POS refresh fails', async () => {
+  mockOutletReads();
+  await useRootStore.getState().fetchPosProfile();
+  expect(useRootStore.getState().posProfile?.floor_pin_login).toBe(true);
+  expect(usePOSStore.getState().posProfile).toBeNull();
+  client.call.get.mockRejectedValueOnce(Object.assign(new Error('Service Unavailable'), { httpStatus: 503 }));
+  await useRootStore.getState().fetchPosProfile(true);
+  expect.soft(useRootStore.getState().posProfile).toMatchObject({ name: 'Till A', floor_pin_login: false });
+  expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till A', floor_pin_login: false });
+});
+
 async function withdrawTillA() {
   vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
   await expect(usePOSStore.getState().fetchPosProfile(true)).rejects.toThrow();
