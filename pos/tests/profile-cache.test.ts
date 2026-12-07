@@ -272,16 +272,28 @@ test.each([false, true])('uses the confirmed outlet when the unqualified profile
   }
 });
 
-function mockOutletReads() {
-  client.call.post.mockImplementation(async (_method, params) => ({ message: selection(params.pos_profile) }));
+function mockOutletReads(initialOutlet = 'Till A') {
+  let active = initialOutlet;
+  const setServerOutlet = (name: string) => { active = name; };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    message: [{ pos_profile: active, is_active: true }],
+  })));
+  client.call.post.mockImplementation(async (method, params) => {
+    if (method.endsWith('.set_active_outlet')) setServerOutlet(params.pos_profile);
+    return { message: selection(params.pos_profile) };
+  });
   client.call.get.mockImplementation(async (method, params) => {
     if (method.endsWith('.getPosProfile')) return { message: selection(params?.pos_profile ?? 'Till A') };
     if (method.endsWith('.getPosProfileFull')) {
       const name = params.pos_profile;
       return { message: { ...profile(name), floor_pin_login: name === 'Till A' } };
     }
+    if (method.endsWith('.getModeOfPayment')) {
+      return { message: [{ mode_of_payment: active === 'Till A' ? 'Till A Cash' : 'Till B Card' }] };
+    }
     return { message: [] };
   });
+  return setServerOutlet;
 }
 
 test('a confirmed outlet invalidates the previous profile for access and customer creation before loading', async () => {
@@ -586,6 +598,64 @@ test('the mandatory picker retains its outlets when the switch and live reconcil
   }
 });
 
+test("a forced refresh follows another tab's live outlet without issuing a switch", async () => {
+  const changeOnServer = mockOutletReads();
+  const sync = useRootStore.getState().syncOutletProfile;
+  window.addEventListener('pos:outlet-selection-required', sync);
+  window.addEventListener('pos:outlet-switched', sync);
+  try {
+    await usePOSStore.getState().switchOutlet('Till A');
+    expect(useRootStore.getState().posProfile).toMatchObject({ name: 'Till A', floor_pin_login: true });
+    expect(usePOSStore.getState().paymentModes).toEqual(['Till A Cash']);
+    sessionStorage.setItem('menuCategories', '["Old course"]');
+    changeOnServer('Till B');
+    client.call.post.mockClear();
+    await usePOSStore.getState().fetchPosProfile(true);
+
+    const saved = JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!);
+    for (const profile of [saved, usePOSStore.getState().posProfile, useRootStore.getState().posProfile]) {
+      expect(profile).toMatchObject({ name: 'Till B', floor_pin_login: false });
+    }
+    expect(client.call.post).not.toHaveBeenCalledWith(
+      'ury.ury_pos.outlet_context.set_active_outlet', expect.anything(),
+    );
+    expect(sessionStorage.getItem('menuCategories')).not.toContain('Old course');
+    expect(usePOSStore.getState().paymentModes).toEqual(['Till B Card']);
+  } finally {
+    window.removeEventListener('pos:outlet-selection-required', sync);
+    window.removeEventListener('pos:outlet-switched', sync);
+  }
+});
+
+test('a confirmed switch clears both payment caches and in-memory tenders before loading the new till', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const namesKey = `payment_modes:${cashier}`;
+  const detailsKey = `payment_mode_details:${cashier}`;
+  expect(JSON.parse(sessionStorage.getItem(namesKey)!)).toEqual(['Till A Cash']);
+  expect(JSON.parse(sessionStorage.getItem(detailsKey)!)).toEqual([{ mode_of_payment: 'Till A Cash' }]);
+
+  const readB = deferred<{ message: ReturnType<typeof profile> }>();
+  client.call.get.mockImplementationOnce(() => readB.promise);
+  const switching = usePOSStore.getState().switchOutlet('Till B');
+  try {
+    await vi.waitFor(() => expect(client.call.get).toHaveBeenCalledWith(
+      'ury.ury_pos.api.getPosProfileFull', { pos_profile: 'Till B' },
+    ));
+    expect.soft(sessionStorage.getItem(namesKey)).toBeNull();
+    expect.soft(sessionStorage.getItem(detailsKey)).toBeNull();
+    expect.soft(usePOSStore.getState().paymentModes).toEqual([]);
+    expect.soft(usePOSStore.getState().paymentModeDetails).toEqual({});
+  } finally {
+    readB.resolve({ message: profile('Till B') });
+    await switching;
+  }
+  expect(usePOSStore.getState().paymentModes).toEqual(['Till B Card']);
+  expect(Object.keys(usePOSStore.getState().paymentModeDetails)).toEqual(['Till B Card']);
+  expect(JSON.parse(sessionStorage.getItem(namesKey)!)).toEqual(['Till B Card']);
+  expect(JSON.parse(sessionStorage.getItem(detailsKey)!)).toEqual([{ mode_of_payment: 'Till B Card' }]);
+});
+
 test('a forced scoped refresh supersedes a pending ordinary read of the same outlet', async () => {
   mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till B');
@@ -617,7 +687,7 @@ test('a forced scoped refresh supersedes a pending ordinary read of the same out
 });
 
 test('a forced refresh reads current limited fields for the confirmed outlet', async () => {
-  mockOutletReads();
+  mockOutletReads('Till B');
   client.call.post.mockResolvedValueOnce({ message: { ...selection('Till B'), floor_idle_signout_seconds: 30 } });
   await usePOSStore.getState().switchOutlet('Till B');
   expect(usePOSStore.getState().posProfile?.floor_idle_signout_seconds).toBe(30);
