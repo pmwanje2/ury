@@ -26,10 +26,43 @@ function isValidPrintReason(row: unknown): boolean {
     (requires_note === 0 || requires_note === 1);
 }
 
-export async function fetchBillPrintState(invoice: string, posProfile?: string) {
-  const response = await call.get<{message: BillPrintState | null}>('ury.ury_pos.floor_actions.bill_print_state', {
-    invoice, ...(posProfile ? {pos_profile: posProfile} : {}),
+const BILL_READ_TIMEOUT_MS = 5000;
+
+export function billDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal.aborted) { resolve(); return; }
+    const timer = setTimeout(finish, ms);
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal.addEventListener('abort', finish);
   });
+}
+
+async function withBillReadDeadline<T>(read: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (parent?.aborted) throw new Error(t('order.print_state_unavailable'));
+  parent?.addEventListener('abort', abort);
+  try {
+    const result = read(controller.signal);
+    const deadline = billDelay(BILL_READ_TIMEOUT_MS, controller.signal).then(() => {
+      throw new Error(t('order.print_state_unavailable'));
+    });
+    return await Promise.race([deadline, result]);
+  } finally {
+    abort();
+    parent?.removeEventListener('abort', abort);
+  }
+}
+
+export async function fetchBillPrintState(invoice: string, posProfile?: string, signal?: AbortSignal) {
+  const response = await withBillReadDeadline(() =>
+    call.get<{message: BillPrintState | null}>('ury.ury_pos.floor_actions.bill_print_state', {
+      invoice, ...(posProfile ? {pos_profile: posProfile} : {}),
+    }), signal);
   const state = response?.message;
   if (!state || typeof state !== 'object' ||
       !['none', 'self', 'manager'].includes(state.approval) ||
@@ -63,9 +96,9 @@ function isPrintPolicyRace(error: unknown): boolean {
 }
 
 export async function printBillGuarded(params: BillPrintParams,
-  prompt: (request: PrintPrompt) => Promise<BillApproval | null>, current = () => true) {
+  prompt: (request: PrintPrompt) => Promise<BillApproval | null>, current = () => true, signal?: AbortSignal) {
   for (const retry of [false, true]) {
-    const state = await fetchBillPrintState(params.orderId, params.posProfile.name);
+    const state = await fetchBillPrintState(params.orderId, params.posProfile.name, signal);
     if (!current()) return false;
     let approval: BillApproval = {};
     if (state.requires_reason || state.approval !== 'none') {
@@ -101,26 +134,15 @@ export const billJobMessage = {
 
 type BillJobStatus = keyof typeof billJobMessage | 'delivered';
 
-export const BILL_READ_TIMEOUT_MS = 5000;
-
-export async function withBillStatusDeadline(
-  read: (current: () => boolean) => Promise<BillJobStatus>,
-  active: () => boolean,
-): Promise<BillJobStatus> {
-  let finished = false;
-  let timer: ReturnType<typeof setTimeout>;
-  const deadline = new Promise<'pending'>(resolve => {
-    timer = setTimeout(() => resolve('pending'), BILL_READ_TIMEOUT_MS);
-  });
-  try {
-    return await Promise.race([read(() => !finished && active()), deadline]);
-  } finally {
-    finished = true;
-    clearTimeout(timer!);
-  }
+export function withBillStatusDeadline(read: (signal: AbortSignal) => Promise<BillJobStatus>, signal?: AbortSignal) {
+  return withBillReadDeadline(read, signal).catch(() => 'pending' as const);
 }
 
-export async function trackedBillStatus(invoice: string, profile: string, jobs: string[], current = () => true) {
+export function trackedBillStatus(invoice: string, profile: string, jobs: string[], current = () => true, signal?: AbortSignal) {
+  return withBillStatusDeadline(scope => readJobStatuses(invoice, profile, jobs, current, scope), signal);
+}
+
+async function readJobStatuses(invoice: string, profile: string, jobs: string[], current: () => boolean, signal: AbortSignal) {
   type Job = {status: string; delivery_outcome?: 'delivered' | 'pending' | 'superseded'};
   type JobResponse = {status: string; code?: string; print_job?: Job};
   let finished = false;
@@ -129,8 +151,8 @@ export async function trackedBillStatus(invoice: string, profile: string, jobs: 
   let policyCheck: Promise<BillJobStatus> | undefined;
   async function checkPolicy(): Promise<BillJobStatus> {
     try {
-      const policy = await fetchBillPrintState(invoice, profile);
-      if (!current()) return 'pending';
+      const policy = await fetchBillPrintState(invoice, profile, signal);
+      if (signal.aborted || !current()) return 'pending';
       if (policy.settle_requires_print === false && policy.printed === true) {
         finished = true;
         confirm('delivered');
@@ -151,7 +173,7 @@ export async function trackedBillStatus(invoice: string, profile: string, jobs: 
     if (job?.status === 'FAILED' || job?.status === 'CANCELED') return 'failed';
     if (job?.status === 'COMPLETED') {
       if (job.delivery_outcome === 'superseded') return 'superseded';
-      if (job.delivery_outcome === 'delivered' && !finished && current()) {
+      if (job.delivery_outcome === 'delivered' && !finished && !signal.aborted && current()) {
         policyCheck ??= checkPolicy().finally(() => { policyCheck = undefined; });
         return policyCheck;
       }

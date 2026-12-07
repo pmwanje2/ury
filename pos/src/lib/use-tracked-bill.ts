@@ -1,27 +1,31 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { trackedBillStatus, withBillStatusDeadline } from './bill-print';
+import { billDelay, trackedBillStatus, withBillStatusDeadline } from './bill-print';
 import { billJobKey, pendingJobs, replaceJobs, subscribeJobs } from './pending-bill-jobs';
 
 export function useTrackedBill(invoice: string, profile: string, cashier: string, refreshPolicy: () => Promise<void>) {
   const key = billJobKey(invoice, profile, cashier);
   const jobs = useSyncExternalStore(subscribeJobs, () => pendingJobs(key));
   const [terminal, setTerminal] = useState<'failed' | 'superseded' | 'missing'>();
-  const mounted = useRef(false);
+  const session = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+    const controller = new AbortController();
+    session.current = controller;
+    return () => controller.abort();
+  }, [key]);
 
   async function check(ids: string[], poll: boolean) {
-    const status = await withBillStatusDeadline(async current => {
+    const parent = session.current?.signal;
+    if (!parent || parent.aborted) return false;
+    const status = await withBillStatusDeadline(async signal => {
+      const current = () => !signal.aborted && pendingJobs(key) === ids;
       while (current()) {
-        const status = await trackedBillStatus(invoice, profile, ids, current).catch(() => 'pending' as const);
+        const status = await trackedBillStatus(invoice, profile, ids, current, signal);
         if (!poll || status !== 'pending') return status;
-        await new Promise(resolve => setTimeout(resolve, 750));
+        await billDelay(750, signal);
       }
       return 'pending';
-    }, () => mounted.current && pendingJobs(key) === ids);
-    if (!mounted.current || status === 'pending' || !replaceJobs(key, ids)) return false;
+    }, parent);
+    if (parent.aborted || status === 'pending' || !replaceJobs(key, ids)) return false;
     setTerminal(status === 'delivered' ? undefined : status);
     if (status === 'missing') await refreshPolicy();
     return status === 'delivered';
