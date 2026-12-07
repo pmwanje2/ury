@@ -178,7 +178,7 @@ function useAiSettings() {
     const boot = (window as Window & {
       frappe?: { boot?: { user?: { name?: string; roles?: string[] }; user_roles?: string[] } };
     }).frappe?.boot;
-    if (boot?.user?.name !== 'Administrator' && !canReadAiSettings(boot?.user?.roles ?? boot?.user_roles)) return;
+    if (!canReadAiSettings(boot?.user?.roles ?? boot?.user_roles, boot?.user?.name)) return;
     let cancelled = false;
 
     (async () => {

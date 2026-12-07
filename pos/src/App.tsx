@@ -154,7 +154,7 @@ function Workspace() {
   } = usePOSStore();
   const chatRef = useRef<ChatWidgetHandle>(null);
   const authenticated = !!user && user.name !== 'Guest' && !user.provisional;
-  const aiEnabled = useAiSettings(authenticated && (user.name === 'Administrator' || canReadAiSettings(user.roles)));
+  const aiEnabled = useAiSettings(authenticated && canReadAiSettings(user.roles, user.name));
   const provisional = useRootStore((state) => state.user?.provisional);
 
   useEffect(() => {

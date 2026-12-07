@@ -3,11 +3,11 @@ import type { User } from '../types';
 
 // Mirrors require_manager in ury/ury/report_api/utils.py.
 export const AI_SETTINGS_READER_ROLES: readonly string[] = [
-  'URY Manager', 'URY Admin', 'Manager', 'System Manager', 'Administrator',
+  'URY Manager', 'URY Admin', 'Manager', 'System Manager',
 ];
 
-export function canReadAiSettings(roles: readonly string[] = []): boolean {
-  return roles.some(role => AI_SETTINGS_READER_ROLES.includes(role));
+export function canReadAiSettings(roles: readonly string[] = [], user?: string | null): boolean {
+  return user === 'Administrator' || roles.some(role => AI_SETTINGS_READER_ROLES.includes(role));
 }
 
 export const isUserRestrictedFromTableOrders = (
