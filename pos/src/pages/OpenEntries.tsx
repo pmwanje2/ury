@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useInRouterContext, useSearchParams } from 'react-router-dom';
 import { Button, Card, CardContent, Spinner } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
 import { getOpenPosOpeningEntries, type OpenPosOpeningEntry } from '../lib/pos-closing-api';
@@ -7,14 +8,19 @@ import { t } from '../i18n';
 
 export default function OpenEntries() {
   const { posProfile } = usePOSStore();
+  return <ProfileEntries key={posProfile?.name} profile={posProfile?.name} />;
+}
+
+function ProfileEntries({ profile }: { profile?: string }) {
+  const routed = useInRouterContext();
   const [entries, setEntries] = useState<OpenPosOpeningEntry[]>([]);
-  const [selected, setSelected] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     async function fetchEntries() {
-      if (!posProfile?.name) {
+      if (!profile) {
         setLoading(false);
         return;
       }
@@ -22,18 +28,46 @@ export default function OpenEntries() {
       setLoading(true);
       setError(null);
       try {
-        const data = await getOpenPosOpeningEntries(posProfile.name);
+        const data = await getOpenPosOpeningEntries(profile);
+        if (!active) return;
         setEntries(data);
       } catch (err) {
+        if (!active) return;
         console.error('Error fetching open entries:', err);
         setError(t('open_entries.error_load'));
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
 
     fetchEntries();
-  }, [posProfile?.name]);
+    return () => { active = false; };
+  }, [profile]);
+
+  const props = {
+    entries, loading, error,
+    onClosed: (id: string) => setEntries(rows => rows.filter(row => row.name !== id)),
+  };
+  return routed ? <RoutedEntryList {...props} /> : <EntryList {...props} />;
+}
+
+interface EntryListProps {
+  entries: OpenPosOpeningEntry[];
+  loading: boolean;
+  error: string | null;
+  onClosed: (id: string) => void;
+}
+
+function RoutedEntryList(props: EntryListProps) {
+  const [params] = useSearchParams();
+  const rawEntry = params.get('entry');
+  const requestedId = rawEntry?.trim() ? rawEntry : undefined;
+  return <EntryList key={requestedId} {...props} requestedId={requestedId} />;
+}
+
+function EntryList({ entries, loading, error, onClosed, requestedId }: EntryListProps & { requestedId?: string | null }) {
+  const [selectedId, setSelected] = useState(requestedId);
+  const selected = entries.find(entry => entry.name === selectedId);
 
   const formatDate = (dateString: string) => {
     try {
@@ -95,8 +129,8 @@ export default function OpenEntries() {
             )}
           </CardContent>
         </Card>
-        {selected && <POSClosingDialog open requiredOpeningId={selected} onOpenChange={open => { if (!open) setSelected(undefined); }}
-          onClosingSubmitted={() => { setEntries(rows => rows.filter(row => row.name !== selected)); setSelected(undefined); }} />}
+        {selected && <POSClosingDialog open key={selected.name} requiredOpeningId={selected.name} onOpenChange={open => { if (!open) setSelected(undefined); }}
+          onClosingSubmitted={() => { onClosed(selected.name); setSelected(undefined); }} />}
       </div>
     </div>
   );
