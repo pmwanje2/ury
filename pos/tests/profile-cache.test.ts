@@ -380,7 +380,7 @@ test('an offline reload recovers the switched outlet even if an old unscoped rea
   expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till B' });
 });
 
-test('the mandatory picker retains the Header switch lock and reports its failure after remount', async () => {
+async function mountOutletPicker() {
   mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till A');
   const outlets = ['Till A', 'Till B'].map(name => ({
@@ -397,22 +397,62 @@ test('the mandatory picker retains the Header switch lock and reports its failur
       ? createElement(OutletPickerDialog, { open: true, mandatory, outlets, onOpenChange: vi.fn() })
       : createElement(OutletSwitcher);
   }
+  const view = render(createElement(PickerHost));
+  return () => {
+    view.unmount();
+    window.removeEventListener('pos:outlet-selection-required', sync);
+    window.removeEventListener('pos:outlet-switched', sync);
+  };
+}
+
+test.each([
+  ['Error', new Error('Till B profile unavailable')],
+  ['Frappe SDK', { httpStatus: 403, message: 'Till B profile unavailable' }],
+])('the mandatory picker retains the Header switch lock and reports a %s failure after remount', async (_kind, error) => {
+  const unmount = await mountOutletPicker();
   try {
     const pending = deferred<never>();
     client.call.get.mockImplementationOnce(() => pending.promise);
-    render(createElement(PickerHost));
     const user = userEvent.setup();
     await user.click(screen.getByTestId('outlet-switcher-button'));
     await user.click(screen.getByRole('button', { name: 'Till B (UGX)' }));
     expect(screen.queryByTestId('outlet-switcher-button')).toBeNull();
     expect.soft(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeDisabled();
     expect.soft(screen.getByRole('button', { name: 'Till A (UGX)' })).toBeDisabled();
-    await act(async () => pending.reject(new Error('Till B profile unavailable')));
+    await act(async () => pending.reject(error));
     expect(await screen.findByRole('alert')).toHaveTextContent('Till B profile unavailable');
     expect(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeEnabled();
   } finally {
-    window.removeEventListener('pos:outlet-selection-required', sync);
-    window.removeEventListener('pos:outlet-switched', sync);
+    unmount();
+  }
+});
+
+test('the restored Header shows a rejected switch and lets the cashier dismiss it', async () => {
+  const unmount = await mountOutletPicker();
+  try {
+    const liveSelection = deferred<Response>();
+    vi.stubGlobal('fetch', vi.fn(() => liveSelection.promise));
+    client.call.post.mockRejectedValueOnce(new Error('Till B switch rejected'));
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('outlet-switcher-button'));
+    await user.click(screen.getByRole('button', { name: 'Till B (UGX)' }));
+    expect(screen.queryByTestId('outlet-switcher-button')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeDisabled();
+
+    await act(async () => liveSelection.resolve(Response.json({
+      message: [{ pos_profile: 'Till A', is_active: true }],
+    })));
+    expect(useRootStore.getState().posProfile?.name).toBe('Till A');
+    expect(usePOSStore.getState().switchError).toBe('Till B switch rejected');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toBeVisible();
+    expect(alert).toHaveTextContent('Till B switch rejected');
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(usePOSStore.getState().switchError).toBeNull();
+    expect(screen.getByTestId('outlet-switcher-button')).toHaveAccessibleName('Till A (UGX)');
+  } finally {
+    unmount();
   }
 });
 
