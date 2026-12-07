@@ -328,13 +328,57 @@ describe("Package Allowance", () => {
     expect(screen.getByLabelText("room_charge_over_limit")).toHaveTextContent(/^90$/);
   });
 
-  it("explains a hotel split error to the cashier", async () => {
+  function failAllowance(message: string) {
     setProfile({ package_allowance_enabled: true });
-    vi.mocked(call.get).mockRejectedValue({ message: "HSP-PKG-004: Reconcile the signed package split" });
+    vi.mocked(call.get).mockRejectedValue({ message });
     renderDialog();
     fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
     fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/hotel could not reconcile/i);
+  }
+
+  it.each([
+    ["HSP-PKG-001", "Check the guest, property and allowance currency.", "Staff read access is required."],
+    ["HSP-PKG-002", "Verify the room and signing guest again.", "Signing stay and outlet must share a property."],
+    ["HSP-PKG-003", "Refresh the check and verify the breakfast allowance again.", "Allowance balance changed."],
+    ["HSP-PKG-004", "The hotel could not reconcile the package payment.", "Reconcile the signed package split."],
+  ])("shows the %s title and server detail", async (code, title, detail) => {
+    failAllowance(`${code}: ${detail}`);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(title);
+    expect(alert).toHaveTextContent(detail);
+    expect(alert.textContent?.split(code)).toHaveLength(2);
+  });
+
+  describe("scrolling to the allowance result", () => {
+    const scroll = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+
+    beforeEach(() => {
+      scroll.mockClear();
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    });
+
+    afterEach(() => {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+
+    it("reveals the covered amount and excess", async () => {
+      breakfast(40);
+      const status = (await screen.findByText(/Excess due.*60/)).closest('[role="status"]');
+      expect(status).toHaveTextContent(/Available for this check.*40/);
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+      expect(scroll.mock.contexts).toContain(status);
+    });
+
+    it("reveals the assertive alert and preserves an uncoded error", async () => {
+      failAllowance("Stay lookup timed out.");
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe("Stay lookup timed out.");
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+      expect(scroll.mock.contexts).toContain(alert);
+      expect(alert).toHaveAttribute("aria-live", "assertive");
+    });
   });
 
   it("applies full breakfast coverage to the verified room", async () => {
