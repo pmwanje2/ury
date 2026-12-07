@@ -117,7 +117,7 @@ def read_job(print_job_id: str) -> Optional[dict]:
     """Return None for missing or invalid IDs. Propagate storage errors for retry."""
     if (
         not isinstance(print_job_id, str) or not print_job_id.isprintable()
-        or not print_job_id or print_job_id in (".", "..")
+        or not print_job_id or print_job_id.startswith(".")
         or ntpath.basename(print_job_id) != print_job_id
     ):
         return None
@@ -134,7 +134,7 @@ def read_job(print_job_id: str) -> Optional[dict]:
     try:
         with open(path, "r", encoding="utf-8", opener=open_record) as f:
             data = json.load(f)
-    except FileNotFoundError:
+    except (FileNotFoundError, IsADirectoryError):
         return None
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENAMETOOLONG):

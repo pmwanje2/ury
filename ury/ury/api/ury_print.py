@@ -749,7 +749,7 @@ def get_print_job_status(print_job_id, invoice=None):
             from ury.ury_pos.api import check_pos_invoice_read_scope
 
             try:
-                check_pos_invoice_read_scope(reference)
+                check_pos_invoice_read_scope(reference, strict_outlet=True)
             except frappe.ValidationError:
                 return {"status": "Failure", "message": _("Print job unavailable.")}
 
