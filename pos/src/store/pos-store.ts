@@ -382,7 +382,12 @@ const calculateItemPrice = (item: OrderItem): number => {
 
 let tableLoadRequestId = 0;
 let profileRequestId = 0;
-let loadingOutlet: { target: OutletTarget; generation: number; promise: Promise<void> } | undefined;
+let loadingOutlet: {
+  target: OutletTarget;
+  generation: number;
+  forceRefresh: boolean;
+  promise: Promise<void>;
+} | undefined;
 let outletWrite: Promise<void> = Promise.resolve();
 
 export const usePOSStore = create<POSStore>((set, get) => ({
@@ -603,7 +608,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const owner = getSessionUser();
     const target = outletTarget?.owner === owner ? outletTarget : null;
     if (target && !target.name) return;
-    if (target && loadingOutlet?.target === target && loadingOutlet.generation === generation) {
+    if (target && loadingOutlet?.target === target && loadingOutlet.generation === generation &&
+        (!forceRefresh || loadingOutlet.forceRefresh)) {
       return loadingOutlet.promise;
     }
     const requestId = ++profileRequestId;
@@ -692,9 +698,14 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }
     };
     const promise = load();
-    if (target) loadingOutlet = { target, generation, promise };
+    if (target) loadingOutlet = { target, generation, forceRefresh, promise };
     try {
       await promise;
+      // A switch waiting for its initial profile must also wait for a refresh that superseded it.
+      if (target && loadingOutlet?.target === target && loadingOutlet.generation === generation &&
+          loadingOutlet.promise !== promise) {
+        await loadingOutlet.promise;
+      }
     } finally {
       if (loadingOutlet?.promise === promise) loadingOutlet = undefined;
     }

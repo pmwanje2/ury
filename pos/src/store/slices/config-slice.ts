@@ -121,7 +121,8 @@ export const createConfigSlice: StateCreator<
     if (!outletTarget || outletTarget.owner !== owner || get().user?.name !== owner) return;
     if (!outletTarget.name) {
       ++configRequestId;
-      set({ posProfile: null, requiresOutletSelection: true, availableOutlets,
+      set({ posProfile: null, requiresOutletSelection: true,
+        availableOutlets: availableOutlets.length ? availableOutlets : get().availableOutlets,
         allowedRoles: [], hasAccess: false, error: null, isLoading: false });
       return;
     }
