@@ -154,3 +154,48 @@ it.each(['delivered', 'timeout', 'failed', 'other terminal', 'superseded'])('tra
     expect(vi.mocked(call.post).mock.calls.filter(([name]) => name === print)).toHaveLength(1);
   } finally { vi.useRealTimers(); }
 });
+
+it('offers the updated bill when one sibling is superseded and the other is queued', async () => {
+  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: ['old', 'queued']});
+  vi.mocked(call.get).mockImplementation(async (name, args) => name === method ? response(true) : {
+    message: {status: 'Success', print_job: args.print_job_id === 'old'
+      ? {status: 'COMPLETED', delivery_outcome: 'superseded'} : {status: 'QUEUED'}},
+  });
+  render(<PaymentDialog {...props} invoice="SIBLINGS" />);
+  fireEvent.click(await guided());
+  expect(await screen.findByText(/print the updated bill/i)).toBeVisible();
+  expect(await guided()).toBeEnabled();
+  expect(screen.getByRole('button', {name: 'Print bill'})).toBeEnabled();
+  expect(bills.printBillGuarded).toHaveBeenCalledOnce();
+  expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+});
+
+it.each([true, false])('rechecks a 503, then refreshes policy on job expiry (print required %s)', async required => {
+  const invoice = 'PRUNED-' + required;
+  let expired = false;
+  vi.mocked(bills.printBillGuarded).mockResolvedValue({pendingJobs: ['JOB']});
+  vi.mocked(call.get).mockImplementation(async name => {
+    if (name === method) return response(expired ? required : true);
+    if (!expired) throw Object.assign(new Error('Unavailable'), {httpStatus: 503});
+    return {message: {status: 'Failure', code: 'JOB_NOT_FOUND'}};
+  });
+  render(<PaymentDialog {...props} invoice={invoice} />);
+  const submit = await guided();
+  vi.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(submit));
+    await act(async () => vi.advanceTimersByTimeAsync(6000));
+    const check = screen.getByRole('button', {name: 'Check print status'});
+    await act(async () => fireEvent.click(check));
+    expect(check).toBeEnabled();
+    expect(submit).toBeDisabled();
+    expired = true;
+    await act(async () => fireEvent.click(check));
+    expect(vi.mocked(call.get).mock.calls.filter(([name]) => name === method)).toHaveLength(2);
+    expect(screen.queryByRole('button', {name: 'Check print status'})).toBeNull();
+    expect(submit).toBeEnabled();
+    expect(submit).toHaveTextContent(required ? 'Print bill & settle' : 'Pay');
+    expect(bills.printBillGuarded).toHaveBeenCalledOnce();
+    expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
+  } finally { vi.useRealTimers(); }
+});

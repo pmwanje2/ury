@@ -5,7 +5,7 @@ import os
 import shutil
 import tempfile
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -199,7 +199,20 @@ class TestURYPrintJob(FrappeTestCase):
         job_id = "PJ-API-001"
         register_print_job(self._sample_metadata(job_id))
 
-        result = get_print_job_status(job_id)
+        get_doc = frappe.get_doc
+        invoice = Mock()
+
+        def lookup(doctype, name, **kwargs):
+            if doctype == "POS Invoice" and name == "INV-TEST-001":
+                return invoice
+            return get_doc(doctype, name, **kwargs)
+
+        with patch.object(frappe, "get_doc", side_effect=lookup), patch(
+            "ury.ury_pos.api.check_pos_invoice_read_scope"
+        ) as scope:
+            result = get_print_job_status(job_id)
+        invoice.check_permission.assert_called_once_with("read")
+        scope.assert_called_once_with(invoice)
 
         self.assertEqual(result["status"], "Success")
         self.assertEqual(result["print_job"]["name"], job_id)
@@ -212,6 +225,13 @@ class TestURYPrintJob(FrappeTestCase):
 
         self.assertEqual(result["status"], "Failure")
         self.assertIn("not found", result["message"])
+        self.assertEqual(result.get("code"), "JOB_NOT_FOUND")
+
+    def test_job_store_io_failure_is_retryable(self):
+        with patch("ury.ury.printing.file_store.open", side_effect=OSError("temporarily unavailable")):
+            result = get_print_job_status("PJ-UNREADABLE")
+        self.assertEqual(result["status"], "Failure")
+        self.assertNotEqual(result.get("code"), "JOB_NOT_FOUND")
 
     def test_retained_jobs_are_listed_alongside_monitor_jobs(self):
         """Jobs whose file outlives monitor-zset membership are still listed."""

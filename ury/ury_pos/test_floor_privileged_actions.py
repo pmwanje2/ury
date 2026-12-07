@@ -1000,6 +1000,32 @@ class TestFloorPrivilegedActions(unittest.TestCase):
         doc.pos_profile = "Main Till"
         self.assertEqual(self.floor.bill_print_state(doc.name, pos_profile="Rooftop Till"), state)
 
+    def test_job_status_checks_recorded_invoice_before_returning_metadata(self):
+        invoice = self.h.add_invoice()
+        job = FakeDoc(name="JOB", invoice=invoice.name, job_type="BILL", status="QUEUED", printer="private-printer")
+        get_doc = self.h.frappe.get_doc
+
+        def lookup(doctype, name=None, **kwargs):
+            return job if doctype == "URY Print Job" else get_doc(doctype, name, **kwargs)
+
+        with patch.object(self.h.frappe, "get_doc", side_effect=lookup):
+            for reason in ("read", "branch"):
+                invoice.branch = self.h.branch_2 if reason == "branch" else self.h.branch
+                for argument in ({}, {"invoice": invoice.name}):
+                    with self.subTest(reason=reason, argument=argument), patch.object(
+                        FakeDoc, "check_permission", autospec=True,
+                        side_effect=PermissionError_("private-printer") if reason == "read" else None,
+                    ) as permission:
+                        result = self.ury_print.get_print_job_status(job.name, **argument)
+                        self.assertEqual(result["status"], "Failure")
+                        self.assertNotIn("print_job", result)
+                        self.assertNotIn("private-printer", str(result))
+                        permission.assert_called_once_with(invoice, "read")
+
+            mismatch = self.ury_print.get_print_job_status(job.name, invoice="OTHER")
+            self.assertEqual(mismatch["status"], "Failure")
+            self.assertNotIn("print_job", mismatch)
+
     def test_completed_job_delivery_must_match_its_receipt_and_current_check(self):
         doc = self.h.add_invoice()
         self.ury_print.network_printing("POS Invoice", doc.name, "Printer", pos_profile="Main Till")
