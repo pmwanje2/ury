@@ -54,6 +54,7 @@ const profiles = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  usePOSStore.setState(usePOSStore.getInitialState());
   session.user = cashier;
   localStorage.clear();
   sessionStorage.clear();
@@ -172,7 +173,7 @@ test('a successful outlet switch immediately drops the old pairing target even i
   await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
   const refreshing = usePOSStore.getState().posProfile;
   fail(new Error('Profile refresh failed'));
-  await pending;
+  await expect(pending).rejects.toThrow();
   expect(refreshing?.floor_pin_login).toBeFalsy();
   expect(usePOSStore.getState().posProfile?.name).not.toBe(old.name);
 });
@@ -247,7 +248,9 @@ test.each([false, true])('uses the confirmed outlet when the unqualified profile
     }
     return { message: [] };
   });
-  await usePOSStore.getState().switchOutlet('Till B');
+  const switched = usePOSStore.getState().switchOutlet('Till B');
+  if (wrongFull) await expect(switched).rejects.toThrow();
+  else await switched;
 
   expect(client.call.get).toHaveBeenCalledWith('ury.ury_pos.api.getPosProfileFull', { pos_profile: 'Till B' });
   const cached = JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`) ?? 'null');
@@ -258,6 +261,70 @@ test.each([false, true])('uses the confirmed outlet when the unqualified profile
     expect(usePOSStore.getState().posProfile).toMatchObject({ name: 'Till B', floor_pin_login: false });
     expect(cached).toMatchObject({ name: 'Till B', floor_pin_login: false });
   }
+});
+
+function mockOutletReads() {
+  client.call.post.mockImplementation(async (_method, params) => ({ message: selection(params.pos_profile) }));
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.getPosProfile')) return { message: selection('Till A') };
+    if (method.endsWith('.getPosProfileFull')) {
+      const name = params.pos_profile;
+      return { message: { ...profile(name), floor_pin_login: name === 'Till A' } };
+    }
+    return { message: [] };
+  });
+}
+
+test('a concurrent POS refresh shares the confirmed outlet while the switch profile is loading', async () => {
+  mockOutletReads();
+  let release!: () => void;
+  client.call.get.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { message: { ...profile('Till B'), floor_pin_login: false } };
+  });
+  const switchB = usePOSStore.getState().switchOutlet('Till B');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const refresh = usePOSStore.getState().fetchPosProfile();
+  release();
+  await Promise.all([switchB, refresh]);
+  await usePOSStore.getState().fetchPosProfile();
+  expect(client.call.get).not.toHaveBeenCalledWith('ury.ury_pos.api.getPosProfile');
+  expect(usePOSStore.getState().posProfile).toMatchObject({ name: 'Till B', floor_pin_login: false });
+  expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till B' });
+});
+
+test('a late root read and subsequent root refresh cannot replace a verified outlet', async () => {
+  mockOutletReads();
+  let release!: () => void;
+  client.call.get.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { message: selection('Till A') };
+  });
+  const stale = useRootStore.getState().fetchPosProfile(true);
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  await usePOSStore.getState().switchOutlet('Till B');
+  await useRootStore.getState().fetchPosProfile(true);
+  release();
+  await stale;
+  expect(useRootStore.getState().posProfile).toMatchObject({ name: 'Till B', floor_pin_login: false });
+  expect(usePOSStore.getState().posProfile?.name).toBe('Till B');
+  expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till B' });
+});
+
+test('a rejected queued POST restores the last server-confirmed outlet before rejecting', async () => {
+  mockOutletReads();
+  let release!: () => void;
+  client.call.post.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { message: selection('Till A') };
+  }).mockRejectedValueOnce(new Error('Till B unavailable'));
+  const first = usePOSStore.getState().switchOutlet('Till A');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const last = usePOSStore.getState().switchOutlet('Till B');
+  release();
+  await Promise.all([first, expect(last).rejects.toThrow('Till B unavailable')]);
+  expect(usePOSStore.getState().posProfile).toMatchObject({ name: 'Till A', floor_pin_login: true });
+  expect(JSON.parse(sessionStorage.getItem(`posProfile:${cashier}`)!)).toMatchObject({ name: 'Till A' });
 });
 
 test('v16 revalidates the current user cache without an identity request', async () => {

@@ -117,6 +117,17 @@ describe('OutletSwitcher & OutletPickerDialog (G43)', () => {
     await waitFor(() => expect(switchOutletMock).toHaveBeenCalledWith('Pool Bar POS'));
   });
 
+  it('keeps the picker open and reports a profile load failure', async () => {
+    switchOutletMock.mockRejectedValue(new Error('Profile refresh failed'));
+    const onSwitched = vi.fn();
+    const onOpenChange = vi.fn();
+    render(<OutletPickerDialog open mandatory onOpenChange={onOpenChange} onSwitched={onSwitched} />);
+    await userEvent.click(screen.getByRole('button', { name: /Pool Bar POS/i }));
+    expect(await screen.findByText('Profile refresh failed')).toBeVisible();
+    expect(onSwitched).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
   it('prompts mandatory OutletPickerDialog when requiresOutletSelection is true', async () => {
     const user = userEvent.setup();
     mockStoreState.posProfile = null;

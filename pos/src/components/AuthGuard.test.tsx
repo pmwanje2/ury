@@ -138,6 +138,21 @@ describe("AuthGuard", () => {
     expect(await screen.findByText("Protected Content")).toBeInTheDocument();
   });
 
+  it("applies the verified switch snapshot without starting an unqualified root read", async () => {
+    const fetchPosProfile = vi.fn();
+    const syncOutletProfile = vi.fn();
+    mockUseRootStore.mockReturnValue({
+      checkAuth: vi.fn(), user: { name: "user1" }, posProfile: { name: "Till A" },
+      hasAccess: true, allowedRoles: [], fetchPosProfile, syncOutletProfile,
+    });
+    render(<AuthGuard><div>Content</div></AuthGuard>);
+    await screen.findByText("Content");
+    fetchPosProfile.mockClear();
+    window.dispatchEvent(new CustomEvent("pos:outlet-switched", { detail: { posProfile: "Till B" } }));
+    expect(syncOutletProfile).toHaveBeenCalledOnce();
+    expect(fetchPosProfile).not.toHaveBeenCalled();
+  });
+
   it("calls checkAuth on mount", async () => {
     const checkAuth = vi.fn();
     mockUseRootStore.mockReturnValue({
