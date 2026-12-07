@@ -41,7 +41,7 @@ it.each([false,true])('shows the captain strip and gates recombine on split perm
   }))}});
   render(<MemoryRouter><CaptainOrder/></MemoryRouter>);
   expect(await screen.findByRole('button',{name:/2\/2.*B/})).toHaveAttribute('aria-current','true');
-  expect(screen.getByRole('button',{name:'Print'})).toBeEnabled();
+  expect(screen.getByRole('button',{name:'Print bill'})).toBeEnabled();
   const recombine = screen.queryByRole('button',{name:'Recombine'});
   if (allowed) {
     expect(recombine).toBeEnabled();
