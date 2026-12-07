@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { BrowserRouter, Link } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { call } from '@ury/core';
 import OpenEntries from './OpenEntries';
 import { getOpenPosOpeningEntries } from '../lib/pos-closing-api';
 
@@ -8,17 +9,22 @@ vi.mock('../lib/pos-closing-api', () => ({ getOpenPosOpeningEntries: vi.fn() }))
 let profile = 'POS-001';
 vi.mock('../store/pos-store', () => ({ usePOSStore: () => ({ posProfile: { name: profile } }) }));
 vi.mock('../i18n', () => ({ t: (key: string) => key }));
-vi.mock('../components/POSClosingDialog', () => ({
-  default: ({ open, requiredOpeningId, onOpenChange }: {
-    open: boolean;
-    requiredOpeningId: string;
-    onOpenChange: (open: boolean) => void;
-  }) => open && (
-    <div role="dialog" aria-label={requiredOpeningId}>
-      <button onClick={() => onOpenChange(false)}>Dismiss</button>
-    </div>
-  ),
+vi.mock('@ury/core', async importOriginal => ({
+  ...await importOriginal<typeof import('@ury/core')>(),
+  call: { get: vi.fn() },
 }));
+vi.mock('../components/POSClosingDialog', async importOriginal => {
+  const { default: ClosingDialog } = await importOriginal<typeof import('../components/POSClosingDialog')>();
+  return {
+    default: (props: React.ComponentProps<typeof ClosingDialog>) => props.resolveTarget
+      ? <ClosingDialog {...props} />
+      : props.open && (
+        <div role="dialog" aria-label={props.requiredOpeningId}>
+          <button onClick={() => props.onOpenChange(false)}>Dismiss</button>
+        </div>
+      ),
+  };
+});
 
 const targetId = 'POS-OPE-2026-00016';
 const entries = ['POS-OPE-2026-00015', targetId].map((name, index) => ({
@@ -42,6 +48,7 @@ function visit(entry: string) {
 
 beforeEach(() => {
   profile = 'POS-001';
+  vi.mocked(call.get).mockRejectedValue({ exception: 'frappe.PermissionError: Outside your branch' });
   vi.mocked(getOpenPosOpeningEntries).mockResolvedValue(entries);
 });
 afterEach(() => window.history.replaceState(null, '', originalUrl));
@@ -52,10 +59,13 @@ it('opens the matching entry after the authorized rows load', async () => {
   expect(await screen.findByRole('dialog', { name: targetId })).toBeInTheDocument();
 });
 
-it('shows the normal list when the requested entry is absent from the authorized rows', async () => {
-  visit('POS-OPE-UNKNOWN');
-  expect(await screen.findByRole('cell', { name: 'cashier-1' })).toBeInTheDocument();
-  expect(screen.queryByRole('dialog')).toBeNull();
+it('resolves an unlisted entry and displays the server refusal', async () => {
+  vi.mocked(getOpenPosOpeningEntries).mockResolvedValueOnce([]);
+  visit('X');
+  expect(call.get).not.toHaveBeenCalled();
+  expect(await screen.findByText(/Outside your branch/)).toBeInTheDocument();
+  expect(call.get).toHaveBeenCalledWith('ury.ury_pos.till_controls.get_target_close_context', { pos_opening_entry: 'X' });
+  expect(screen.queryByText('open_entries.no_sessions')).toBeNull();
 });
 
 it('keeps the dialog dismissed across a re-render', async () => {
@@ -79,12 +89,13 @@ it.each(['Unknown', 'Clear'])('closes the linked dialog on %s navigation', async
   fireEvent.click(screen.getByRole('link', { name: link }));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByRole('table')).toBeInTheDocument();
+  if (link === 'Unknown') expect(await screen.findByText(/Outside your branch/)).toBeInTheDocument();
 });
 
 it('matches the same link against a new profile after an empty result', async () => {
   vi.mocked(getOpenPosOpeningEntries).mockResolvedValueOnce([]);
   const view = visit(targetId);
-  await screen.findByText('open_entries.no_sessions');
+  await screen.findByText(/Outside your branch/);
   profile = 'POS-002';
   vi.mocked(getOpenPosOpeningEntries).mockResolvedValueOnce([{ ...entries[1], pos_profile: profile }]);
   view.rerender(<OpenEntries />);
