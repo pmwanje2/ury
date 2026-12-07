@@ -17,6 +17,7 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError
 
 from ury.ury.api.ury_kot_execution_service import (
+	BRANCH_SCOPE_MISMATCH,
 	IN_PREPARATION,
 	QUEUED,
 	READY,
@@ -35,7 +36,7 @@ KOT_ITEMS_DOCTYPE = "URY KOT Items"
 
 ITEM_EXECUTION_STATES = (QUEUED, IN_PREPARATION, READY, SERVED)
 MANAGER_ROLES = {"URY Manager", "URY Admin", "System Manager"}
-EXECUTION_ROLES = MANAGER_ROLES | {"Chef", "URY Chef", "Production Manager"}
+EXECUTION_ROLES = MANAGER_ROLES | {"Chef", "URY Chef", "Production Manager", "Restaurant Kitchen"}
 
 NOT_PERMITTED = "NOT_PERMITTED"
 KOT_NOT_FOUND = "KOT_NOT_FOUND"
@@ -57,7 +58,12 @@ def _require_execution_actor(user, branch, company):
 	if not set(frappe.get_roles(user)) & EXECUTION_ROLES:
 		raise ItemExecutionError(NOT_PERMITTED, _("User is not permitted to execute KOT items"))
 	from ury.ury.api.ury_kot_execution_service import _require_kot_branch_scope
-	_require_kot_branch_scope(branch, user)
+	try:
+		_require_kot_branch_scope(branch, user)
+	except ExecutionError as exc:
+		if exc.reason_code == BRANCH_SCOPE_MISMATCH:
+			raise frappe.PermissionError(str(exc)) from exc
+		raise
 	if not company:
 		raise ItemExecutionError(NOT_PERMITTED, _("KOT branch/company scope is invalid"))
 

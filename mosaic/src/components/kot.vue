@@ -1533,9 +1533,7 @@ export default {
       });
     },
     redirectToLogin() {
-      var currentDomain = window.location.origin;
-      window.location.href =
-        currentDomain + "/login?redirect-to=mosaic/" + this.production;
+      window.location.href = "/mosaic/login?redirect=" + encodeURIComponent("/mosaic" + this.$route.fullPath);
     },
     masonryLoading() {
       this.$nextTick(() => {

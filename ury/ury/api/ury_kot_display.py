@@ -196,6 +196,40 @@ def is_kitchen_admin(user=None):
     return user == "Administrator" or "URY Admin" in frappe.get_roles(user)
 
 
+@frappe.whitelist(methods=["GET"])
+def get_production_scope():
+    user = frappe.session.user
+    if not user or user == "Guest":
+        raise frappe.PermissionError
+
+    restriction = ""
+    params = ()
+    if not is_kitchen_admin():
+        restriction = """
+            WHERE EXISTS (
+                SELECT 1 FROM `tabURY User` AS u
+                WHERE u.parent = b.name AND u.parenttype = 'Branch' AND u.user = %s
+            )
+        """
+        params = (user,)
+    rows = frappe.db.sql(f"""
+        SELECT b.name, b.branch, b.company, c.company_name
+        FROM `tabBranch` AS b
+        LEFT JOIN `tabCompany` AS c ON c.name = b.company
+        {restriction}
+        ORDER BY b.name
+    """, params, as_dict=True)
+    companies = {}
+    for row in rows:
+        label = row.pop("company_name")
+        if row["company"]:
+            companies[row["company"]] = label
+    return {
+        "companies": [{"name": name, "company_name": companies[name]} for name in sorted(companies)],
+        "branches": rows,
+    }
+
+
 @frappe.whitelist(methods=["POST"])
 def recall_kot(name):
     """Return a recently served KOT to the kitchen board within the configured recall window.

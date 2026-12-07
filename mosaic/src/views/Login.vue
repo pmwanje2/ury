@@ -1,5 +1,10 @@
 <template>
-  <div v-if="!centralLogin" class="min-h-screen bg-[var(--bg)] flex">
+  <div v-if="centralLogin" class="min-h-screen flex flex-col items-center justify-center">
+    <button type="button" class="bg-[var(--ac)] text-white p-2 rounded-[7px]"
+      :disabled="signingIn" @click="centralSignIn">Sign in with MAX\MUS</button>
+    <p v-if="error" role="alert">{{ error }}</p>
+  </div>
+  <div v-else class="min-h-screen bg-[var(--bg)] flex">
 	<div class="mx-auto w-full max-w-sm lg:w-96">
 	  <form @submit.prevent="login" class="space-y-6">
 		<label for="email">{{ __("Username:") }}</label>
@@ -30,17 +35,35 @@ export default {
       return centralLoginPolicy(window.frappe?.boot) !== false;
     },
   },
-  created() {
-    if (this.centralLogin) window.location.replace("/login?redirect-to=" + encodeURIComponent(this.returnTarget));
-  },
   data() {
 	return {
+	  signingIn: false,
+	  error: "",
 	  email: null,
 	  password: null,
 	};
   },
   inject: ["$auth"],
   methods: {
+    async centralSignIn() {
+      if (this.signingIn) return;
+      this.signingIn = true;
+      this.error = "";
+      try {
+        const response = await fetch("/api/method/ury.www.mosaic.start_central_sso", {
+          method: "POST",
+          headers: { "X-Frappe-CSRF-Token": window.csrf_token },
+          body: new URLSearchParams({ redirect_to: this.returnTarget }),
+        });
+        if (!response.ok) throw new Error();
+        const { message } = await response.json();
+        if (!message?.auth_url) throw new Error();
+        window.location.assign(message.auth_url);
+      } catch {
+        this.error = this.__("Unable to start sign-in. Please try again.");
+        this.signingIn = false;
+      }
+    },
 	async login() {
 	  if (this.email && this.password) {
 		let res = await this.$auth.login(this.email, this.password);
