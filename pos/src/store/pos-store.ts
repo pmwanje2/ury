@@ -214,6 +214,7 @@ interface POSState {
   lastConfirmedOutlet: { owner: string | null; name: string } | null;
   outletGeneration: number;
   switchingOutlet: string | null;
+  lastRequestedOutlet: OutletTarget | null;
   switchError: string | null;
   pendingErrorCorrects: ErrorCorrect[];
   menuItems: MenuItem[];
@@ -443,6 +444,15 @@ function resetOutletData(): Partial<POSState> {
   };
 }
 
+function recoveredProfileState(state: POSState, owner: string | null, name: string) {
+  const requested = state.lastRequestedOutlet;
+  return {
+    profileRetryTarget: null,
+    error: null,
+    ...(requested && requested.owner === owner && requested.name === name ? { switchError: null } : {}),
+  };
+}
+
 function confirmOutlet(state: POSState, owner: string | null, name: string, previousName = state.posProfile?.name): Partial<POSState> {
   const prior = state.lastConfirmedOutlet;
   if (prior?.owner === owner && prior.name === name) return {};
@@ -499,6 +509,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   lastConfirmedOutlet: null,
   outletGeneration: 0,
   switchingOutlet: null,
+  lastRequestedOutlet: null,
   switchError: null,
   posProfile: null,
   availableOutlets: [],
@@ -587,7 +598,10 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   switchOutlet: async (posProfileName: string) => {
     const owner = getSessionUser();
     const generation = get().outletGeneration + 1;
-    set({ outletGeneration: generation, switchingOutlet: posProfileName, switchError: null });
+    set({
+      outletGeneration: generation, switchingOutlet: posProfileName, switchError: null,
+      lastRequestedOutlet: { owner, name: posProfileName },
+    });
     const isCurrent = () => generation === get().outletGeneration && owner === getSessionUser();
     let restoredOutletError: Error | undefined;
     try {
@@ -721,7 +735,11 @@ export const usePOSStore = create<POSStore>((set, get) => ({
               const profile = { ...offline, floor_pin_login: false };
               if (key) sessionStorage.setItem(key, JSON.stringify(profile));
               target ??= { owner, name: offline.name };
-              set({ ...confirmOutlet(get(), owner, offline.name), outletTarget: target, posProfile: profile, profileRetryTarget: null, profileLoading: false, error: null });
+              set({
+                ...confirmOutlet(get(), owner, offline.name),
+                ...recoveredProfileState(get(), owner, offline.name),
+                outletTarget: target, posProfile: profile, profileLoading: false,
+              });
               syncProfilePairing(profile);
               publishOutletProfile(offline.name);
               return;
@@ -810,9 +828,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (key) sessionStorage.setItem(key, JSON.stringify(combinedProfile));
         set({
           ...confirmOutlet(get(), owner, combinedProfile.name, previousName),
+          ...recoveredProfileState(get(), owner, combinedProfile.name),
           posProfile: combinedProfile,
-          profileRetryTarget: null,
-          error: null,
           requiresOutletSelection: false,
           profileLoading: false,
           currency: combinedProfile.currency || siteCurrencyCode() || 'INR'
