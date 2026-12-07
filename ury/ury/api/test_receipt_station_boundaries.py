@@ -103,9 +103,9 @@ class SiteContracts(TestCase):
         self.enterContext(patch("ury.ury_pos.api.getBranch", return_value="Main"))
         self.enterContext(patch.object(type(doc), "check_permission"))
         self.assertEqual(floor_actions.bill_print_state(doc.name)["approval"], "self")
-        result = floor_actions.authorize_and_count_bill_print(
-            doc.name, reason=self.prefix, reason_note="Guest requested a copy"
-        )
+        with self.assertRaisesRegex(frappe.ValidationError, r"\[POS-REASON-NOTE-REQUIRED\].*at least 4 characters"):
+            floor_actions.authorize_and_count_bill_print(doc.name, reason=self.prefix, reason_note="Jam")
+        result = floor_actions.authorize_and_count_bill_print(doc.name, reason=self.prefix, reason_note="Jams")
         self.assertEqual(result["approver"], cashier.name)
         self.assertEqual(result["reason"], self.prefix)
 
