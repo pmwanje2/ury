@@ -118,7 +118,7 @@ export async function trackedBillStatus(invoice: string, profile: string, jobs: 
     if (policy.settle_requires_print === false && policy.printed === true) return 'delivered';
     if (policy.settle_requires_print === true) return 'superseded';
   }
-  if (!statuses.length || statuses.includes('pending')) return 'pending';
   if (statuses.includes('missing')) return 'missing';
+  if (!statuses.length || statuses.includes('pending')) return 'pending';
   return statuses.every(status => status === 'failed') ? 'failed' : 'pending';
 }

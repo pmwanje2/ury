@@ -735,25 +735,31 @@ def get_print_job_status(print_job_id, invoice=None):
         except frappe.DoesNotExistError:
             return {"status": "Failure", "code": "JOB_NOT_FOUND", "message": _("Print job not found.")}
 
-        # Older bill records predate job_type. Scope the lookup to the invoice on disk.
-        job_type = doc.get("job_type") or "BILL"
-        recorded_invoice = doc.get("invoice")
-        is_bill = job_type in ("BILL", "BILL_COPY")
-        if invoice is not None and (not is_bill or invoice != recorded_invoice):
-            return {"status": "Failure", "message": _("Print job does not match this invoice.")}
+        ref_doctype = doc.get("reference_doctype")
+        ref_name = doc.get("reference_name")
+        if not ref_doctype and not ref_name:
+            # Legacy records identify the POS Invoice only by its invoice field.
+            ref_doctype, ref_name = "POS Invoice", doc.get("invoice")
+        if not ref_doctype or not ref_name:
+            return {"status": "Failure", "message": _("Print job unavailable.")}
 
-        if is_bill:
+        reference = frappe.get_doc(ref_doctype, ref_name)
+        reference.check_permission("read")
+        if ref_doctype == "POS Invoice":
             from ury.ury_pos.api import check_pos_invoice_read_scope
 
-            if not recorded_invoice:
-                return {"status": "Failure", "message": _("Print job unavailable.")}
-            check = frappe.get_doc("POS Invoice", recorded_invoice)
-            check.check_permission("read")
-            check_pos_invoice_read_scope(check)
+            check_pos_invoice_read_scope(reference)
+
+        job_type = doc.get("job_type") or "BILL"
+        if invoice is not None and (job_type not in ("BILL", "BILL_COPY") or invoice != ref_name):
+            return {"status": "Failure", "message": _("Print job does not match this invoice.")}
 
         job = doc.as_dict()
-        if job_type == "BILL" and doc.get("status") == "COMPLETED" and doc.get("delivery_id"):
-            job["delivery_outcome"], _row = _network_delivery_state(check, doc.delivery_id, for_update=False)
+        if (
+            ref_doctype == "POS Invoice" and job_type == "BILL"
+            and doc.get("status") == "COMPLETED" and doc.get("delivery_id")
+        ):
+            job["delivery_outcome"], _row = _network_delivery_state(reference, doc.delivery_id, for_update=False)
         return {"status": "Success", "print_job": job}
     except (frappe.PermissionError, frappe.DoesNotExistError):
         return {"status": "Failure", "message": _("Print job unavailable.")}
