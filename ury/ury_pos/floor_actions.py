@@ -18,11 +18,14 @@ from frappe.utils import cint, flt
 from ury.brand import coded_message
 from ury.ury_pos.privileged_auth import (
     DEFAULT_MANAGER_ROLES,
+    _fallback_allows,
     _is_valid_str,
     _table_exists,
     assert_not_efris_fiscalised,
     assert_not_offline_replay,
     authorize_or_perform,
+    is_company_policy_active,
+    list_active_reasons,
 )
 
 
@@ -63,6 +66,55 @@ def assert_table_free_for_transfer(table_doc_or_name, *, exclude_invoice: str | 
             ),
             frappe.ValidationError,
         )
+
+
+def _print_profile(profile_name):
+    if _is_valid_str(profile_name):
+        return frappe.db.get_value("POS Profile", profile_name, ["custom_max_free_bill_prints"], as_dict=True)
+
+
+def bill_print_decision(row, profile, history):
+    raw_max_free = (profile or {}).get("custom_max_free_bill_prints")
+    max_free = 1 if raw_max_free is None else max(0, cint(raw_max_free))
+    prior_count = max(cint(row.get("custom_bill_print_count")), int(cint(row.get("invoice_printed")) == 1))
+    copies = sum(cint(entry.get("copies_represented")) or 1 for entry in history if entry.get("delivered"))
+    # One fresh authorization can recover a blocked popup.
+    retry_limit_reached = sum(not entry.get("delivered") for entry in history) >= 2
+    return {
+        "copies": copies,
+        "max_free": max_free,
+        "next_print_number": prior_count + 1,
+        "is_reprint": bool(copies or retry_limit_reached),
+        "requires_approval": copies >= max_free or retry_limit_reached,
+    }
+
+
+@frappe.whitelist(methods=["GET"])
+def bill_print_state(invoice: str):
+    from ury.ury_pos.guest_check import bill_digest, delivery_history, legacy_print_count, print_required_for_settlement
+
+    doc = frappe.get_doc("POS Invoice", invoice)
+    doc.check_permission("read")
+    history = delivery_history(invoice, bill_digest(doc), for_update=False)
+    legacy_count = legacy_print_count(doc, for_update=False)
+    if legacy_count:
+        history.append({"delivered": 1, "copies_represented": legacy_count})
+    decision = bill_print_decision(doc, _print_profile(doc.pos_profile), history)
+    approval = "none"
+    if decision["is_reprint"]:
+        self_allowed = not is_company_policy_active(doc.company) and _fallback_allows(
+            frappe.session.user, DEFAULT_MANAGER_ROLES
+        )
+        approval = "self" if self_allowed else "manager"
+    return {
+        "printed": bool(cint(doc.invoice_printed)),
+        "next_print_number": decision["next_print_number"],
+        "is_reprint": decision["is_reprint"],
+        "requires_reason": decision["requires_approval"],
+        "approval": approval,
+        "reasons": list_active_reasons("reprint_bill"),
+        "settle_requires_print": print_required_for_settlement(doc),
+    }
 
 
 def authorize_and_count_bill_print(
@@ -115,33 +167,19 @@ def authorize_and_count_bill_print(
     resolved_profile = row.get("pos_profile") or pos_profile
     company = row.get("company") if _is_valid_str(row.get("company")) else None
 
-    raw_max_free = (
-        frappe.db.get_value("POS Profile", resolved_profile, "custom_max_free_bill_prints")
-        if _is_valid_str(resolved_profile)
-        else None
-    )
-    max_free = 1 if raw_max_free is None else max(0, cint(raw_max_free))
-
-    prior_count = max(
-        cint(row.get("custom_bill_print_count")),
-        1 if cint(row.get("invoice_printed")) == 1 else 0,
-    )
-    next_print_number = prior_count + 1
     from ury.ury_pos.guest_check import bill_digest, delivery_history, remember_legacy_print
 
     doc = invoice_doc if invoice_doc is not None else frappe.get_doc("POS Invoice", invoice_name, for_update=True)
     remember_legacy_print(doc)
     digest = bill_digest(doc)
     history = delivery_history(invoice_name, digest)
-    copies = sum(cint(entry.copies_represented) or 1 for entry in history if entry.delivered)
-    # One fresh authorization can recover a blocked popup. Further unconfirmed
-    # snapshots of the same contents require the usual approved copy workflow.
-    retry_limit_reached = sum(not entry.delivered for entry in history) >= 2
-    is_reprint = bool(copies or retry_limit_reached)
+    decision = bill_print_decision(row, _print_profile(resolved_profile), history)
+    next_print_number = decision["next_print_number"]
+    is_reprint = decision["is_reprint"]
 
     approver = None
     validated_reason = ""
-    if copies >= max_free or retry_limit_reached:
+    if decision["requires_approval"]:
         auth = authorize_or_perform(
             privilege="reprint_bill",
             pos_profile=resolved_profile,
