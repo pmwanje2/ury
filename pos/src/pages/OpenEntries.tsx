@@ -60,7 +60,8 @@ interface EntryListProps {
 
 function RoutedEntryList(props: EntryListProps) {
   const [params] = useSearchParams();
-  const requestedId = params.get('entry') || undefined;
+  const rawEntry = params.get('entry');
+  const requestedId = rawEntry?.trim() ? rawEntry : undefined;
   return <EntryList key={requestedId} {...props} requestedId={requestedId} />;
 }
 
