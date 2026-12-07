@@ -294,19 +294,12 @@ def _require_branch_in_company(company, branch):
         )
 
 
-def _resolve_access(company, branch, department):
-    """Resolve the caller's tier and effective department scope, fail closed.
-
-    Returns (tier, quantity_only, effective_department). Never returns a
-    tier that grants broader access than the caller's role permits; always
-    raises rather than silently filtering when the requested scope exceeds
-    what the role/assignment allows.
-    """
-    roles = set(frappe.get_roles(frappe.session.user))
+def branch_profitability_tier(roles, branch):
+    """Return full or assigned-branch financial access, or None for narrower roles."""
     is_admin = frappe.session.user == "Administrator"
 
     if roles & FULL_ACCESS_ROLES or is_admin:
-        return "full", False, department
+        return "full"
 
     if roles & BRANCH_MANAGER_ROLES:
         assigned_branch = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "branch")
@@ -317,7 +310,23 @@ def _resolve_access(company, branch, department):
                 ),
                 frappe.PermissionError,
             )
-        return "branch_manager", False, department
+        return "branch_manager"
+
+    return None
+
+
+def _resolve_access(company, branch, department):
+    """Resolve the caller's tier and effective department scope, fail closed.
+
+    Returns (tier, quantity_only, effective_department). Never returns a
+    tier that grants broader access than the caller's role permits; always
+    raises rather than silently filtering when the requested scope exceeds
+    what the role/assignment allows.
+    """
+    roles = set(frappe.get_roles(frappe.session.user))
+    branch_tier = branch_profitability_tier(roles, branch)
+    if branch_tier:
+        return branch_tier, False, department
 
     if roles & DEPARTMENT_MANAGER_ROLES:
         assigned = frappe.db.get_value(

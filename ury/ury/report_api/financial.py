@@ -3,6 +3,7 @@ import re
 
 import frappe
 
+from ury.ury.api.ury_department_profitability import branch_profitability_tier
 from ury.ury.report_api.utils import require_manager
 
 # ury_daily_p_and_l.py's before_submit() builds `remarks` as an HTML blob
@@ -72,7 +73,9 @@ def get_daily_pnl(date, branch):
 	document exists for the branch/date — that's an expected, common state
 	(the doc must be manually created and submitted each day), not a bug.
 	"""
-	require_manager()
+	roles = set(frappe.get_roles(frappe.session.user))
+	if not branch_profitability_tier(roles, branch):
+		frappe.throw(frappe._("Not permitted to view branch profit and loss"), frappe.PermissionError)
 
 	name = frappe.db.get_value(
 		"URY Daily P and L",

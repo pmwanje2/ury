@@ -1,8 +1,9 @@
-import { canSeeCost, isDayCloseDenied, isProfitabilityDenied, resolveProfitabilityTier } from '../../lib/reportAccess';
+import { isDayCloseDenied, isProfitabilityDenied, resolveProfitabilityTier } from '../../lib/reportAccess';
 import React, { useEffect, useState } from 'react';
 import { formatFixedAmount } from '@ury/core';
 import { Page, Section, Panel, Spinner, Input, Button, DatePicker, KpiStrip, DataTable, StatusDot, numericCellClass, type DataTableColumn, type KpiItemProps } from '@ury/ui';
-import { call, getLoggedUser, getUserRoles } from '@ury/core';
+import { call } from '@ury/core';
+import { useReportRoles } from '../../context/ReportRoles';
 import { useBranchContext } from '../../context/BranchContext';
 import {
   departmentProfitabilityService,
@@ -33,28 +34,6 @@ import { __ } from '../../i18n';
  */
 
 type LoadState = 'loading' | 'empty' | 'populated' | 'error' | 'denied';
-
-const useCurrentRoles = () => {
-  const [roles, setRoles] = useState<string[] | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const email = await getLoggedUser();
-      if (!email) {
-        if (!cancelled) setRoles([]);
-        return;
-      }
-      const { roles: userRoles } = await getUserRoles(email);
-      if (!cancelled) setRoles(email === 'Administrator' ? ['Administrator'] : userRoles);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  return roles;
-};
 
 const formatCurrency = (value: number | undefined): string =>
   value === undefined ? '—' : formatFixedAmount(value);
@@ -97,7 +76,7 @@ const planVsActualColumns: DataTableColumn<PlanVsActualRow>[] = [
 
 export const DayClosePage: React.FC = () => {
   const { activeBranch, selectedBranch } = useBranchContext();
-  const roles = useCurrentRoles();
+  const roles = useReportRoles();
 
   const [company, setCompany] = useState<string>('');
   const [serviceDate, setServiceDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
@@ -112,6 +91,8 @@ export const DayClosePage: React.FC = () => {
 
   const isDenied = roles !== null && isDayCloseDenied(roles);
   const tier = resolveProfitabilityTier(roles ?? []);
+
+  const canReadDailyPnl = tier === 'FULL' || tier === 'BRANCH_MANAGER';
 
   const branch = selectedBranch !== 'all' ? selectedBranch : activeBranch?.id || '';
 
@@ -153,7 +134,7 @@ export const DayClosePage: React.FC = () => {
     setErrorMessage('');
     try {
       const [pnlResult, planStatusResult, planVsActualResult] = await Promise.all([
-        canSeeCost(tier) ? uryDashboardService.getDailyPnlSummary(branch, serviceDate) : null,
+        canReadDailyPnl ? uryDashboardService.getDailyPnlSummary(branch, serviceDate) : null,
         uryDashboardService.getPlanStatus(branch, serviceDate),
         isProfitabilityDenied(tier) ? null : departmentProfitabilityService.getPlanVsActual({
           company,
@@ -230,7 +211,7 @@ export const DayClosePage: React.FC = () => {
         value: formatCurrency(field.amount),
         hint: `${field.percent.toFixed(1)}% of sales`,
       }))
-    : canSeeCost(tier) ? [
+    : canReadDailyPnl ? [
         {
           label: __('Daily P&L'),
           value: '—',
