@@ -1,4 +1,6 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import POS from '../src/pages/POS';
 import { IDBFactory } from 'fake-indexeddb';
 import AuthGuard from '../src/components/AuthGuard';
 import { setFloorSessionMarker } from '../src/lib/floor-tab';
@@ -826,15 +828,59 @@ test('initialization reports a failed profile read after the live lookup withdre
   expect(error).toBeTruthy();
 });
 
-function mountCashierGuard() {
+function mountCashierGuard(workspace: ReactNode = createElement('div', null, 'Cashier workspace', createElement(OutletSwitcher))) {
   vi.stubGlobal('floor_pad', { paired: false, till_open: false, central_login: false });
   vi.stubGlobal('indexedDB', new IDBFactory());
   vi.stubGlobal('frappe', { boot: { user: { full_name: 'Cashier', roles: ['URY Cashier'] } } });
   setFloorSessionMarker(cashier, false);
   return render(createElement(AuthGuard, {
-    children: createElement('div', null, 'Cashier workspace', createElement(OutletSwitcher)),
+    children: workspace,
   }));
 }
+
+test.each(['Retry', 'profile refresh', 'outlet selection'])('a stale initialization cannot replace the workspace restored by %s', async recovery => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  await withdrawTillA();
+  mountCashierGuard(createElement(MemoryRouter, null, createElement(POS, {})));
+
+  const list = deferred<{ message: ReturnType<typeof selection>[] }>();
+  const read = client.call.get.getMockImplementation()!;
+  let original!: Promise<void>;
+  await client.call.get.withImplementation(async (method, params) => {
+    if (method.endsWith('.get_available_outlets')) return list.promise;
+    if (method.endsWith('.getPosProfileFull')) throw Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+    return read(method, params);
+  }, async () => {
+    await act(async () => { original = usePOSStore.getState().initializeApp(); });
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(retry).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Service Unavailable');
+  });
+
+  if (recovery === 'Retry') {
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }));
+  } else if (recovery === 'profile refresh') {
+    await act(() => usePOSStore.getState().fetchPosProfile(true));
+  } else {
+    await act(() => usePOSStore.getState().switchOutlet('Till A'));
+  }
+  await vi.waitFor(() => expect(usePOSStore.getState()).toMatchObject({
+    posProfile: { name: 'Till A' }, isRetrying: false,
+  }));
+  expect.soft(screen.queryByTestId('register-toolbar')).toBeVisible();
+
+  await act(async () => {
+    list.resolve({ message: [selection('Obsolete till')] });
+    await original;
+  });
+  expect.soft(usePOSStore.getState()).toMatchObject({
+    posProfile: { name: 'Till A' }, error: null, profileLoadError: null, isInitializing: false, isRetrying: false,
+  });
+  expect.soft(usePOSStore.getState().availableOutlets.map(outlet => outlet.pos_profile)).not.toContain('Obsolete till');
+  expect.soft(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  expect(screen.queryByTestId('register-toolbar')).toBeVisible();
+});
 
 test.each(['startup', 'picker confirmation', 'picker reconciliation'])('the mounted guard offers in-place Retry after a confirmed till fails to reload via %s', async path => {
   mockOutletReads();
