@@ -1,3 +1,4 @@
+import { formatInvoiceTime } from '@ury/core';
 import {VoidLines} from '../components/VoidLines';
 import { Button } from '@ury/ui';
 import { label, type Bill, type InquirySummary } from './closed-check-data';
@@ -145,7 +146,7 @@ export function CheckList({
               </td>
               <td className="tabular-nums">
                 {b.posting_date}
-                <small className="block">{b.posting_time?.slice(0, 5)}</small>
+                <small className="block">{b.posting_time && formatInvoiceTime(b.posting_time)}</small>
               </td>
               <td>
                 {b.restaurant_table && <span className={pill + ' bg-slate-100'}>{b.restaurant_table}</span>}{' '}
@@ -180,7 +181,7 @@ export function CheckList({
 export function Receipt({ bill: b }: { bill: Bill }) {
   const money = (n?: number) => formatMoneyAmount(n || 0, b.currency);
   const meta = [
-    ['Date / Time', [b.posting_date, b.posting_time?.slice(0, 5)].filter(Boolean).join(' ')],
+    ['Date / Time', [b.posting_date, b.posting_time && formatInvoiceTime(b.posting_time)].filter(Boolean).join(' ')],
     ['Business Date', b.custom_business_date !== b.posting_date && b.custom_business_date],
     ['Outlet', b.pos_profile],
     ['Table', b.restaurant_table],

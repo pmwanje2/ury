@@ -194,28 +194,18 @@ export const normalizeFrappeTime = (time: string | null | undefined): string => 
 };
 
 export const formatInvoiceTime = (timestamp: string | null) => {
-    if (!timestamp) return 'No bill activity yet';
+  if (!timestamp) return 'No bill activity yet';
 
-    const parsedDate = new Date(timestamp);
-    if (!Number.isNaN(parsedDate.getTime())) {
-      return parsedDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: 'numeric' });
-    }
+  const timeOnly = timestamp.match(/^(\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.\d+)?$/);
+  if (timeOnly) {
+    const [, hours, minutes, seconds] = timeOnly;
+    if (Number(hours) > 23 || Number(minutes) > 59 || Number(seconds) > 59) return timestamp;
+    return `${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}`;
+  }
 
-    const timeOnlyMatch = timestamp.match(/^(\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?$/);
-    if (timeOnlyMatch) {
-      const [, hours, minutes, seconds] = timeOnlyMatch;
-      const date = new Date();
-      date.setHours(Number(hours), Number(minutes), Number(seconds), 0);
-      const formatted = date.toLocaleTimeString(undefined, {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      });
-      if (/^\d{1,2}:\d{2}$/.test(formatted)) {
-        return formatted;
-      }
-      return `${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}`;
-    }
-
-    return timestamp;
-  };
+  const parsedDate = new Date(timestamp);
+  if (!Number.isNaN(parsedDate.getTime())) {
+    return parsedDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: 'numeric' });
+  }
+  return timestamp;
+};

@@ -98,6 +98,7 @@ vi.mock("react-router-dom", () => ({
 }));
 
 vi.mock("@ury/core", async (importOriginal) => ({
+  formatInvoiceTime: (await importOriginal<typeof import("@ury/core")>()).formatInvoiceTime,
   currencyFractionDigits: (await importOriginal<typeof import("@ury/core")>()).currencyFractionDigits,
   getSessionUser: () => mockRootState.ordersOwner,
   formatCurrency: (amount: number) => `UGX ${amount}`,
