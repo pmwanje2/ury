@@ -84,6 +84,19 @@ def _load_api_module(fake_frappe):
 
 
 class TestR3LiveGetModeOfPaymentColdBoot(unittest.TestCase):
+    def test_tenders_are_bound_to_the_outlet_that_supplied_them(self):
+        frappe = MagicMock()
+        frappe.throw.side_effect = ValueError("Outlet changed")
+        api = _load_api_module(frappe)
+        rows = [{"mode_of_payment": "Till B Card"}]
+        with patch.object(api, "getPosProfile", return_value={"pos_profile": "Till B"}), patch.object(
+            api, "_profile_payment_modes", return_value=rows
+        ):
+            self.assertEqual(api.getModeOfPayment(include_profile=1), {"pos_profile": "Till B", "modes": rows})
+            self.assertEqual(api.getModeOfPayment(pos_profile="Till B"), rows)
+            with self.assertRaises(ValueError):
+                api.getModeOfPayment(pos_profile="Till A")
+
     def test_get_mode_of_payment_returns_empty_list_when_outlet_selection_required(self):
         """Parallel cold-boot `initializeApp()` calls `getModeOfPayment()` before an outlet is chosen;
         it must return `[]` cleanly instead of raising `KeyError: 'pos_profile'` (HTTP 500)."""

@@ -1,6 +1,7 @@
+import { floorFetch } from '@ury/core/floor-request';
 import type { CoversProfile } from '@ury/core/covers';
 import { DOCTYPES } from '../data/doctypes';
-import { call, db } from '@ury/core';
+import { call, db, isLinkDown } from '@ury/core';
 import type { DefaultCustomerEntry } from '@ury/core/default-customer';
 import type { AvailableOutlet } from './outlet-api';
 import type { ServiceChargeRule } from './service-charge';
@@ -183,6 +184,7 @@ export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   /** One configured void reason per line. Absent on sites without the field. */
   custom_workstation_layout?: string | null;
   custom_void_reasons?: string | null;
+  floor_pin_login?: boolean;
   /** Roles exempt from floor-tablet sign-out (POS Profile.custom_floor_stay_signed_in_roles). */
   custom_floor_stay_signed_in_roles?: Array<{ role: string }>;
   offline_tender_limit?: number;
@@ -288,6 +290,20 @@ export interface Currency {
 
 export interface PosProfileFullResponse {
   message: PosProfileFull;
+}
+
+// This endpoint reports the session-cached active outlet and is outside the worker's read cache.
+export async function getLiveOutletSelection(): Promise<{ activeName: string | null; outlets: AvailableOutlet[] }> {
+  const response = await floorFetch('/api/method/ury.ury_pos.outlet_context.get_available_outlets', {
+    cache: 'no-store', credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error(`Outlet lookup failed (HTTP ${response.status})`), { httpStatus: response.status });
+  }
+  const { message } = await response.json() as { message?: AvailableOutlet[] };
+  const outlets = message ?? [];
+  const active = outlets.filter(outlet => outlet.is_active === true);
+  return { activeName: active.length === 1 ? active[0].pos_profile || null : null, outlets };
 }
 
 export async function getPosProfileLimitedFields(): Promise<PosProfileLimited> {
@@ -469,8 +485,18 @@ export interface PosProfileBootstrapResult {
   profile: PosProfileCombined | null;
 }
 
-export async function getPosProfileOrSelection(): Promise<PosProfileBootstrapResult> {
-  const limitedProfile = await getPosProfileLimitedFields();
+async function loadProfileOrSelection(
+  source?: PosProfileLimited | string, forceRefresh = false,
+): Promise<PosProfileBootstrapResult> {
+  let limitedProfile: PosProfileLimited;
+  if (typeof source === 'string') {
+    // POST to the read-only RPC for a forced refresh: the offline worker caches GETs only.
+    const read = forceRefresh ? call.post : call.get;
+    limitedProfile = (await read<PosProfileLimitedResponse>('ury.ury_pos.api.getPosProfile', { pos_profile: source })).message;
+    if (limitedProfile?.pos_profile !== source) throw new Error('Unexpected POS profile in outlet refresh');
+  } else {
+    limitedProfile = source ?? await getPosProfileLimitedFields();
+  }
   if (limitedProfile?.requires_outlet_selection || !limitedProfile?.pos_profile) {
     return {
       requiresOutletSelection: true,
@@ -479,11 +505,39 @@ export async function getPosProfileOrSelection(): Promise<PosProfileBootstrapRes
     };
   }
   const fullProfile = await getPosProfileFull(limitedProfile.pos_profile);
+  if (fullProfile.name !== limitedProfile.pos_profile) throw new Error('Unexpected POS profile in outlet refresh');
   return {
     requiresOutletSelection: false,
     availableOutlets: [],
     profile: combinePosProfiles(limitedProfile, fullProfile),
   };
+}
+
+export async function getPosProfileOrSelection(
+  source?: PosProfileLimited | string, forceRefresh = false, offlineProfile?: PosProfileCombined | null,
+): Promise<PosProfileBootstrapResult> {
+  if (source || !offlineProfile?.name || offlineProfile.name !== offlineProfile.pos_profile) {
+    return loadProfileOrSelection(source, forceRefresh);
+  }
+  // Only a live session lookup may replace the hydrated outlet with a different one.
+  let live: PosProfileLimitedResponse;
+  try {
+    live = await call.post<PosProfileLimitedResponse>('ury.ury_pos.api.getPosProfile');
+  } catch (error) {
+    if (!isLinkDown(error)) throw error;
+    let profile = offlineProfile;
+    try {
+      const scoped = await loadProfileOrSelection(offlineProfile.name);
+      if (!scoped.profile) return scoped;
+      profile = scoped.profile;
+    } catch (scopedError) {
+      // After a switch the limited fields may have arrived only in the POST response.
+      if (!isLinkDown(scopedError)) throw scopedError;
+    }
+    return { requiresOutletSelection: false, availableOutlets: [], profile: { ...profile, floor_pin_login: false } };
+  }
+  if (!live?.message) throw new Error('Missing POS profile response');
+  return loadProfileOrSelection(live.message);
 }
 
 export async function getCurrencyInfo(currencyCode: string): Promise<Currency> {

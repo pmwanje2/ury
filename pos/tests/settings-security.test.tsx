@@ -11,7 +11,7 @@ vi.mock('../src/store/root-store', () => ({
 }));
 vi.mock('../src/store/pos-store', () => ({
   usePOSStore: (select?: Function) => {
-    const state = { posProfile: { name: 'Till A' } };
+    const state = { posProfile: { name: 'Till A', floor_pin_login: true } };
     return select ? select(state) : state;
   },
 }));

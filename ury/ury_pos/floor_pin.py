@@ -100,8 +100,12 @@ def _central_login_enabled():
 		return False
 
 
+def floor_pin_available(profile, *, central_login: bool) -> bool:
+	return not central_login and not profile.get("disabled") and bool(profile.get("custom_floor_pin_login"))
+
+
 def _enabled(profile):
-	return not _central_login_enabled() and not profile.get("disabled") and profile.get("custom_floor_pin_login")
+	return floor_pin_available(profile, central_login=_central_login_enabled())
 
 
 def _in_outlet_scope(user, profile):
@@ -380,6 +384,9 @@ def get_floor_pad():
 	central = _central_login_enabled()
 	device = None if central else _device()
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
+	# _device only returns a pairing for a currently enabled profile.
+	context["floor_pin_login"] = bool(device)
+	context["has_paired_cookie"] = bool(frappe.request and frappe.request.cookies.get(DEVICE_COOKIE))
 	context["idp_logout_url"] = _idp_logout_url()
 	if central:
 		context["central_login"] = True
@@ -442,13 +449,13 @@ def _unpair_device(expected_user, pin):
 		_not_permitted("The active session changed. Reload this browser.")
 	if not cookies.get(DEVICE_COOKIE):
 		return
-	if _central_login_enabled():
-		return _finish_unpair(cookies, user)
 	pairing = _signed_pairing()
 	device = None
 	if pairing:
 		paired_device, current_epoch = pairing
 		if not _enabled(paired_device[0]):
+			if user == "Guest" or not frappe.has_permission("POS Profile", "write", paired_device[0]):
+				_not_permitted("This tablet cannot be unpaired.")
 			return _finish_unpair(cookies, user)
 		if current_epoch:
 			device = paired_device

@@ -1,8 +1,9 @@
+import { onProfilePairing, syncProfilePairing } from './profile-pairing';
 import { checkCovers } from '../lib/check-covers';
 import { normalizeCovers } from '@ury/core/covers';
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
-import { ownedSessionKey, getSessionUser, isLinkDown, storage, siteCurrencyCode, currencyDisplaySymbol } from '@ury/core';
+import { clearStoredOutletProfile, getOutletCacheGeneration, ownedSessionKey, getSessionUser, isLinkDown, storage, siteCurrencyCode, currencyDisplaySymbol } from '@ury/core';
 // Subpath import: keeps this pure helper independent of tests that mock the '@ury/core' barrel.
 import { resolveDefaultCustomer, profileLacksDefaultCustomerConfig } from '@ury/core/default-customer';
 import * as menuApi from '../lib/menu-api';
@@ -13,17 +14,17 @@ import type {
   BundleOverride,
   SelectedModifier,
 } from '../lib/menu-api';
-import { type BusinessDateSnapshot, getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
-import { getAvailableOutlets, setActiveOutlet, type AvailableOutlet } from '../lib/outlet-api';
+import { type BusinessDateSnapshot, type PosProfileLimited, getLiveOutletSelection, getCurrencyInfo, PosProfileCombined, getCombinedPosProfile, getPosProfileOrSelection } from '../lib/pos-profile-api';
+import { extractOutletError, getAvailableOutlets, setActiveOutlet, type AvailableOutlet, type SetActiveOutletResponse } from '../lib/outlet-api';
 import { getMenuCourses } from '../lib/menu-course-api';
 import { t } from '../i18n';
 import { getCustomerGroups, getCustomerTerritories } from '../lib/customer-api';
 import { DEFAULT_ORDER_TYPE, OrderType } from '../data/order-types';
 import { getCheckSeatNames, parseSeatNames } from '../lib/seat-names';
 import { getTableOrder, TableOrder } from '../lib/order-api';
-import { getPaymentModes, getPaymentModeDetails, type PaymentModeConfig } from '../lib/payment-api';
+import { fetchStartupPayments, getPaymentModes, getPaymentModeDetails, type PaymentModeConfig, type StartupPayments } from '../lib/payment-api';
 import { beginOpenTableRead, openTableReadCurrent, rememberOpenTableCheck, forgetOpenTableCheck } from '../offline/open-table-checks';
-import { offlineCaptureEnabled } from '../pwa/runtime-caching';
+import { clearUnscopedProfileRead, offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { bindOfflineUser, cachedOfflineProfile, syncOfflineCapture } from '../pwa/register-offline';
 
 // Constants
@@ -201,7 +202,20 @@ function cartCorrections(pending:ErrorCorrect[], before:OrderItem[], after:Order
   return [...pending,...removed].slice(0,50);
 }
 
+interface OutletTarget {
+  owner: string | null;
+  name: string | null; // null while the server selection is unknown
+}
+
 interface POSState {
+  outletTarget: OutletTarget | null;
+  profileRetryTarget: OutletTarget | null;
+  // Owns the cart even if a failed request temporarily withdraws the usable profile.
+  lastConfirmedOutlet: { owner: string | null; name: string } | null;
+  outletGeneration: number;
+  switchingOutlet: string | null;
+  lastRequestedOutlet: OutletTarget | null;
+  switchError: string | null;
   pendingErrorCorrects: ErrorCorrect[];
   menuItems: MenuItem[];
   categories: Category[];
@@ -224,6 +238,7 @@ interface POSState {
   orderLoading: boolean;
   profileLoading: boolean;
   error: string | null;
+  profileLoadError: string | null;
   paymentModes: string[];
   paymentModeDetails: Record<string, PaymentModeConfig>;
   orders: Order[];
@@ -250,6 +265,7 @@ interface POSState {
   territories: string[];
   tableOrder: TableOrder | null;
   isInitializing: boolean;
+  isRetrying: boolean;
   orderComment: string;
   /** Short name for the order or check (Susan, Seat 2); not a Customer. */
   seatNames: Record<number, string>;
@@ -273,10 +289,10 @@ interface POSState {
 }
 
 interface POSStore extends POSState {
-  fetchMenuItems: () => Promise<void>;
-  fetchAggregatorMenu: (aggregator: string) => Promise<void>;
-  fetchCategories: () => Promise<void>;
-  fetchPaymentModes: () => Promise<void>;
+  fetchMenuItems: (attempt?: InitializationAttempt) => Promise<void>;
+  fetchAggregatorMenu: (aggregator: string, attempt?: InitializationAttempt) => Promise<void>;
+  fetchCategories: (attempt?: InitializationAttempt) => Promise<void>;
+  fetchPaymentModes: (startup?: StartupPayments, attempt?: InitializationAttempt) => Promise<void>;
   addToOrder: (item: OrderItem) => Promise<void>;
   setActiveSeat: (seat: number) => void;
   setLinePlacement: (id: string, placement: Pick<OrderItem, 'seatNo' | 'courseOverride'>) => void;
@@ -298,12 +314,12 @@ interface POSStore extends POSState {
   updateOrderStatus: (orderId: string, status: Order['status']) => Promise<void>;
   latestShift?: {profile: PosProfileCombined; data: BusinessDateSnapshot};
   applyShiftSnapshot: (profile: string, snapshot: BusinessDateSnapshot) => void;
-  fetchPosProfile: () => Promise<void>;
-  fetchAvailableOutlets: () => Promise<void>;
+  fetchPosProfile: (forceRefresh?: boolean, switchProfile?: PosProfileLimited, rejectOnError?: boolean, startup?: InitializationAttempt) => Promise<void>;
+  fetchAvailableOutlets: (attempt?: InitializationAttempt) => Promise<void>;
   switchOutlet: (posProfileName: string) => Promise<void>;
   fetchCustomerGroups: () => Promise<void>;
   fetchTerritories: () => Promise<void>;
-  fetchCurrencySymbol: () => Promise<void>;
+  fetchCurrencySymbol: (attempt?: InitializationAttempt) => Promise<void>;
   getCartTotals: () => CartTotals;
   itemExistsInCart: (uniqueId: string) => boolean;
   validateQuantity: (quantity: number) => boolean;
@@ -313,7 +329,7 @@ interface POSStore extends POSState {
   clearTableOrder: () => void;
   isMenuInteractionDisabled: () => boolean;
   isOrderInteractionDisabled: () => boolean;
-  initializeApp: () => Promise<void>;
+  initializeApp: (attempt?: 'retry') => Promise<void>;
   setOrderForUpdate: (
     orderId: string | null,
     customer?: string,
@@ -374,6 +390,128 @@ const calculateItemPrice = (item: OrderItem): number => {
 };
 
 let tableLoadRequestId = 0;
+let profileRequestId = 0;
+interface InitializationAttempt {
+  generation: number;
+  owner: string | null;
+  profileRequestId?: number;
+  menuRequestId?: number;
+}
+
+let initializationGeneration = 0;
+let activeInitialization: InitializationAttempt | undefined;
+
+function initializationIsCurrent(attempt?: InitializationAttempt) {
+  return !attempt || (attempt.generation === initializationGeneration && attempt.owner === getSessionUser());
+}
+
+// Release the loader flags and invalidate only reads owned by the superseded startup.
+function supersedeInitialization(): Partial<POSState> {
+  ++initializationGeneration;
+  const attempt = activeInitialization;
+  if (!attempt) return {};
+  activeInitialization = undefined;
+  if (attempt.profileRequestId === profileRequestId) {
+    ++profileRequestId;
+    loadingOutlet = undefined;
+  }
+  const cancelMenu = attempt.menuRequestId === menuRequestVersion;
+  if (cancelMenu) ++menuRequestVersion;
+  return { isInitializing: false, isRetrying: false, ...(cancelMenu && { menuLoading: false }) };
+}
+
+let loadingOutlet: {
+  target: OutletTarget;
+  generation: number;
+  forceRefresh: boolean;
+  promise: Promise<void>;
+} | undefined;
+let outletWrite: Promise<void> = Promise.resolve();
+
+export function withdrawOutletProfile() {
+  clearStoredOutletProfile();
+  return { posProfile: null, profileRetryTarget: null, profileLoadError: null, paymentModes: [], paymentModeDetails: {}, latestShift: undefined };
+}
+
+function resetOutletData(): Partial<POSState> {
+  sessionStorage.removeItem('menuCategories');
+  storage.removeItem('currencySymbol');
+  ++menuRequestVersion;
+  return {
+    menuLoading: false,
+    menuUnavailableOffline: false,
+    categoriesDerived: false,
+    activeOrders: [],
+    activeSeat: 0,
+    selectedTable: null,
+    selectedRoom: null,
+    selectedAggregator: null,
+    tableOrder: null,
+    isUpdatingOrder: false,
+    editCustomer: null,
+    selectedCustomer: null,
+    customerSource: 'auto',
+    pendingErrorCorrects: [],
+    orderId: null,
+    originalSentItems: [],
+    orderComment: '',
+    seatNames: {},
+    loadedSeatNames: {},
+    dirtySeatNames: {},
+    guestLabel: '',
+    noOfPax: 1,
+    lastModifiedTime: null,
+    menuItems: [],
+    categories: [],
+    selectedCategory: '',
+    activeServingPeriod: null,
+    activeTaxSummary: null,
+    activePriceList: null,
+    currencySymbol: null,
+    error: null,
+  };
+}
+
+function profileErrorMessage(error: unknown): string {
+  return extractOutletError(error, '').message.trim() || 'Failed to fetch POS profile';
+}
+
+function recoveredProfileState(state: POSState, owner: string | null, name: string, requestId: number) {
+  const requested = state.lastRequestedOutlet;
+  return {
+    ...(activeInitialization?.profileRequestId !== requestId && supersedeInitialization()),
+    profileRetryTarget: null,
+    profileLoadError: null,
+    error: null,
+    ...(requested && requested.owner === owner && requested.name === name ? { switchError: null } : {}),
+  };
+}
+
+function confirmOutlet(state: POSState, owner: string | null, name: string, previousName = state.posProfile?.name): Partial<POSState> {
+  const prior = state.lastConfirmedOutlet;
+  if (prior?.owner === owner && prior.name === name) return {};
+  const oldName = prior?.name ?? previousName;
+  const discard = !!prior || (oldName ? oldName !== name : state.activeOrders.length > 0);
+  return { ...(discard ? resetOutletData() : {}), lastConfirmedOutlet: { owner, name } };
+}
+
+function hasConfirmedProfile({ posProfile, lastConfirmedOutlet }: POSState): boolean {
+  return !!lastConfirmedOutlet && lastConfirmedOutlet.owner === getSessionUser()
+    && lastConfirmedOutlet.name === posProfile?.name;
+}
+
+function publishOutletProfile(posProfile: string) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('pos:outlet-switched', { detail: { posProfile } }));
+  }
+}
+
+function refreshOutletData(state: POSStore, startup?: InitializationAttempt) {
+  return Promise.allSettled([
+    state.fetchAvailableOutlets(startup), state.fetchMenuItems(startup), state.fetchCategories(startup),
+    state.fetchPaymentModes(undefined, startup), state.fetchCurrencySymbol(startup),
+  ]);
+}
 
 export const usePOSStore = create<POSStore>((set, get) => ({
   menuItems: [],
@@ -400,6 +538,14 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   paymentModes: ['Cash'],
   paymentModeDetails: {},
   orders: [],
+  outletTarget: null,
+  profileRetryTarget: null,
+  profileLoadError: null,
+  lastConfirmedOutlet: null,
+  outletGeneration: 0,
+  switchingOutlet: null,
+  lastRequestedOutlet: null,
+  switchError: null,
   posProfile: null,
   availableOutlets: [],
   requiresOutletSelection: false,
@@ -410,6 +556,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   currencySymbol: storage.getItem('currencySymbol') || null,
   tableOrder: null,
   isInitializing: true,
+  isRetrying: false,
   editCustomer: null,
   isUpdatingOrder: false,
   pendingErrorCorrects: [],
@@ -427,21 +574,38 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   noOfPax: 1,
   lastModifiedTime: null,
 
-  initializeApp: async () => {
+  initializeApp: async (attempt) => {
+    const retry = attempt === 'retry';
+    if (retry && get().isRetrying) return;
+    let profileError: string | null = null;
+    const released = supersedeInitialization();
+    const startup: InitializationAttempt = { generation: initializationGeneration, owner: getSessionUser() };
+    activeInitialization = startup;
     try {
-      set({ isInitializing: true, error: null });
+      set({ ...released, isInitializing: true, isRetrying: retry, error: null });
       
-      await bindOfflineUser(getSessionUser());
+      await bindOfflineUser(startup.owner);
+      if (!initializationIsCurrent(startup)) return;
+      const retrySelection = retry && get().requiresOutletSelection && !get().outletTarget?.name;
+      const profileRead = get().fetchPosProfile(retrySelection, undefined, true, startup).then(() => true, error => {
+        if (hasConfirmedProfile(get())) return false; // Keep the usable profile and its tenders.
+        profileError = profileErrorMessage(error);
+        throw error;
+      });
+      const payments = fetchStartupPayments();
       const [profileResult, _outletsResult, menuResult, categoriesResult, paymentModesResult] = await Promise.allSettled([
-        get().fetchPosProfile(),
-        get().fetchAvailableOutlets(),
-        get().fetchMenuItems(),
-        get().fetchCategories(),
-        get().fetchPaymentModes()
+        profileRead,
+        get().fetchAvailableOutlets(startup),
+        get().fetchMenuItems(startup),
+        get().fetchCategories(startup),
+        Promise.all([profileRead, payments]).then(([refreshed, result]) => {
+          if (refreshed && initializationIsCurrent(startup) && get().posProfile) return get().fetchPaymentModes(result, startup);
+        }),
       ]);
 
-      if (get().requiresOutletSelection) {
-        set({ isInitializing: false, error: null });
+      if (!initializationIsCurrent(startup)) return;
+      if (profileResult.status === 'fulfilled' && profileResult.value && get().requiresOutletSelection) {
+        set({ error: profileError });
         return;
       }
 
@@ -450,29 +614,29 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           menuResult.status === 'rejected' || 
           categoriesResult.status === 'rejected' ||
           paymentModesResult.status === 'rejected') {
-        set({ 
-          error: 'Failed to initialize app. Please refresh the page.',
-          isInitializing: false 
-        });
-        return;
+        set({ error: profileError ?? 'Failed to initialize app. Please retry.' });
       }
-
-      set({ isInitializing: false });
-    } catch (error) {
-      set({ 
-        error: 'Failed to initialize app. Please refresh the page.',
-        isInitializing: false 
-      });
+    } catch {
+      if (initializationIsCurrent(startup)) set({ error: profileError ?? 'Failed to initialize app. Please retry.' });
+    } finally {
+      if (initializationIsCurrent(startup)) {
+        activeInitialization = undefined;
+        set({ isInitializing: false, isRetrying: false });
+      }
     }
   },
 
-  fetchAvailableOutlets: async () => {
+  fetchAvailableOutlets: async (attempt) => {
     try {
       const owner = getSessionUser();
+      const requestId = profileRequestId;
+      const generation = get().outletGeneration;
       const outlets = await getAvailableOutlets();
-      if (owner !== getSessionUser()) return;
+      if (owner !== getSessionUser() || !initializationIsCurrent(attempt) ||
+          requestId !== profileRequestId || generation !== get().outletGeneration) return;
       if (outlets.length > 0) {
         set({ availableOutlets: outlets });
+        if (get().requiresOutletSelection) window.dispatchEvent(new Event('pos:outlet-selection-required'));
       }
     } catch (error) {
       console.error('Error fetching available outlets:', error);
@@ -481,63 +645,85 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
   switchOutlet: async (posProfileName: string) => {
     const owner = getSessionUser();
-    await setActiveOutlet(posProfileName);
-    if (owner !== getSessionUser()) return;
-
-    // Clear outlet-scoped browser caches so every panel reloads for the new outlet.
-    const profileKey = ownedSessionKey('posProfile');
-    if (profileKey) sessionStorage.removeItem(profileKey);
-    const paymentKey = ownedSessionKey('payment_modes');
-    if (paymentKey) sessionStorage.removeItem(paymentKey);
-    sessionStorage.removeItem('menuCategories');
-    storage.removeItem('currencySymbol');
-
-    ++tableLoadRequestId;
+    const generation = get().outletGeneration + 1;
     set({
-      orderLoading: false,
-      requiresOutletSelection: false,
-      activeOrders: [],
-      activeSeat: 0,
-      selectedTable: null,
-      selectedRoom: null,
-      selectedAggregator: null,
-      tableOrder: null,
-      isUpdatingOrder: false,
-      editCustomer: null,
-      pendingErrorCorrects: [],
-      orderId: null,
-      originalSentItems: [],
-      orderComment: '',
-      seatNames: {},
-      loadedSeatNames: {},
-      dirtySeatNames: {},
-      guestLabel: '',
-      noOfPax: 1,
-      lastModifiedTime: null,
-      menuItems: [],
-      categories: [],
-      selectedCategory: '',
-      activeServingPeriod: null,
-      activeTaxSummary: null,
-      activePriceList: null,
-      currencySymbol: null,
-      error: null,
+      ...supersedeInitialization(),
+      outletGeneration: generation, switchingOutlet: posProfileName, switchError: null,
+      lastRequestedOutlet: { owner, name: posProfileName },
     });
+    const isCurrent = () => generation === get().outletGeneration && owner === getSessionUser();
+    let restoredOutletError: Error | undefined;
+    try {
+      // Serialize the session mutation, while allowing profile reads to overlap.
+      const write = outletWrite.then(() => owner === getSessionUser() ? setActiveOutlet(posProfileName) : undefined);
+      outletWrite = write.then(() => undefined, () => undefined);
+      let selection: SetActiveOutletResponse | undefined;
+      let rejectedWrite: { error: unknown } | undefined;
+      try {
+        selection = await write;
+      } catch (error) {
+        rejectedWrite = { error };
+      }
+      if (owner !== getSessionUser()) return;
+      const posted = selection?.active_outlet === posProfileName && selection.pos_profile === posProfileName
+        ? selection : undefined;
+      let activeName = posted?.active_outlet ?? null;
+      // Invalidate profile reads and cached pairing permission before any reconciliation I/O.
+      ++profileRequestId;
+      ++tableLoadRequestId;
+      set({
+        ...withdrawOutletProfile(),
+        ...(activeName ? confirmOutlet(get(), owner, activeName) : {}),
+        outletTarget: { owner, name: activeName },
+        requiresOutletSelection: !activeName, profileLoading: false, orderLoading: false,
+        ...(posted?.available_outlets?.length ? { availableOutlets: posted.available_outlets } : {}),
+      });
+      // The session may already have changed. Drop the previous profile in both stores before any read.
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('pos:outlet-selection-required'));
+      }
+      const clearingCache = clearUnscopedProfileRead();
+      if (!activeName) {
+        if (!isCurrent()) return;
+        // The write may have committed before the response failed. Never infer the session outlet.
+        try {
+          activeName = (await getLiveOutletSelection()).activeName;
+        } catch {
+          // Keep the unresolved target until the operator retries.
+        }
+        if (!isCurrent()) return;
+        if (!activeName) {
+          throw rejectedWrite?.error ?? new Error(t('outlets.switch_failed'));
+        }
+        // Preserve the open order when the rejected write left its outlet active.
+        set({
+          ...confirmOutlet(get(), owner, activeName),
+          outletTarget: { owner, name: activeName },
+        });
+      }
+      if (!isCurrent()) return;
+      if (activeName !== posProfileName) {
+        restoredOutletError = extractOutletError(rejectedWrite?.error, t('outlets.switch_failed'));
+        set({ switchError: restoredOutletError.message });
+      }
+      await get().fetchPosProfile(!posted, posted);
+      if (!isCurrent()) return;
+      if (get().posProfile?.name !== activeName) throw new Error(t('outlets.switch_failed'));
+      publishOutletProfile(activeName);
+      await Promise.all([clearingCache, refreshOutletData(get())]);
 
-    await get().fetchPosProfile();
-    await Promise.allSettled([
-      get().fetchAvailableOutlets(),
-      get().fetchMenuItems(),
-      get().fetchCategories(),
-      get().fetchPaymentModes(),
-      get().fetchCurrencySymbol(),
-    ]);
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('pos:outlet-switched', { detail: { posProfile: posProfileName } }),
-      );
+      if (!isCurrent()) return;
+    } catch (error) {
+      if (isCurrent()) set(state => ({
+        switchError: restoredOutletError ? state.switchError : extractOutletError(error, t('outlets.switch_failed')).message,
+        profileRetryTarget: !state.posProfile && state.outletTarget?.name ? state.outletTarget : null,
+      }));
+      throw restoredOutletError ?? error;
+    } finally {
+      if (generation === get().outletGeneration) set({ switchingOutlet: null });
     }
+    // The rejection is already visible and may have been dismissed during refresh.
+    if (restoredOutletError) throw restoredOutletError;
   },
 
   applyShiftSnapshot: (name, snapshot) => set(state => {
@@ -545,94 +731,248 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     return {latestShift: {profile: state.posProfile, data: snapshot}};
   }),
 
-  fetchPosProfile: async () => {
-    try {
-      let currencySymbolHandled = false;
-      const owner = getSessionUser();
-      const key = ownedSessionKey('posProfile');
-      const cached = key && sessionStorage.getItem(key);
-      if (cached) {
-        const profile = JSON.parse(cached);
-        if (profile && profile.country && 'custom_invoice_warning_time' in profile && !profileLacksDefaultCustomerConfig(profile) && profile.enable_payment_without_printing !== undefined) {
-          // Stale-while-revalidate: populate state from the cache immediately so
-          // the UI stays responsive, then fall through and revalidate against
-          // the server so desk configuration changes take effect on reload.
+  fetchPosProfile: async (forceRefresh = false, switchProfile, rejectOnError = false, startup) => {
+    const { outletTarget, switchingOutlet } = get();
+    let generation = get().outletGeneration;
+    const owner = getSessionUser();
+    let target = outletTarget?.owner === owner ? outletTarget : null;
+    if (target && !target.name && (!forceRefresh || switchingOutlet)) return;
+    if (target && loadingOutlet?.target === target && loadingOutlet.generation === generation &&
+        (!forceRefresh || loadingOutlet.forceRefresh)) {
+      if (startup) startup.profileRequestId = profileRequestId;
+      return loadingOutlet.promise;
+    }
+    const supersedesStartup = !!activeInitialization && activeInitialization !== startup;
+    if (supersedesStartup) {
+      const released = supersedeInitialization();
+      // The refresh takes ownership of the bootstrap reads until its replacements settle.
+      startup = { generation: initializationGeneration, owner };
+      activeInitialization = startup;
+      set(released);
+    }
+    const requestId = ++profileRequestId;
+    if (startup) startup.profileRequestId = requestId;
+    const isCurrent = () => generation === get().outletGeneration && requestId === profileRequestId && owner === getSessionUser();
+    const load = async () => {
+      let liveTarget: OutletTarget | null = null;
+      let liveOutlets: AvailableOutlet[] | undefined;
+      try {
+        let currencySymbolHandled = false;
+        const key = ownedSessionKey('posProfile');
+        const cached = !target && key && sessionStorage.getItem(key);
+        const storedProfile = cached ? JSON.parse(cached) : null;
+        const lastConfirmed = get().lastConfirmedOutlet;
+        const previousName = target?.name ?? (lastConfirmed?.owner === owner ? lastConfirmed.name : null)
+          ?? get().posProfile?.name ?? storedProfile?.name;
+        let reloadOutletData = false;
+        let profileName = target?.name;
+        const changeOutlet = async (name: string | null, choices?: AvailableOutlet[]) => {
+          target = { owner, name };
+          ++generation;
+          ++tableLoadRequestId;
+          if (loadingOutlet?.promise === promise) {
+            loadingOutlet.target = target;
+            loadingOutlet.generation = generation;
+          }
           set({
-            posProfile: profile,
-            profileLoading: false,
-            currency: profile.currency || siteCurrencyCode() || 'INR'
+            ...withdrawOutletProfile(),
+            ...(name ? confirmOutlet(get(), owner, name, previousName) : {}),
+            outletTarget: target, outletGeneration: generation,
+            ...(choices && { availableOutlets: choices, error: null }),
+            requiresOutletSelection: !name, profileLoading: Boolean(name), orderLoading: false,
           });
-          get().applyAutoCustomer();
-          if (!storage.getItem('currencySymbol')) {
-            currencySymbolHandled = true;
-            get().fetchCurrencySymbol();
+          window.dispatchEvent(new Event('pos:outlet-selection-required'));
+          await clearUnscopedProfileRead();
+        };
+        if (!switchingOutlet && (target || (forceRefresh && previousName))) {
+          // Other tabs share the server session. Only an ongoing switch has a confirmed target.
+          let selection: Awaited<ReturnType<typeof getLiveOutletSelection>>;
+          try {
+            selection = await getLiveOutletSelection();
+          } catch (error) {
+            if (!isCurrent()) return;
+            const offline = cachedOfflineProfile(owner);
+            if (isLinkDown(error) && offline?.name && offline.name === previousName) {
+              const profile = { ...offline, floor_pin_login: false };
+              if (key) sessionStorage.setItem(key, JSON.stringify(profile));
+              target ??= { owner, name: offline.name };
+              set({
+                ...confirmOutlet(get(), owner, offline.name),
+                ...recoveredProfileState(get(), owner, offline.name, requestId),
+                outletTarget: target, posProfile: profile, profileLoading: false,
+              });
+              syncProfilePairing(profile);
+              publishOutletProfile(offline.name);
+              if (supersedesStartup) await refreshOutletData(get(), startup);
+              return;
+            }
+            // A failed lookup cannot establish a change of outlet. Keep the identity for
+            // retry, but withdraw the unverified profile and its pairing permission.
+            if (previousName) {
+              target ??= { owner, name: previousName };
+              const lookupError = profileErrorMessage(error);
+              // The profile read has failed. Retry must not join its pending fallback list.
+              if (loadingOutlet?.promise === promise) loadingOutlet = undefined;
+              set({ ...withdrawOutletProfile(), outletTarget: target, profileLoading: false,
+                requiresOutletSelection: true, profileLoadError: lookupError, error: lookupError, isRetrying: false });
+              syncProfilePairing(null);
+              window.dispatchEvent(new Event('pos:outlet-selection-required'));
+              if (!get().availableOutlets.length && isCurrent()) {
+                const fallback = startup ?? { owner, generation: initializationGeneration };
+                await get().fetchAvailableOutlets(fallback);
+                if (!isCurrent() || !initializationIsCurrent(fallback)) return;
+                if (get().availableOutlets.length) {
+                  set({ profileLoadError: null, error: null });
+                  return;
+                }
+              }
+            }
+            throw error;
+          }
+          if (!isCurrent()) return;
+          const live = selection.activeName;
+          if (!live) {
+            await changeOutlet(null, selection.outlets);
+            return;
+          }
+          liveOutlets = selection.outlets;
+          liveTarget = { owner, name: live };
+          profileName = live;
+          reloadOutletData = live !== previousName || !get().posProfile;
+          if (live !== previousName || (target && live !== target.name)) {
+            await changeOutlet(live, liveOutlets);
+            if (!isCurrent()) return;
+          } else if (get().posProfile?.name === live || !get().availableOutlets.length) {
+            set({ availableOutlets: liveOutlets });
           }
         }
-      }
+        if (!profileName && storedProfile) {
+          const profile = storedProfile;
+          if (profile.country && 'custom_invoice_warning_time' in profile && !profileLacksDefaultCustomerConfig(profile) && profile.enable_payment_without_printing !== undefined) {
+            // Stale-while-revalidate: populate state from the cache immediately so
+            // the UI stays responsive, then fall through and revalidate against
+            // the server so desk configuration changes take effect on reload.
+            set({
+              // Pairing requires confirmation from the current server response.
+              posProfile: { ...profile, floor_pin_login: false },
+              profileLoading: false,
+              profileLoadError: null,
+              error: null,
+              currency: profile.currency || siteCurrencyCode() || 'INR'
+            });
+            get().applyAutoCustomer();
+            if (!storage.getItem('currencySymbol')) {
+              currencySymbolHandled = true;
+              get().fetchCurrencySymbol(startup);
+            }
+          }
+        }
 
-      if (!get().posProfile) {
-        set({ profileLoading: true, error: null });
-      }
-      const bootstrap = typeof getPosProfileOrSelection === 'function'
-        ? await getPosProfileOrSelection()
-        : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
-      if (owner !== getSessionUser()) return;
+        if (!get().posProfile) {
+          set({ profileLoading: true, error: null });
+        }
+        const bootstrap = typeof getPosProfileOrSelection === 'function'
+          ? await getPosProfileOrSelection(switchProfile ?? profileName ?? undefined, forceRefresh, cachedOfflineProfile(owner))
+          : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
+        if (!isCurrent()) return;
 
-      if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
-        if (key) sessionStorage.removeItem(key);
+        if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
+          await changeOutlet(null, bootstrap.availableOutlets);
+          if (!bootstrap.availableOutlets.length && isCurrent()) await get().fetchAvailableOutlets(startup);
+          return;
+        }
+
+        const combinedProfile = bootstrap.profile;
+        if (target && (combinedProfile.name !== target.name || combinedProfile.pos_profile !== target.name)) {
+          throw new Error(t('outlets.switch_failed'));
+        }
+        if (!target && previousName && combinedProfile.name !== previousName) {
+          // A cold boot can resolve a different till after payment reads started from session storage.
+          await changeOutlet(combinedProfile.name);
+          if (!isCurrent()) return;
+          reloadOutletData = true;
+        } else if (forceRefresh && !target) {
+          target = { owner, name: combinedProfile.name };
+          set({ outletTarget: target });
+        }
+        // The loaded till's ury_offline_capture decides the /pos worker; off unregisters it.
+        try {
+          await syncOfflineCapture(combinedProfile as { ury_offline_capture?: unknown }, getSessionUser());
+        } catch (offlineError) {
+          console.error('Offline capture setup failed', offlineError);
+        }
+
+        if (!isCurrent()) return;
+        const profileStartup = activeInitialization?.profileRequestId === requestId ? activeInitialization : undefined;
+        if (key) sessionStorage.setItem(key, JSON.stringify(combinedProfile));
         set({
-          posProfile: null,
-          requiresOutletSelection: true,
-          availableOutlets: bootstrap.availableOutlets,
+          ...confirmOutlet(get(), owner, combinedProfile.name, previousName),
+          ...recoveredProfileState(get(), owner, combinedProfile.name, requestId),
+          ...(liveOutlets && { availableOutlets: liveOutlets }),
+          posProfile: combinedProfile,
+          requiresOutletSelection: false,
           profileLoading: false,
-          error: null,
+          currency: combinedProfile.currency || siteCurrencyCode() || 'INR'
         });
-        return;
-      }
+        get().applyAutoCustomer();
 
-      const combinedProfile = bootstrap.profile;
-      // The loaded till's ury_offline_capture decides the /pos worker; off unregisters it.
-      try {
-        await syncOfflineCapture(combinedProfile as { ury_offline_capture?: unknown }, getSessionUser());
-      } catch (offlineError) {
-        console.error('Offline capture setup failed', offlineError);
+        syncProfilePairing(combinedProfile);
+        if (reloadOutletData) publishOutletProfile(combinedProfile.name);
+        if (reloadOutletData || supersedesStartup) {
+          await refreshOutletData(get(), profileStartup);
+        } else {
+          const needsOutletList = forceRefresh && !get().availableOutlets.length;
+          await Promise.all([
+            needsOutletList && !switchingOutlet && get().fetchAvailableOutlets(profileStartup),
+            !currencySymbolHandled && !storage.getItem('currencySymbol') && get().fetchCurrencySymbol(profileStartup),
+          ]);
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+        syncProfilePairing(null);
+        if (!target && isLinkDown(error) && cachedOfflineProfile(getSessionUser()) && get().posProfile) {
+          set({ profileLoading: false, profileLoadError: null, error: null });
+          return;
+        }
+        console.error('Error fetching POS profile:', error);
+        const profileLoadError = hasConfirmedProfile(get()) ? null : profileErrorMessage(error);
+        set({
+          isInitializing: !!activeInitialization && !supersedesStartup,
+          profileRetryTarget: get().posProfile ? null : liveTarget,
+          profileLoadError,
+          error: profileLoadError,
+          profileLoading: false
+        });
+        if (target || rejectOnError) throw error;
       }
-
-      if (owner !== getSessionUser()) return;
-      if (key) sessionStorage.setItem(key, JSON.stringify(combinedProfile));
-      set({
-        posProfile: combinedProfile,
-        requiresOutletSelection: false,
-        profileLoading: false,
-        currency: combinedProfile.currency || siteCurrencyCode() || 'INR'
-      });
-      get().applyAutoCustomer();
-
-      if (!currencySymbolHandled && !storage.getItem('currencySymbol')) {
-        await get().fetchCurrencySymbol();
+    };
+    const promise = load();
+    if (target) loadingOutlet = { target, generation, forceRefresh, promise };
+    try {
+      await promise;
+      // A switch waiting for its initial profile must also wait for a refresh that superseded it.
+      if (target && loadingOutlet?.target === target && loadingOutlet.generation === generation &&
+          loadingOutlet.promise !== promise) {
+        await loadingOutlet.promise;
       }
-    } catch (error) {
-      if (isLinkDown(error) && cachedOfflineProfile(getSessionUser()) && get().posProfile) {
-        set({ profileLoading: false });
-        return;
-      }
-      console.error('Error fetching POS profile:', error);
-      set({
-        error: 'Failed to fetch POS profile',
-        profileLoading: false
-      });
+    } finally {
+      if (loadingOutlet?.promise === promise) loadingOutlet = undefined;
+      if (supersedesStartup && activeInitialization === startup) activeInitialization = undefined;
     }
   },
 
-  fetchCurrencySymbol: async () => {
+  fetchCurrencySymbol: async (attempt) => {
+    const target = get().outletTarget;
     try {
       const currency = get().currency;
       const response = await getCurrencyInfo(currency);
+      if (target !== get().outletTarget || !initializationIsCurrent(attempt)) return;
       const symbol = currencyDisplaySymbol(currency, response.symbol);
       
       set({ currencySymbol: symbol });
       storage.setItem('currencySymbol', symbol);
     } catch (error) {
+      if (target !== get().outletTarget || !initializationIsCurrent(attempt)) return;
       console.error('Error fetching currency symbol:', error);
       const fb = currencyDisplaySymbol(get().currency);
       set({ currencySymbol: fb });
@@ -640,16 +980,17 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     }
   },
 
-  fetchMenuItems: async () => {
+  fetchMenuItems: async (attempt) => {
     const { posProfile, selectedRoom, selectedOrderType, selectedCustomer, selectedAggregator } = get();
     if (selectedOrderType === 'Aggregators' && selectedAggregator) {
-      return get().fetchAggregatorMenu(selectedAggregator.customer);
+      return get().fetchAggregatorMenu(selectedAggregator.customer, attempt);
     }
     if (!posProfile?.restaurant) return;
     const version = ++menuRequestVersion;
+    if (attempt) attempt.menuRequestId = version;
 
     try {
-      set({ menuLoading: true, menuUnavailableOffline: false, error: null });
+      set({ menuLoading: true, menuUnavailableOffline: false, error: get().profileLoadError });
       const payload = Object.prototype.hasOwnProperty.call(menuApi, 'getRestaurantMenuWithMeta')
         ? await menuApi.getRestaurantMenuWithMeta(
             posProfile.name,
@@ -706,17 +1047,18 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         set({ menuUnavailableOffline: true });
         return;
       }
-      set({ error: 'Failed to load menu items' });
+      set({ error: get().profileLoadError ?? 'Failed to load menu items' });
       console.error('Error loading menu items:', error);
     } finally {
       if (version === menuRequestVersion) set({ menuLoading: false });
     }
   },
 
-  fetchAggregatorMenu: async (aggregator: string) => {
+  fetchAggregatorMenu: async (aggregator, attempt) => {
     const version = ++menuRequestVersion;
+    if (attempt) attempt.menuRequestId = version;
     try {
-      set({ menuLoading: true, menuUnavailableOffline: false, error: null });
+      set({ menuLoading: true, menuUnavailableOffline: false, error: get().profileLoadError });
       const items = await menuApi.getAggregatorMenu(aggregator, get().posProfile?.name);
       if (version !== menuRequestVersion) return;
       
@@ -732,12 +1074,13 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set((state) => ({ ...withMenuItems(state, menuItems), menuLoading: false }));
     } catch (error) {
       if (version !== menuRequestVersion) return;
-      set({ error: 'Failed to load aggregator menu', menuLoading: false });
+      set({ error: get().profileLoadError ?? 'Failed to load aggregator menu', menuLoading: false });
       console.error('Error loading aggregator menu:', error);
     }
   },
 
-  fetchCategories: async () => {
+  fetchCategories: async (attempt) => {
+    const target = get().outletTarget;
     try {
       // Serve the shared cache, then always revalidate: a list cached before the
       // menu had courses would otherwise hide them for the whole session.
@@ -751,6 +1094,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         if (cached || offlineMenuReadFailed(error, get().posProfile)) return;
         throw error;
       }
+      if (target !== get().outletTarget || !initializationIsCurrent(attempt)) return;
       sessionStorage.setItem('menuCategories', JSON.stringify(courses));
       const categories = courses.length ? courses : categoriesFromItems(get().menuItems);
       set((state) => ({
@@ -758,23 +1102,35 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         selectedCategory: keepSelection(state.selectedCategory, categories),
       }));
     } catch (error) {
-      set({ error: 'Failed to load menu categories' });
+      if (target !== get().outletTarget || !initializationIsCurrent(attempt)) return;
+      set({ error: get().profileLoadError ?? 'Failed to load menu categories' });
       throw error;
     }
   },
 
-  fetchPaymentModes: async () => {
+  fetchPaymentModes: async (startup, attempt) => {
+    const owner = getSessionUser();
     try {
-      const owner = getSessionUser();
+      if (get().lastConfirmedOutlet?.owner !== owner && !get().requiresOutletSelection) {
+        await get().fetchPosProfile();
+      }
+      if (!initializationIsCurrent(attempt)) return;
+      const confirmed = get().lastConfirmedOutlet;
+      const profile = get().posProfile?.name;
+      if (!profile || confirmed?.name !== profile || confirmed.owner !== owner || owner !== getSessionUser()) return;
+      const generation = getOutletCacheGeneration();
+      const isCurrent = () => initializationIsCurrent(attempt) && generation === getOutletCacheGeneration() && owner === getSessionUser()
+        && get().posProfile?.name === profile && get().lastConfirmedOutlet?.owner === owner;
       let details: PaymentModeConfig[] = [];
       let modes: string[] = [];
       try {
-        details = await getPaymentModeDetails();
+        details = await getPaymentModeDetails(profile, startup);
         modes = details.map((row) => row.mode_of_payment);
       } catch {
-        modes = await getPaymentModes();
+        if (!isCurrent()) return;
+        modes = await getPaymentModes(profile);
       }
-      if (owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
       const detailsMap: Record<string, PaymentModeConfig> = {};
       for (const row of details) {
         if (row?.mode_of_payment) detailsMap[row.mode_of_payment] = row;
@@ -842,9 +1198,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }
     } catch (error) {
       if (error instanceof CartError) {
-        set({ error: error.message });
+        set({ error: get().profileLoadError ?? error.message });
       } else {
-        set({ error: 'Failed to add item to cart' });
+        set({ error: get().profileLoadError ?? 'Failed to add item to cart' });
       }
     }
   },
@@ -944,9 +1300,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ activeOrders: nextOrders });
     } catch (error) {
       if (error instanceof CartError) {
-        set({ error: error.message });
+        set({ error: get().profileLoadError ?? error.message });
       } else {
-        set({ error: 'Failed to add configured item to cart' });
+        set({ error: get().profileLoadError ?? 'Failed to add configured item to cart' });
       }
     }
   },
@@ -961,7 +1317,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       );
       set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
     } catch (error) {
-      set({ error: 'Failed to remove item from cart' });
+      set({ error: get().profileLoadError ?? 'Failed to remove item from cart' });
     }
   },
 
@@ -989,9 +1345,9 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
     } catch (error) {
       if (error instanceof CartError) {
-        set({ error: error.message });
+        set({ error: get().profileLoadError ?? error.message });
       } else {
-        set({ error: 'Failed to update quantity' });
+        set({ error: get().profileLoadError ?? 'Failed to update quantity' });
       }
     }
   },
@@ -1020,7 +1376,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     try {
       set({ activeOrders: [], pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,get().activeOrders,[]) });
     } catch (error) {
-      set({ error: 'Failed to clear cart' });
+      set({ error: get().profileLoadError ?? 'Failed to clear cart' });
     }
   },
 
@@ -1121,7 +1477,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       
       await get().clearOrder();
     } catch (error) {
-      set({ error: (error as Error).message });
+      set({ error: get().profileLoadError ?? (error as Error).message });
     }
   },
 
@@ -1134,7 +1490,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       );
       set({ orders: newOrders });
     } catch (error) {
-      set({ error: (error as Error).message });
+      set({ error: get().profileLoadError ?? (error as Error).message });
     }
   },
 
@@ -1214,7 +1570,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const read = beginOpenTableRead(getSessionUser());
     const stale = () => requestId !== tableLoadRequestId || (read ? !openTableReadCurrent(read, getSessionUser()) : !!getSessionUser());
     try {
-      set({ orderLoading: true, error: null });
+      set({ orderLoading: true, error: get().profileLoadError });
       const response = await getTableOrder(table, true);
       if (stale()) return;
       const order = response.message;
@@ -1339,7 +1695,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       if (stale()) return;
       const down = isLinkDown(error) && offlineCaptureEnabled(get().posProfile);
       set({
-        error: down ? null : 'Failed to load table order',
+        error: get().profileLoadError ?? (down ? null : 'Failed to load table order'),
         tableOrder: null,
         activeOrders: [],
         selectedCustomer: null,
@@ -1439,7 +1795,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       selectedItem: null,
       orderLoading: false,
       menuItems: [],
-      error: null,
+      error: get().profileLoadError,
       selectedOrderType: DEFAULT_ORDER_TYPE,
       orderComment: '',
       seatNames: {},
@@ -1462,4 +1818,17 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     const state = get();
     return state.orderLoading;
   }
-})); 
+}));
+
+onProfilePairing(update => {
+  const { posProfile, lastConfirmedOutlet, latestShift } = usePOSStore.getState();
+  const owner = lastConfirmedOutlet?.owner;
+  const retained = update(posProfile, owner);
+  const shiftProfile = latestShift?.profile === posProfile ? retained : update(latestShift?.profile ?? null, owner);
+  if (retained !== posProfile || (latestShift && shiftProfile !== latestShift.profile)) {
+    usePOSStore.setState({
+      posProfile: retained,
+      ...(latestShift && shiftProfile ? { latestShift: { ...latestShift, profile: shiftProfile } } : {}),
+    });
+  }
+});

@@ -258,14 +258,47 @@ class TestFloorPin(FloorPinTestCase):
 		self.frappe.has_permission.assert_called_with("POS Profile", "write", self.profile)
 		self.assertIn("manager@example.test", str(self.profile.add_comment.call_args))
 
+	def test_full_profile_reports_floor_pin_availability(self):
+		from ury.ury_pos import api
+
+		# Keep the site-less floor PIN module local to this test.
+		self.enterContext(patch.dict(sys.modules, {"ury.ury_pos.floor_pin": self.api()}))
+		self.frappe.utils.flt.side_effect = lambda value: float(value or 0)
+		self.frappe.utils.cint.side_effect = lambda value: int(value or 0)
+
+		self.enterContext(patch.object(api, "frappe", self.frappe))
+		self.enterContext(patch.object(api, "getBranch", return_value=self.profile.branch))
+		self.enterContext(patch.object(api, "_profile_business_date_meta", return_value={}))
+		self.profile.update(role_allowed_for_billing=[], role_restricted_for_table_order=[],
+			transfer_role_permissions=[], applicable_for_users=[])
+		for enabled, central, disabled, expected in (
+			(1, 0, 0, True), (0, 0, 0, False), (1, 1, 0, False), (1, 0, 1, False),
+		):
+			with self.subTest(enabled=enabled, central=central, disabled=disabled):
+				self.profile.update(custom_floor_pin_login=enabled, disabled=disabled)
+				self.frappe.get_system_settings.return_value = central
+				result = api.getPosProfileFull(self.profile.name)
+				self.assertIs(result.get("floor_pin_login"), expected)
+
 	def test_get_floor_pad_is_paired_and_till_open_with_no_providers(self):
 		self.frappe.get_all.return_value = []
 		api = self.pair()
-		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": True, "social_logins": [], "idp_logout_url": None})
+		self.assertEqual(api.get_floor_pad(), {"paired": True, "has_paired_cookie": True, "floor_pin_login": True, "till_open": True, "social_logins": [], "idp_logout_url": None})
 		self.frappe.db.exists.side_effect = lambda dt, filters: dt != "POS Opening Entry"
-		self.assertEqual(api.get_floor_pad(), {"paired": True, "till_open": False, "social_logins": [], "idp_logout_url": None})
+		self.assertEqual(api.get_floor_pad(), {"paired": True, "has_paired_cookie": True, "floor_pin_login": True, "till_open": False, "social_logins": [], "idp_logout_url": None})
 		self.frappe.request.cookies.clear()
-		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": [], "idp_logout_url": None})
+		self.assertEqual(api.get_floor_pad(), {"paired": False, "has_paired_cookie": False, "floor_pin_login": False, "till_open": False, "social_logins": [], "idp_logout_url": None})
+
+	def test_policy_change_keeps_cookie_visible_for_unpair_only(self):
+		api = self.pair()
+		for central in (False, True):
+			with self.subTest(central=central):
+				self.profile.custom_floor_pin_login = int(central)
+				self.frappe.get_system_settings.return_value = int(central)
+				pad = api.get_floor_pad()
+				self.assertIs(pad["paired"], False)
+				self.assertIs(pad["floor_pin_login"], False)
+				self.assertIs(pad.get("has_paired_cookie"), True)
 
 	def test_logout_url_uses_enabled_maximus_key_and_pos_return(self):
 		api = self.api()
@@ -409,6 +442,18 @@ class TestFloorPin(FloorPinTestCase):
 			"ury_floor_device", "", max_age=0, httponly=True, secure=True, samesite="Strict")
 		self.assertIn("Floor tablet A", self.profile.add_comment.call_args.args[1])
 		self.assertIn(self.frappe.session.user, self.audit.call_args.args[0])
+
+	def test_disabled_floor_pin_unpair_refuses_guest_and_other_profile_writer(self):
+		api = self.pair()
+		self.profile.custom_floor_pin_login = 0
+		self.frappe.local.cookie_manager.set_cookie.reset_mock()
+		self.frappe.has_permission.side_effect = lambda dt, permission, doc: doc == "Other POS"
+		for user in ("Guest", self.user):
+			with self.subTest(user=user):
+				self.frappe.session.user = user
+				self.refused("URY_FLOOR_PIN_NOT_PERMITTED", Denied, api.unpair_device)
+				self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+				self.frappe.local.login_manager.logout.assert_not_called()
 
 	def test_revoked_cookie_requires_a_writable_profile(self):
 		api = self.pair()
@@ -872,7 +917,7 @@ class TestFloorPin(FloorPinTestCase):
 		api = self.pair()
 		self.profile.disabled = 1
 		self.refused("URY_FLOOR_DEVICE_NOT_PAIRED", Unauthenticated, self.sign_in)
-		self.assertEqual(api.get_floor_pad(), {"paired": False, "till_open": False, "social_logins": [], "idp_logout_url": None})
+		self.assertEqual(api.get_floor_pad(), {"paired": False, "has_paired_cookie": True, "floor_pin_login": False, "till_open": False, "social_logins": [], "idp_logout_url": None})
 		self.frappe.local.login_manager.login_as.assert_not_called()
 
 	def test_sign_in_refuses_when_no_open_pos_opening_entry(self):

@@ -101,12 +101,25 @@ export function createOfflineWorker({ origin }: OfflineWorkerOptions) {
     cachedResponseWillBeUsed: async ({ request, cachedResponse, state }) => {
       const expected = request.headers.get("X-URY-Floor-User");
       const owner = cachedResponse?.headers.get(OWNER_HEADER);
+      let fallback = cachedResponse;
+      if (cachedResponse && owner === state?.user &&
+          decodeURIComponent(new URL(request.url).pathname) === "/api/method/ury.ury_pos.api.getPosProfileFull") {
+        // Older cache entries may still carry live-only pairing permission.
+        const payload = await cachedResponse.json();
+        if (payload?.message && typeof payload.message === "object") {
+          payload.message.floor_pin_login = false;
+        }
+        const headers = new Headers(cachedResponse.headers);
+        headers.delete("Content-Length");
+        headers.delete("Content-Encoding");
+        fallback = Response.json(payload, { headers });
+      }
       const live = await signedInUser();
       if (expected !== null && (!usableUser(expected) || live !== expected || (cachedResponse && owner !== expected))) {
         const code = "URY_FLOOR_SESSION_MISMATCH";
         return Response.json({ floor_error: code }, { status: 409, headers: { "X-URY-Floor-Error": code } });
       }
-      return state?.user && state.generation === session.generation && owner === state.user && owner === live ? cachedResponse : null;
+      return state?.user && state.generation === session.generation && owner === state.user && owner === live ? fallback : null;
     },
     cacheWillUpdate: async ({ response, state }) => (
       response.status === 200 && state?.store && state.generation === session.generation

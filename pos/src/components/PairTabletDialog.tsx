@@ -19,9 +19,10 @@ interface PairTabletDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   posProfile: string;
+  pairingAvailable: boolean;
 }
 
-const PairTabletDialog = ({ open, onOpenChange, posProfile }: PairTabletDialogProps) => {
+const PairTabletDialog = ({ open, onOpenChange, posProfile, pairingAvailable }: PairTabletDialogProps) => {
   const [label, setLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -36,6 +37,7 @@ const PairTabletDialog = ({ open, onOpenChange, posProfile }: PairTabletDialogPr
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!pairingAvailable || busy) return;
     const normalizedLabel = label.trim();
     if (!normalizedLabel) {
       setError(t('pair_tablet.label_required'));
@@ -89,13 +91,14 @@ const PairTabletDialog = ({ open, onOpenChange, posProfile }: PairTabletDialogPr
               required
               disabled={busy}
             />
+            {!pairingAvailable && <p role="status">{t('pair_tablet.login_disabled')}</p>}
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => handleOpenChange(false)} disabled={busy}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || !pairingAvailable}>
               {busy ? t('common.loading') : t('pair_tablet.submit')}
             </Button>
           </DialogFooter>

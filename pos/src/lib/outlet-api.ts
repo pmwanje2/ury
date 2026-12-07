@@ -57,7 +57,7 @@ export interface ShiftReportResponse {
   has_z_print_format?: boolean;
 }
 
-function extractOutletError(error: unknown, fallback: string): Error {
+export function extractOutletError(error: unknown, fallback: string): Error {
   if (error && typeof error === 'object') {
     const raw = (error as { _server_messages?: string })._server_messages;
     if (typeof raw === 'string') {

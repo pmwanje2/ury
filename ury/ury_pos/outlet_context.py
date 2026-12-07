@@ -419,7 +419,12 @@ def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None =
 @frappe.whitelist(methods=["GET"])
 def get_available_outlets() -> list[dict[str, Any]]:
     """Return all enabled POS Profiles the session user is authorized to operate."""
-    return get_authorized_outlets(frappe.session.user)
+    user = frappe.session.user
+    outlets = get_authorized_outlets(user)
+    active = _resolve_from_authorized_outlets(outlets, user, allow_ambiguous=True)
+    for outlet in outlets:
+        outlet["is_active"] = outlet is active
+    return outlets
 
 
 def assert_outlet_access(pos_profile: str, user: str | None = None) -> dict[str, Any]:
@@ -457,7 +462,16 @@ def resolve_active_pos_profile(
     5. Single authorized outlet OR single default `Branch` `User Permission`.
     """
     resolved_user = user or getattr(getattr(frappe, "session", None), "user", None)
-    outlets = get_authorized_outlets(resolved_user)
+    return _resolve_from_authorized_outlets(
+        get_authorized_outlets(resolved_user), resolved_user,
+        pos_profile=pos_profile, allow_ambiguous=allow_ambiguous,
+    )
+
+
+def _resolve_from_authorized_outlets(
+    outlets: list[dict[str, Any]], resolved_user: str | None,
+    *, pos_profile: str | None = None, allow_ambiguous: bool,
+) -> dict[str, Any] | None:
     by_name = {o["pos_profile"]: o for o in outlets}
 
     # 1. Explicit param or X-URY-POS-Profile header
@@ -662,6 +676,12 @@ def shift_state(pos_profile, user=None, *, opening=None):
 def set_active_outlet(pos_profile: str) -> dict[str, Any]:
     """Switch active POS Profile in session-scoped cache (zero User Permission mutation)."""
     outlet = assert_outlet_access(pos_profile, user=frappe.session.user)
+    paired = _paired_tablet_profile()
+    if paired and paired != outlet["pos_profile"]:
+        frappe.throw(
+            coded_message("OUTLET-TABLET-PAIRED", _("Unpair this tablet before switching to another outlet.")),
+            frappe.ValidationError,
+        )
     frappe.cache.set_value(
         _active_outlet_cache_key(frappe.session.user),
         outlet["pos_profile"],
@@ -675,7 +695,7 @@ def set_active_outlet(pos_profile: str) -> dict[str, Any]:
     return {
         **profile_payload,
         "active_outlet": outlet["pos_profile"],
-        "available_outlets": get_authorized_outlets(frappe.session.user),
+        "available_outlets": get_available_outlets(),
         "open_till_elsewhere": (
             {
                 "pos_profile": other_shift.get("pos_profile"),

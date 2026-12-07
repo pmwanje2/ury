@@ -41,7 +41,7 @@ export async function syncOfflineCapture(
   user?: string | null,
 ): Promise<void> {
   if (!offlineCaptureEnabled(profile)) {
-    await purgeOfflineSession();
+    await purgeOfflineSession(profile ? "capture-disabled" : "session-ended");
     return;
   }
   if (typeof navigator === "undefined" || !navigator.serviceWorker?.register) return;

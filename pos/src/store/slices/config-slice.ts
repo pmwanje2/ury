@@ -1,6 +1,8 @@
+import { syncProfilePairing } from '../profile-pairing';
 import { getSessionUser, ownedSessionKey } from '@ury/core';
 import { StateCreator } from 'zustand';
-import { bindOfflineUser } from '../../pwa/register-offline';
+import { bindOfflineUser, cachedOfflineProfile } from '../../pwa/register-offline';
+import { usePOSStore, withdrawOutletProfile } from '../pos-store';
 import { AuthSlice } from './auth-slice';
 import {
   getCombinedPosProfile,
@@ -79,6 +81,7 @@ const deriveAllowedRoles = (
 };
 
 export interface ConfigActions {
+  syncOutletProfile: () => void;
   checkAccess: () => void;
   setAllowedRoles: (roles: string[]) => void;
   fetchPosProfile: (forceRefresh?: boolean) => Promise<void>;
@@ -96,6 +99,15 @@ const initialState: ConfigState = {
   availableOutlets: [],
 };
 
+function profileConfig(profile: PosProfileCombined) {
+  return {
+    posProfile: profile, requiresOutletSelection: false, availableOutlets: [],
+    allowedRoles: deriveAllowedRoles(profile), isLoading: false, error: null,
+  };
+}
+
+let configRequestId = 0;
+
 export const createConfigSlice: StateCreator<
   ConfigSlice & AuthSlice,
   [],
@@ -104,43 +116,67 @@ export const createConfigSlice: StateCreator<
 > = (set, get) => ({
   ...initialState,
 
+  syncOutletProfile: () => {
+    const { outletTarget, posProfile, availableOutlets } = usePOSStore.getState();
+    const owner = getSessionUser();
+    if (!outletTarget || outletTarget.owner !== owner || get().user?.name !== owner) return;
+    ++configRequestId;
+    if (!posProfile || !outletTarget.name || posProfile.name !== outletTarget.name) {
+      set({ posProfile: null, requiresOutletSelection: true,
+        availableOutlets: availableOutlets.length ? availableOutlets : get().availableOutlets,
+        allowedRoles: [], hasAccess: false, error: null, isLoading: false });
+      return;
+    }
+    set(profileConfig(posProfile));
+    get().checkAccess();
+  },
+
   fetchPosProfile: async (forceRefresh = false) => {
+    const owner = getSessionUser();
+    const id = ++configRequestId;
+    const { outletGeneration, outletTarget } = usePOSStore.getState();
+    const isCurrent = () => {
+      const current = usePOSStore.getState();
+      return id === configRequestId && owner === getSessionUser() &&
+        current.outletGeneration === outletGeneration && current.outletTarget === outletTarget;
+    };
     try {
       set({ isLoading: true, error: null });
 
       // Check session storage first if not forcing refresh
-      const owner = getSessionUser();
       await bindOfflineUser(owner);
-      if (owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
+      const pos = usePOSStore.getState();
+      if ((outletTarget && outletTarget.owner === owner) ||
+          (forceRefresh && !outletTarget && (pos.posProfile || get().posProfile))) {
+        try {
+          if (forceRefresh || !pos.posProfile) await pos.fetchPosProfile(forceRefresh);
+        } finally {
+          // Reconciliation may change the generation or withdraw an unverified profile.
+          if (id === configRequestId && owner === getSessionUser()) get().syncOutletProfile();
+        }
+        return;
+      }
       const key = ownedSessionKey('posProfile');
       const cached = key && sessionStorage.getItem(key);
       if (cached && !forceRefresh) {
         const profile = JSON.parse(cached);
         if (profile && profile.country && profile.enable_payment_without_printing !== undefined) {
-          set({
-            posProfile: profile,
-            requiresOutletSelection: false,
-            availableOutlets: [],
-          });
-          // Allowed to enter the app: any role this POS Profile references
-          // anywhere (billing, transfer, table-order-restricted) — see
-          // deriveAllowedRoles for why this isn't billing-role-only.
-          const allowedRoles = deriveAllowedRoles(profile);
-          get().setAllowedRoles(allowedRoles);
-          set({ isLoading: false });
+          set(profileConfig({ ...profile, floor_pin_login: false }));
+          get().checkAccess();
           return;
         }
       }
 
       // If not in cache or forcing refresh, fetch from API without calling getPosProfileFull(undefined)
       const bootstrap = typeof getPosProfileOrSelection === 'function'
-        ? await getPosProfileOrSelection()
+        ? await getPosProfileOrSelection(undefined, forceRefresh, cachedOfflineProfile(owner))
         : { requiresOutletSelection: false, availableOutlets: [], profile: await getCombinedPosProfile() };
 
-      if (owner !== getSessionUser()) return;
+      if (!isCurrent()) return;
 
       if (bootstrap.requiresOutletSelection || !bootstrap.profile) {
-        if (key) sessionStorage.removeItem(key);
+        usePOSStore.setState(withdrawOutletProfile());
         set({
           posProfile: null,
           requiresOutletSelection: true,
@@ -154,20 +190,13 @@ export const createConfigSlice: StateCreator<
       const profile = bootstrap.profile;
       // Cache the profile
       if (key) sessionStorage.setItem(key, JSON.stringify(profile));
-      set({
-        posProfile: profile,
-        requiresOutletSelection: false,
-        availableOutlets: [],
-      });
-
-      // Allowed to enter the app: see deriveAllowedRoles.
-      const allowedRoles = deriveAllowedRoles(profile);
-      get().setAllowedRoles(allowedRoles);
-      set({ isLoading: false });
+      set(profileConfig(profile));
+      get().checkAccess();
+      syncProfilePairing(profile);
     } catch (error) {
+      if (!isCurrent()) return;
       if (isOutletSelectionRequiredError(error)) {
-        const key = ownedSessionKey('posProfile');
-        if (key) sessionStorage.removeItem(key);
+        usePOSStore.setState(withdrawOutletProfile());
         set({
           posProfile: null,
           requiresOutletSelection: true,
@@ -177,10 +206,13 @@ export const createConfigSlice: StateCreator<
         });
         return;
       }
-      set({ 
+      syncProfilePairing(null);
+      set({
         error: (error as Error).message,
         isLoading: false,
       });
+    } finally {
+      if (id === configRequestId && owner === getSessionUser() && get().isLoading) set({ isLoading: false });
     }
   },
 

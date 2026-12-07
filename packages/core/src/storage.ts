@@ -1,12 +1,24 @@
+const TENDER_KEYS = ['payment_modes', 'payment_mode_details', 'payment_modes_outlet'] as const;
+let outletCacheGeneration = 0;
+export const getOutletCacheGeneration = () => outletCacheGeneration;
+
+export function clearStoredOutletProfile(): void {
+  ++outletCacheGeneration;
+  for (const field of ['posProfile', ...TENDER_KEYS]) {
+    const key = ownedSessionKey(field);
+    if (key) sessionStorage.removeItem(key);
+  }
+}
+
 const APP_LOCAL_STORAGE_KEYS = [
   'userAuth', 'selectedRoom', 'posOrderTabsData', 'pos_profile',
   'currency', 'currencySymbol', 'kot_time', 'ury_active_branch_id',
 ];
 const APP_SESSION_STORAGE_KEYS = [
-  'posProfile', 'menuCategories', 'customerGroups', 'territories', 'payment_modes',
+  'posProfile', 'menuCategories', 'customerGroups', 'territories', ...TENDER_KEYS,
   'ury.setup.configureState', 'userAuth', 'ury_floor_reconcile',
 ];
-const USER_SESSION_STORAGE_KEYS = ['posProfile', 'payment_modes', 'customerGroups', 'territories', 'ury_offline_opening', 'ury_open_table_checks', 'ury_open_table_checks_session', 'ury_pending_bill_copy'];
+const USER_SESSION_STORAGE_KEYS = ['posProfile', ...TENDER_KEYS, 'customerGroups', 'territories', 'ury_offline_opening', 'ury_open_table_checks', 'ury_open_table_checks_session', 'ury_pending_bill_copy'];
 
 // A tab may keep printing when browser storage is unavailable. Clear its fallback on logout too.
 const pendingBillCopies = new Map<string, { value: string | null; persisted: boolean }>();
@@ -65,6 +77,7 @@ function removeStorageKeys(
 }
 
 export function clearAppStorage({ includeMosaicStrikes = true } = {}): void {
+  ++outletCacheGeneration;
   pendingBillCopies.clear();
   removeStorageKeys('localStorage', APP_LOCAL_STORAGE_KEYS, key =>
     key.startsWith('posOrderTabsData:') || (includeMosaicStrikes && /^.+_.+_strike$/.test(key)));
@@ -101,7 +114,7 @@ export const storage = {
 export const URY_POS_SCOPE = '/pos';
 export const URY_POS_CACHE_PREFIX = 'ury-pos-';
 // Per-user sessionStorage prefixes the offline cashier writes; purged with the session.
-const OFFLINE_SESSION_PREFIXES = ['ury_open_table_checks', 'ury_open_table_checks_session', 'ury_offline_opening', 'posProfile', 'payment_modes'];
+const OFFLINE_SESSION_PREFIXES = ['ury_open_table_checks', 'ury_open_table_checks_session', 'ury_offline_opening', 'posProfile', ...TENDER_KEYS];
 
 export function getUserSessionStorageKey(key: string, user: string | null | undefined): string | null {
   return user && user !== 'Guest' ? `${key}:${user}` : null;
@@ -165,7 +178,9 @@ async function settle(step: () => Promise<unknown>): Promise<void> {
 
 // Ends the POS worker session, deletes ury-pos-* caches, unregisters only the
 // /pos worker and drops the offline per-user session keys. Never rejects.
-export async function purgeOfflineSession(): Promise<void> {
+export async function purgeOfflineSession(reason: 'session-ended' | 'capture-disabled' = 'session-ended'): Promise<void> {
+  // Disabling offline capture on a confirmed till keeps its in-flight payment reads valid.
+  if (reason === 'session-ended') ++outletCacheGeneration;
   removeStorageKeys('sessionStorage', [], key =>
     OFFLINE_SESSION_PREFIXES.some(prefix => key.startsWith(prefix + ':')));
   let registrations: ServiceWorkerRegistration[] = [];

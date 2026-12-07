@@ -28,8 +28,8 @@ import {
   useFloorIdle,
 } from '../lib/floor-session';
 
-const LazyOutletPickerDialog = React.lazy(() =>
-  import('./OutletSwitcher').then((mod) => ({ default: mod.OutletPickerDialog })),
+const LazyOutletRecovery = React.lazy(() =>
+  import('./OutletSwitcher').then((mod) => ({ default: mod.OutletRecovery })),
 );
 
 const SESSION_CHECK_INTERVAL_MS = 5000;
@@ -145,6 +145,7 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
     isLoading: authLoading, 
     error: authError,
     fetchPosProfile,
+    syncOutletProfile,
     posProfile,
     requiresOutletSelection = false,
     availableOutlets = [],
@@ -284,15 +285,15 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
     }
   }, [user, fetchPosProfile]);
 
-  // Keep root-store profile synced when an already-loaded session switches outlets in Header
   useEffect(() => {
-    if (!user || !posProfile) return;
-    const handleOutletSwitched = () => {
-      void fetchPosProfile(true);
+    if (!user) return;
+    window.addEventListener('pos:outlet-switched', syncOutletProfile);
+    window.addEventListener('pos:outlet-selection-required', syncOutletProfile);
+    return () => {
+      window.removeEventListener('pos:outlet-switched', syncOutletProfile);
+      window.removeEventListener('pos:outlet-selection-required', syncOutletProfile);
     };
-    window.addEventListener('pos:outlet-switched', handleOutletSwitched);
-    return () => window.removeEventListener('pos:outlet-switched', handleOutletSwitched);
-  }, [user, posProfile, fetchPosProfile]);
+  }, [user, syncOutletProfile]);
 
   // Show loading state while either auth or config is loading
   if (gate === 'checking' || authLoading || (user && configLoading) || isRechecking) {
@@ -342,15 +343,7 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
           </div>
         }
       >
-        <LazyOutletPickerDialog
-          open={true}
-          mandatory={true}
-          outlets={availableOutlets}
-          onOpenChange={() => {}}
-          onSwitched={async () => {
-            await fetchPosProfile(true);
-          }}
-        />
+        <LazyOutletRecovery user={user.name} outlets={availableOutlets} />
       </Suspense></CashierWorkspace>
     );
   }

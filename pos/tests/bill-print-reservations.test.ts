@@ -11,20 +11,31 @@ afterEach(() => {
   usePOSStore.setState(initial, true);
   useRootStore.getState().clearAuth();
   clearPendingBillJobs();
+  document.cookie = 'user_id=; Max-Age=0; Path=/';
   vi.restoreAllMocks();
 });
 
 it('restores the original dispatch when the same cashier returns to an outlet', async () => {
-  vi.spyOn(call, 'post').mockResolvedValue({message: {}});
+  document.cookie = `user_id=${encodeURIComponent(cashier.name)}; Path=/`;
+  useRootStore.getState().setUser(cashier);
+  const post = vi.spyOn(call, 'post');
+  const get = vi.spyOn(call, 'get');
   const refresh = vi.fn().mockResolvedValue(undefined);
-  usePOSStore.setState({fetchPosProfile: refresh, fetchAvailableOutlets: refresh, fetchCategories: refresh,
+  usePOSStore.setState({fetchAvailableOutlets: refresh, fetchCategories: refresh,
     fetchMenuItems: refresh, fetchCurrencySymbol: refresh, fetchPaymentModes: refresh});
+  const select = async (name: string) => {
+    post.mockResolvedValueOnce({message: {active_outlet: name, pos_profile: name}});
+    get.mockResolvedValueOnce({message: {name}});
+    await initial.switchOutlet(name);
+    expect(usePOSStore.getState().posProfile?.name).toBe(name);
+  };
+  await select('A');
   const key = (outlet: string) => billJobKey('INV', outlet, cashier.name);
   const jobs = ['job-a'];
   replaceJobs(key('A'), undefined, jobs);
-  await initial.switchOutlet('B');
+  await select('B');
   expect(pendingJobs(key('B'))).toBeUndefined();
-  await initial.switchOutlet('A');
+  await select('A');
   expect(pendingJobs(key('A'))).toBe(jobs);
 });
 

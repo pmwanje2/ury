@@ -1,6 +1,22 @@
 export const READ_CACHE = "ury-pos-reads";
 export const SHELL_CACHE = "ury-pos-shell";
 
+// A switch writes through a POST, leaving the old session-default GET cached.
+export async function clearUnscopedProfileRead(): Promise<void> {
+  try {
+    if (typeof caches === "undefined" || !(await caches.has(READ_CACHE))) return;
+    const cache = await caches.open(READ_CACHE);
+    const keys = await cache.keys();
+    await Promise.all(keys.filter(request => {
+      const url = new URL(request.url);
+      return url.origin === location.origin && url.pathname === "/api/method/ury.ury_pos.api.getPosProfile" &&
+        !url.searchParams.get("pos_profile");
+    }).map(request => cache.delete(request)));
+  } catch {
+    // Cache Storage is optional. Offline bootstrap also checks the session-owned profile.
+  }
+}
+
 export interface OfflineCaptureProfile {
   ury_offline_capture?: unknown;
 }

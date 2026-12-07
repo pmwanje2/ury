@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import POSLoadError from './POSLoadError';
+import { getSessionUser } from '@ury/core';
 import { Store, ChevronDown, Check, AlertTriangle } from 'lucide-react';
 import {
   Badge,
@@ -9,6 +11,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Spinner,
 } from '@ury/ui';
 import { usePOSStore } from '../store/pos-store';
 import type { AvailableOutlet } from '../lib/outlet-api';
@@ -22,6 +25,20 @@ interface OutletPickerDialogProps {
   onSwitched?: (posProfileName: string) => void | Promise<void>;
 }
 
+export function OutletRecovery({ user, outlets }: { user: string; outlets: AvailableOutlet[] }) {
+  const target = usePOSStore(state => state.profileRetryTarget);
+  const error = usePOSStore(state => state.error);
+  const retrying = usePOSStore(state => state.isRetrying);
+  const hasStoreChoices = usePOSStore(state => !!state.availableOutlets?.length);
+  if ((target?.owner === user && target.name) || retrying) {
+    return error ? <POSLoadError error={error} /> : <Spinner message={t('common.loading')} />;
+  }
+  if (!outlets?.length && !hasStoreChoices) {
+    return <POSLoadError error={error || t('auth.profile_not_found')} />;
+  }
+  return <OutletPickerDialog open mandatory outlets={outlets} onOpenChange={() => {}} />;
+}
+
 export const OutletPickerDialog = ({
   open,
   onOpenChange,
@@ -33,40 +50,41 @@ export const OutletPickerDialog = ({
   const rawStoreOutlets = usePOSStore((state) => state.availableOutlets);
   const storeOutlets = Array.isArray(rawStoreOutlets) ? rawStoreOutlets : [];
   const availableOutlets = Array.isArray(outlets) && outlets.length > 0 ? outlets : storeOutlets;
+  const draftOutlet = usePOSStore(state => {
+    const confirmed = state.lastConfirmedOutlet;
+    if (confirmed) return confirmed.owner === getSessionUser() ? confirmed.name : null;
+    return state.posProfile?.name;
+  });
   const rawActiveOrders = usePOSStore((state) => state.activeOrders);
   const activeOrders = Array.isArray(rawActiveOrders) ? rawActiveOrders : [];
   const switchOutlet = usePOSStore((state) => state.switchOutlet);
 
   const [pendingTarget, setPendingTarget] = useState<AvailableOutlet | null>(null);
-  const [switching, setSwitching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const switchingOutlet = usePOSStore(state => state.switchingOutlet);
+  const switchError = usePOSStore(state => state.switchError);
+  const [finishing, setFinishing] = useState(false);
+  const [callbackError, setCallbackError] = useState<string | null>(null);
+  const switching = Boolean(switchingOutlet) || finishing;
+  const error = switchError || callbackError;
 
   const executeSwitch = async (target: AvailableOutlet) => {
-    setSwitching(true);
-    setError(null);
+    setCallbackError(null);
     try {
       await switchOutlet(target.pos_profile);
+    } catch {
+      // The store publishes switch failures for every mounted picker.
+      return;
+    }
+    try {
+      setFinishing(true);
       await onSwitched?.(target.pos_profile);
       setPendingTarget(null);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('outlets.switch_failed'));
+      setCallbackError(err instanceof Error ? err.message : t('outlets.switch_failed'));
     } finally {
-      setSwitching(false);
+      setFinishing(false);
     }
-  };
-
-  const handleSelect = (outlet: AvailableOutlet) => {
-    if (switching) return;
-    if (posProfile?.name && outlet.pos_profile === posProfile.name && !mandatory) {
-      onOpenChange(false);
-      return;
-    }
-    if (activeOrders.length > 0 && !mandatory) {
-      setPendingTarget(outlet);
-      return;
-    }
-    void executeSwitch(outlet);
   };
 
   const handleClose = (next: boolean) => {
@@ -74,9 +92,23 @@ export const OutletPickerDialog = ({
     if (mandatory && !next) return;
     if (!next) {
       setPendingTarget(null);
-      setError(null);
+      setCallbackError(null);
+      if (switchError) usePOSStore.setState({ switchError: null });
     }
     onOpenChange(next);
+  };
+
+  const handleSelect = (outlet: AvailableOutlet) => {
+    if (switching) return;
+    if (posProfile?.name && outlet.pos_profile === posProfile.name && !mandatory) {
+      handleClose(false);
+      return;
+    }
+    if (activeOrders.length > 0 && outlet.pos_profile !== draftOutlet) {
+      setPendingTarget(outlet);
+      return;
+    }
+    void executeSwitch(outlet);
   };
 
   return (
@@ -162,6 +194,9 @@ export const OutletPickerDialog = ({
             </div>
           )}
 
+          {switchingOutlet && !pendingTarget && (
+            <p role="status">{t('outlets.switching')} {switchingOutlet}</p>
+          )}
           {error && (
             <p className="text-sm font-medium text-red-600 break-words" role="alert">
               {error}
@@ -214,9 +249,17 @@ const OutletSwitcher = ({ disabled = false }: OutletSwitcherProps) => {
   const availableOutlets = Array.isArray(rawAvailableOutlets) ? rawAvailableOutlets : [];
   const [open, setOpen] = useState(false);
 
-  if (availableOutlets.length <= 1) {
-    return null;
-  }
+  const switchError = usePOSStore(state => state.switchError);
+  const hasChoices = availableOutlets.length > 1;
+  const alert = switchError && !(open && hasChoices) ? (
+    <div role="alert" className="absolute inset-x-2 top-full mt-1 flex items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900 shadow-sm sm:start-auto sm:max-w-md">
+      <span className="min-w-0 break-words">{switchError}</span>
+      <Button type="button" variant="outline" size="sm" onClick={() => usePOSStore.setState({ switchError: null })}>
+        {t('common.dismiss')}
+      </Button>
+    </div>
+  ) : null;
+  if (!hasChoices) return alert;
 
   const activeName = posProfile?.name || availableOutlets[0]?.pos_profile || '';
   const activeCurrency = posProfile?.currency || availableOutlets[0]?.currency || '';
@@ -244,6 +287,7 @@ const OutletSwitcher = ({ disabled = false }: OutletSwitcherProps) => {
         <ChevronDown className="w-3.5 h-3.5 shrink-0 text-gray-400" />
       </Button>
 
+      {alert}
       <OutletPickerDialog open={open} onOpenChange={setOpen} />
     </>
   );

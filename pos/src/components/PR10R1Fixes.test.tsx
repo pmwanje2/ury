@@ -50,6 +50,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  document.cookie = 'user_id=; Max-Age=0; Path=/';
   vi.restoreAllMocks();
   useRootStore.setState(rootInit, true);
   usePOSStore.setState(posInit, true);
@@ -176,6 +177,7 @@ describe('Hydrogen R1 fixes (P0-1, P1-4, P1-5, P2-3)', () => {
     vi.spyOn(db, 'getDoc').mockResolvedValue({ name: 'USD', symbol: '$' } as never);
 
     vi.stubGlobal('indexedDB', new IDBFactory());
+    document.cookie = 'user_id=cashier.multi%40example.com; Path=/';
     // Seed authenticated user (skipping checkAuth redirect)
     useRootStore.setState({
       user: {

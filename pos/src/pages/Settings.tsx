@@ -13,9 +13,10 @@ import { useApprovalPin } from '../components/ApprovalPinProvider';
 import { usePOSStore } from '../store/pos-store';
 import { useRootStore } from '../store/root-store';
 
-function SecurityControls({ userName, posProfileName }: { userName: string; posProfileName?: string }) {
+function SecurityControls({ userName, posProfileName, floorPinLogin }: { userName: string; posProfileName?: string; floorPinLogin: boolean }) {
   const [dialog, setDialog] = useState<'staff' | 'pair' | null>(null);
   const { status, loadFailed, canManagePins, openDialog } = useApprovalPin();
+  const floorPad = getFloorPad();
   const external = status && isPinManagedExternally(status);
   const namedStaff = userName !== 'Administrator';
   const close = (open: boolean) => { if (!open) setDialog(null); };
@@ -35,19 +36,20 @@ function SecurityControls({ userName, posProfileName }: { userName: string; posP
           </CardContent>
         </Card>
       )}
-      {canManagePins && getFloorPad().paired && <UnpairDeviceButton user={userName} />}
-      {canManagePins && posProfileName && (
+      {canManagePins && floorPad.has_paired_cookie && <UnpairDeviceButton user={userName} />}
+      {canManagePins && posProfileName && !floorPad.central_login && (
         <Card>
           <CardContent className="space-y-3 p-4">
             <h3 className="font-semibold">{t('settings.floor_devices')}</h3>
             <p className="text-sm text-muted-foreground">{t('settings.waiter_pin_note')}</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={() => setDialog('staff')}>{t('header.staff_pins')}</Button>
-              <Button variant="outline" onClick={() => setDialog('pair')}>{t('header.pair_tablet')}</Button>
+              <Button variant="outline" disabled={!floorPinLogin} onClick={() => setDialog('pair')}>{t('header.pair_tablet')}</Button>
             </div>
+            {!floorPinLogin && <p className="text-sm text-muted-foreground">{t('pair_tablet.login_disabled')}</p>}
           </CardContent>
           {dialog === 'staff' && <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open onOpenChange={close} />}
-          <PairTabletDialog open={dialog === 'pair'} onOpenChange={close} posProfile={posProfileName} />
+          <PairTabletDialog pairingAvailable={floorPinLogin} open={dialog === 'pair'} onOpenChange={close} posProfile={posProfileName} />
         </Card>
       )}
     </>
@@ -56,7 +58,8 @@ function SecurityControls({ userName, posProfileName }: { userName: string; posP
 
 export default function Settings() {
   const userName = useRootStore((state) => state.user?.name);
-  const posProfileName = usePOSStore((state) => state.posProfile?.name);
+  const posProfile = usePOSStore((state) => state.posProfile);
+  const posProfileName = posProfile?.name;
   return (
     <div className="h-full overflow-y-auto bg-background p-6 text-foreground">
       <div className="max-w-md mx-auto space-y-6">
@@ -75,7 +78,7 @@ export default function Settings() {
           </h2>
           {userName && userName !== 'Guest' && (
             <SecurityControls key={JSON.stringify([userName, posProfileName])}
-              userName={userName} posProfileName={posProfileName} />
+              userName={userName} floorPinLogin={posProfile?.floor_pin_login === true} posProfileName={posProfileName} />
           )}
         </section>
       </div>
