@@ -919,6 +919,89 @@ test('a same-till refresh keeps the outlet switcher visible when startup’s out
   expect(screen.getByRole('button', { name: 'Till B (UGX)' })).toBeVisible();
 });
 
+test('a refresh superseding startup publishes both live choices to the mandatory picker', async () => {
+  mockOutletReads();
+  const choices = ['Till A', 'Till B'].map(name => ({
+    ...selection(name), has_open_shift: false, open_entry: null, is_active: false,
+  }));
+  const firstList = deferred<{ message: ReturnType<typeof selection>[] }>();
+  const read = client.call.get.getMockImplementation()!;
+  let lists = 0;
+  client.call.get.mockImplementation(async (method, params) => {
+    if (method.endsWith('.get_available_outlets')) {
+      return ++lists === 1 ? firstList.promise : { message: choices };
+    }
+    return read(method, params);
+  });
+  let startup!: Promise<void>;
+  await act(async () => { startup = usePOSStore.getState().initializeApp(); });
+  await vi.waitFor(() => expect(usePOSStore.getState().posProfile?.name).toBe('Till A'));
+  mountCashierGuard();
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+  expect(lists).toBe(1);
+
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ message: choices }));
+  await act(() => usePOSStore.getState().fetchPosProfile(true));
+  expect(usePOSStore.getState().requiresOutletSelection).toBe(true);
+  expect.soft(usePOSStore.getState().availableOutlets).toEqual(choices);
+  await act(async () => {
+    firstList.resolve({ message: [selection('Obsolete till')] });
+    await startup;
+  });
+
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(usePOSStore.getState().availableOutlets).toEqual(choices);
+  for (const outlet of choices) {
+    expect(dialog.getByRole('button', { name: outlet.name + ' (UGX)' })).toBeEnabled();
+  }
+});
+
+test('a refresh superseding startup supplies tenders, menu items and categories for the confirmed till', async () => {
+  mockOutletReads();
+  await usePOSStore.getState().fetchPosProfile();
+  mountCashierGuard();
+  expect(await screen.findByText('Cashier workspace')).toBeVisible();
+
+  const release = deferred<void>();
+  const pending = new Set<string>();
+  const read = client.call.get.getMockImplementation()!;
+  const resources = ['getModeOfPayment', 'getRestaurantMenu', 'getMenuCourses'];
+  client.call.get.mockImplementation(async (method, params) => {
+    const resource = method.split('.').pop()!;
+    const original = resources.includes(resource) && !pending.has(resource);
+    if (original) {
+      pending.add(resource);
+      await release.promise;
+    }
+    if (resource === 'getRestaurantMenu') {
+      const item = original ? 'Old menu' : 'Tea';
+      return { message: { items: [{ item, item_name: item, course: 'Drinks' }] } };
+    }
+    if (resource === 'getMenuCourses') {
+      const name = original ? 'Old course' : 'Drinks';
+      return { message: [{ name, label: name }] };
+    }
+    return read(method, params);
+  });
+
+  let startup!: Promise<void>;
+  await act(async () => { startup = usePOSStore.getState().initializeApp(); });
+  await vi.waitFor(() => expect([...pending].sort()).toEqual([...resources].sort()));
+  await act(() => usePOSStore.getState().fetchPosProfile(true));
+  expect.soft(usePOSStore.getState().paymentModes).toEqual(['Till A Cash']);
+  await act(async () => {
+    release.resolve();
+    await startup;
+  });
+
+  const state = usePOSStore.getState();
+  expect.soft(state.paymentModes).toEqual(['Till A Cash']);
+  expect.soft(state.menuItems.map(item => item.name)).toEqual(['Tea']);
+  expect.soft(state.categories.map(course => course.name)).toEqual(['Drinks']);
+  expect(state).toMatchObject({ posProfile: { name: 'Till A' }, isInitializing: false, isRetrying: false, menuLoading: false, error: null });
+  expect(screen.getByText('Cashier workspace')).toBeVisible();
+});
+
 test.each(['forced refresh', 'rejected outlet selection'])('a failing %s supersedes initialization before the old outlet list settles', async action => {
   mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till A');
