@@ -109,16 +109,21 @@ export async function trackedBillStatus(invoice: string, profile: string, jobs: 
     if (message?.status === 'Failure' && message.code === 'JOB_NOT_FOUND') return 'missing';
     const job = message?.status === 'Success' ? message.print_job : undefined;
     if (job?.status === 'FAILED' || job?.status === 'CANCELED') return 'failed';
-    return job?.status === 'COMPLETED' ? job.delivery_outcome ?? 'pending' : 'pending';
+    if (job?.status === 'COMPLETED' && (job.delivery_outcome === 'delivered' || job.delivery_outcome === 'superseded')) {
+      return job.delivery_outcome;
+    }
+    return 'pending';
   }));
-  if (statuses.includes('superseded')) return 'superseded';
-  // Selected printers share one receipt delivery. One confirmed copy satisfies the bill.
-  if (statuses.includes('delivered')) {
+  // One delivered copy is sufficient if it still matches the current bill.
+  const delivered = statuses.includes('delivered');
+  if (delivered) {
     const policy = await fetchBillPrintState(invoice, profile);
     if (policy.settle_requires_print === false && policy.printed === true) return 'delivered';
-    if (policy.settle_requires_print === true) return 'superseded';
+    if (policy.settle_requires_print !== true) return 'pending';
   }
-  if (statuses.includes('missing')) return 'missing';
+  // Keep the entire dispatch reserved while any sibling is active or unreachable.
   if (!statuses.length || statuses.includes('pending')) return 'pending';
-  return statuses.every(status => status === 'failed') ? 'failed' : 'pending';
+  if (delivered || statuses.includes('superseded')) return 'superseded';
+  if (statuses.includes('missing')) return 'missing';
+  return 'failed';
 }

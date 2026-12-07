@@ -455,7 +455,7 @@ def _user_branch_assignments(pos_profile=None, *, strict_outlet=False):
         from ury.ury_pos import outlet_context
 
         selected_branch = outlet_context.resolve_session_selected_branch(
-            pos_profile=pos_profile, user=frappe.session.user
+            pos_profile=pos_profile, user=frappe.session.user, strict=strict_outlet
         )
     except _permission_error_types():
         raise
