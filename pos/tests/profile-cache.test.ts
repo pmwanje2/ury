@@ -695,6 +695,48 @@ async function withdrawTillA() {
   expect(usePOSStore.getState().posProfile).toBeNull();
 }
 
+test('an offline-disabled till keeps its matching startup Cash tender when a scoped retry would return 503', async () => {
+  const openingKey = `ury_offline_opening:${cashier}`;
+  sessionStorage.setItem(openingKey, 'previous offline opening');
+  const method = 'ury.ury_pos.api.getModeOfPayment';
+  client.call.get.mockImplementation(async (rpc, params) => {
+    if (rpc.endsWith('.getPosProfile')) return { message: selection('Till A') };
+    if (rpc.endsWith('.getPosProfileFull')) return { message: { ...profile('Till A'), ury_offline_capture: 0 } };
+    if (rpc === method) {
+      if (params?.include_profile) return { message: { pos_profile: 'Till A', modes: [{ mode_of_payment: 'Cash' }] } };
+      throw Object.assign(new Error('Service Unavailable'), { httpStatus: 503 });
+    }
+    return { message: [] };
+  });
+
+  await usePOSStore.getState().initializeApp();
+  expect(sessionStorage.getItem(openingKey)).toBeNull();
+  expect(usePOSStore.getState().posProfile?.name).toBe('Till A');
+  expect(usePOSStore.getState().paymentModes).toEqual(['Cash']);
+  expect(JSON.parse(sessionStorage.getItem(`payment_modes:${cashier}`)!)).toEqual(['Cash']);
+  expect(client.call.get).toHaveBeenCalledWith(method, { include_profile: 1 });
+  expect(client.call.get).not.toHaveBeenCalledWith(method, { pos_profile: 'Till A' });
+});
+
+test.each(['switch', 'logout'])('a pending payment read cannot repopulate tenders after %s', async action => {
+  mockOutletReads();
+  await usePOSStore.getState().switchOutlet('Till A');
+  const detailsKey = `payment_mode_details:${cashier}`;
+  sessionStorage.removeItem(detailsKey);
+  const old = deferred<{ message: { mode_of_payment: string }[] }>();
+  client.call.get.mockImplementationOnce(() => old.promise);
+  const read = usePOSStore.getState().fetchPaymentModes();
+  if (action === 'switch') await usePOSStore.getState().switchOutlet('Till B');
+  else await logout();
+
+  old.resolve({ message: [{ mode_of_payment: 'Stale tender' }] });
+  await read;
+  expect(usePOSStore.getState().paymentModes).not.toContain('Stale tender');
+  expect(JSON.parse(sessionStorage.getItem(detailsKey) ?? 'null')).toEqual(
+    action === 'switch' ? [{ mode_of_payment: 'Till B Card' }] : null,
+  );
+});
+
 test('withdrawing the profile invalidates saved and pending tenders before a cross-tab reload', async () => {
   const changeOnServer = mockOutletReads();
   await usePOSStore.getState().switchOutlet('Till A');
