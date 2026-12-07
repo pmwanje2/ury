@@ -96,3 +96,23 @@ it('continues tracking in memory when session storage reads and writes fail', as
   expect(store.replaceJobs(key, jobs)).toBe(true);
   expect(store.pendingJobs(key)).toBeUndefined();
 });
+
+it.each(['reload', 'live tab'])('retains the job after a 60-second clock rollback (%s)', async mode => {
+  const store = await reload();
+  const key = store.billJobKey('INV', 'Till', 'C');
+  vi.useFakeTimers();
+  const start = Date.now();
+  store.replaceJobs(key, undefined, ['queued']);
+  const corrected = start - 60_000;
+  vi.setSystemTime(corrected);
+  const resumed = mode === 'reload' ? await reload() : store;
+  expect(resumed.pendingJobs(key)).toEqual(['queued']);
+
+  const expiry = corrected + 2 * 60 * 60 * 1000;
+  vi.setSystemTime(expiry - 1);
+  const reopened = await reload();
+  expect(reopened.pendingJobs(key)).toEqual(['queued']);
+  vi.setSystemTime(expiry);
+  expect(reopened.pendingJobs(key)).toBeUndefined();
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+});
