@@ -427,6 +427,31 @@ class TestMultiOutletSwitcherAndBusinessDate(unittest.TestCase):
         with self.assertRaises(NotPermitted):
             api.getRestaurantMenu("VIP Lounge POS")
 
+    def test_paired_tablet_must_be_unpaired_before_switching_to_another_outlet(self):
+        store, frappe, oc, api, _qr = self._env()
+        with patch.object(oc, "_paired_tablet_profile", return_value="Main Grill POS"):
+            selected = oc.set_active_outlet("Main Grill POS")
+            self.assertEqual(selected["active_outlet"], "Main Grill POS")
+            before = store.cache_store.copy()
+            with patch.object(frappe.cache, "set_value", wraps=frappe.cache.set_value) as write:
+                with self.assertRaisesRegex((Refused, NotPermitted), "(?i)unpair"):
+                    oc.set_active_outlet("Pool Bar POS")
+                write.assert_not_called()
+            self.assertEqual(store.cache_store, before)
+            self.assertEqual(api.getPosProfile()["pos_profile"], "Main Grill POS")
+
+        selected = oc.set_active_outlet("Pool Bar POS")
+        self.assertEqual(selected["active_outlet"], "Pool Bar POS")
+        self.assertEqual(api.getPosProfile()["pos_profile"], "Pool Bar POS")
+
+    def test_reconciliation_matches_paired_profile_even_with_a_different_cached_selection(self):
+        _store, _frappe, oc, api, _qr = self._env()
+        oc.set_active_outlet("Pool Bar POS")
+        with patch.object(oc, "_paired_tablet_profile", return_value="Main Grill POS"):
+            active = [o["pos_profile"] for o in oc.get_available_outlets() if o["is_active"]]
+            self.assertEqual(api.getPosProfile()["pos_profile"], "Main Grill POS")
+            self.assertEqual(active, ["Main Grill POS"])
+
     def test_revoked_permission_invalidates_cached_outlet_fail_closed(self):
         store, _frappe, oc, api, _qr = self._env()
         oc.set_active_outlet("Pool Bar POS")

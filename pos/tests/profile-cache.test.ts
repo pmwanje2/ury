@@ -427,8 +427,11 @@ test.each([
   }
 });
 
-test('the restored Header shows a rejected switch and lets the cashier dismiss it', async () => {
+test('the restored Header shows and dismisses a rejection while its menu refresh is pending', async () => {
   const unmount = await mountOutletPicker();
+  const menu = deferred<void>();
+  const fetchMenuItems = vi.fn(() => menu.promise);
+  usePOSStore.setState({ fetchMenuItems });
   try {
     const liveSelection = deferred<Response>();
     vi.stubGlobal('fetch', vi.fn(() => liveSelection.promise));
@@ -443,15 +446,19 @@ test('the restored Header shows a rejected switch and lets the cashier dismiss i
       message: [{ pos_profile: 'Till A', is_active: true }],
     })));
     expect(useRootStore.getState().posProfile?.name).toBe('Till A');
-    expect(usePOSStore.getState().switchError).toBe('Till B switch rejected');
+    expect(fetchMenuItems).toHaveBeenCalledOnce();
     const alert = await screen.findByRole('alert');
     expect(alert).toBeVisible();
     expect(alert).toHaveTextContent('Till B switch rejected');
     await user.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(usePOSStore.getState().switchError).toBeNull();
+    await act(async () => menu.resolve());
+    expect(usePOSStore.getState().switchingOutlet).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByTestId('outlet-switcher-button')).toHaveAccessibleName('Till A (UGX)');
   } finally {
+    await act(async () => menu.resolve());
     unmount();
   }
 });
