@@ -263,6 +263,7 @@ interface POSState {
   territories: string[];
   tableOrder: TableOrder | null;
   isInitializing: boolean;
+  isRetrying: boolean;
   orderComment: string;
   /** Short name for the order or check (Susan, Seat 2); not a Customer. */
   seatNames: Record<number, string>;
@@ -326,7 +327,7 @@ interface POSStore extends POSState {
   clearTableOrder: () => void;
   isMenuInteractionDisabled: () => boolean;
   isOrderInteractionDisabled: () => boolean;
-  initializeApp: () => Promise<void>;
+  initializeApp: (attempt?: 'retry') => Promise<void>;
   setOrderForUpdate: (
     orderId: string | null,
     customer?: string,
@@ -388,6 +389,8 @@ const calculateItemPrice = (item: OrderItem): number => {
 
 let tableLoadRequestId = 0;
 let profileRequestId = 0;
+// The initial loader also covers the period before the workspace first mounts.
+let activeInitializations = 0;
 let loadingOutlet: {
   target: OutletTarget;
   generation: number;
@@ -507,6 +510,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   currencySymbol: storage.getItem('currencySymbol') || null,
   tableOrder: null,
   isInitializing: true,
+  isRetrying: false,
   editCustomer: null,
   isUpdatingOrder: false,
   pendingErrorCorrects: [],
@@ -524,9 +528,12 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   noOfPax: 1,
   lastModifiedTime: null,
 
-  initializeApp: async () => {
+  initializeApp: async (attempt) => {
+    const retry = attempt === 'retry';
+    if (retry && get().isRetrying) return;
+    activeInitializations++;
     try {
-      set({ isInitializing: true, error: null });
+      set({ isInitializing: true, error: null, ...(retry && { isRetrying: true }) });
       
       await bindOfflineUser(getSessionUser());
       const profileRead = get().fetchPosProfile().then(() => true, error => {
@@ -545,7 +552,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       ]);
 
       if (profileResult.status === 'fulfilled' && profileResult.value && get().requiresOutletSelection) {
-        set({ isInitializing: false, error: null });
+        set({ error: null });
         return;
       }
 
@@ -554,19 +561,13 @@ export const usePOSStore = create<POSStore>((set, get) => ({
           menuResult.status === 'rejected' || 
           categoriesResult.status === 'rejected' ||
           paymentModesResult.status === 'rejected') {
-        set({ 
-          error: 'Failed to initialize app. Please retry.',
-          isInitializing: false 
-        });
-        return;
+        set({ error: 'Failed to initialize app. Please retry.' });
       }
-
-      set({ isInitializing: false });
-    } catch (error) {
-      set({ 
-        error: 'Failed to initialize app. Please retry.',
-        isInitializing: false 
-      });
+    } catch {
+      set({ error: 'Failed to initialize app. Please retry.' });
+    } finally {
+      activeInitializations--;
+      set({ isInitializing: activeInitializations > 0, ...(retry && { isRetrying: false }) });
     }
   },
 
@@ -834,6 +835,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         }
         console.error('Error fetching POS profile:', error);
         set({
+          isInitializing: activeInitializations > 0,
           profileRetryTarget: get().posProfile ? null : liveTarget,
           error: hasConfirmedProfile(get()) ? null : 'Failed to fetch POS profile',
           profileLoading: false
