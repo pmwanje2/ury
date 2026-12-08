@@ -281,22 +281,34 @@ def table_checks(frappe, table):
     return _legacy_checks(frappe, table) if table.occupied else set()
 
 
+ALL_BRANCHES_VERSION = "ury:service_line:all_version"
+
+
+def service_branch_version(branch):
+    return f"ury:service_line:ver:{branch}"
+
+
 def set_table_seating(frappe, table, *fields, **options):
-    """Write seating fields and expire service panels for every affected scope."""
+    """Publish fresh panel versions once the seating writes become visible."""
+    from uuid import uuid4
+
     frappe.db.set_value("URY Table", table, *fields, **options)
-    cache = getattr(frappe, "cache", None)
-    delete_keys = getattr(cache() if callable(cache) else cache, "delete_keys", None)
-    if not delete_keys:
-        return
+    branch = frappe.db.get_value("URY Table", table, "branch")
+    pending = getattr(frappe.local, "service_line_dirty_branches", None)
+    if pending is None:
+        pending = set()
+        frappe.local.service_line_dirty_branches = pending
+    if not pending:
+        def publish():
+            cache = frappe.cache()
+            for name in sorted(pending):
+                cache.set_value(service_branch_version(name), uuid4().hex)
+            cache.set_value(ALL_BRANCHES_VERSION, uuid4().hex)
+            pending.clear()
 
-    def invalidate():
-        delete_keys("ury_dashboard_service_line:")
-
-    invalidate()
-    if hasattr(frappe.db, "after_commit"):
-        # A concurrent reader can cache the old seating before this transaction finishes.
-        frappe.db.after_commit.add(invalidate)
-        frappe.db.after_rollback.add(invalidate)
+        frappe.db.after_commit.add(publish)
+        frappe.db.after_rollback.add(pending.clear)
+    pending.add(branch or "")
 
 
 def update_members(frappe, table, *, add=(), remove=()):

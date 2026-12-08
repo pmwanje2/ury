@@ -1,5 +1,6 @@
 import frappe
 
+from ury.ury_pos.outlet_context import outlet_permission_limits, outlet_permitted
 from ury.ury.api.branch_ownership import all_branch_companies
 from ury.ury.api.ury_dashboard import (
 	dashboard_scope, dashboard_stats_for_scope,
@@ -27,7 +28,7 @@ def _outlet_counts(scope):
 
 	# An explicit applicable-users list replaces branch membership for that till.
 	cashiers = frappe.db.sql(f"""
-		SELECT COUNT(DISTINCT p.name) AS outlets, COUNT(DISTINCT u.name) AS members
+		SELECT DISTINCT p.name AS pos_profile, p.branch, p.company, u.name AS user
 		FROM `tabPOS Profile` p
 		LEFT JOIN `tabPOS Profile User` assigned ON assigned.parent = p.name
 		    AND assigned.parenttype = 'POS Profile' AND assigned.parentfield = 'applicable_for_users'
@@ -50,8 +51,14 @@ def _outlet_counts(scope):
 		LEFT JOIN `tabItem` item ON item.name = entry.item AND item.disabled = 0 AND item.is_sales_item = 1
 		WHERE menu.enabled = 1 AND menu.branch IN %(branches)s
 	""", {"branches": tuple(branch for branch, _ in pairs)}, as_dict=True)
-	return {key: rows[0].members for key, rows in (("active_cashiers", cashiers), ("total_menu_items", items))
-	        if rows and (rows[0].outlets or scope.branch)}
+	limits = {user: outlet_permission_limits(user) for user in {row.user for row in cashiers if row.user}}
+	counts = {}
+	if cashiers or scope.branch:
+		counts["active_cashiers"] = len({row.user for row in cashiers if row.user and
+		                                 outlet_permitted(limits[row.user], row.company, row.branch, row.pos_profile)})
+	if items and (items[0].outlets or scope.branch):
+		counts["total_menu_items"] = items[0].members
+	return counts
 
 
 @frappe.whitelist()

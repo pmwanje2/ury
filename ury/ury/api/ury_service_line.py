@@ -3,7 +3,7 @@ import frappe
 from frappe.utils import get_datetime
 from ury.ury.api.ury_dashboard import _business_day_bounds, _day_window, _outlet_clock, dashboard_scope
 from ury.ury.api.kitchen_ticket_history import owned_kots
-from ury.ury.api.seating_membership import table_checks
+from ury.ury.api.seating_membership import ALL_BRANCHES_VERSION, service_branch_version, table_checks
 
 
 def _active_tickets(scope, check):
@@ -23,11 +23,22 @@ def _other_check_in_kitchen(scope, table, current):
 	           for ticket in _active_tickets(scope, check))
 
 
+def service_line_cache_key(scope):
+	branches = (scope.branch,) if isinstance(scope.branch, str) else scope.branch
+	pending = getattr(frappe.local, "service_line_dirty_branches", None)
+	if pending and (not branches or pending.intersection(branches)):
+		# A panel read by the writer must neither consume nor publish shared data.
+		return None
+	keys = [service_branch_version(branch) for branch in branches] if branches else [ALL_BRANCHES_VERSION]
+	versions = tuple(frappe.cache().get_value(key, use_local_cache=False) for key in keys)
+	return f"ury_dashboard_service_line:{scope.tier}:{scope.cache_scope}:{versions!r}"
+
+
 @frappe.whitelist(methods=["GET"])
 def get_service_line(branch=None):
 	scope = dashboard_scope(branch)
-	cache_key = f"ury_dashboard_service_line:{scope.tier}:{scope.cache_scope}"
-	cached = frappe.cache().get_value(cache_key)
+	cache_key = service_line_cache_key(scope)
+	cached = frappe.cache().get_value(cache_key) if cache_key else None
 	if cached is not None:
 		return cached
 
@@ -86,7 +97,8 @@ def get_service_line(branch=None):
 
 		result.append({"table": t.name, "stage": stage, "minutes": minutes})
 
-	frappe.cache().set_value(cache_key, result, expires_in_sec=15)
+	if cache_key:
+		frappe.cache().set_value(cache_key, result, expires_in_sec=15)
 	return result
 
 

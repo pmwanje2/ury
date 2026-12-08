@@ -305,11 +305,12 @@ export const ServicePage: React.FC = () => {
     const voids = shiftMetrics.voids_today;
     if (voids) {
       const amounts = voids.currency_breakdown ?? [];
-      const value = amounts.map(row => formatMoney(row.total_void_value, row.currency)).join(' · ');
+      const value = amounts.map(row => formatMoney(row.total_void_value, row.currency)).join(' · ')
+        || (voids.total_void_value === 0 && shiftMetrics.currency ? formatMoney(0, shiftMetrics.currency) : '—');
       const ratios = amounts.map(row => `${row.currency ?? '—'} ${row.void_pct_gross.toFixed(2)}%`).join(' · ');
       items.push({
         label: __('Voids today'),
-        value: voids.unavailable ? __('Unavailable') : value || '—',
+        value: voids.unavailable ? __('Unavailable') : value,
         hint: voids.unavailable ? undefined : __('{0} voids · {1} item voids / gross · business date {2}',
           [voids.count, ratios || '—', voids.business_date]),
         tone: amounts.some(row => row.void_pct_gross >= 2) ? 'warning' : 'default',

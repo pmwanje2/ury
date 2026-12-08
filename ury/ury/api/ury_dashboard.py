@@ -36,6 +36,12 @@ def _validate_comparable_history_access(branch, company):
 
 	if not _has_dashboard_cross_branch_access() and getBranch() != branch:
 		frappe.throw(_("Not permitted to read history for this branch"), frappe.PermissionError)
+	if frappe.session.user != "Administrator":
+		from frappe.permissions import get_user_permissions
+
+		permissions = get_user_permissions(frappe.session.user)
+		_permitted_scope(branch, permissions.get("Branch"))
+		_permitted_scope(branch_company, permissions.get("Company"))
 	return branch_company
 
 
@@ -60,8 +66,6 @@ def get_comparable_weekday_history(plan_date, branch, company=None, items=None):
 		from frappe.permissions import get_user_permissions
 
 		permissions = get_user_permissions(frappe.session.user)
-		_permitted_scope(branch, permissions.get("Branch"))
-		_permitted_scope(company, permissions.get("Company"))
 		profiles = _permitted_scope(None, permissions.get("POS Profile"))
 		if profiles:
 			item_filter += _scope_sql("pi.pos_profile", "pos_profile", profiles)
@@ -487,6 +491,7 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False):
 
 	roles = set(frappe.get_roles())
 	financial = bool(roles & _FINANCIAL_ROLES)
+	derive_from_billing_tills = False
 	assigned = None
 	profile = None
 	if not financial:
@@ -494,23 +499,12 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False):
 			frappe.throw(_("Dashboard access required"), frappe.PermissionError)
 		cashier = bool(roles & {"Cashier", "URY Cashier"})
 		operational = bool(roles & _OPERATIONAL_ROLES)
-		assigned_tills = frappe.db.get_all("POS Profile User", filters={
-			"parenttype": "POS Profile", "parentfield": "applicable_for_users", "user": user,
-		}, pluck="parent")
 		billing_required = cashier or not operational
-		if assigned_tills or billing_required:
-			if billing_required:
-				outlet = _billing_outlet(user, roles)
-			else:
-				# A waiter's active till establishes membership without granting billing rights.
-				from ury.ury_pos.outlet_context import resolve_active_pos_profile
-
-				outlet = resolve_active_pos_profile(user=user, allow_ambiguous=True)
-			if outlet and (not assigned_tills or outlet["pos_profile"] in assigned_tills):
+		if billing_required:
+			outlet = _billing_outlet(user, roles)
+			if outlet:
 				assigned, profile = outlet["branch"], outlet["pos_profile"]
 				company = company or outlet.get("company")
-			elif assigned_tills:
-				profile = _scope_values(till for till in assigned_tills if not billing_required or _can_bill(till, user, roles))
 			else:
 				from ury.ury_pos.outlet_context import get_authorized_outlets
 
@@ -518,8 +512,28 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False):
 					row["pos_profile"] for row in get_authorized_outlets(user)
 					if _can_bill(row["pos_profile"], user, roles)
 				)
+				# The enabled, permitted tills establish the branch set in _outlet_scope.
+				derive_from_billing_tills = True
+		else:
+			assigned_tills = frappe.db.get_all("POS Profile User", filters={
+				"parenttype": "POS Profile", "parentfield": "applicable_for_users", "user": user,
+			}, pluck="parent")
+			if assigned_tills:
+				from ury.ury_pos.outlet_context import resolve_active_pos_profile
 
-	if not roles & {"System Manager", "Accounts Manager", "URY Admin"}:
+				outlet = resolve_active_pos_profile(user=user, allow_ambiguous=True)
+				if outlet and outlet["pos_profile"] in assigned_tills:
+					assigned, profile = outlet["branch"], outlet["pos_profile"]
+					company = company or outlet.get("company")
+				else:
+					profile = _scope_values(assigned_tills)
+					tills = frappe.db.get_all("POS Profile", filters={"name": dashboard_filter(profile), "disabled": 0},
+					                          fields=["branch"])
+					branches = {till.branch for till in tills}
+					if len(branches) == 1:
+						assigned = branches.pop()
+
+	if not derive_from_billing_tills and not roles & {"System Manager", "Accounts Manager", "URY Admin"}:
 		try:
 			assigned = assigned or getBranch()
 		except frappe.ValidationError:
