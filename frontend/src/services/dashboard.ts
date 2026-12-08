@@ -11,52 +11,60 @@ export interface CurrencyBreakdownRow {
 }
 
 export interface DashboardSummary {
+  figures_hidden?: boolean;
   /** Currency the money fields are in; ``null`` when ``currency_breakdown`` applies. */
   currency?: string | null;
   currency_breakdown?: CurrencyBreakdownRow[];
-  today_sales: number;
-  today_orders: number;
+  today_sales?: number;
+  today_orders?: number;
   occupied_tables: number;
   total_tables: number;
-  avg_order_value: number;
-  active_cashiers: number;
+  avg_order_value?: number;
+  active_cashiers?: number;
   pending_kitchen_orders: number;
-  total_menu_items: number;
+  total_menu_items?: number;
 }
 
 export interface ChartSalesTrend {
+  currency?: string | null;
   date: string;
   sales: number;
 }
 
 export interface ChartHourlySales {
+  currency?: string | null;
   hour: string;
   sales: number;
 }
 
 export interface ChartPaymentMethod {
+  currency?: string | null;
   method: string;
   total: number;
 }
 
 export interface ChartOrderType {
+  currency?: string | null;
   order_type: string;
   count: number;
   total: number;
 }
 
 export interface ChartTopItem {
+  currency?: string | null;
   item_name: string;
   total_qty: number;
   total_amount: number;
 }
 
 export interface ChartRevenueByBranch {
+  currency?: string | null;
   branch: string;
   total: number;
 }
 
 export interface ChartSalesByCourse {
+  currency?: string | null;
   course: string;
   total: number;
 }
@@ -99,16 +107,10 @@ export const dashboardService = {
     });
     const summary = unwrap<DashboardSummary>(res);
     return {
-      currency: summary?.currency ?? null,
-      currency_breakdown: summary?.currency_breakdown ?? [],
-      today_sales: summary?.today_sales ?? 0,
-      today_orders: summary?.today_orders ?? 0,
+      ...summary,
       occupied_tables: summary?.occupied_tables ?? 0,
       total_tables: summary?.total_tables ?? 0,
-      avg_order_value: summary?.avg_order_value ?? 0,
-      active_cashiers: summary?.active_cashiers ?? 0,
       pending_kitchen_orders: summary?.pending_kitchen_orders ?? 0,
-      total_menu_items: summary?.total_menu_items ?? 0,
     };
   },
 
@@ -163,9 +165,9 @@ export const dashboardService = {
 
 export interface DashboardStats {
   figures_hidden?: boolean;
-  todays_sales: number | null;
+  todays_sales?: number | null;
   orders_today?: number | null;
-  avg_order_value: number | null;
+  avg_order_value?: number | null;
   active_tables: number;
   total_tables: number;
   currency?: string | null;
@@ -192,7 +194,7 @@ export interface BaselineStats {
 }
 
 export interface ShiftMetrics {
-  voids_today?: { unavailable?: boolean; count: number; total_void_value: number; void_pct_gross: number; business_date: string };
+  voids_today?: { unavailable?: boolean; count: number; total_void_value: number | null; void_pct_gross: number | null; business_date: string; currency_breakdown?: { currency: string | null; total_void_value: number; void_pct_gross: number }[] };
   figures_hidden?: boolean;
   currency?: string | null;
   sales: number | null;

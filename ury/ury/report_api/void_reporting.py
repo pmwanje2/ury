@@ -36,7 +36,7 @@ def check_row(doc, rows):
     approver = doc.get("custom_return_approver") or next((r["approved_by"] for r in lines if r.get("approved_by")), None)
     seconds = _posting_seconds(doc.get("posting_time"))
     hour, minute = int(seconds // 3600) % 24, int(seconds // 60) % 60
-    return dict(invoice=doc["name"], date=str(doc.get("custom_business_date") or doc["posting_date"]),
+    return dict(invoice=doc["name"], currency=doc.get("currency"), date=str(doc.get("custom_business_date") or doc["posting_date"]),
                 time=f"{hour % 12 or 12:02}:{minute:02} {'PM' if hour >= 12 else 'AM'}", posting_seconds=seconds, amount=flt(doc.get("grand_total")),
                 cancelled_by=approver, cancellation_reason=doc.get("cancel_reason") or next(
                     (r["reason_text"] for r in lines if r.get("reason_text")), None),
@@ -44,7 +44,7 @@ def check_row(doc, rows):
                 cancelled_value=sum(flt(r.get("voided_amount")) for r in lines) if lines else doc.get("grand_total"))
 
 
-def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False, pos_profiles=None):
+def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False, pos_profiles=None, currency_totals=False):
     scope = report_scope(branch, profile, legacy_manager=True)
     if pos_profiles:
         allowed = {pos_profiles} if isinstance(pos_profiles, str) else set(pos_profiles)
@@ -78,6 +78,7 @@ def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False, p
         fields.append("custom_return_approver")
     cutoff = frappe.db.get_default("ury_void_events_since") if reconstruct else None
     checks, gross = [], 0
+    gross_by_currency = defaultdict(float)
     historical = []
     for date_filter in dates_filters:
         for doc in frappe.get_all("POS Invoice", fields=fields, filters={**header_scope, **date_filter}, limit_page_length=0):
@@ -87,10 +88,13 @@ def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False, p
             if void_events.cancelled_check(doc, any(r["void_type"] == "Cancelled Check" for r in lines)):
                 checks.append(check_row(doc, lines))
             elif doc.docstatus == 1 and not doc.is_return:
-                gross += flt(doc.grand_total)
+                if currency_totals:
+                    gross_by_currency[doc.get("currency")] += flt(doc.grand_total)
+                else:
+                    gross += flt(doc.grand_total)
     if historical:
         rows.extend(void_events.reconstructed_lines(historical, scope, cutoff))
-    return rows, checks, gross
+    return rows, checks, gross_by_currency if currency_totals else gross
 
 
 def _integer(value, default):
@@ -138,8 +142,30 @@ def report(start_date, end_date, branch=None, page=1, page_size=50, tab="cancell
 
 
 def day_summary(branch, date, *, pos_profiles=None):
-    rows, checks, gross = _read(date, date, branch, None, reconstruct=True, pos_profiles=pos_profiles)
+    rows, checks, gross = _read(date, date, branch, None, reconstruct=True, pos_profiles=pos_profiles, currency_totals=True)
     rows = [r for r in rows if r["void_type"] != "Cancelled Check" or r.get("source") != "Legacy Reconstructed"]
+    rows_by_currency, checks_by_currency = defaultdict(list), defaultdict(list)
+    for row in rows:
+        rows_by_currency[row.get("currency")].append(row)
+    for check in checks:
+        checks_by_currency[check.get("currency")].append(check)
+    if not isinstance(gross, dict):
+        gross = {None: gross}
+    currencies = rows_by_currency.keys() | checks_by_currency.keys() | gross.keys()
+    breakdown = [dict(_void_totals(rows_by_currency[c], checks_by_currency[c], gross.get(c, 0)), currency=c)
+                 for c in sorted(currencies, key=lambda value: value or "")]
+    summary = summarize([], 0)
+    if len(breakdown) == 1:
+        summary.update(breakdown[0])
+    elif breakdown:
+        for key in summary:
+            if key == "count" or key.endswith("_count"):
+                summary[key] = sum(row[key] for row in breakdown)
+        summary.update(total_void_value=None, void_pct_gross=None)
+    return dict(summary, business_date=str(date), currency_breakdown=breakdown)
+
+
+def _void_totals(rows, checks, gross):
     summary = summarize(rows, gross)
     # Replace each cancelled check's ledger subtotal with its tax- and discount-inclusive header.
     recorded = defaultdict(float)
@@ -151,7 +177,7 @@ def day_summary(branch, date, *, pos_profiles=None):
             summary["cancelled_check_count"] += 1
             summary["count"] += 1
         summary["total_void_value"] += check["amount"] - recorded[check["invoice"]]
-    return dict(summary, business_date=str(date))
+    return summary
 
 
 def advisory_summary(branch, date, *, pos_profiles=None):

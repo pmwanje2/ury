@@ -6,6 +6,11 @@ from ury.ury.api.kitchen_ticket_history import owned_kots
 from ury.ury.api.seating_membership import table_checks
 
 
+def _active_tickets(scope, check):
+	return owned_kots(frappe, check, active=True, fields=["order_status"],
+	                  scope_filters=lambda filters: scope.scoped_filters("URY KOT", filters, kitchen=True))
+
+
 def _other_check_in_kitchen(scope, table, current):
 	names = table_checks(frappe, table) - {current}
 	if not names:
@@ -15,13 +20,13 @@ def _other_check_in_kitchen(scope, table, current):
 		"POS Invoice", filters=scope.scoped_filters("POS Invoice", filters), fields=["name", "ury_applied_rounds"]
 	)
 	return any(ticket.order_status != "Served" for check in checks
-	           for ticket in owned_kots(frappe, check, active=True, fields=["order_status"]))
+	           for ticket in _active_tickets(scope, check))
 
 
 @frappe.whitelist(methods=["GET"])
 def get_service_line(branch=None):
 	scope = dashboard_scope(branch)
-	cache_key = f"ury_dashboard_service_line:{scope.cache_scope}"
+	cache_key = f"ury_dashboard_service_line:{scope.tier}:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached is not None:
 		return cached
@@ -69,7 +74,7 @@ def get_service_line(branch=None):
 		stage = "seated"
 		if invoice:
 			minutes = max(0, int((now - get_datetime(invoice[0].creation)).total_seconds() // 60))
-			kot = owned_kots(frappe, invoice[0], active=True, fields=["order_status"])
+			kot = _active_tickets(scope, invoice[0])
 			if kot:
 				stage = "fired" if any(row.order_status != "Served" for row in kot) else "served"
 
@@ -100,7 +105,7 @@ def _bin_actual_qty(item_code, warehouse=None):
 @frappe.whitelist(methods=["GET"])
 def get_running_low(branch=None):
 	scope = dashboard_scope(branch)
-	cache_key = f"ury_dashboard_running_low:{scope.cache_scope}"
+	cache_key = f"ury_dashboard_running_low:{scope.tier}:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached is not None:
 		return cached
@@ -108,7 +113,7 @@ def get_running_low(branch=None):
 	now = get_datetime()
 	stamp = "TIMESTAMP(inv.`posting_date`, inv.`posting_time`)"
 	join, rate_column = "", ""
-	if isinstance(scope.branch, tuple):
+	if not isinstance(scope.branch, str):
 		sold_params = {"site_now": now}
 		join, window = _day_window("inv.branch", stamp, sold_params)
 		elapsed = f"GREATEST(TIME_TO_SEC(TIME({_outlet_clock('%(site_now)s')})) / 3600, 0.5)"
@@ -149,7 +154,7 @@ def get_running_low(branch=None):
 		data_quality_issue = actual_qty < 0
 		remaining = max(actual_qty, 0)
 
-		sell_rate_per_hour = float(row.sell_rate) if isinstance(scope.branch, tuple) else row.qty_sold / hours_elapsed
+		sell_rate_per_hour = float(row.sell_rate) if not isinstance(scope.branch, str) else row.qty_sold / hours_elapsed
 		eta_minutes = round((remaining / sell_rate_per_hour) * 60) if sell_rate_per_hour > 0 else None
 
 		result.append({

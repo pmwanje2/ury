@@ -39,18 +39,19 @@ def report_scope(branch=None, profile=None, *, legacy_manager=False):
     branch_filters = {}
     if "branch" in scope:
         branch_filters["name"] = scope["branch"]
-    if "company" in scope:
-        branch_filters["company"] = scope["company"]
+    from ury.ury.api.branch_ownership import branch_owners
     empty_scope = ["in", []] in scope.values()
     branches = []
     # An explicit branch must pass the company check even when no profiles overlap.
     if branch or not empty_scope:
         outlets = frappe.get_all("Branch", filters=branch_filters, fields=["name", "company"])
-        outlets = [outlet for outlet in outlets if outlet.company]
+        owners = branch_owners(outlets, frappe.get_all)
+        allowed = scope.get("company")
+        outlets = [(name, owner) for name, owner in owners.items() if owner and (not allowed or owner in allowed[1])]
         if branch and not outlets:
             frappe.throw("Branch access required", frappe.PermissionError)
         if not empty_scope:
             branches = outlets
-    scope["branch"] = ["in", [b.name for b in branches]]
-    scope["company"] = ["in", sorted({b.company for b in branches})]
+    scope["branch"] = ["in", [name for name, _ in branches]]
+    scope["company"] = ["in", sorted({owner for _, owner in branches})]
     return scope

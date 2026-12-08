@@ -130,7 +130,7 @@ export default function Dashboard() {
 function DashboardContent({ recipient }: { recipient?: string }) {
   const { posProfile, currency } = usePOSStore();
   const tillCurrency = posProfile?.currency || currency;
-  const [stats, setStats] = useState<{ items: KpiItemProps[]; figures_hidden: boolean } | null>(null);
+  const [stats, setStats] = useState<{ financialItems: KpiItemProps[]; tables: KpiItemProps; figures_hidden: boolean } | null>(null);
   const [serviceLine, setServiceLine] = useState<any[]>([]);
   const [shiftMetrics, setShiftMetrics] = useState<any>(null);
   const [baseline, setBaseline] = useState<any>(null);
@@ -190,10 +190,11 @@ function DashboardContent({ recipient }: { recipient?: string }) {
         if (cancelled) return;
         setStats({
           figures_hidden: !!statsData.figures_hidden,
-          items: [...financialItems, {
+          financialItems,
+          tables: {
             label: t('dashboard.stat_active_tables'),
             value: ltrFraction(statsData.active_tables, statsData.total_tables),
-          }],
+          },
         });
       } catch (err) {
         if (cancelled) return;
@@ -390,7 +391,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
           <div className="h-12 animate-pulse rounded-lg border border-border bg-white" />
         ) : (
           <div className="border-b border-border pb-4">
-            <KpiStrip items={stats?.items ?? []} />
+            <KpiStrip items={stats ? [...(showShiftMoney ? stats.financialItems : []), stats.tables] : []} />
           </div>
         )}
 

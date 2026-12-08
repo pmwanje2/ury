@@ -56,28 +56,37 @@ def get_dashboard_summary(branch=None, company=None):
 		"avg_order_value": stats.get("avg_order_value") or 0,
 		"currency": stats.get("currency"),
 		"currency_breakdown": stats.get("currency_breakdown") or [],
-		"active_cashiers": frappe.db.count("User", {"enabled": 1}),
 		"pending_kitchen_orders": pending_kitchen_orders,
-		"total_menu_items": (
-			frappe.db.count("Item", None)
-			if frappe.db.exists("DocType", "Item")
-			else 0
-		),
 	}
 
 
 @frappe.whitelist()
 def get_dashboard_charts(branch=None, company=None):
-	dashboard_scope(branch, company, managers_only=True)
-	return {
-		"sales_trend": [],
-		"hourly_sales": [],
-		"payment_methods": [],
-		"order_types": [],
-		"top_items": [],
-		"revenue_by_branch": [],
-		"sales_by_course": [],
-	}
+	scope = dashboard_scope(branch, company, managers_only=True)
+	params = {}
+	where = scope.row_sql("inv", params)
+	item_join = "JOIN `tabPOS Invoice Item` item ON item.parent = inv.name AND item.parenttype = 'POS Invoice'"
+	payment_join = "JOIN `tabSales Invoice Payment` pay ON pay.parent = inv.name AND pay.parenttype = 'POS Invoice'"
+	series = (
+		("sales_trend", "inv.posting_date", "date", "SUM(inv.grand_total) AS sales", ""),
+		("hourly_sales", "HOUR(inv.posting_time)", "hour", "SUM(inv.grand_total) AS sales", ""),
+		("payment_methods", "pay.mode_of_payment", "method", "SUM(pay.amount) AS total", payment_join),
+		("order_types", "inv.order_type", "order_type", "COUNT(*) AS count, SUM(inv.grand_total) AS total", ""),
+		("top_items", "item.item_name", "item_name", "SUM(item.qty) AS total_qty, SUM(item.amount) AS total_amount", item_join),
+		("revenue_by_branch", "inv.branch", "branch", "SUM(inv.grand_total) AS total", ""),
+		("sales_by_course", "item.custom_course", "course", "SUM(item.amount) AS total", item_join),
+	)
+	charts = {}
+	for key, dimension, label, metrics, join in series:
+		order = "total_qty DESC, item_name LIMIT 10" if key == "top_items" else f"{dimension}, inv.currency"
+		charts[key] = frappe.db.sql(
+			f"""SELECT {dimension} AS `{label}`, inv.currency, {metrics}
+			    FROM `tabPOS Invoice` inv {join}
+			    WHERE inv.docstatus = 1 AND inv.status IN ('Paid', 'Consolidated')
+			    AND inv.posting_date BETWEEN CURRENT_DATE - INTERVAL 29 DAY AND CURRENT_DATE
+			    {where} GROUP BY {dimension}, inv.currency ORDER BY {order}""", params, as_dict=True,
+		)
+	return charts
 
 
 @frappe.whitelist()

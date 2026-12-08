@@ -1,6 +1,7 @@
 from typing import NamedTuple
 
 import frappe
+from ury.ury.api.branch_ownership import branch_owner, branch_owners
 from ury.ury.api.kitchen_ticket_history import WHOLE_COMPENSATION
 
 from frappe import _
@@ -26,18 +27,16 @@ def _validate_comparable_history_access(branch, company):
 	if not frappe.has_permission("POS Invoice", "read"):
 		frappe.throw(_("Not permitted to read POS Invoice history"), frappe.PermissionError)
 
-	branch_company = frappe.db.get_value("Branch", branch, "company")
+	branch_company = branch_owner(branch)
 	if not branch_company:
 		frappe.throw(_("Branch company is required for comparable history"), frappe.PermissionError)
 
-	if branch_company != company:
+	if company and branch_company != company:
 		frappe.throw(_("Not permitted to read history for this branch and company"), frappe.PermissionError)
 
-	if _has_dashboard_cross_branch_access():
-		return
-
-	if getBranch() != branch:
+	if not _has_dashboard_cross_branch_access() and getBranch() != branch:
 		frappe.throw(_("Not permitted to read history for this branch"), frappe.PermissionError)
+	return branch_company
 
 
 @frappe.whitelist(methods=["GET"])
@@ -52,13 +51,7 @@ def get_comparable_weekday_history(plan_date, branch, company=None, items=None):
 	if not plan_date or not branch:
 		frappe.throw("plan_date and branch are required", frappe.ValidationError)
 
-	if not company:
-		company = frappe.db.get_value("Branch", branch, "company")
-
-	if not company:
-		frappe.throw("Branch company is required for comparable history", frappe.PermissionError)
-
-	_validate_comparable_history_access(branch, company)
+	company = _validate_comparable_history_access(branch, company)
 
 	item_codes = frappe.parse_json(items) if isinstance(items, str) else (items or [])
 	params = {"plan_date": plan_date, "branch": branch, "company": company}
@@ -209,13 +202,7 @@ def search_branch_items(branch, company=None, query="", limit=25):
 	if not branch:
 		frappe.throw("branch is required", frappe.ValidationError)
 
-	if not company:
-		company = frappe.db.get_value("Branch", branch, "company")
-
-	if not company:
-		frappe.throw("Branch company is required", frappe.PermissionError)
-
-	_validate_comparable_history_access(branch, company)
+	company = _validate_comparable_history_access(branch, company)
 
 	# Cap limit server-side to prevent abuse; fall back to the default on
 	# non-numeric input and clamp negatives so a bad value can't slip through.
@@ -329,10 +316,10 @@ def resolve_scope_currency(branch=None, company=None):
 	return currencies.pop() if len(currencies) == 1 else None
 
 
-_FINANCIAL_ROLES = MANAGER_ROLES | {"Accounts Manager"}
+_FINANCIAL_ROLES = MANAGER_ROLES | {"Accounts Manager", "Restaurant Manager"}
 _OPERATIONAL_ROLES = {
 	"URY Cashier", "URY Captain", "Restaurant Kitchen", "URY Owner", "Cashier",
-	"Floor Lead", "URY Floor Lead", "Restaurant Manager", "Sales User", "Sales Manager",
+	"Floor Lead", "URY Floor Lead", "URY Waiter", "Sales User", "Sales Manager",
 }
 
 
@@ -361,6 +348,8 @@ def _permitted_scope(requested, rules):
 		return requested
 	allowed = set.intersection(*limits)
 	if requested:
+		if isinstance(requested, tuple):
+			return _scope_values(allowed.intersection(requested))
 		if requested not in allowed:
 			frappe.throw(_("Dashboard scope access required"), frappe.PermissionError)
 		return requested
@@ -375,17 +364,24 @@ def _sql_operator(value):
 	return "IN" if isinstance(value, tuple) else "="
 
 
+def _can_bill(profile_name, user, roles):
+	profile = frappe.get_cached_doc("POS Profile", profile_name)
+	if profile.get("disabled"):
+		return False
+	billing_roles = {row.role for row in profile.role_allowed_for_billing or []}
+	if billing_roles:
+		return bool(roles & billing_roles)
+	return bool(roles & {"Cashier", "URY Cashier"}) or any(
+		row.user == user for row in profile.applicable_for_users or []
+	)
+
+
 def _billing_outlet(user, roles):
 	from ury.ury_pos.outlet_context import resolve_active_pos_profile
 
 	outlet = resolve_active_pos_profile(user=user, allow_ambiguous=True)
-	if outlet and outlet.get("branch"):
-		profile = frappe.get_cached_doc("POS Profile", outlet["pos_profile"])
-		billing_roles = {row.role for row in profile.role_allowed_for_billing or []}
-		if roles & billing_roles or (
-			not billing_roles and any(row.user == user for row in profile.applicable_for_users or [])
-		):
-			return outlet
+	if outlet and outlet.get("branch") and _can_bill(outlet["pos_profile"], user, roles):
+		return outlet
 
 
 class DashboardScope(NamedTuple):
@@ -449,29 +445,27 @@ class DashboardScope(NamedTuple):
 
 def _outlet_scope(tier, branch, company, profiles):
 	"""Resolve each outlet once, using the same ownership evidence for every scope size."""
-	if not branch and not company:
+	if not branch and not company and not profiles:
 		return DashboardScope(tier, None, None, profiles)
+
+	if profiles:
+		till_filters = {"name": dashboard_filter(profiles), "disabled": 0}
+		if branch:
+			till_filters["branch"] = dashboard_filter(branch)
+		if company:
+			till_filters["company"] = dashboard_filter(company)
+		tills = frappe.db.get_all("POS Profile", filters=till_filters, fields=["name", "branch", "company"])
+		branch = _scope_values(p.branch for p in tills if p.branch and p.company)
 
 	filters = {"name": dashboard_filter(branch)} if branch else {}
 	outlets = frappe.db.get_all("Branch", filters=filters, fields=["name", "company"])
-	owners = {r.name: r.company for r in outlets}
-	missing = {name for name, owner in owners.items() if not owner}
-	for doctype in ("URY Restaurant", "POS Profile"):
-		if not missing:
-			break
-		rows = frappe.db.get_all(doctype, filters={"branch": ["in", sorted(missing)]}, fields=["branch", "company"])
-		candidates = {}
-		for row in rows:
-			if row.company:
-				candidates.setdefault(row.branch, set()).add(row.company)
-		for name, companies in candidates.items():
-			# Conflicting evidence at this priority cannot establish an owner.
-			missing.remove(name)
-			if len(companies) == 1:
-				owners[name] = next(iter(companies))
-
+	owners = branch_owners(outlets, frappe.db.get_all)
 	allowed = {company} if isinstance(company, str) else company
-	pairs = tuple(sorted((name, owner) for name, owner in owners.items() if owner and (not allowed or owner in allowed)))
+	pairs = {(name, owner) for name, owner in owners.items() if owner and (not allowed or owner in allowed)}
+	if profiles:
+		pairs.intersection_update((p.branch, p.company) for p in tills)
+		profiles = _scope_values(p.name for p in tills if (p.branch, p.company) in pairs)
+	pairs = tuple(sorted(pairs))
 	branches = _scope_values(name for name, _ in pairs)
 	companies = _scope_values(owner for _, owner in pairs)
 	return DashboardScope(tier, branches, companies, profiles, pairs)
@@ -495,14 +489,29 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False):
 	financial = bool(roles & _FINANCIAL_ROLES)
 	assigned = None
 	profile = None
-	if not financial and (managers_only or not roles & _OPERATIONAL_ROLES):
-		if not managers_only:
+	if not financial:
+		if managers_only:
+			frappe.throw(_("Dashboard access required"), frappe.PermissionError)
+		cashier = bool(roles & {"Cashier", "URY Cashier"})
+		operational = bool(roles & _OPERATIONAL_ROLES)
+		assigned_tills = frappe.db.get_all("POS Profile User", filters={
+			"parenttype": "POS Profile", "parentfield": "applicable_for_users", "user": user,
+		}, pluck="parent")
+		if assigned_tills or cashier or not operational:
 			outlet = _billing_outlet(user, roles)
-			if outlet:
+			if outlet and (not assigned_tills or outlet["pos_profile"] in assigned_tills):
 				assigned, profile = outlet["branch"], outlet["pos_profile"]
 				company = company or outlet.get("company")
-		if not assigned:
-			frappe.throw(_("Dashboard access required"), frappe.PermissionError)
+			elif assigned_tills:
+				profile = _scope_values(till for till in assigned_tills if _can_bill(till, user, roles))
+			elif not operational:
+				# Role-based billing can authorize several tills in the assigned branch.
+				from ury.ury_pos.outlet_context import get_authorized_outlets
+
+				profile = _scope_values(
+					row["pos_profile"] for row in get_authorized_outlets(user)
+					if _can_bill(row["pos_profile"], user, roles)
+				)
 
 	if not roles & {"System Manager", "Accounts Manager", "URY Admin"}:
 		try:
@@ -883,20 +892,14 @@ def get_department_activity(branch=None, company=None):
 	  toward "fired" but not "served".
 	- Units completed: `Work Order`, joined to a department via
 	  `URY Item Production Configuration` (item + branch -> department).
-	  Work Order itself has no `branch` field (same limitation already
-	  documented on `ury.ury.report_api.operations.get_completed_work_orders`),
-	  so branch scoping happens through the item configuration instead. If
-	  `branch` is omitted, an item configured differently across branches can
-	  be double-counted under more than one department -- acceptable for a
-	  single-branch dashboard tile, called out here for anyone reusing this
-	  for a company-wide view.
+	  The linked Production Plan and URY Sales Plan establish the outlet.
 
 	Quantities across departments can mix stock UOMs when summed (same
 	precedent as `get_completed_work_orders`'s `total_qty_produced`).
 	"""
 	scope = dashboard_scope(branch, company, managers_only=True)
 	branch, company = scope.branch, scope.company
-	cache_key = f"ury_dashboard_department_activity:v3:{scope.cache_scope}"
+	cache_key = f"ury_dashboard_department_activity:v4:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -906,6 +909,9 @@ def get_department_activity(branch=None, company=None):
 	kot_join, window = _day_window("k.branch", "k.creation", params)
 	kot_conditions = f"pu.department IS NOT NULL AND {window}"
 	kot_conditions += scope.row_sql("k", kot_params, invoice=False)
+	kot_conditions += _scope_sql("ticket.pos_profile", "pos_profile", scope.pos_profiles)
+	if scope.pos_profiles:
+		kot_params["pos_profile"] = scope.pos_profiles
 
 	kot_rows = frappe.db.sql(
 		f"""
@@ -914,7 +920,12 @@ def get_department_activity(branch=None, company=None):
 			COUNT(k.`name`) AS tickets_fired,
 			SUM(CASE WHEN k.`state` = 'SERVED' THEN 1 ELSE 0 END) AS tickets_served
 		FROM `tabURY KOT Execution` k
+		INNER JOIN `tabURY KOT` ticket ON ticket.name = k.kot AND ticket.branch = k.branch
+		INNER JOIN `tabPOS Profile` profile ON profile.name = ticket.pos_profile
+		    AND profile.branch = k.branch AND profile.company = k.company
 		INNER JOIN `tabURY Production Unit` pu ON pu.`name` = k.`production_unit` AND pu.branch = k.branch
+		INNER JOIN `tabURY Production Department` dept ON dept.name = pu.department
+		    AND dept.branch = k.branch AND dept.company = k.company
 		{kot_join}
 		WHERE {kot_conditions}
 		GROUP BY pu.`department`
@@ -950,7 +961,10 @@ def get_department_activity(branch=None, company=None):
 			COUNT(DISTINCT wo.`name`) AS work_orders_completed,
 			SUM(wo.`produced_qty`) AS qty_produced
 		FROM `tabWork Order` wo
-		INNER JOIN `tabURY Item Production Configuration` ipc ON ipc.`item` = wo.`production_item`
+		INNER JOIN `tabProduction Plan` plan ON plan.name = wo.production_plan AND plan.company = wo.company
+		INNER JOIN `tabURY Sales Plan` sales_plan ON sales_plan.name = plan.custom_ury_sales_plan
+		    AND sales_plan.company = wo.company
+		INNER JOIN `tabURY Item Production Configuration` ipc ON ipc.`item` = wo.`production_item` AND ipc.branch = sales_plan.branch
 		{owner_join}
 		INNER JOIN `tabURY Production Department` dept ON dept.name = ipc.department
 		    AND dept.branch = ipc.branch AND dept.company = wo.company
@@ -1072,7 +1086,7 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 	"""
 	scope = dashboard_scope(branch, managers_only=True)
 	weeks = int(weeks)
-	cache_key = f"ury_dashboard_baseline_comparison:v3:{scope.cache_scope}:{window!r}:{weeks}"
+	cache_key = f"ury_dashboard_baseline_comparison:v4:{scope.cache_scope}:{window!r}:{weeks}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -1092,10 +1106,17 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 	amounts = (f"CASE WHEN {single_currency} THEN MIN(b.currency) END AS currency, "
 	           f"CASE WHEN {single_currency} THEN SUM(b.grand_total) END AS sales")
 	current_row = frappe.db.sql(
-		f"""SELECT {amounts}, SUM(b.no_of_pax) AS covers
+		f"""SELECT {amounts}, COUNT(*) AS invoice_count, SUM(b.no_of_pax) AS covers
 		    {source} AND DATE({stamp}) = DATE({now})""", params, as_dict=True,
 	)[0]
 	currency = current_row.currency
+	if current_row.get("invoice_count") == 0:
+		# A till can use a different currency from its company's default.
+		default = resolve_scope_currency(scope.branch, scope.company)
+		profiles = frappe.db.get_all("POS Profile", filters=scope.scoped_filters("POS Profile", {"disabled": 0}),
+		                             fields=["currency", "company"])
+		currencies = {row.get("currency") or default for row in profiles} if profiles else {default}
+		currency = currencies.pop() if len(currencies) == 1 else None
 	current_sales = round(current_row.sales or 0, 2) if currency else None
 	current_covers = current_row.covers or 0
 	# Group by distance from the local trading day. Two outlets can be on
