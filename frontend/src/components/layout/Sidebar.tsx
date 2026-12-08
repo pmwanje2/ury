@@ -437,7 +437,8 @@ const MainPanel: React.FC<{ roles: string[]; isManager: boolean; isCollapsed: bo
 };
 
 export const Sidebar: React.FC = () => {
-  const { roles, isManager } = useAuth();
+  const { user, roles, isManager } = useAuth();
+  const reportRoles = user === 'Administrator' ? ['Administrator'] : roles;
 
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     try {
@@ -474,7 +475,7 @@ export const Sidebar: React.FC = () => {
           )}
         </button>
       </div>
-      <MainPanel roles={roles} isManager={isManager} isCollapsed={isCollapsed} />
+      <MainPanel roles={reportRoles} isManager={isManager} isCollapsed={isCollapsed} />
     </aside>
   );
 };
