@@ -376,7 +376,7 @@ class TestGetNeedsAttention(FrappeTestCase):
         result = get_needs_attention(branch="URY Branch")
 
         self.assertEqual(result, cached_items)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_needs_attention:v2:'URY Branch'")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_needs_attention:v3:'URY Branch':None:None")
 
     @patch("ury.ury.api.ury_dashboard.frappe.get_all")
     @patch("ury.ury.api.ury_dashboard.frappe.db.sql")
@@ -456,10 +456,10 @@ class TestGetNeedsAttention(FrappeTestCase):
         mock_bounds.assert_called_once_with("URY Branch")
 
         query, params = mock_sql.call_args_list[0].args
-        self.assertIn("creation >= %(shift_start)s", query)
-        self.assertIn("creation < %(shift_end)s", query)
-        self.assertEqual(params["shift_start"], "2026-08-19 06:00:00")
-        self.assertEqual(params["shift_end"], "2026-08-20 06:00:00")
+        self.assertIn("creation >= %(start)s", query)
+        self.assertIn("creation < %(end)s", query)
+        self.assertEqual(params["start"], "2026-08-19 06:00:00")
+        self.assertEqual(params["end"], "2026-08-20 06:00:00")
 
     def test_business_day_window_excludes_old_draft_includes_recent_one(self):
         """Focused unit test of the date-window condition itself (no DB): a
@@ -767,3 +767,129 @@ class TestGetFloorLoad(FrappeTestCase):
 
         self.assertEqual(result, cached_data)
         mock_sql.assert_not_called()
+
+
+class TestDashboardScopedRows(TestCase):
+    """Run the dashboard's real MariaDB queries against connection-local fixture rows."""
+
+    def setUp(self):
+        from datetime import datetime
+
+        self.now = datetime(2026, 1, 16, 2)
+        self.enterContext(patch("frappe.utils.data.now_datetime", return_value=self.now))
+        self.enterContext(patch("ury.ury.api.ury_dashboard.today", return_value="2026-01-16"))
+        self.enterContext(patch("frappe.session", frappe._dict(user="dashboard-fixture")))
+        self.roles = self.enterContext(patch("frappe.get_roles", return_value=["URY Admin"]))
+        self.grants = self.enterContext(patch("frappe.permissions.get_user_permissions", return_value={
+            "Branch": [{"doc": "West"}], "Company": [{"doc": "A"}],
+        }))
+        self.enterContext(patch("ury.ury_pos.void_events.audit_access", return_value=False))
+        self.entries = {}
+        cache = frappe.cache()
+        read, write = cache.get_value, cache.set_value
+        self.enterContext(patch.object(cache, "get_value", side_effect=lambda key, *a, **kw:
+            self.entries.get(key) if str(key).startswith("ury_dashboard_") else read(key, *a, **kw)))
+        self.enterContext(patch.object(cache, "set_value", side_effect=lambda key, val, *a, **kw:
+            self.entries.update({key: val}) if str(key).startswith("ury_dashboard_") else write(key, val, *a, **kw)))
+
+        frappe.db.sql("SELECT 1")
+        self.cursor = frappe.db._cursor
+        for dt in ("Branch", "POS Profile", "POS Opening Entry", "POS Invoice", "URY KOT",
+                   "URY Table", "URY KOT Error Log", "URY Report Settings", "Work Order",
+                   "URY Item Production Configuration", "URY KOT Execution", "URY Production Unit",
+                   "URY Production Department"):
+            self.cursor.execute(f"SHOW COLUMNS FROM `tab{dt}`")
+            columns = ", ".join(f"`{row[0]}` {row[1]}" for row in self.cursor.fetchall())
+            self.cursor.execute(f"CREATE TEMPORARY TABLE `tab{dt}` ({columns})")
+            self.addCleanup(self.cursor.execute, f"DROP TEMPORARY TABLE IF EXISTS `tab{dt}`")
+        for branch, company in [("West", "A"), ("North", "A"), ("East", "B")]:
+            self.insert("Branch", branch, company=company)
+
+    def insert(self, doctype, name, **values):
+        columns = ", ".join(f"`{field}`" for field in ("name", *values))
+        placeholders = ", ".join(["%s"] * (1 + len(values)))
+        self.cursor.execute(f"INSERT INTO `tab{doctype}` ({columns}) VALUES ({placeholders})",
+                            (name, *values.values()))
+
+    def invoice(self, name, **overrides):
+        values = dict(branch="West", company="A", currency="USD", docstatus=1, status="Paid",
+                      posting_date="2026-01-16", posting_time="01:00", creation="2026-01-16 01:00",
+                      no_of_pax=2, grand_total=40)
+        self.insert("POS Invoice", name, **{**values, **overrides})
+
+    def test_company_filters_paid_pending_historical_and_cancelled_invoices(self):
+        for company in ["A", "B"]:
+            self.invoice(company, company=company)
+            self.invoice(company + "-pending", company=company, docstatus=0)
+            self.invoice(company + "-history", company=company, posting_date="2026-01-09")
+            self.invoice(company + "-cancelled", company=company, docstatus=2)
+        pending = next(i for i in get_needs_attention() if i["type"] == "pending_payment")
+        for value, expected in [(pending["reference"]["names"], ["A-pending"]),
+                                (get_shift_metrics()["sales"], 40), (get_baseline()["median_covers"], 2),
+                                (get_cancelled_invoices_count(), 1)]:
+            with self.subTest(expected=expected):
+                self.assertEqual(value, expected)
+
+    def test_opening_alert_uses_active_profile_entry_branch_and_company_even_after_cache_hit(self):
+        self.roles.return_value = ["Custom Billing"]
+        for till in ["Till A", "Till B"]:
+            self.insert("POS Profile", till, branch="West", company="A")
+        for name, till, branch, company in [("a", "Till A", "West", "A"), ("b", "Till B", "West", "A"),
+                                            ("wrong-branch", "Till A", "East", "A"),
+                                            ("wrong-company", "Till A", "West", "B")]:
+            self.insert("POS Opening Entry", name, pos_profile=till, branch=branch, company=company,
+                        status="Open", docstatus=1, posting_date="2026-01-15")
+        profile = frappe._dict(role_allowed_for_billing=[frappe._dict(role="Custom Billing")])
+        with patch("ury.ury_pos.outlet_context.resolve_active_pos_profile") as active, patch(
+            "frappe.get_cached_doc", return_value=profile
+        ):
+            for till, expected in [("Till B", "b"), ("Till A", "a")]:
+                active.return_value = {"branch": "West", "company": "A", "pos_profile": till}
+                alerts = get_needs_attention()
+                opening = next(i for i in alerts if i["type"] == "unclosed_pos_session")
+                with self.subTest(till=till):
+                    self.assertEqual(opening["reference"]["names"], [expected])
+
+    def test_company_work_orders_credit_only_own_configuration(self):
+        self.grants.return_value = {"Company": [{"doc": "A"}]}
+        for company, branch in [("A", "West"), ("B", "East")]:
+            department = company + " Kitchen"
+            self.insert("URY Production Department", department, company=company, branch=branch)
+            self.insert("URY Production Unit", company, branch=branch, department=department)
+            self.insert("URY Item Production Configuration", company, branch=branch, department=department,
+                        production_unit=company, item="Tea", active=1)
+        self.insert("Work Order", "WO-A", company="A", production_item="Tea", docstatus=1,
+                    status="Completed", produced_qty=3, actual_end_date="2026-01-16 01:00")
+        rows = get_department_activity(company="A")["rows"]
+        self.assertEqual([(r["department"], r["qty_produced"]) for r in rows], [("A Kitchen", 3)])
+
+    def test_each_outlets_cutoff_selects_its_current_shift(self):
+        self.grants.return_value["Branch"].append({"doc": "North"})
+        for branch in ["North", "West"]:
+            self.insert("URY Report Settings", branch, branch=branch, hours=6)
+            self.invoice(branch, branch=branch, posting_date="2026-01-15", posting_time="23:00")
+        with self.subTest(cutoffs="both 6"):
+            self.assertEqual(get_shift_metrics()["covers"], 4)
+        self.entries.clear()
+        self.cursor.execute("UPDATE `tabURY Report Settings` SET hours=0 WHERE branch='North'")
+        with self.subTest(cutoffs="6 and 0"):
+            self.assertEqual(get_shift_metrics()["covers"], 2)
+
+    def test_shift_money_is_currency_scoped_and_hidden_for_operators(self):
+        self.invoice("dollars")
+        self.invoice("euros", currency="EUR", grand_total=12, no_of_pax=3)
+        metrics = get_shift_metrics()
+        with self.subTest(manager=True):
+            self.assertIsNone(metrics["sales"])
+            self.assertIsNone(metrics["avg_per_cover"])
+            self.assertEqual({r["currency"]: (r["sales"], r["avg_per_cover"]) for r in metrics["currency_breakdown"]},
+                             {"USD": (40, 20), "EUR": (12, 4)})
+            self.assertFalse(metrics["figures_hidden"])
+        self.roles.return_value = ["URY Cashier"]
+        with patch("ury.ury.api.ury_dashboard.getBranch", return_value="West"):
+            metrics = get_shift_metrics()
+        self.assertEqual(metrics["covers"], 5)
+        self.assertTrue(metrics.get("figures_hidden"))
+        self.assertIsNone(metrics["sales"])
+        self.assertIsNone(metrics["avg_per_cover"])
+        self.assertEqual(metrics["currency_breakdown"], [])

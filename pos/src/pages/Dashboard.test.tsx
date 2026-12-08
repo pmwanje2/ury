@@ -89,6 +89,27 @@ describe("Dashboard", () => {
     expect(screen.getByText(/AED 10.*OMR 4/)).toBeInTheDocument();
   });
 
+  it.each([[true, false], [false, true], [false, false]])(
+    "respects summary hidden=%s and shift hidden=%s for shift amounts", async (summaryHidden, shiftHidden) => {
+      const hidden = summaryHidden || shiftHidden;
+      get.mockImplementation(async method => ({ message:
+        method.endsWith(".get_dashboard_stats") ? { figures_hidden: summaryHidden, active_tables: 1, total_tables: 2 } :
+        method.endsWith(".get_shift_metrics") ? { figures_hidden: shiftHidden, covers: 7,
+          sales: hidden ? 999 : null, avg_per_cover: hidden ? 333 : null, currency_breakdown: [
+            { currency: "USD", sales: 40, avg_per_cover: 20 }, { currency: "EUR", sales: 12, avg_per_cover: 4 },
+          ] } : {} }));
+      render(<Dashboard />);
+      expect(await screen.findByText("Covers")).toBeInTheDocument();
+      if (hidden) {
+        expect(screen.queryByText("Sales")).not.toBeInTheDocument();
+        expect(screen.queryByText("Avg per Cover")).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByText(/USD 40.*EUR 12/)).toBeInTheDocument();
+        expect(screen.getByText(/USD 20.*EUR 4/)).toBeInTheDocument();
+      }
+    },
+  );
+
   it("renders dashboard title components", async () => {
     render(<Dashboard />);
 
