@@ -270,6 +270,44 @@ class TestOutletRegressions(TestCase):
                 dash.search_branch_items("East")
             read.assert_not_called()
 
+    def test_department_sources_narrow_both_queries_and_cache(self):
+        self.roles.return_value = ["System Manager"]
+        outlets = ["East", "West"]
+
+        def branches(doctype, filters, fields):
+            selected = filters.get("name")
+            return [frappe._dict(name=b, company="A") for b in outlets
+                    if not selected or selected == b or selected == ["in", outlets]]
+
+        def department_rows(query, params, as_dict):
+            return [dict(department=b, tickets_fired=1, tickets_served=1,
+                         work_orders_completed=1, qty_produced=1) for b in outlets
+                    if b in (params.get("branch") or outlets)]
+
+        self.rows.side_effect = branches
+        self.sql.side_effect = department_rows
+        unrestricted = dash.get_department_activity()
+        self.assertEqual(len(unrestricted["rows"]), 2)
+        unrestricted_key = self.cache.get_value.call_args
+        for source in ("URY Production Department", "URY Sales Plan"):
+            with self.subTest(source=source), patch("frappe.permissions.get_user_permissions",
+                    return_value={"Branch": [{"doc": "East", "applicable_for": source}]}):
+                self.assertEqual(dash.dashboard_scope("West").branch, "West")
+                activity = dash.get_department_activity()
+                self.assertEqual([(r["department"], r["tickets_fired"], r["work_orders_completed"])
+                                  for r in activity["rows"]], [("East", 1, 1)])
+                self.assertNotEqual(self.cache.get_value.call_args, unrestricted_key)
+
+    def test_menu_grant_allows_east_invoice_history(self):
+        self.roles.return_value = ["System Manager"]
+        with patch.object(dash, "branch_owner", return_value="A"), patch("frappe.has_permission", return_value=True), patch(
+            "frappe.permissions.get_user_permissions", return_value={"Branch": [
+                {"doc": "East", "applicable_for": "POS Invoice"}, {"doc": "West", "applicable_for": "URY Menu"}]}
+        ):
+            history = dash.get_comparable_weekday_history("2026-01-07", "East")
+        self.assertEqual(history["branch"], "East")
+        self.assertEqual(self.sql.call_args.args[1]["branch"], "East")
+
     def test_cashier_count_uses_billing_grants(self):
         self.sql.side_effect = [[frappe._dict(user="cashier", branch="East", company="A", pos_profile="Till")], []]
         with patch("ury.ury_pos.outlet_context._get_user_permissions_safe", return_value={"Branch": [
@@ -284,9 +322,10 @@ class TestOutletRegressions(TestCase):
         self.assertEqual(summary["total_void_value"], 0)
 
 class TestLegacyChartPeriods(TestCase):
-    def test_only_todays_scoped_invoices_contribute_to_hourly_sales(self):
-        scope = dash.DashboardScope("mgr", "East", "A", "Till", (("East", "A"),))
+    def setUp(self):
+        self.scope = dash.DashboardScope("mgr", "East", "A", "Till", (("East", "A"),))
         # Shadow just the three chart sources on this connection.
+        self.addCleanup(frappe.db.rollback)
         tables = {
             "POS Invoice": """name varchar(40), branch varchar(40), company varchar(40), pos_profile varchar(40),
                 currency varchar(3), docstatus int, status varchar(20), posting_date date, posting_time time,
@@ -298,12 +337,23 @@ class TestLegacyChartPeriods(TestCase):
         for table, columns in tables.items():
             frappe.db.sql(f"CREATE TEMPORARY TABLE `tab{table}` ({columns})")
             self.addCleanup(frappe.db._cursor.execute, f"DROP TEMPORARY TABLE `tab{table}`")
+
+    def test_only_todays_scoped_invoices_contribute_to_hourly_sales(self):
         for day, till, amount in [("2026-01-06", "Till", 30), ("2026-01-07", "Till", 10), ("2026-01-07", "Other", 90)]:
             frappe.db.sql("""INSERT INTO `tabPOS Invoice` VALUES
                 (%s, 'East', 'A', %s, 'USD', 1, 'Paid', %s, '09:42:00', %s, 'Dine In')""",
                 (day + till, till, day, amount))
-        with patch.object(legacy, "dashboard_scope", return_value=scope), patch("frappe.utils.today", return_value="2026-01-07"):
+        with patch.object(legacy, "dashboard_scope", return_value=self.scope), patch("frappe.utils.today", return_value="2026-01-07"):
             charts = legacy.get_dashboard_charts()
         self.assertEqual([(r.hour, r.sales) for r in charts["hourly_sales"]], [("09:00", 10)])
         self.assertEqual([(str(r["date"]), r["sales"]) for r in charts["sales_trend"]],
                          [(f"2026-01-{i:02}", amount) for i, amount in enumerate([0, 0, 0, 0, 0, 30, 10], start=1)])
+
+    def test_submitted_partial_refund_nets_to_eighty(self):
+        for status, amount, docstatus in [("Credit Note Issued", 100, 1), ("Return", -20, 1), ("Draft", 40, 0)]:
+            frappe.db.sql("""INSERT INTO `tabPOS Invoice` VALUES
+                (%s, 'East', 'A', 'Till', 'USD', %s, %s, '2026-01-07', '09:42:00', %s, 'Dine In')""",
+                (status, docstatus, status, amount))
+        with patch.object(legacy, "dashboard_scope", return_value=self.scope), patch("frappe.utils.today", return_value="2026-01-07"):
+            charts = legacy.get_dashboard_charts()
+        self.assertEqual(charts["sales_trend"][-1]["sales"], 80)
