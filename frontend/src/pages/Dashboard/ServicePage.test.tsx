@@ -54,7 +54,7 @@ vi.mock('../../services/departmentProfitability', () => ({
 }));
 
 vi.mock('@ury/core', () => ({
-  formatCurrency: (amount: number) => String(amount),
+  formatCurrency: (amount: number, currency?: string) => currency ? currency + ' ' + amount : String(amount),
   call: vi.fn().mockResolvedValue({
     message: { company: 'Test Company' },
   }),
@@ -64,6 +64,19 @@ describe('ServicePage', () => {
   beforeEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it('renders shift sales and average per cover in each invoice currency', async () => {
+    vi.mocked(uryDashboardService.getShiftMetrics).mockResolvedValueOnce({
+      sales: null, covers: 5, avg_per_cover: null, avg_ticket_minutes: 10,
+      currency_breakdown: [
+        { currency: 'USD', sales: 40, covers: 2, avg_per_cover: 20 },
+        { currency: 'EUR', sales: 12, covers: 3, avg_per_cover: 4 },
+      ],
+    });
+    render(<ServicePage />);
+    expect(await screen.findByText(/USD 40.*EUR 12/)).toBeInTheDocument();
+    expect(screen.getByText(/USD 20.*EUR 4/)).toBeInTheDocument();
   });
 
   it('renders the service page', async () => {

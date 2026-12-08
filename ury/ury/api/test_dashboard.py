@@ -211,7 +211,7 @@ class TestGetDashboardSummary(FrappeTestCase):
             mock_exists.return_value = True
 
             result = get_dashboard_summary(branch="Main Branch")
-            mock_stats.assert_called_once_with("mgr", "Main Branch", None)
+            mock_stats.assert_called_once_with(("mgr", "Main Branch", None, None, ()))
             self.assertEqual(result["today_sales"], 50)
 
     def test_summary_with_all_branch_parameter(self):
@@ -230,7 +230,7 @@ class TestGetDashboardSummary(FrappeTestCase):
             mock_exists.return_value = True
 
             result = get_dashboard_summary(branch="all")
-            mock_stats.assert_called_once_with("mgr", None, None)
+            mock_stats.assert_called_once_with(("mgr", None, None, None, ()))
             self.assertIsInstance(result, dict)
 
 

@@ -58,7 +58,10 @@ class TestDashboardVisibility(TestCase):
     def test_omitted_branch_includes_only_permitted_branches(self):
         self.roles.return_value = ["URY Admin"]
         self.grants.return_value = {"Branch": [{"doc": "West"}, {"doc": "South"}]}
-        get_dashboard_stats()
+        with patch("frappe.get_all", return_value=[
+            frappe._dict(name="South", company="A"), frappe._dict(name="West", company="B")
+        ]):
+            get_dashboard_stats()
         query, params = self.sql.call_args.args
         self.assertIn("IN %(branch)s", query)
         self.assertEqual(set(params["branch"]), {"West", "South"})
@@ -152,7 +155,7 @@ class TestDashboardVisibility(TestCase):
         for role in ["URY Cashier", "URY Captain", "Restaurant Kitchen"]:
             self.roles.return_value = [role]
             self.assertEqual(get_dashboard_stats(), dict(active_tables=2, total_tables=2, figures_hidden=True))
-        self.cache.get_value.assert_called_with("ury_dashboard_stats:ops:'West':None")
+        self.cache.get_value.assert_called_with("ury_dashboard_stats:ops:'West':None:None")
         self.sql.assert_not_called()
 
     def test_scoped_roles_cannot_select_another_branch(self):
@@ -223,7 +226,7 @@ class TestGetDashboardStats(FrappeTestCase):
         result = get_dashboard_stats(branch="URY Branch")
 
         self.assertEqual(result, cached_data)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_stats:mgr:'URY Branch':None")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_stats:mgr:'URY Branch':None:None")
 
     @patch("ury.ury.api.ury_dashboard.resolve_scope_currency", return_value="INR")
     @patch("ury.ury.api.ury_dashboard.frappe.db.count")
@@ -683,7 +686,7 @@ class TestGetBaseline(FrappeTestCase):
         result = get_baseline(branch="URY Branch", weeks=6)
 
         self.assertEqual(result["sample_days"], 0)
-        self.assertEqual(result["median_sales"], 0)
+        self.assertIsNone(result["median_sales"])
         self.assertEqual(result["median_covers"], 0)
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
@@ -699,9 +702,9 @@ class TestGetBaseline(FrappeTestCase):
         mock_get_datetime.return_value.hour = 12
 
         mock_sql.return_value = [
-            frappe._dict({"d": "2026-08-12", "sales": 100, "covers": 5}),
-            frappe._dict({"d": "2026-08-05", "sales": 300, "covers": 15}),
-            frappe._dict({"d": "2026-08-19", "sales": 200, "covers": 10}),
+            frappe._dict({"currency": "USD", "d": "2026-08-12", "sales": 100, "covers": 5}),
+            frappe._dict({"currency": "USD", "d": "2026-08-05", "sales": 300, "covers": 15}),
+            frappe._dict({"currency": "USD", "d": "2026-08-19", "sales": 200, "covers": 10}),
         ]
 
         result = get_baseline(branch=None, weeks=6)
@@ -723,8 +726,8 @@ class TestGetBaseline(FrappeTestCase):
         mock_get_datetime.return_value.hour = 10
 
         mock_sql.return_value = [
-            frappe._dict({"d": "2026-08-12", "sales": 100, "covers": 5}),
-            frappe._dict({"d": "2026-08-05", "sales": 300, "covers": 15}),
+            frappe._dict({"currency": "USD", "d": "2026-08-12", "sales": 100, "covers": 5}),
+            frappe._dict({"currency": "USD", "d": "2026-08-05", "sales": 300, "covers": 15}),
         ]
 
         result = get_baseline(branch="URY Branch", weeks=6)
@@ -893,3 +896,70 @@ class TestDashboardScopedRows(TestCase):
         self.assertIsNone(metrics["sales"])
         self.assertIsNone(metrics["avg_per_cover"])
         self.assertEqual(metrics["currency_breakdown"], [])
+
+    def test_till_grant_limits_recent_transactions_before_limiting_rows(self):
+        self.invoice("allowed", pos_profile="Till A")
+        self.invoice("newer", pos_profile="Till B", creation="2026-01-16 01:30")
+        self.grants.return_value["POS Profile"] = [{"doc": "Till A", "applicable_for": "POS Invoice"}]
+        self.assertEqual([row.name for row in get_recent_transactions(limit=1)], ["allowed"])
+
+    def test_till_grant_limits_cached_invoice_aggregates(self):
+        for till, amount in [("Till A", 40), ("Till B", 60)]:
+            self.invoice(till, pos_profile=till, grand_total=amount)
+            self.invoice(till + " previous", pos_profile=till, grand_total=amount, posting_date="2026-01-09")
+            self.invoice(till + " cancelled", pos_profile=till, docstatus=2)
+            self.invoice(till + " pending", pos_profile=till, docstatus=0)
+        for permission, amount, count in [(None, 100, 2), ("Till A", 40, 1), ("Till B", 60, 1)]:
+            if permission:
+                self.grants.return_value["POS Profile"] = [{"doc": permission, "applicable_for": "POS Invoice"}]
+            pending = next(i for i in get_needs_attention() if i["type"] == "pending_payment")
+            with self.subTest(till=permission):
+                self.assertEqual((get_shift_metrics()["sales"], get_dashboard_stats()["todays_sales"],
+                                  get_baseline()["median_sales"], get_cancelled_invoices_count(),
+                                  len(pending["reference"]["names"])), (amount, amount, amount, count, count))
+
+    def test_multiple_branch_grants_enforce_each_owning_company(self):
+        self.grants.return_value = {"Branch": [{"doc": "West"}, {"doc": "North"}, {"doc": "East"}]}
+        for name, branch, company in [("west", "West", "A"), ("north", "North", "A"), ("east", "East", "B"),
+                                      ("wrong-west", "West", "B"), ("wrong-east", "East", "A")]:
+            self.invoice(name, branch=branch, company=company)
+            self.insert("POS Profile", name, branch=branch, company=company)
+            self.insert("POS Opening Entry", name, pos_profile=name, branch=branch, company=company,
+                        status="Open", docstatus=1, posting_date="2026-01-15")
+        allowed = {"west", "north", "east"}
+        with self.subTest(source="shift"):
+            self.assertEqual(get_shift_metrics()["sales"], 120)
+        with self.subTest(source="transactions"):
+            self.assertEqual({row.name for row in get_recent_transactions()}, allowed)
+        with self.subTest(source="openings"):
+            alert = next(item for item in get_needs_attention() if item["type"] == "unclosed_pos_session")
+            self.assertEqual(set(alert["reference"]["names"]), allowed)
+
+    def test_baseline_sales_requires_one_historical_currency(self):
+        for currencies, amount, currency, covers in [
+            ([], None, None, 0), (["EUR"], 40, "EUR", 2), (["EUR", "USD"], None, None, 4)
+        ]:
+            if currencies:
+                self.invoice(currencies[-1], currency=currencies[-1], posting_date="2026-01-09")
+            self.entries.clear()
+            baseline = get_baseline()
+            with self.subTest(currencies=currencies):
+                self.assertEqual((baseline["median_sales"], baseline.get("currency"), baseline["median_covers"]),
+                                 (amount, currency, covers))
+
+    def test_multi_branch_kitchen_rows_stay_with_their_profiles_outlet(self):
+        self.grants.return_value = {"Branch": [{"doc": "West"}, {"doc": "East"}]}
+        for name, branch, owner, minutes in [("west", "West", "A", 10), ("east", "East", "B", 20),
+                                             ("wrong", "West", "B", 60)]:
+            self.insert("POS Profile", name, branch=branch, company=owner)
+            self.insert("URY KOT", name, branch=branch, pos_profile=name, docstatus=0, order_status="Served",
+                        start_time_prep="00:00", start_time_serv=f"{minutes // 60:02}:{minutes % 60:02}",
+                        creation="2026-01-16 01:10")
+            self.insert("URY KOT Error Log", name, branch=branch, pos_profile=name, creation="2026-01-16 01:30")
+        with self.subTest(source="shift"):
+            self.assertEqual(get_shift_metrics()["avg_ticket_minutes"], 15)
+        with self.subTest(source="summary"):
+            self.assertEqual(get_dashboard_summary()["pending_kitchen_orders"], 2)
+        with self.subTest(source="alerts"):
+            alert = next(item for item in get_needs_attention() if item["type"] == "kot_errors")
+            self.assertEqual(set(alert["reference"]["names"]), {"east", "west"})

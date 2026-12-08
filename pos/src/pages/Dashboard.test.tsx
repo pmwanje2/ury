@@ -110,6 +110,16 @@ describe("Dashboard", () => {
     },
   );
 
+  it.each(["EUR", "", "USD"])("compares USD sales only with a USD baseline (%s)", async currency => {
+    get.mockImplementation(async method => ({ message:
+      method.endsWith(".get_shift_metrics") ? { sales: 40, covers: 2, avg_per_cover: 20, currency: "USD" } :
+      method.endsWith(".get_baseline") ? { sample_days: 1, median_sales: 80, currency } : {},
+    }));
+    render(<Dashboard />);
+    expect(await screen.findByText("USD 40")).toBeInTheDocument();
+    expect(Boolean(screen.queryByText(/-50%/))).toBe(currency === "USD");
+  });
+
   it("renders dashboard title components", async () => {
     render(<Dashboard />);
 
