@@ -166,7 +166,9 @@ function DashboardContent({ recipient }: { recipient?: string }) {
           branch: posProfile.branch
         });
         const statsData = statsRes.message;
-        setStats([
+        const showFinancial = !statsData.figures_hidden && statsData.todays_sales != null
+          && statsData.orders_today != null && statsData.avg_order_value != null;
+        const financialItems = showFinancial ? [
           {
             label: t('dashboard.stat_todays_sales'),
             value: formatCurrency(statsData.todays_sales, statsData.currency || tillCurrency)
@@ -179,6 +181,9 @@ function DashboardContent({ recipient }: { recipient?: string }) {
             label: t('dashboard.stat_avg_order_value'),
             value: formatCurrency(statsData.avg_order_value, statsData.currency || tillCurrency)
           },
+        ] : [];
+        setStats([
+          ...financialItems,
           {
             label: t('dashboard.stat_active_tables'),
             value: ltrFraction(statsData.active_tables, statsData.total_tables)
@@ -492,7 +497,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                 <PanelState kind="empty">{t('dashboard.baseline_empty')}</PanelState>
               ) : (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <MetricTile
+                  {shiftMetrics.sales != null && <MetricTile
                     label={t('dashboard.metric_sales')}
                     value={formatCurrency(shiftMetrics.sales, tillCurrency)}
                     delta={
@@ -504,7 +509,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                           }
                         : undefined
                     }
-                  />
+                  />}
                   <MetricTile
                     label={t('dashboard.metric_covers')}
                     value={String(shiftMetrics.covers)}
@@ -518,7 +523,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                         : undefined
                     }
                   />
-                  <MetricTile label={t('dashboard.metric_avg_per_cover')} value={formatCurrency(shiftMetrics.avg_per_cover, tillCurrency)} />
+                  {shiftMetrics.avg_per_cover != null && <MetricTile label={t('dashboard.metric_avg_per_cover')} value={formatCurrency(shiftMetrics.avg_per_cover, tillCurrency)} />}
                   <MetricTile
                     label={t('dashboard.metric_avg_ticket')}
                     value={shiftMetrics.avg_ticket_minutes !== null ? t('dashboard.minutes_short', { n: shiftMetrics.avg_ticket_minutes }) : '—'}

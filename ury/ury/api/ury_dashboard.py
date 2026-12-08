@@ -4,6 +4,7 @@ from ury.ury.api.kitchen_ticket_history import WHOLE_COMPENSATION
 from frappe import _
 from frappe.utils import get_datetime, datetime, add_to_date, today
 
+from ury.ury.report_api.utils import MANAGER_ROLES
 from ury.ury_pos.api import getBranch
 
 
@@ -314,13 +315,66 @@ def resolve_scope_currency(branch=None, company=None):
 	return currencies.pop() if len(currencies) == 1 else None
 
 
+_FINANCIAL_ROLES = MANAGER_ROLES | {"Accounts Manager"}
+_OPERATIONAL_ROLES = {
+	"URY Cashier", "URY Captain", "Restaurant Kitchen", "URY Owner", "Cashier",
+	"Floor Lead", "URY Floor Lead", "Restaurant Manager", "Sales User", "Sales Manager",
+}
+
+
+def _dashboard_scope(branch, company=None, *, managers_only=False):
+	user = frappe.session.user
+	if not user or user == "Guest":
+		frappe.throw(_("Dashboard access required"), frappe.PermissionError)
+	if user == "Administrator":
+		return "mgr", branch
+	roles = set(frappe.get_roles())
+	financial = bool(roles & _FINANCIAL_ROLES)
+	if not financial and (managers_only or not roles & _OPERATIONAL_ROLES):
+		frappe.throw(_("Dashboard access required"), frappe.PermissionError)
+
+	if not roles & {"System Manager", "Accounts Manager", "URY Admin"}:
+		try:
+			assigned = getBranch()
+		except frappe.ValidationError:
+			frappe.throw(_("Dashboard branch access required"), frappe.PermissionError)
+		if not assigned or assigned.lower() == "all" or (branch and branch != assigned):
+			frappe.throw(_("Dashboard branch access required"), frappe.PermissionError)
+		branch = assigned
+		if company and frappe.db.get_value("Branch", branch, "company") != company:
+			frappe.throw(_("Dashboard company access required"), frappe.PermissionError)
+	return ("mgr" if financial else "ops"), branch
+
+
 @frappe.whitelist(methods=["GET"])
 def get_dashboard_stats(branch=None, company=None):
-	cache_key = f"ury_dashboard_stats:{branch}:{company}"
+	tier, branch = _dashboard_scope(branch, company)
+	cache_key = f"ury_dashboard_stats:{tier}:{branch!r}:{company!r}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
 
+	table_filters = {}
+	if branch:
+		table_filters["branch"] = branch
+	if company:
+		branch_filters = {"company": company}
+		if branch:
+			branch_filters["name"] = branch
+		# Tables belong to a company through their branch; they have no company field.
+		table_filters["branch"] = ["in", frappe.get_all("Branch", filters=branch_filters, pluck="name")]
+
+	occupied_count = frappe.db.count("URY Table", {**table_filters, "occupied": 1})
+	total_count = frappe.db.count("URY Table", table_filters)
+
+	result = {"active_tables": occupied_count, "total_tables": total_count, "figures_hidden": tier == "ops"}
+	if tier == "mgr":
+		result.update(_financial_stats(branch, company))
+	frappe.cache().set_value(cache_key, result, expires_in_sec=30)
+	return result
+
+
+def _financial_stats(branch, company):
 	filters_dict = {}
 	where_clause = ""
 	if branch:
@@ -390,43 +444,20 @@ def get_dashboard_stats(branch=None, company=None):
 		grand_total = 0
 		avg_order_value = 0
 
-	table_filters = {}
-	if branch:
-		table_filters["branch"] = branch
-	if company:
-		branch_filters = {"company": company}
-		if branch:
-			branch_filters["name"] = branch
-		# Tables belong to a company through their branch; they have no company field.
-		table_filters["branch"] = ["in", frappe.get_all("Branch", filters=branch_filters, pluck="name")]
-
-	occupied_count = frappe.db.count("URY Table", {**table_filters, "occupied": 1})
-	total_count = frappe.db.count("URY Table", table_filters)
-
-	result_dict = {
+	return {
 		"todays_sales": grand_total,
 		"orders_today": total_invoices,
 		"avg_order_value": avg_order_value,
-		"active_tables": occupied_count,
-		"total_tables": total_count,
 		"currency": currency,
 		"currency_breakdown": breakdown if len(breakdown) > 1 else [],
 	}
 
-	frappe.cache().set_value(cache_key, result_dict, expires_in_sec=30)
-	return result_dict
-
 
 @frappe.whitelist(methods=["GET"])
 def get_cancelled_invoices_count(branch=None):
-	"""Lightweight count of today's cancelled POS Invoices (docstatus=2).
-
-	Backs a Service Board warning badge only -- not the full cancelled
-	invoices audit list (that stays in report_api.sales.get_cancelled_invoices,
-	manager-gated). This is a plain today-only count, same access level as
-	the rest of ury_dashboard.py's stats.
-	"""
-	cache_key = f"ury_dashboard_cancelled_invoices_count:{branch}"
+	"""Count today's cancelled invoices for the Manager Portal warning badge."""
+	_, branch = _dashboard_scope(branch, managers_only=True)
+	cache_key = f"ury_dashboard_cancelled_invoices_count:{branch!r}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached is not None:
 		return cached
@@ -558,14 +589,15 @@ def get_shift_metrics(branch=None):
 	from ury.ury_pos.void_events import audit_access
 	from ury.ury.report_api.void_reporting import advisory_summary
 
-	result = _shift_metrics(branch)
-	if branch and audit_access():
+	tier, branch = _dashboard_scope(branch)
+	result = _shift_metrics(branch, tier)
+	if tier == "mgr" and branch and audit_access():
 		return {**result, "voids_today": advisory_summary(branch, result.get("business_date"))}
 	return result
 
 
-def _shift_metrics(branch):
-	cache_key = f"ury_dashboard_shift_metrics:{branch}"
+def _shift_metrics(branch, tier):
+	cache_key = f"ury_dashboard_shift_metrics:{tier}:{branch!r}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -578,11 +610,11 @@ def _shift_metrics(branch):
 		conditions += " AND b.`branch` = %(branch)s"
 		params["branch"] = branch
 
+	sales_column = "ROUND(SUM(b.`grand_total`), 2) AS sales," if tier == "mgr" else ""
 	row = frappe.db.sql(
 		f"""
 		SELECT
-			COUNT(b.`name`) AS invoice_count,
-			ROUND(SUM(b.`grand_total`), 2) AS sales,
+			{sales_column}
 			SUM(b.`no_of_pax`) AS covers
 		FROM `tabPOS Invoice` b
 		WHERE {conditions}
@@ -591,9 +623,7 @@ def _shift_metrics(branch):
 		as_dict=True,
 	)[0]
 
-	sales = row.sales or 0
 	covers = row.covers or 0
-	avg_per_cover = round(sales / covers, 2) if covers else 0
 
 	kot_conditions = "k.`order_status` = 'Served' AND k.`start_time_prep` IS NOT NULL AND k.`start_time_serv` IS NOT NULL AND k.`creation` >= %(start)s AND k.`creation` < %(end)s"
 	kot_params = {"start": start, "end": end}
@@ -627,12 +657,13 @@ def _shift_metrics(branch):
 
 	result = {
 		"business_date": str(start.date()),
-		"sales": sales,
 		"covers": covers,
-		"avg_per_cover": avg_per_cover,
 		"avg_ticket_minutes": round(ticket_row.avg_ticket_minutes, 1) if ticket_row.avg_ticket_minutes is not None else None,
 	}
 
+	if tier == "mgr":
+		sales = row.sales or 0
+		result.update(sales=sales, avg_per_cover=round(sales / covers, 2) if covers else 0)
 	frappe.cache().set_value(cache_key, result, expires_in_sec=60)
 	return result
 
@@ -663,7 +694,8 @@ def get_department_activity(branch=None, company=None):
 	Quantities across departments can mix stock UOMs when summed (same
 	precedent as `get_completed_work_orders`'s `total_qty_produced`).
 	"""
-	cache_key = f"ury_dashboard_department_activity:{branch}:{company}"
+	_, branch = _dashboard_scope(branch, company, managers_only=True)
+	cache_key = f"ury_dashboard_department_activity:{branch!r}:{company!r}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -749,10 +781,12 @@ def get_department_activity(branch=None, company=None):
 
 @frappe.whitelist(methods=["GET"])
 def get_baseline(branch=None, weeks=6):
+	tier, branch = _dashboard_scope(branch)
+	weeks = int(weeks)
 	now = get_datetime()
 	weekday = now.weekday()
 	hour = now.hour
-	cache_key = f"ury_dashboard_baseline:{branch}:{weekday}:{hour}"
+	cache_key = f"ury_dashboard_baseline:{tier}:{branch!r}:{weekday}:{hour}:{weeks}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -776,9 +810,10 @@ def get_baseline(branch=None, weeks=6):
 		conditions += " AND b.`branch` = %(branch)s"
 		params["branch"] = branch
 
+	sales_column = "SUM(b.`grand_total`) AS sales," if tier == "mgr" else ""
 	rows = frappe.db.sql(
 		f"""
-		SELECT b.`posting_date` AS d, SUM(b.`grand_total`) AS sales, COUNT(b.`name`) AS covers
+		SELECT b.`posting_date` AS d, {sales_column} COUNT(b.`name`) AS covers
 		FROM `tabPOS Invoice` b
 		WHERE {conditions}
 		GROUP BY b.`posting_date`
@@ -788,7 +823,6 @@ def get_baseline(branch=None, weeks=6):
 		as_dict=True,
 	)
 
-	sales_values = sorted([r.sales or 0 for r in rows])
 	covers_values = sorted([r.covers or 0 for r in rows])
 
 	def median(values):
@@ -802,10 +836,11 @@ def get_baseline(branch=None, weeks=6):
 
 	result = {
 		"sample_days": len(rows),
-		"median_sales": median(sales_values),
 		"median_covers": median(covers_values),
 	}
 
+	if tier == "mgr":
+		result["median_sales"] = median(sorted(r.sales or 0 for r in rows))
 	frappe.cache().set_value(cache_key, result, expires_in_sec=300)
 	return result
 
@@ -819,8 +854,9 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 	as a param so the frontend contract doesn't need to change if narrower
 	windows are added later.
 	"""
+	_, branch = _dashboard_scope(branch, managers_only=True)
 	weeks = int(weeks)
-	cache_key = f"ury_dashboard_baseline_comparison:{branch}:{window}:{weeks}"
+	cache_key = f"ury_dashboard_baseline_comparison:{branch!r}:{window!r}:{weeks}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
