@@ -276,7 +276,7 @@ class TestOutletRegressions(TestCase):
 
         def branches(doctype, filters, fields):
             selected = filters.get("name")
-            return [frappe._dict(name=b, company="A") for b in outlets
+            return [frappe._dict(name=b, company=owner) for b, owner in zip(outlets, ("A", "B"))
                     if not selected or selected == b or selected == ["in", outlets]]
 
         def department_rows(query, params, as_dict):
@@ -290,13 +290,51 @@ class TestOutletRegressions(TestCase):
         self.assertEqual(len(unrestricted["rows"]), 2)
         unrestricted_key = self.cache.get_value.call_args
         for source in ("URY Production Department", "URY Sales Plan"):
-            with self.subTest(source=source), patch("frappe.permissions.get_user_permissions",
-                    return_value={"Branch": [{"doc": "East", "applicable_for": source}]}):
-                self.assertEqual(dash.dashboard_scope("West").branch, "West")
-                activity = dash.get_department_activity()
-                self.assertEqual([(r["department"], r["tickets_fired"], r["work_orders_completed"])
-                                  for r in activity["rows"]], [("East", 1, 1)])
-                self.assertNotEqual(self.cache.get_value.call_args, unrestricted_key)
+            for field, value in (("Branch", "East"), ("Company", "A")):
+                with self.subTest(source=source, field=field), patch("frappe.permissions.get_user_permissions",
+                        return_value={field: [{"doc": value, "applicable_for": source}]}):
+                    self.assertEqual(dash.dashboard_scope("West").branch, "West")
+                    activity = dash.get_department_activity()
+                    self.assertEqual([(r["department"], r["tickets_fired"], r["work_orders_completed"])
+                                      for r in activity["rows"]], [("East", 1, 1)])
+                    self.assertNotEqual(self.cache.get_value.call_args, unrestricted_key)
+
+    def test_history_hides_out_of_scope_production_configuration(self):
+        self.roles.return_value = ["System Manager"]
+        self.sql.return_value = [dict(item_code="Meal", posting_date="2026-01-07", net_qty=3)]
+        config = dict(item="Meal", department="Kitchen", production_unit="Oven", production_policy="Bake", bom="Recipe")
+        self.rows.side_effect = lambda dt, **kw: [config] if dt == "URY Item Production Configuration" else []
+        for field, value in (("Branch", "West"), ("Company", "B")):
+            with self.subTest(field=field), patch.object(dash, "branch_owner", return_value="A"), patch(
+                "frappe.has_permission", return_value=True
+            ), patch("frappe.permissions.get_user_permissions", return_value={field: [
+                {"doc": value, "applicable_for": "URY Item Production Configuration"}
+            ]}):
+                self.rows.reset_mock()
+                item, = dash.get_comparable_weekday_history("2026-01-14", "East")["items"]
+                self.assertEqual((item["item_code"], item["total_qty"]), ("Meal", 3))
+                self.assertTrue(all(item[key] is None for key in ("department", "production_unit", "production_policy", "bom")))
+                self.assertNotIn("URY Item Production Configuration", [call.args[0] for call in self.rows.call_args_list])
+
+    def test_east_menu_count_respects_menu_grants(self):
+        def counts(query, params, as_dict):
+            if "tabURY Menu" in query:
+                return [frappe._dict(outlets=1, members=4 if "East" in params["branches"] else 0)]
+            return [frappe._dict(user="staff", branch="East", company="A", pos_profile="Till")]
+        self.sql.side_effect = counts
+        for field, value in (("Branch", "West"), ("Company", "B")):
+            with self.subTest(field=field), patch("frappe.permissions.get_user_permissions",
+                    return_value={field: [{"doc": value, "applicable_for": "URY Menu"}]}), patch.object(
+                    legacy, "outlet_permission_limits"), patch.object(legacy, "outlet_permitted", return_value=True):
+                self.assertEqual(legacy._outlet_counts(self.scope), {"total_menu_items": 0, "active_cashiers": 1})
+
+    def test_catalog_ignores_table_grant(self):
+        self.roles.return_value = ["System Manager"]
+        self.rows.side_effect = [[dict(item="Meal")], [dict(item_code="Meal")]]
+        with patch.object(dash, "branch_owner", return_value="A"), patch("frappe.has_permission", return_value=True), patch(
+            "frappe.permissions.get_user_permissions", return_value={"Branch": [{"doc": "West", "applicable_for": "URY Table"}]}
+        ), patch("ury.ury.api.ury_production_settings.require_active_menu_for_planning", return_value=False):
+            self.assertEqual([row["item_code"] for row in dash.search_branch_items("East")], ["Meal"])
 
     def test_menu_grant_allows_east_invoice_history(self):
         self.roles.return_value = ["System Manager"]
