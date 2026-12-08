@@ -346,6 +346,27 @@ class TestOutletRegressions(TestCase):
         self.assertEqual(history["branch"], "East")
         self.assertEqual(self.sql.call_args.args[1]["branch"], "East")
 
+    def test_restaurant_scope_only_applies_to_inferred_history_owner(self):
+        permissions = {"Branch": [
+            {"doc": "East", "applicable_for": "POS Invoice"},
+            {"doc": "West", "applicable_for": "URY Restaurant"},
+        ]}
+        self.rows.side_effect = lambda dt, **kw: {
+            "Branch": [frappe._dict(name="East", company=None)],
+            "URY Restaurant": [frappe._dict(branch="East", company="A")],
+        }[dt]
+        with patch("frappe.permissions.get_user_permissions", return_value=permissions), patch(
+            "frappe.has_permission", return_value=True
+        ), patch("frappe.db.get_value", return_value=None) as direct_owner:
+            with self.assertRaises(frappe.PermissionError):
+                dash.get_comparable_weekday_history("2026-01-14", "East")
+            self.sql.assert_not_called()
+            self.rows.reset_mock()
+            direct_owner.return_value = "A"
+            history = dash.get_comparable_weekday_history("2026-01-14", "East")
+            self.assertEqual(history["company"], "A")
+            self.rows.assert_not_called()
+
     def test_cashier_count_uses_billing_grants(self):
         self.sql.side_effect = [[frappe._dict(user="cashier", branch="East", company="A", pos_profile="Till")], []]
         with patch("ury.ury_pos.outlet_context._get_user_permissions_safe", return_value={"Branch": [
@@ -375,6 +396,26 @@ class TestLegacyChartPeriods(TestCase):
         for table, columns in tables.items():
             frappe.db.sql(f"CREATE TEMPORARY TABLE `tab{table}` ({columns})")
             self.addCleanup(frappe.db._cursor.execute, f"DROP TEMPORARY TABLE `tab{table}`")
+
+    def test_history_units_come_from_invoice_rows_when_item_is_hidden(self):
+        frappe.db.sql("ALTER TABLE `tabPOS Invoice` ADD is_return int DEFAULT 0")
+        frappe.db.sql("""ALTER TABLE `tabPOS Invoice Item`
+            ADD item_code varchar(40), ADD uom varchar(20), ADD stock_uom varchar(20), ADD stock_qty int""")
+        frappe.db.sql("""INSERT INTO `tabPOS Invoice` (name, branch, company, status, posting_date, docstatus)
+            VALUES ('Sale', 'East', 'A', 'Paid', '2026-01-07', 1)""")
+        frappe.db.sql("""INSERT INTO `tabPOS Invoice Item` (parent, item_code, qty, uom, stock_qty, stock_uom)
+            VALUES ('Sale', 'Flour', 2, 'Bag', 10, 'Kg'), ('Sale', 'Rice', 3, 'Kg', NULL, NULL),
+                   ('Sale', 'Unknown', 4, NULL, NULL, NULL), ('Sale', 'Mixed', 1, 'Box', NULL, NULL),
+                   ('Sale', 'Mixed', 2, 'Pack', NULL, NULL)""")
+        with patch("frappe.session", frappe._dict(user="manager")), patch.object(dash, "getBranch", return_value="East"), patch(
+            "frappe.get_roles", return_value=[]
+        ), patch("frappe.db.get_value", return_value="A"), patch("frappe.has_permission", return_value=True), patch(
+            "frappe.permissions.get_user_permissions", return_value={"Branch": [{"doc": "West", "applicable_for": "Item"}]}
+        ), patch("frappe.db.get_all", return_value=[]) as metadata:
+            items = dash.get_comparable_weekday_history("2026-01-14", "East")["items"]
+        self.assertNotIn("Item", [call.args[0] for call in metadata.call_args_list])
+        self.assertEqual({row["item_code"]: (row["average_qty"], row["stock_uom"]) for row in items},
+                         {"Flour": (10, "Kg"), "Rice": (3, "Kg"), "Unknown": (4, ""), "Mixed": (3, "")})
 
     def test_only_todays_scoped_invoices_contribute_to_hourly_sales(self):
         for day, till, amount in [("2026-01-06", "Till", 30), ("2026-01-07", "Till", 10), ("2026-01-07", "Other", 90)]:
