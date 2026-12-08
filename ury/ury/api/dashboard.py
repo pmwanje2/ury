@@ -21,7 +21,7 @@ def get_dashboard_summary(branch=None, company=None):
 	Core sales/table metrics come from ``get_dashboard_stats`` (same source as
 	the POS dashboard). Supplemental counts stay management-only.
 	"""
-	tier, branch, company = dashboard_scope(branch, company)
+	tier, branch, company, _profiles = dashboard_scope(branch, company)
 	stats = dashboard_stats_for_scope(tier, branch, company)
 	table_filters = dashboard_branch_filters(branch, company)
 	kot_filters = {"docstatus": 0, **table_filters}
@@ -81,7 +81,7 @@ def get_dashboard_charts(branch=None, company=None):
 
 @frappe.whitelist()
 def get_recent_transactions(branch=None, limit=10, company=None):
-	_, branch, company = dashboard_scope(branch, company, managers_only=True)
+	_tier, branch, company, _profiles = dashboard_scope(branch, company, managers_only=True)
 	filters = {"docstatus": ["in", [0, 1]]}
 	if branch:
 		filters["branch"] = dashboard_filter(branch)

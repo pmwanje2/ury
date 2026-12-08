@@ -7,7 +7,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { Badge, Card, CardContent, KpiStrip, AttentionFeed, cn } from '@ury/ui';
-import type { AttentionItemProps } from '@ury/ui';
+import type { AttentionItemProps, KpiItemProps } from '@ury/ui';
 import { useState, useEffect } from 'react';
 import { useRootStore } from '../store/root-store';
 import { usePOSStore } from '../store/pos-store';
@@ -123,13 +123,14 @@ function PanelState({ kind, children }: { kind: 'loading' | 'error' | 'empty'; c
 
 export default function Dashboard() {
   const recipient = useRootStore((state) => state.user?.name);
-  return <DashboardContent key={recipient} recipient={recipient} />;
+  const profile = usePOSStore(state => state.posProfile);
+  return <DashboardContent key={JSON.stringify([recipient, profile?.name, profile?.branch])} recipient={recipient} />;
 }
 
 function DashboardContent({ recipient }: { recipient?: string }) {
   const { posProfile, currency } = usePOSStore();
   const tillCurrency = posProfile?.currency || currency;
-  const [stats, setStats] = useState<any[]>([]);
+  const [stats, setStats] = useState<{ items: KpiItemProps[]; figures_hidden: boolean } | null>(null);
   const [serviceLine, setServiceLine] = useState<any[]>([]);
   const [shiftMetrics, setShiftMetrics] = useState<any>(null);
   const [baseline, setBaseline] = useState<any>(null);
@@ -155,6 +156,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
   useEffect(() => {
     if (!posProfile?.branch) return;
 
+    let cancelled = false;
     const fetchDashboardData = async () => {
       const { call } = await import('@ury/core');
 
@@ -185,14 +187,17 @@ function DashboardContent({ recipient }: { recipient?: string }) {
             value: money('avg_order_value', statsData.avg_order_value)
           },
         ] : [];
-        setStats([
-          ...financialItems,
-          {
+        if (cancelled) return;
+        setStats({
+          figures_hidden: !!statsData.figures_hidden,
+          items: [...financialItems, {
             label: t('dashboard.stat_active_tables'),
-            value: ltrFraction(statsData.active_tables, statsData.total_tables)
-          }
-        ]);
+            value: ltrFraction(statsData.active_tables, statsData.total_tables),
+          }],
+        });
       } catch (err) {
+        if (cancelled) return;
+        setStats(null);
         setStatsError(t('dashboard.error_load_stats'));
         console.error('Error fetching stats:', err);
       } finally {
@@ -222,6 +227,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
         const metricsRes = await call.get('ury.ury.api.ury_dashboard.get_shift_metrics', {
           branch: posProfile.branch
         });
+        if (cancelled) return;
         setShiftMetrics(metricsRes.message);
 
         const baselineRes = await call.get('ury.ury.api.ury_dashboard.get_baseline', {
@@ -293,7 +299,10 @@ function DashboardContent({ recipient }: { recipient?: string }) {
 
     };
 
+    setStats(null);
+    setShiftMetrics(null);
     fetchDashboardData();
+    return () => { cancelled = true; };
   }, [posProfile?.branch, recipient, tillCurrency]);
 
   // Fetch open sessions
@@ -316,6 +325,13 @@ function DashboardContent({ recipient }: { recipient?: string }) {
 
     fetchOpenEntries();
   }, [posProfile?.name]);
+
+  const showShiftMoney = stats != null && !stats.figures_hidden && !shiftMetrics?.figures_hidden;
+  const shiftBreakdown: { currency: string; sales: number; avg_per_cover: number }[] =
+    shiftMetrics?.currency_breakdown ?? [];
+  const shiftMoney = (field: 'sales' | 'avg_per_cover') => shiftBreakdown.length
+    ? shiftBreakdown.map(row => formatCurrency(row[field], row.currency)).join(' · ')
+    : formatCurrency(shiftMetrics[field], shiftMetrics.currency || tillCurrency);
 
   // Calculate max minutes for service line bar height
   const maxMinutes = Math.max(90, ...serviceLine.filter(t => t.minutes !== null).map((t: any) => t.minutes), 1);
@@ -374,7 +390,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
           <div className="h-12 animate-pulse rounded-lg border border-border bg-white" />
         ) : (
           <div className="border-b border-border pb-4">
-            <KpiStrip items={stats} />
+            <KpiStrip items={stats?.items ?? []} />
           </div>
         )}
 
@@ -500,11 +516,11 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                 <PanelState kind="empty">{t('dashboard.baseline_empty')}</PanelState>
               ) : (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {shiftMetrics.sales != null && <MetricTile
+                  {showShiftMoney && (shiftBreakdown.length > 0 || shiftMetrics.sales != null) && <MetricTile
                     label={t('dashboard.metric_sales')}
-                    value={formatCurrency(shiftMetrics.sales, tillCurrency)}
+                    value={shiftMoney('sales')}
                     delta={
-                      baseline.sample_days > 0 && baseline.median_sales
+                      !shiftBreakdown.length && baseline.sample_days > 0 && baseline.median_sales
                         ? {
                             up: shiftMetrics.sales >= baseline.median_sales,
                             text: `${shiftMetrics.sales >= baseline.median_sales ? '+' : ''}${(((shiftMetrics.sales - baseline.median_sales) / baseline.median_sales) * 100).toFixed(0)}%`,
@@ -526,7 +542,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                         : undefined
                     }
                   />
-                  {shiftMetrics.avg_per_cover != null && <MetricTile label={t('dashboard.metric_avg_per_cover')} value={formatCurrency(shiftMetrics.avg_per_cover, tillCurrency)} />}
+                  {showShiftMoney && (shiftBreakdown.length > 0 || shiftMetrics.avg_per_cover != null) && <MetricTile label={t('dashboard.metric_avg_per_cover')} value={shiftMoney('avg_per_cover')} />}
                   <MetricTile
                     label={t('dashboard.metric_avg_ticket')}
                     value={shiftMetrics.avg_ticket_minutes !== null ? t('dashboard.minutes_short', { n: shiftMetrics.avg_ticket_minutes }) : '—'}
