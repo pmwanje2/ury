@@ -42,7 +42,7 @@ class TestServiceLineInvoiceAge(TestCase):
         self.assertIn("ORDER BY creation DESC LIMIT 1", query)
         self.assertEqual(params["table"], "Table 1")
         self.assertEqual(params["company"], "A")
-        cache.set_value.assert_called_once_with("ury_dashboard_service_line:mgr:'Branch A':'A':None:(('Branch A', 'A'),)", result, expires_in_sec=15)
+        cache.set_value.assert_called_once_with("ury_dashboard_service_line:mgr:'Branch A':'A':None:(('Branch A', 'A'),):(None,)", result, expires_in_sec=15)
 
     def test_overnight_age_uses_open_invoice_datetime_not_time_only_field(self):
         self.check_age("2026-10-01 23:50:00", timedelta(hours=23, minutes=50), 17, "served")

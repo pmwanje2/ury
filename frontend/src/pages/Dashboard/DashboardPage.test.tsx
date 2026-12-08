@@ -86,6 +86,12 @@ describe('DashboardPage', () => {
     }, { timeout: 3000 });
   });
 
+  it('skips unused charts on the Service Board', async () => {
+    render(<DashboardPage />);
+    await waitFor(() => expect(dashboardService.getRecentTransactions).toHaveBeenCalled());
+    expect(dashboardService.getCharts).not.toHaveBeenCalled();
+  });
+
   it('loads recent transactions data on mount', async () => {
     render(<DashboardPage />);
 

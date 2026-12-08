@@ -20,12 +20,12 @@ class TestGetServiceLine(FrappeTestCase):
         mock_cache_instance = MagicMock()
         mock_cache_obj.return_value = mock_cache_instance
         cached_data = [{"table": "Table 1", "stage": "open", "minutes": None}]
-        mock_cache_instance.get_value.return_value = cached_data
+        mock_cache_instance.get_value.side_effect = [None, cached_data]
 
         result = get_service_line(branch="URY Branch")
 
         self.assertEqual(result, cached_data)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_service_line:mgr:'URY Branch':'A':None:(('URY Branch', 'A'),)")
+        mock_cache_instance.get_value.assert_called_with("ury_dashboard_service_line:mgr:'URY Branch':'A':None:(('URY Branch', 'A'),):(None,)")
 
     @patch("ury.ury.api.ury_service_line.frappe.cache")
     @patch("ury.ury.api.ury_service_line.frappe.get_all")

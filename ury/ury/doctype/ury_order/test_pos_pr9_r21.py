@@ -114,7 +114,7 @@ class TestReceivingCheck(unittest.TestCase):
                 owner.db_set("restaurant_table", table)
                 order.change_table_in_kot(owner.name, table, owner.branch)
                 result = display.set_check_priority(owner.name, is_rush=1)
-                key = "ury_dashboard_service_line:mgr:" + dashboard_scope(owner.branch).cache_scope
+                key = service.service_line_cache_key(dashboard_scope(owner.branch))
                 frappe.cache.delete_value(key)
                 self.addCleanup(frappe.cache.delete_value, key)
                 stages = {row["table"]: row["stage"] for row in service.get_service_line(owner.branch)}

@@ -79,6 +79,15 @@ describe('ServicePage', () => {
     expect(screen.getByText(/USD 20.*EUR 4/)).toBeInTheDocument();
   });
 
+  it('renders zero voids in the verified shift currency', async () => {
+    vi.mocked(uryDashboardService.getShiftMetrics).mockResolvedValueOnce({
+      currency: 'EUR', sales: 0, covers: 0, avg_per_cover: null, avg_ticket_minutes: null,
+      voids_today: { count: 0, total_void_value: 0, void_pct_gross: 0, business_date: '2026-01-01', currency_breakdown: [] },
+    });
+    render(<ServicePage />);
+    expect(await screen.findByRole('link', {name: /Voids today/})).toHaveTextContent('EUR 0');
+  });
+
   it('renders the service page', async () => {
     render(<ServicePage />);
     await waitFor(() => {

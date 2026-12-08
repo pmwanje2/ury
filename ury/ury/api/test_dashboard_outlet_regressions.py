@@ -144,7 +144,8 @@ class TestOutletRegressions(TestCase):
             with patch.object(line, "dashboard_scope", side_effect=[self.scope, self.scope._replace(tier="ops")]):
                 endpoint()
                 endpoint()
-            manager, operational = self.cache.get_value.call_args_list[-2:]
+            manager, operational = [call for call in self.cache.get_value.call_args_list
+                                    if call.args[0].startswith("ury_dashboard_")][-2:]
             self.assertNotEqual(manager, operational)
 
     def test_cashier_without_active_till_retains_both_authorized_tills(self):
@@ -194,3 +195,62 @@ class TestOutletRegressions(TestCase):
             query, params = call.args
             self.assertNotIn("CURRENT_DATE", query.upper())
             self.assertIn("2031-02-01", params.values())
+
+    def test_catalog_scope_checks_branch_and_inferred_owner_grants(self):
+        with patch.object(dash, "branch_owner", return_value="A"), patch("frappe.has_permission", return_value=True):
+            self.roles.return_value = ["System Manager"]
+            for field in ("Company", "Branch"):
+                with self.subTest(field=field), patch("frappe.permissions.get_user_permissions",
+                        return_value={field: [{"doc": "Other"}]}), self.assertRaises(frappe.PermissionError):
+                    dash._validate_comparable_history_access("East", None)
+
+    def test_billing_scope_includes_branch_membership_and_prefers_active(self):
+        self.roles.return_value = ["URY Cashier"]
+        tills = [frappe._dict(pos_profile=name, branch="East", company="A") for name in ("Listed", "Branch till")]
+        self.rows.side_effect = lambda dt, **kw: ["Listed"] if dt == "POS Profile User" else []
+        with patch("ury.ury_pos.outlet_context.get_authorized_outlets", return_value=tills), patch.object(
+            dash, "_can_bill", return_value=True
+        ), patch.object(dash, "_outlet_scope", side_effect=dash.DashboardScope):
+            for active, expected in ((None, ("Branch till", "Listed")), (tills[1], "Branch till")):
+                with self.subTest(active=active):
+                    self.billing.return_value = active
+                    self.assertEqual(dash.dashboard_scope().pos_profiles, expected)
+            self.billing.return_value = None
+            with patch("frappe.permissions.get_user_permissions", return_value={"POS Profile": [{"doc": "Listed"}]}):
+                self.assertEqual(dash.dashboard_scope().pos_profiles, "Listed")
+
+    def test_profile_only_waiter_uses_common_branch(self):
+        self.roles.return_value = ["URY Waiter"]
+        names = ["East A", "East B"]
+        tills = [frappe._dict(name=n, pos_profile=n, branch="East", company="A") for n in names]
+        self.rows.side_effect = lambda dt, **kw: {"POS Profile User": names, "POS Profile": tills,
+                                                  "Branch": [frappe._dict(name="East", company="A")]}[dt]
+        with patch.object(dash, "getBranch", side_effect=frappe.ValidationError), patch(
+            "ury.ury_pos.outlet_context.resolve_active_pos_profile", return_value=None
+        ), patch("ury.ury_pos.outlet_context.get_authorized_outlets", return_value=tills):
+            scope = dash.dashboard_scope()
+        self.assertEqual((scope.branch, scope.pos_profiles), ("East", tuple(names)))
+
+    def test_active_cashiers_respect_candidate_grants(self):
+        candidates = [frappe._dict(user=user, branch="East", company="A", pos_profile="Till",
+                                   outlets=1, members=4) for user in ("ok", "Branch", "Company", "POS Profile")]
+        self.sql.side_effect = [candidates, []]
+        with patch("ury.ury_pos.outlet_context._get_user_permissions_safe",
+                   side_effect=lambda user, **kw: {} if user == "ok" else {user: [{"doc": "Other"}]}):
+            self.assertEqual(legacy._outlet_counts(self.scope)["active_cashiers"], 1)
+
+    def test_service_panels_follow_only_their_branch_versions(self):
+        versions = {}
+        self.cache.get_value.side_effect = lambda key, **kw: versions.get(key)
+        west = dash.DashboardScope("mgr", "West", "A", None, (("West", "A"),))
+        scopes = [self.scope, self.scope._replace(tier="ops"), west, dash.DashboardScope("mgr", None, None)]
+        def panel_keys():
+            keys = []
+            for scope in scopes:
+                with patch.object(line, "dashboard_scope", return_value=scope), patch("frappe.get_all", return_value=[]):
+                    line.get_service_line()
+                keys.append(self.cache.set_value.call_args.args[0])
+            return keys
+        before = panel_keys()
+        versions.update({"ury:service_line:ver:East": "changed", "ury:service_line:all_version": "changed"})
+        self.assertEqual([a != b for a, b in zip(before, panel_keys())], [True, True, False, True])
