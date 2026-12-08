@@ -134,7 +134,7 @@ def get_dashboard_charts(branch=None, company=None):
 		charts[key] = frappe.db.sql(
 			f"""SELECT {dimension} AS `{label}`, inv.currency, {metrics}
 			    FROM `tabPOS Invoice` inv {join}
-			    WHERE inv.docstatus = 1 AND inv.status IN ('Paid', 'Consolidated')
+			    WHERE inv.docstatus = 1
 			    AND inv.posting_date {period}
 			    {where} GROUP BY {dimension}, inv.currency ORDER BY {order}""", params, as_dict=True,
 		)

@@ -23,7 +23,15 @@ def _row_value(row, field, default=None):
 	return getattr(row, field, default)
 
 
-def _validate_comparable_history_access(branch, company):
+_DASHBOARD_SOURCES = (
+	"Branch", "Company", "POS Profile", "POS Invoice", "POS Opening Entry", "URY KOT",
+	"URY KOT Error Log", "URY KOT Execution", "URY Table", "Work Order",
+	"URY Production Unit", "URY Item Production Configuration",
+)
+_HISTORY_SOURCES = ("POS Invoice", "POS Invoice Item", "URY Order")
+
+
+def _validate_comparable_history_access(branch, company, sources=_HISTORY_SOURCES):
 	if not frappe.has_permission("POS Invoice", "read"):
 		frappe.throw(_("Not permitted to read POS Invoice history"), frappe.PermissionError)
 
@@ -40,8 +48,8 @@ def _validate_comparable_history_access(branch, company):
 		from frappe.permissions import get_user_permissions
 
 		permissions = get_user_permissions(frappe.session.user)
-		_permitted_scope(branch, permissions.get("Branch"))
-		_permitted_scope(branch_company, permissions.get("Company"))
+		_permitted_scope(branch, permissions.get("Branch"), sources)
+		_permitted_scope(branch_company, permissions.get("Company"), sources)
 	return branch_company
 
 
@@ -66,7 +74,7 @@ def get_comparable_weekday_history(plan_date, branch, company=None, items=None):
 		from frappe.permissions import get_user_permissions
 
 		permissions = get_user_permissions(frappe.session.user)
-		profiles = _permitted_scope(None, permissions.get("POS Profile"))
+		profiles = _permitted_scope(None, permissions.get("POS Profile"), _HISTORY_SOURCES)
 		if profiles:
 			item_filter += _scope_sql("pi.pos_profile", "pos_profile", profiles)
 			params["pos_profile"] = profiles
@@ -206,7 +214,7 @@ def search_branch_items(branch, company=None, query="", limit=25):
 	if not branch:
 		frappe.throw("branch is required", frappe.ValidationError)
 
-	company = _validate_comparable_history_access(branch, company)
+	company = _validate_comparable_history_access(branch, company, _DASHBOARD_SOURCES)
 
 	# Cap limit server-side to prevent abuse; fall back to the default on
 	# non-numeric input and clamp negatives so a bad value can't slip through.
@@ -240,6 +248,12 @@ def search_branch_items(branch, company=None, query="", limit=25):
 	from ury.ury.api.ury_production_settings import require_active_menu_for_planning
 
 	if require_active_menu_for_planning() and branch_item_codes:
+		if frappe.session.user != "Administrator":
+			from frappe.permissions import get_user_permissions
+
+			permissions = get_user_permissions(frappe.session.user)
+			_permitted_scope(branch, permissions.get("Branch"), ("URY Menu",))
+			_permitted_scope(company, permissions.get("Company"), ("URY Menu",))
 		menus = frappe.get_all("URY Menu", filters={"branch": branch, "enabled": 1}, pluck="name")
 		on_menu = set(
 			frappe.get_all(
@@ -334,17 +348,13 @@ def _scope_values(values):
 	return values[0] if len(values) == 1 else tuple(values)
 
 
-def _permitted_scope(requested, rules):
+def _permitted_scope(requested, rules, sources=_DASHBOARD_SOURCES):
 	if not rules:
 		return requested
 	# A dashboard combines several doctypes. Keep the intersection of the
 	# effective grants on its sources, including general grants at each source.
 	limits = []
-	for target in (
-		"Branch", "Company", "POS Profile", "POS Invoice", "POS Opening Entry", "URY KOT",
-		"URY KOT Error Log", "URY KOT Execution", "URY Table", "Work Order",
-		"URY Production Unit", "URY Item Production Configuration", "URY Menu",
-	):
+	for target in sources:
 		relevant = {r["doc"] for r in rules if not r.get("applicable_for") or r["applicable_for"] == target}
 		if relevant:
 			limits.append(relevant)
@@ -475,7 +485,7 @@ def _outlet_scope(tier, branch, company, profiles):
 	return DashboardScope(tier, branches, companies, profiles, pairs)
 
 
-def dashboard_scope(branch=None, company=None, *, managers_only=False):
+def dashboard_scope(branch=None, company=None, *, managers_only=False, branch_sources=_DASHBOARD_SOURCES):
 	from frappe.permissions import get_user_permissions
 
 	for value in (branch, company):
@@ -543,7 +553,7 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False):
 		branch = assigned
 
 	permissions = get_user_permissions(user)
-	branch = _permitted_scope(branch, permissions.get("Branch"))
+	branch = _permitted_scope(branch, permissions.get("Branch"), branch_sources)
 	company = _permitted_scope(company, permissions.get("Company"))
 	profile = _permitted_scope(profile, permissions.get("POS Profile"))
 	return _outlet_scope("mgr" if financial else "ops", branch, company, profile)
@@ -929,7 +939,10 @@ def get_department_activity(branch=None, company=None):
 	Quantities across departments can mix stock UOMs when summed (same
 	precedent as `get_completed_work_orders`'s `total_qty_produced`).
 	"""
-	scope = dashboard_scope(branch, company, managers_only=True)
+	scope = dashboard_scope(
+		branch, company, managers_only=True,
+		branch_sources=(*_DASHBOARD_SOURCES, "URY Production Department", "URY Sales Plan"),
+	)
 	branch, company = scope.branch, scope.company
 	cache_key = f"ury_dashboard_department_activity:v5:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
