@@ -25,7 +25,7 @@ class TestGetServiceLine(FrappeTestCase):
         result = get_service_line(branch="URY Branch")
 
         self.assertEqual(result, cached_data)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_service_line:'URY Branch':'A':None:(('URY Branch', 'A'),)")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_service_line:mgr:'URY Branch':'A':None:(('URY Branch', 'A'),)")
 
     @patch("ury.ury.api.ury_service_line.frappe.cache")
     @patch("ury.ury.api.ury_service_line.frappe.get_all")
@@ -346,6 +346,7 @@ class TestGetRunningLow(FrappeTestCase):
             frappe._dict({
                 "item_code": "ITEM3",
                 "item_name": "Item Three",
+                "sell_rate": 5,
                 "qty_sold": 20,
             })
         ]

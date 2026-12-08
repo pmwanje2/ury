@@ -57,9 +57,7 @@ class TestGetDashboardSummary(DashboardQueryTestCase):
                 "occupied_tables",
                 "total_tables",
                 "avg_order_value",
-                "active_cashiers",
                 "pending_kitchen_orders",
-                "total_menu_items",
                 "currency",
                 "currency_breakdown",
             }
@@ -147,7 +145,7 @@ class TestGetDashboardSummary(DashboardQueryTestCase):
             result = get_dashboard_summary()
 
             self.assertEqual(result["total_tables"], 0)
-            self.assertEqual(result["total_menu_items"], 100)
+            self.assertNotIn("total_menu_items", result)
 
     def test_summary_handles_missing_item_doctype(self):
         """Summary returns 0 for item count when Item DocType doesn't exist."""
@@ -176,10 +174,10 @@ class TestGetDashboardSummary(DashboardQueryTestCase):
             result = get_dashboard_summary()
 
             self.assertEqual(result["total_tables"], 8)
-            self.assertEqual(result["total_menu_items"], 0)
+            self.assertNotIn("total_menu_items", result)
 
-    def test_summary_counts_active_users(self):
-        """Summary counts enabled User records."""
+    def test_summary_omits_unscoped_users(self):
+        """A site-wide enabled-user count cannot establish cashier membership."""
         with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
@@ -201,7 +199,7 @@ class TestGetDashboardSummary(DashboardQueryTestCase):
 
             result = get_dashboard_summary()
 
-            self.assertEqual(result["active_cashiers"], 3)
+            self.assertNotIn("active_cashiers", result)
 
     def test_summary_with_branch_parameter_accepted(self):
         """Summary forwards branch to get_dashboard_stats."""

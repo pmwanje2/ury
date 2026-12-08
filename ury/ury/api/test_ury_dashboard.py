@@ -24,6 +24,9 @@ from ury.ury.api.dashboard import get_dashboard_summary, get_recent_transactions
 class TestDashboardVisibility(TestCase):
     def setUp(self):
         mock_branch_companies(self, {"West": "A", "South": "B"})
+        read_outlet = frappe.db.get_all
+        self.enterContext(patch("frappe.db.get_all", side_effect=lambda dt, **kw:
+            [] if dt == "POS Profile User" else read_outlet(dt, **kw)))
         self.session = self.enterContext(patch("frappe.session", frappe._dict(user="staff")))
         self.roles = self.enterContext(patch("frappe.get_roles", return_value=[]))
         self.grants = self.enterContext(patch("frappe.permissions.get_user_permissions", return_value={}))
@@ -130,7 +133,10 @@ class TestDashboardVisibility(TestCase):
         self.roles.return_value = ["Weekend Operator"]
         self.outlet.return_value = {"branch": "West", "pos_profile": "West Till"}
         profile = frappe._dict(role_allowed_for_billing=[frappe._dict(role="Weekend Operator")])
-        with patch("frappe.get_cached_doc", return_value=profile):
+        with patch("frappe.get_cached_doc", return_value=profile), patch("frappe.db.get_all", side_effect=lambda dt, **kw:
+            [frappe._dict(name="West Till", branch="West", company="A")] if dt == "POS Profile" else
+            ([frappe._dict(name="West", company="A")] if dt == "Branch" else [])
+        ):
             self.assertTrue(get_dashboard_stats("West")["figures_hidden"])
             with self.assertRaises(frappe.PermissionError):
                 get_dashboard_stats("East")
@@ -809,7 +815,7 @@ class TestDashboardScopedRows(TestCase):
         for dt in ("Branch", "POS Profile", "POS Opening Entry", "POS Invoice", "URY KOT",
                    "URY Table", "URY KOT Error Log", "URY Report Settings", "Work Order",
                    "URY Item Production Configuration", "URY KOT Execution", "URY Production Unit",
-                   "URY Production Department", "URY Restaurant", "Item", "POS Invoice Item", "Bin"):
+                   "Production Plan", "URY Sales Plan", "URY Production Department", "URY Restaurant", "Item", "POS Invoice Item", "Bin"):
             self.cursor.execute(f"SHOW COLUMNS FROM `tab{dt}`")
             columns = ", ".join(f"`{row[0]}` {row[1]}" for row in self.cursor.fetchall())
             self.cursor.execute(f"CREATE TEMPORARY TABLE `tab{dt}` ({columns})")
@@ -818,6 +824,8 @@ class TestDashboardScopedRows(TestCase):
             self.insert("Branch", branch, company=company)
 
     def insert(self, doctype, name, **values):
+        if doctype == "POS Profile":
+            values.setdefault("disabled", 0)
         columns = ", ".join(f"`{field}`" for field in ("name", *values))
         placeholders = ", ".join(["%s"] * (1 + len(values)))
         self.cursor.execute(f"INSERT INTO `tab{doctype}` ({columns}) VALUES ({placeholders})",
@@ -870,7 +878,9 @@ class TestDashboardScopedRows(TestCase):
             self.insert("URY Production Unit", company, branch=branch, department=department)
             self.insert("URY Item Production Configuration", company, branch=branch, department=department,
                         production_unit=company, item="Tea", active=1)
-        self.insert("Work Order", "WO-A", company="A", production_item="Tea", docstatus=1,
+        self.insert("URY Sales Plan", "Plan", branch="West", company="A")
+        self.insert("Production Plan", "PP", custom_ury_sales_plan="Plan", company="A")
+        self.insert("Work Order", "WO-A", production_plan="PP", company="A", production_item="Tea", docstatus=1,
                     status="Completed", produced_qty=3, actual_end_date="2026-01-16 01:00")
         rows = get_department_activity(company="A")["rows"]
         self.assertEqual([(r["department"], r["qty_produced"]) for r in rows], [("A Kitchen", 3)])
@@ -907,6 +917,7 @@ class TestDashboardScopedRows(TestCase):
         self.assertEqual(metrics["currency_breakdown"], [])
 
     def test_till_grant_limits_recent_transactions_before_limiting_rows(self):
+        self.insert("POS Profile", "Till A", branch="West", company="A")
         self.invoice("allowed", pos_profile="Till A")
         self.invoice("newer", pos_profile="Till B", creation="2026-01-16 01:30")
         self.grants.return_value["POS Profile"] = [{"doc": "Till A", "applicable_for": "POS Invoice"}]
@@ -914,6 +925,7 @@ class TestDashboardScopedRows(TestCase):
 
     def test_till_grant_limits_cached_invoice_aggregates(self):
         for till, amount in [("Till A", 40), ("Till B", 60)]:
+            self.insert("POS Profile", till, branch="West", company="A")
             self.invoice(till, pos_profile=till, grand_total=amount)
             self.invoice(till + " previous", pos_profile=till, grand_total=amount, posting_date="2026-01-09")
             self.invoice(till + " cancelled", pos_profile=till, docstatus=2)
@@ -978,6 +990,7 @@ class TestDashboardScopedRows(TestCase):
 
         self.grants.return_value["POS Profile"] = [{"doc": "Till A", "applicable_for": "POS Invoice"}]
         for till, amount in [("Till A", 40), ("Till B", 200)]:
+            self.insert("POS Profile", till, branch="West", company="A")
             self.invoice(till, pos_profile=till, grand_total=amount)
         with self.subTest(endpoint="transactions"):
             self.assertEqual([r.name for r in legacy.get_recent_transactions("West")], ["Till A"])

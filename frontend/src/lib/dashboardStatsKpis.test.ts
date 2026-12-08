@@ -86,3 +86,19 @@ describe('summaryToDashboardStats', () => {
     });
   });
 });
+
+it('preserves hidden figures across the summary request and KPI adapter', async () => {
+  const { call } = await import('@ury/core');
+  const { dashboardService } = await import('../services/dashboard');
+  const get = vi.spyOn(call, 'get').mockResolvedValue({ message: {
+    figures_hidden: true, occupied_tables: 2, total_tables: 5,
+  } });
+  try {
+    const stats = summaryToDashboardStats(await dashboardService.getSummary());
+    expect(stats).toMatchObject({ figures_hidden: true, active_tables: 2 });
+    expect(stats).not.toHaveProperty('orders_today');
+    expect(buildDashboardStatsKpiItems(stats)).toHaveLength(1);
+  } finally {
+    get.mockRestore();
+  }
+});

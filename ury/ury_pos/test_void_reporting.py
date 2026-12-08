@@ -55,7 +55,8 @@ class TestVoidReporting(unittest.TestCase):
                          ("2026-01-01", "manager", 2, 40))
 
     def test_scoped_report_filters_before_pagination(self):
-        from ury.ury.report_api import sales, void_reporting
+        from ury.ury.report_api import sales
+        void_reporting = importlib.import_module("ury.ury.report_api.void_reporting")
         events = [dict(invoice="A", requested_by=user, approved_by="M", reason_code="R",
                        void_type="Item Void", voided_amount=value, item_name="Soup", qty_before=2, qty_after=1)
                   for user, value in [("Alice", 5), ("Bob", 10), ("Alice", 20)]]
@@ -71,7 +72,8 @@ class TestVoidReporting(unittest.TestCase):
         self.assertFalse(result["rows"][0]["reconstructed"])
 
     def test_close_checklist_includes_nonblocking_reviews_with_no_events(self):
-        from ury.ury.report_api import day_close, void_reporting
+        from ury.ury.report_api import day_close
+        void_reporting = importlib.import_module("ury.ury.report_api.void_reporting")
         void_events = importlib.import_module("ury.ury_pos.void_events")
         with patch.object(day_close, "require_manager"), \
              patch.object(void_events, "audit_access", return_value=True), \
@@ -109,7 +111,8 @@ class TestVoidReporting(unittest.TestCase):
         # Prime both visibility tiers. Advisory data belongs only to eligible
         # viewers and must never be written back into either cached payload.
         self.enterContext(patch.object(self.h.frappe.db, "get_all", create=True,
-                                     return_value=[SimpleNamespace(name="West", company="A")]))
+                                     side_effect=lambda dt, **kw: [SimpleNamespace(name="West", company="A")] if dt == "Branch" else []))
+        self.enterContext(patch.object(dashboard, "_billing_outlet", return_value=None))
         cached = {"ury_dashboard_shift_metrics:v2:mgr:'West':'A':None:(('West', 'A'),)": {"sales": 500},
                   "ury_dashboard_shift_metrics:v2:ops:'West':'A':None:(('West', 'A'),)": {"covers": 8}}
         cache = self.enterContext(patch.object(dashboard.frappe, "cache", create=True))
