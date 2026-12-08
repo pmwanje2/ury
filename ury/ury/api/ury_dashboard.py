@@ -28,7 +28,7 @@ _DASHBOARD_SOURCES = (
 	"URY KOT Error Log", "URY KOT Execution", "URY Table", "Work Order",
 	"URY Production Unit", "URY Item Production Configuration",
 )
-_HISTORY_SOURCES = ("POS Invoice", "POS Invoice Item", "Branch", "URY Restaurant", "POS Profile")
+_HISTORY_SOURCES = ("POS Invoice", "POS Invoice Item", "Branch", "POS Profile")
 _CATALOG_SOURCES = ("Branch", "URY Restaurant", "POS Profile", "Item", "URY Item Production Configuration")
 _DEPARTMENT_SOURCES = (
 	"Branch", "URY Restaurant", "POS Profile", "URY KOT", "URY KOT Execution", "URY Production Unit",
@@ -41,7 +41,8 @@ def _validate_comparable_history_access(branch, company, sources=_HISTORY_SOURCE
 	if not frappe.has_permission("POS Invoice", "read"):
 		frappe.throw(_("Not permitted to read POS Invoice history"), frappe.PermissionError)
 
-	branch_company = branch_owner(branch)
+	sources = set(sources)
+	branch_company = branch_owner(branch, consulted_sources=sources)
 	if not branch_company:
 		frappe.throw(_("Branch company is required for comparable history"), frappe.PermissionError)
 
@@ -56,7 +57,7 @@ def _validate_comparable_history_access(branch, company, sources=_HISTORY_SOURCE
 		permissions = get_user_permissions(frappe.session.user)
 		_permitted_scope(branch, permissions.get("Branch"), sources)
 		_permitted_scope(branch_company, permissions.get("Company"), sources)
-	return branch_company
+	return branch_company, sources
 
 
 @frappe.whitelist(methods=["GET"])
@@ -71,7 +72,7 @@ def get_comparable_weekday_history(plan_date, branch, company=None, items=None):
 	if not plan_date or not branch:
 		frappe.throw("plan_date and branch are required", frappe.ValidationError)
 
-	company = _validate_comparable_history_access(branch, company)
+	company, sources = _validate_comparable_history_access(branch, company)
 
 	item_codes = frappe.parse_json(items) if isinstance(items, str) else (items or [])
 	params = {"plan_date": plan_date, "branch": branch, "company": company}
@@ -80,7 +81,7 @@ def get_comparable_weekday_history(plan_date, branch, company=None, items=None):
 		from frappe.permissions import get_user_permissions
 
 		permissions = get_user_permissions(frappe.session.user)
-		profiles = _permitted_scope(None, permissions.get("POS Profile"), _HISTORY_SOURCES)
+		profiles = _permitted_scope(None, permissions.get("POS Profile"), sources)
 		if profiles:
 			item_filter += _scope_sql("pi.pos_profile", "pos_profile", profiles)
 			params["pos_profile"] = profiles
@@ -93,8 +94,17 @@ def get_comparable_weekday_history(plan_date, branch, company=None, items=None):
 		SELECT
 			pii.item_code,
 			pi.posting_date,
+			MIN(pii.quantity_uom) AS min_uom,
+			MAX(pii.quantity_uom) AS max_uom,
 			SUM(CASE WHEN pi.is_return = 1 THEN -ABS(pii.qty) ELSE pii.qty END) AS net_qty
-		FROM `tabPOS Invoice Item` pii
+		FROM (
+			SELECT parent, item_code,
+				CASE WHEN NULLIF(stock_uom, '') IS NOT NULL AND stock_qty IS NOT NULL
+					THEN stock_qty ELSE qty END AS qty,
+				CASE WHEN NULLIF(stock_uom, '') IS NOT NULL AND stock_qty IS NOT NULL
+					THEN stock_uom ELSE COALESCE(uom, '') END AS quantity_uom
+			FROM `tabPOS Invoice Item`
+		) pii
 		INNER JOIN `tabPOS Invoice` pi ON pi.name = pii.parent
 		WHERE pi.docstatus = 1
 			AND pi.status IN ('Consolidated', 'Paid')
@@ -129,18 +139,19 @@ def _wrap_comparable_weekday_history(plan_date, branch, company, rows):
 
 		entry = items_by_code.setdefault(
 			item_code,
-			{"item_code": item_code, "total_qty": 0, "history": []},
+			{"item_code": item_code, "total_qty": 0, "history": [], "units": set()},
 		)
+		entry["units"].update((_row_value(row, "min_uom"), _row_value(row, "max_uom")))
 		entry["total_qty"] += net_qty
 		entry["history"].append({"date": str(posting_date), "qty": net_qty})
 
 	item_codes = list(items_by_code.keys())
 	item_meta = {}
-	if item_codes and visible_outlet_pairs(((branch, company),), ("Item",)):
+	if item_codes and frappe.has_permission("Item", "read") and visible_outlet_pairs(((branch, company),), ("Item",)):
 		for meta in frappe.db.get_all(
 			"Item",
 			filters={"item_code": ["in", item_codes]},
-			fields=["item_code", "item_name", "stock_uom"],
+			fields=["item_code", "item_name"],
 		):
 			item_meta[meta["item_code"]] = meta
 
@@ -169,7 +180,7 @@ def _wrap_comparable_weekday_history(plan_date, branch, company, rows):
 		items.append({
 			"item_code": item_code,
 			"item_name": meta.get("item_name") or item_code,
-			"stock_uom": meta.get("stock_uom") or "Nos",
+			"stock_uom": (next(iter(entry["units"])) or "") if len(entry["units"]) == 1 else "",
 			"department": config.get("department"),
 			"production_unit": config.get("production_unit"),
 			"production_policy": config.get("production_policy"),
@@ -220,7 +231,7 @@ def search_branch_items(branch, company=None, query="", limit=25):
 	if not branch:
 		frappe.throw("branch is required", frappe.ValidationError)
 
-	company = _validate_comparable_history_access(branch, company, _CATALOG_SOURCES)
+	company, _sources = _validate_comparable_history_access(branch, company, _CATALOG_SOURCES)
 
 	# Cap limit server-side to prevent abuse; fall back to the default on
 	# non-numeric input and clamp negatives so a bad value can't slip through.
