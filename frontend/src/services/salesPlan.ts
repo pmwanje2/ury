@@ -116,7 +116,7 @@ export const normalizeHistoryResponse = (payload: unknown): ComparableHistoryRes
     items: items.map((item: any) => ({
       item_code: String(item.item_code || ''),
       item_name: item.item_name || item.item_code || '',
-      stock_uom: item.stock_uom || 'Nos',
+      stock_uom: item.stock_uom ?? 'Nos',
       department: item.department || 'Ungrouped',
       production_unit: item.production_unit || 'Unassigned',
       production_policy: item.production_policy,
