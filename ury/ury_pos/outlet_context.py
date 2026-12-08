@@ -318,14 +318,24 @@ def get_profile_active_shift(pos_profile: str, user: str | None = None) -> dict[
 
 def outlet_permission_limits(user, *, strict=True):
     permissions = _get_user_permissions_safe(user, strict=strict)
-    return tuple(
-        {row["doc"] for row in permissions.get(field) or [] if isinstance(row.get("doc"), str) and row["doc"]}
-        for field in ("Company", "Branch", "POS Profile")
-    )
+    limits = []
+    for field in ("Company", "Branch", "POS Profile"):
+        rules = permissions.get(field) or []
+        by_doctype = []
+        for target in ("POS Invoice", "POS Opening Entry", "POS Profile"):
+            allowed = {
+                row["doc"] for row in rules
+                if isinstance(row.get("doc"), str) and row["doc"] and row.get("applicable_for") in (None, "", target)
+            }
+            if allowed:
+                by_doctype.append(allowed)
+        # None is unrestricted. A disjoint intersection permits no outlets.
+        limits.append(set.intersection(*by_doctype) if by_doctype else None)
+    return tuple(limits)
 
 
 def outlet_permitted(limits, company, branch, profile):
-    return all(not allowed or value in allowed for allowed, value in zip(limits, (company, branch, profile)))
+    return all(allowed is None or value in allowed for allowed, value in zip(limits, (company, branch, profile)))
 
 
 def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None = None, strict: bool = False) -> list[dict[str, Any]]:

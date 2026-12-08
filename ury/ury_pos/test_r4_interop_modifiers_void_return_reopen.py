@@ -29,6 +29,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from ury.ury.tests.transaction_callbacks import install_transaction_callbacks
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -747,6 +749,8 @@ class InteropHarness:
         fw.new_doc = _new_doc
         fw.get_all = _get_all
         fw.cache = lambda: SimpleNamespace(get_value=lambda *a, **k: None, set_value=lambda *a, **k: None, delete_value=lambda *a, **k: None)
+        fw.local = SimpleNamespace()
+        install_transaction_callbacks(fw)
         return fw
 
 

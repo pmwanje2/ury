@@ -26,7 +26,7 @@ class ModuleRecordsCases:
         self.framework.get_meta.return_value.has_field.side_effect = lambda field: field == "branch"
         self.framework.get_all.side_effect = self.read_unrestricted_rows
         self.framework.get_list.side_effect = self.read_permitted_rows
-        self.enterContext(patch.object(self.module, "frappe", self.framework))
+        self.enterContext(patch.object(dashboard, "frappe", self.framework))
         self.read_allowed = True
         self.rows = [frappe._dict(name="Visible", branch="Allowed", secret="private")]
 

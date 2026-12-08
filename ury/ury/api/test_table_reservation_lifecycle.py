@@ -23,6 +23,8 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+from ury.ury.tests.transaction_callbacks import install_transaction_callbacks
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -563,6 +565,7 @@ def _framework(site):
         set_value=site.set_value, sql=site.sql, has_column=lambda doctype, column: True,
         commit=lambda: None, rollback=lambda: None,
     )
+    install_transaction_callbacks(fr)
     return fr
 
 

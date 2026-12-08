@@ -52,10 +52,10 @@ def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False, p
         if existing:
             allowed.intersection_update([existing] if isinstance(existing, str) else existing[1])
         if not allowed:
-            return [], [], 0
+            return [], [], {} if currency_totals else 0
         scope["pos_profile"] = ["in", sorted(allowed)]
     if not scope["branch"][1]:
-        return [], [], 0
+        return [], [], {} if currency_totals else 0
     dates = ["between", [start, end]]
     event_filters = dict(scope, business_date=dates)
     header_scope = dict(scope)

@@ -343,7 +343,7 @@ def _permitted_scope(requested, rules):
 	for target in (
 		"Branch", "Company", "POS Profile", "POS Invoice", "POS Opening Entry", "URY KOT",
 		"URY KOT Error Log", "URY KOT Execution", "URY Table", "Work Order",
-		"URY Production Unit", "URY Item Production Configuration",
+		"URY Production Unit", "URY Item Production Configuration", "URY Menu",
 	):
 		relevant = {r["doc"] for r in rules if not r.get("applicable_for") or r["applicable_for"] == target}
 		if relevant:

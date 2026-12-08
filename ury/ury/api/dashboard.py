@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import frappe
 
 from ury.ury_pos.outlet_context import outlet_permission_limits, outlet_permitted
@@ -127,13 +129,24 @@ def get_dashboard_charts(branch=None, company=None):
 	charts = {}
 	for key, dimension, label, metrics, join in series:
 		order = "total_qty DESC, item_name LIMIT 10" if key == "top_items" else f"{dimension}, inv.currency"
+		period = ("BETWEEN %(site_day)s - INTERVAL 6 DAY AND %(site_day)s"
+		          if key == "sales_trend" else "= %(site_day)s")
 		charts[key] = frappe.db.sql(
 			f"""SELECT {dimension} AS `{label}`, inv.currency, {metrics}
 			    FROM `tabPOS Invoice` inv {join}
 			    WHERE inv.docstatus = 1 AND inv.status IN ('Paid', 'Consolidated')
-			    AND inv.posting_date BETWEEN %(site_day)s - INTERVAL 29 DAY AND %(site_day)s
+			    AND inv.posting_date {period}
 			    {where} GROUP BY {dimension}, inv.currency ORDER BY {order}""", params, as_dict=True,
 		)
+	trend = charts["sales_trend"]
+	rows = {(str(row["date"]), row["currency"]): row for row in trend}
+	currencies = sorted({row["currency"] for row in trend}, key=lambda code: code or "") or [None]
+	end = frappe.utils.getdate(params["site_day"])
+	charts["sales_trend"] = []
+	for offset in range(6, -1, -1):
+		day = str(end - timedelta(days=offset))
+		for currency in currencies:
+			charts["sales_trend"].append(rows.get((day, currency), {"date": day, "currency": currency, "sales": 0}))
 	return charts
 
 
