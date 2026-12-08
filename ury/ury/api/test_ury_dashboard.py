@@ -42,6 +42,17 @@ class TestDashboardVisibility(TestCase):
             frappe._dict(currency="USD", total_invoices=4, grand_total=100)
         ]))
 
+    def assign_cashier_till(self):
+        self.enterContext(patch("ury.ury_pos.outlet_context.get_authorized_outlets",
+                                return_value=[{"pos_profile": "West Till"}]))
+        self.enterContext(patch("frappe.get_cached_doc", return_value=frappe._dict(
+            role_allowed_for_billing=[frappe._dict(role="URY Cashier")], applicable_for_users=[]
+        )))
+        read_rows = frappe.db.get_all
+        self.enterContext(patch("frappe.db.get_all", side_effect=lambda dt, **kw:
+            [frappe._dict(name="West Till", branch="West", company="A")]
+            if dt == "POS Profile" else read_rows(dt, **kw)))
+
     def test_global_finance_roles_obey_user_permissions_before_cached_stats(self):
         for role in ["URY Admin", "Accounts Manager", "System Manager"]:
             self.roles.return_value = [role]
@@ -93,6 +104,7 @@ class TestDashboardVisibility(TestCase):
         self.cache.get_value.assert_not_called()
 
     def test_attention_scopes_error_logs_and_opening_profiles(self):
+        self.assign_cashier_till()
         self.roles.return_value = ["URY Cashier"]
         self.sql.return_value = []
         def select(doctype, **kwargs):
@@ -154,6 +166,7 @@ class TestDashboardVisibility(TestCase):
         self.cache.get_value.assert_not_called()
 
     def test_warm_manager_cache_is_isolated_from_operational_roles(self):
+        self.assign_cashier_till()
         for role in ["URY Manager", "URY Admin", "Accounts Manager", "System Manager"]:
             self.roles.return_value = [role]
             stats = get_dashboard_stats("West")
@@ -181,6 +194,7 @@ class TestDashboardVisibility(TestCase):
         self.cache.get_value.assert_not_called()
 
     def test_shared_shift_and_baseline_preserve_operational_metrics(self):
+        self.assign_cashier_till()
         self.roles.return_value = ["URY Cashier"]
         self.sql.side_effect = [[frappe._dict(covers=8)], [frappe._dict(avg_ticket_minutes=3)],
                                 [frappe._dict(covers=6)]]
@@ -837,6 +851,42 @@ class TestDashboardScopedRows(TestCase):
                       no_of_pax=2, grand_total=40)
         self.insert("POS Invoice", name, **{**values, **overrides})
 
+    def test_hourly_chart_returns_zero_padded_clock_labels(self):
+        from ury.ury.api.dashboard import get_dashboard_charts
+        self.cursor.execute("SELECT CURRENT_DATE")
+        day = str(self.cursor.fetchone()[0])
+        self.invoice("Morning", posting_date=day, posting_time="09:42:00")
+        self.invoice("Afternoon", posting_date=day, posting_time="14:07:00")
+        with patch("frappe.utils.today", return_value=day):
+            chart = get_dashboard_charts()
+        self.assertEqual([row.hour for row in chart["hourly_sales"]], ["09:00", "14:00"])
+
+    def test_summary_counts_only_eligible_members_of_scoped_tills_and_menus(self):
+        for dt in ("POS Profile User", "User", "Has Role", "Role Permitted", "URY Menu", "URY Menu Item"):
+            self.cursor.execute(f"SHOW COLUMNS FROM `tab{dt}`")
+            columns = ", ".join(f"`{row[0]}` {row[1]}" for row in self.cursor.fetchall())
+            self.cursor.execute(f"CREATE TEMPORARY TABLE `tab{dt}` ({columns})")
+            self.addCleanup(self.cursor.execute, f"DROP TEMPORARY TABLE `tab{dt}`")
+        for till, branch in (("Main", "West"), ("Other", "North")):
+            self.insert("POS Profile", till, branch=branch, company="A")
+            self.insert("Role Permitted", till, parent=till, parenttype="POS Profile",
+                        parentfield="role_allowed_for_billing", role="Cashier")
+            self.insert("URY Menu", till, enabled=1, branch=branch)
+        for user, till, role, enabled in (("First", "Main", "Cashier", 1), ("Second", "Other", "Cashier", 1),
+                                         ("Third", "Main", "Cashier", 0), ("Fourth", "Main", "Waiter", 1)):
+            self.insert("User", user, enabled=enabled)
+            self.insert("Has Role", user, parent=user, parenttype="User", parentfield="roles", role=role)
+            self.insert("POS Profile User", user, parent=till, parenttype="POS Profile",
+                        parentfield="applicable_for_users", user=user)
+        for item, menu, disabled in (("Tea", "Main", 0), ("Coffee", "Main", 0), ("Latte", "Main", 1),
+                                     ("Cake", "Other", 0)):
+            self.insert("Item", item, disabled=0, is_sales_item=1)
+            self.insert("URY Menu Item", item, parenttype="URY Menu", parentfield="items",
+                        parent=menu, item=item, disabled=disabled)
+        with patch("ury.ury.api.dashboard.dashboard_stats_for_scope", return_value={"total_tables": 2}):
+            summary = get_dashboard_summary()
+        self.assertEqual((summary.get("active_cashiers"), summary.get("total_menu_items")), (1, 2))
+
     def test_company_filters_paid_pending_historical_and_cancelled_invoices(self):
         for company in ["A", "B"]:
             self.invoice(company, company=company)
@@ -908,7 +958,11 @@ class TestDashboardScopedRows(TestCase):
                              {"USD": (40, 20), "EUR": (12, 4)})
             self.assertFalse(metrics["figures_hidden"])
         self.roles.return_value = ["URY Cashier"]
-        with patch("ury.ury.api.ury_dashboard.getBranch", return_value="West"):
+        self.insert("POS Profile", "West Till", branch="West", company="A")
+        self.cursor.execute("UPDATE `tabPOS Invoice` SET pos_profile='West Till'")
+        with patch("ury.ury.api.ury_dashboard.getBranch", return_value="West"), patch(
+            "ury.ury.api.ury_dashboard._billing_outlet", return_value={"branch": "West", "pos_profile": "West Till"}
+        ):
             metrics = get_shift_metrics()
         self.assertEqual(metrics["covers"], 5)
         self.assertTrue(metrics.get("figures_hidden"))

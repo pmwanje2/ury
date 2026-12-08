@@ -59,6 +59,28 @@ describe("Dashboard", () => {
     get.mockResolvedValue({ message: {} });
   });
 
+  it.each(['pending', 'failed', 'missing visibility', 'missing stats visibility'])('withholds financial KPIs for a %s shift', async state => {
+    get.mockImplementation(async (method: string) => {
+      if (method.endsWith('.get_dashboard_stats')) {
+        return { message: { figures_hidden: state === 'missing stats visibility' ? undefined : false, orders_today: 4, todays_sales: 100,
+          avg_order_value: 25, active_tables: 1, total_tables: 2, currency: 'USD' } };
+      }
+      if (method.endsWith('.get_shift_metrics')) {
+        if (state === 'pending') return new Promise(() => {});
+        if (state === 'failed') throw new Error('Shift unavailable');
+        return { message: { sales: 100, currency: 'USD', figures_hidden: state === 'missing stats visibility' ? false : undefined } };
+      }
+      return { message: {} };
+    });
+    render(<Dashboard />);
+    expect(await screen.findByText('Active Tables')).toBeInTheDocument();
+    await waitFor(() => expect(get).toHaveBeenCalledWith(
+      'ury.ury.api.ury_dashboard.get_shift_metrics', { branch: 'Kozhikode' },
+    ));
+    expect(screen.queryByText("Today's Sales")).not.toBeInTheDocument();
+    expect(screen.queryByText('USD 100')).not.toBeInTheDocument();
+  });
+
   it.each([
     { figures_hidden: true, todays_sales: 100, orders_today: 4, avg_order_value: 25 },
     { todays_sales: null, orders_today: null, avg_order_value: null },
@@ -81,7 +103,7 @@ describe("Dashboard", () => {
           active_tables: 1, total_tables: 4, currency_breakdown: [
             { currency: "AED", sales: 30, avg_order_value: 10 },
             { currency: "OMR", sales: 8, avg_order_value: 4 },
-          ] } : {} }));
+          ] } : { figures_hidden: false } }));
     render(<Dashboard />);
     expect(await screen.findByText("Orders Today")).toBeInTheDocument();
     expect(screen.getByText("5")).toBeInTheDocument();
@@ -113,8 +135,8 @@ describe("Dashboard", () => {
 
   it.each(["EUR", "", "USD"])("compares USD sales only with a USD baseline (%s)", async currency => {
     get.mockImplementation(async method => ({ message:
-      method.endsWith(".get_shift_metrics") ? { sales: 40, covers: 2, avg_per_cover: 20, currency: "USD" } :
-      method.endsWith(".get_baseline") ? { sample_days: 1, median_sales: 80, currency } : {},
+      method.endsWith(".get_shift_metrics") ? { figures_hidden: false, sales: 40, covers: 2, avg_per_cover: 20, currency: "USD" } :
+      method.endsWith(".get_baseline") ? { sample_days: 1, median_sales: 80, currency } : { figures_hidden: false },
     }));
     render(<Dashboard />);
     expect(await screen.findByText("USD 40")).toBeInTheDocument();

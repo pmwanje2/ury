@@ -404,6 +404,9 @@ class TestServiceLineRealPermissionBoundary(FrappeTestCase):
 			frappe.get_doc(dict(doctype="Company", name=company, company_name=company, abbr="SPTC",
 			                    default_currency="USD", country="Uganda")).db_insert()
 		make_branch(branch="Dashboard service test", company=company, user=[{"user": cls.cashier_user}])
+		profile = frappe.get_doc(dict(doctype="POS Profile", name="Service Panel Till", disabled=0,
+		                              branch="Dashboard service test", company=company, currency="USD"))
+		profile.db_insert()
 
 	def tearDown(self):
 		frappe.set_user("Administrator")

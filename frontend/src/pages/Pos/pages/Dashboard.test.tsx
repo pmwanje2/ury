@@ -105,6 +105,28 @@ describe('POS Dashboard branch status', () => {
     vi.clearAllMocks();
   });
 
+  it.each(['pending', 'failed', 'missing visibility', 'missing stats visibility'])('withholds financial KPIs for a %s shift', async state => {
+    callGetMock.mockImplementation(async (method: string) => {
+      if (method.endsWith('.get_dashboard_stats')) {
+        return { message: { figures_hidden: state === 'missing stats visibility' ? undefined : false, orders_today: 4, todays_sales: 100,
+          avg_order_value: 25, active_tables: 1, total_tables: 2, currency: 'USD' } };
+      }
+      if (method.endsWith('.get_shift_metrics')) {
+        if (state === 'pending') return new Promise(() => {});
+        if (state === 'failed') throw new Error('Shift unavailable');
+        return { message: { sales: 100, currency: 'USD', figures_hidden: state === 'missing stats visibility' ? false : undefined } };
+      }
+      return { message: dashboardResponses[method] ?? [] };
+    });
+    render(<Dashboard />);
+    expect(await screen.findByText('Active Tables')).toBeInTheDocument();
+    await waitFor(() => expect(callGetMock).toHaveBeenCalledWith(
+      'ury.ury.api.ury_dashboard.get_shift_metrics', { branch: 'Kozhikode' },
+    ));
+    expect(screen.queryByText("Today's Sales")).not.toBeInTheDocument();
+    expect(screen.queryByText('USD 100')).not.toBeInTheDocument();
+  });
+
   it.each(['mixed', 'single', 'summary hidden', 'shift hidden'])('renders scoped financial figures for %s', async mode => {
     const mixed = mode === 'mixed';
     callGetMock.mockImplementation(async (method: string) => ({ message:

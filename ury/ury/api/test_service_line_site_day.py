@@ -42,7 +42,7 @@ class TestServiceLineInvoiceAge(TestCase):
         self.assertIn("ORDER BY creation DESC LIMIT 1", query)
         self.assertEqual(params["table"], "Table 1")
         self.assertEqual(params["company"], "A")
-        cache.set_value.assert_called_once_with("ury_dashboard_service_line:'Branch A':'A':None:(('Branch A', 'A'),)", result, expires_in_sec=15)
+        cache.set_value.assert_called_once_with("ury_dashboard_service_line:mgr:'Branch A':'A':None:(('Branch A', 'A'),)", result, expires_in_sec=15)
 
     def test_overnight_age_uses_open_invoice_datetime_not_time_only_field(self):
         self.check_age("2026-10-01 23:50:00", timedelta(hours=23, minutes=50), 17, "served")
@@ -123,7 +123,7 @@ class TestRunningLowSiteTime(TestCase):
         }])
         params = sql.call_args.args[1]
         self.assertEqual(params, {"start": start, "end": end, **({"branch": branch, "company": "A"} if branch else {})})
-        key = "ury_dashboard_running_low:" + ("'Branch A':'A':None:(('Branch A', 'A'),)" if branch else "None:None:None")
+        key = "ury_dashboard_running_low:mgr:" + "'Branch A':'A':None:(('Branch A', 'A'),)"
         self.cache.get_value.assert_called_once_with(key)
         self.cache.set_value.assert_called_once_with(
             key, result, expires_in_sec=60,
@@ -158,7 +158,29 @@ class TestRunningLowSiteTime(TestCase):
         self.add_sale("INV-START", "2026-10-02 06:00:00", 12)
         self.check_running_low("Branch A", 6, datetime(2026, 10, 2, 6), datetime(2026, 10, 3, 6), 12, 30)
 
-    def test_without_branch_uses_site_day_and_all_warehouses(self):
-        self.add_sale("INV-SITE", "2026-10-02 00:30:00", 6)
-        self.add_sale("INV-OTHER", "2026-10-02 00:30:00", 6, branch="Other")
-        self.check_running_low(None, None, datetime(2026, 10, 2), datetime(2026, 10, 3), 12, 119)
+    def test_all_outlets_use_their_own_cutoffs_and_sell_rates(self):
+        self.site_now = datetime(2026, 10, 2, 12)
+        frappe.db.sql("SELECT 1")
+        cursor = frappe.db._conn.cursor()
+        self.addCleanup(cursor.close)
+        tables = {
+            "POS Invoice": "name VARCHAR(30), docstatus INT, posting_date DATE, posting_time TIME, branch VARCHAR(30)",
+            "POS Invoice Item": "parent VARCHAR(30), item_code VARCHAR(30), item_name VARCHAR(30), qty INT",
+            "Item": "name VARCHAR(30), is_stock_item INT",
+            "URY Report Settings": "branch VARCHAR(30), hours INT",
+        }
+        for table, columns in tables.items():
+            cursor.execute(f"CREATE TEMPORARY TABLE `tab{table}` ({columns})")
+            self.addCleanup(cursor.execute, f"DROP TEMPORARY TABLE `tab{table}`")
+        cursor.execute("INSERT INTO `tabURY Report Settings` VALUES ('East', 6), ('West', 0)")
+        cursor.execute("INSERT INTO `tabItem` VALUES ('Tea', 1), ('Coffee', 1)")
+        for branch, item in (("East", "Tea"), ("West", "Coffee")):
+            for hour, qty in ((5, 6), (7, 12)):
+                name = f"{branch}-{hour}"
+                cursor.execute("INSERT INTO `tabPOS Invoice` VALUES (%s, 1, '2026-10-02', %s, %s)",
+                               (name, f"{hour}:00:00", branch))
+                cursor.execute("INSERT INTO `tabPOS Invoice Item` VALUES (%s, %s, %s, %s)", (name, item, item, qty))
+        with patch("ury.ury.api.ury_service_line._bin_actual_qty", return_value=12):
+            rows = get_running_low()
+        self.assertEqual({row["item_code"]: (row["qty_sold_today"], row["eta_minutes"]) for row in rows},
+                         {"Tea": (12, 360), "Coffee": (18, 480)})

@@ -24,14 +24,25 @@ class TestSeatingMembership(unittest.TestCase):
                                         branch=owner.branch, occupied=0))
             table.db_insert()
             tables.append(table)
-        key = "ury_dashboard_service_line:" + dashboard_scope(owner.branch).cache_scope
+        key = "ury_dashboard_service_line:mgr:" + dashboard_scope(owner.branch).cache_scope
         self.addCleanup(frappe.cache.delete_value, key)
         return owner, ticket, *tables
 
     def stage(self, table):
-        frappe.cache.delete_value("ury_dashboard_service_line:" + dashboard_scope(table.branch).cache_scope)
+        frappe.cache.delete_value("ury_dashboard_service_line:mgr:" + dashboard_scope(table.branch).cache_scope)
         rows = ury_service_line.get_service_line(table.branch)
         return next(row["stage"] for row in rows if row["table"] == table.name)
+
+    def test_seating_change_invalidates_cached_panels_in_both_tiers(self):
+        owner, _, _, table = self.seating(*self.fx.kitchen.currencies[0])
+        scope = dashboard_scope(owner.branch)
+        keys = [f"ury_dashboard_service_line:{tier}:{scope.cache_scope}" for tier in ("mgr", "ops")]
+        for key in keys:
+            frappe.cache.set_value(key, ["previous seating"], expires_in_sec=60)
+            self.addCleanup(frappe.cache.delete_value, key)
+        floor.set_table_state(table.name, "Seated", check=owner.name)
+        for key in keys:
+            self.assertIsNone(frappe.cache.get_value(key))
 
     def move(self, check, source, target):
         check.db_set("restaurant_table", target.name)

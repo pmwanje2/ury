@@ -111,10 +111,11 @@ class TestVoidReporting(unittest.TestCase):
         # Prime both visibility tiers. Advisory data belongs only to eligible
         # viewers and must never be written back into either cached payload.
         self.enterContext(patch.object(self.h.frappe.db, "get_all", create=True,
-                                     side_effect=lambda dt, **kw: [SimpleNamespace(name="West", company="A")] if dt == "Branch" else []))
-        self.enterContext(patch.object(dashboard, "_billing_outlet", return_value=None))
-        cached = {"ury_dashboard_shift_metrics:v2:mgr:'West':'A':None:(('West', 'A'),)": {"sales": 500},
-                  "ury_dashboard_shift_metrics:v2:ops:'West':'A':None:(('West', 'A'),)": {"covers": 8}}
+                                     side_effect=lambda dt, **kw: {"Branch": [SimpleNamespace(name="West", company="A")],
+                                         "POS Profile": [SimpleNamespace(name="West Till", branch="West", company="A")]}.get(dt, [])))
+        self.enterContext(patch.object(dashboard, "_billing_outlet", return_value={"branch": "West", "pos_profile": "West Till"}))
+        cached = {"ury_dashboard_shift_metrics:v3:mgr:'West':'A':None:(('West', 'A'),)": {"sales": 500},
+                  "ury_dashboard_shift_metrics:v3:ops:'West':'A':'West Till':(('West', 'A'),)": {"covers": 8}}
         cache = self.enterContext(patch.object(dashboard.frappe, "cache", create=True))
         cache.return_value.get_value.side_effect = cached.get
         roles = self.enterContext(patch.object(dashboard.frappe, "get_roles", return_value=["URY Admin"]))
@@ -130,7 +131,7 @@ class TestVoidReporting(unittest.TestCase):
                 self.assertTrue(dashboard.get_shift_metrics("West")["voids_today"]["unavailable"])
         self.assertEqual(manager["voids_today"]["void_pct_gross"], 2)
         self.assertEqual(cashier, {"covers": 8})
-        self.assertNotIn("voids_today", cached["ury_dashboard_shift_metrics:v2:mgr:'West':'A':None:(('West', 'A'),)"])
+        self.assertNotIn("voids_today", cached["ury_dashboard_shift_metrics:v3:mgr:'West':'A':None:(('West', 'A'),)"])
 
 
 class TestVoidReportingReview(unittest.TestCase):

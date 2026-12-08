@@ -146,3 +146,51 @@ class TestOutletRegressions(TestCase):
                 endpoint()
             manager, operational = self.cache.get_value.call_args_list[-2:]
             self.assertNotEqual(manager, operational)
+
+    def test_cashier_without_active_till_retains_both_authorized_tills(self):
+        tills = [frappe._dict(name=name, branch="East", company="A") for name in ("One", "Two")]
+        self.roles.return_value = ["URY Cashier"]
+        self.rows.side_effect = lambda dt, **kw: {
+            "POS Profile User": [], "POS Profile": tills, "Branch": [frappe._dict(name="East", company="A")],
+        }[dt]
+        with patch("ury.ury_pos.outlet_context.get_authorized_outlets",
+                   return_value=[{"pos_profile": till.name} for till in tills]), patch.object(dash, "_can_bill", return_value=True):
+            self.assertEqual(dash.dashboard_scope().pos_profiles, ("One", "Two"))
+
+    def test_waiter_profile_membership_is_independent_of_billing_roles(self):
+        self.roles.return_value = ["URY Waiter"]
+        self.rows.side_effect = lambda dt, **kw: ["Till"] if dt == "POS Profile User" else self.outlets(dt, **kw)
+        with patch.object(dash, "_can_bill", return_value=False):
+            scope = dash.dashboard_scope()
+        self.assertEqual((scope.tier, scope.branch, scope.pos_profiles), ("ops", "East", "Till"))
+        self.billing.assert_not_called()
+
+    def test_all_outlet_work_orders_include_inferred_branch_owners(self):
+        self.scope = dash.DashboardScope("mgr", None, None)
+        self.rows.side_effect = lambda dt, **kw: {
+            "Branch": [frappe._dict(name="East", company=None)],
+            "URY Restaurant": [frappe._dict(branch="East", company="A")],
+        }[dt]
+        query, params = self.department_query(1)
+        self.assertIn(("East", "A"), params.get("branch_companies", ()))
+        self.assertIn("%(branch_companies)s", query)
+
+    def test_empty_shift_reports_verified_till_currency(self):
+        self.sql.side_effect = [[], [frappe._dict(avg_ticket_minutes=None)]]
+        self.rows.return_value = [frappe._dict(currency="USD", company="A")]
+        self.rows.side_effect = None
+        with patch.object(dash, "resolve_scope_currency", return_value="EUR"):
+            shift = dash._shift_metrics(self.scope)
+        self.assertEqual((shift.get("currency"), shift["sales"], shift["avg_per_cover"]), ("USD", 0, 0))
+
+    def test_all_charts_bind_one_site_date(self):
+        with patch.object(legacy, "dashboard_scope", return_value=self.scope), patch(
+            "frappe.utils.today", return_value="2031-02-01"
+        ) as today:
+            legacy.get_dashboard_charts()
+        today.assert_called_once_with()
+        self.assertEqual(len(self.sql.call_args_list), 7)
+        for call in self.sql.call_args_list:
+            query, params = call.args
+            self.assertNotIn("CURRENT_DATE", query.upper())
+            self.assertIn("2031-02-01", params.values())

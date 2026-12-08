@@ -78,7 +78,7 @@ class TestKitchenService(unittest.TestCase):
         old_ticket.update(dict(invoice=prior.name, docstatus=1, validation_dedup_key=None))
         old_ticket.db_insert()
 
-        cache_key = "ury_dashboard_service_line:" + dashboard_scope(owner.branch).cache_scope
+        cache_key = "ury_dashboard_service_line:mgr:" + dashboard_scope(owner.branch).cache_scope
         self.addCleanup(frappe.cache.delete_value, cache_key)
 
         def stage():
