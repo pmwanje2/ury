@@ -28,7 +28,13 @@ _DASHBOARD_SOURCES = (
 	"URY KOT Error Log", "URY KOT Execution", "URY Table", "Work Order",
 	"URY Production Unit", "URY Item Production Configuration",
 )
-_HISTORY_SOURCES = ("POS Invoice", "POS Invoice Item", "URY Order")
+_HISTORY_SOURCES = ("POS Invoice", "POS Invoice Item", "Branch", "URY Restaurant", "POS Profile")
+_CATALOG_SOURCES = ("Branch", "URY Restaurant", "POS Profile", "Item", "URY Item Production Configuration")
+_DEPARTMENT_SOURCES = (
+	"Branch", "URY Restaurant", "POS Profile", "URY KOT", "URY KOT Execution", "URY Production Unit",
+	"URY Production Department", "Work Order", "Production Plan", "URY Sales Plan",
+	"URY Item Production Configuration", "URY Report Settings",
+)
 
 
 def _validate_comparable_history_access(branch, company, sources=_HISTORY_SOURCES):
@@ -130,7 +136,7 @@ def _wrap_comparable_weekday_history(plan_date, branch, company, rows):
 
 	item_codes = list(items_by_code.keys())
 	item_meta = {}
-	if item_codes:
+	if item_codes and visible_outlet_pairs(((branch, company),), ("Item",)):
 		for meta in frappe.db.get_all(
 			"Item",
 			filters={"item_code": ["in", item_codes]},
@@ -145,7 +151,7 @@ def _wrap_comparable_weekday_history(plan_date, branch, company, rows):
 	# back to "Unassigned" whenever this comes back empty, which is exactly
 	# the "Needs Attention" signal on the Sales Plan page.
 	production_config_map = {}
-	if item_codes:
+	if item_codes and visible_outlet_pairs(((branch, company),), ("URY Item Production Configuration",)):
 		for cfg in frappe.db.get_all(
 			"URY Item Production Configuration",
 			filters={"item": ["in", item_codes], "branch": branch},
@@ -214,7 +220,7 @@ def search_branch_items(branch, company=None, query="", limit=25):
 	if not branch:
 		frappe.throw("branch is required", frappe.ValidationError)
 
-	company = _validate_comparable_history_access(branch, company, _DASHBOARD_SOURCES)
+	company = _validate_comparable_history_access(branch, company, _CATALOG_SOURCES)
 
 	# Cap limit server-side to prevent abuse; fall back to the default on
 	# non-numeric input and clamp negatives so a bad value can't slip through.
@@ -252,8 +258,9 @@ def search_branch_items(branch, company=None, query="", limit=25):
 			from frappe.permissions import get_user_permissions
 
 			permissions = get_user_permissions(frappe.session.user)
-			_permitted_scope(branch, permissions.get("Branch"), ("URY Menu",))
-			_permitted_scope(company, permissions.get("Company"), ("URY Menu",))
+			menu_sources = ("URY Menu", "URY Menu Item")
+			_permitted_scope(branch, permissions.get("Branch"), menu_sources)
+			_permitted_scope(company, permissions.get("Company"), menu_sources)
 		menus = frappe.get_all("URY Menu", filters={"branch": branch, "enabled": 1}, pluck="name")
 		on_menu = set(
 			frappe.get_all(
@@ -348,19 +355,34 @@ def _scope_values(values):
 	return values[0] if len(values) == 1 else tuple(values)
 
 
-def _permitted_scope(requested, rules, sources=_DASHBOARD_SOURCES):
-	if not rules:
-		return requested
+def _allowed_values(rules, sources):
 	# A dashboard combines several doctypes. Keep the intersection of the
 	# effective grants on its sources, including general grants at each source.
 	limits = []
 	for target in sources:
-		relevant = {r["doc"] for r in rules if not r.get("applicable_for") or r["applicable_for"] == target}
+		relevant = {r["doc"] for r in (rules or ()) if not r.get("applicable_for") or r["applicable_for"] == target}
 		if relevant:
 			limits.append(relevant)
-	if not limits:
+	return set.intersection(*limits) if limits else None
+
+
+def visible_outlet_pairs(pairs, sources):
+	"""Filter optional reads without denying access to the primary dashboard data."""
+	from frappe.permissions import get_user_permissions
+
+	if frappe.session.user == "Administrator":
+		return pairs
+	permissions = get_user_permissions(frappe.session.user)
+	branches = _allowed_values(permissions.get("Branch"), sources)
+	companies = _allowed_values(permissions.get("Company"), sources)
+	return tuple((b, c) for b, c in pairs if (branches is None or b in branches)
+	             and (companies is None or c in companies))
+
+
+def _permitted_scope(requested, rules, sources=_DASHBOARD_SOURCES):
+	allowed = _allowed_values(rules, sources)
+	if allowed is None:
 		return requested
-	allowed = set.intersection(*limits)
 	if requested:
 		if isinstance(requested, tuple):
 			return _scope_values(allowed.intersection(requested))
@@ -485,7 +507,7 @@ def _outlet_scope(tier, branch, company, profiles):
 	return DashboardScope(tier, branches, companies, profiles, pairs)
 
 
-def dashboard_scope(branch=None, company=None, *, managers_only=False, branch_sources=_DASHBOARD_SOURCES):
+def dashboard_scope(branch=None, company=None, *, managers_only=False, sources=_DASHBOARD_SOURCES):
 	from frappe.permissions import get_user_permissions
 
 	for value in (branch, company):
@@ -553,8 +575,8 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False, branch_so
 		branch = assigned
 
 	permissions = get_user_permissions(user)
-	branch = _permitted_scope(branch, permissions.get("Branch"), branch_sources)
-	company = _permitted_scope(company, permissions.get("Company"))
+	branch = _permitted_scope(branch, permissions.get("Branch"), sources)
+	company = _permitted_scope(company, permissions.get("Company"), sources)
 	profile = _permitted_scope(profile, permissions.get("POS Profile"))
 	return _outlet_scope("mgr" if financial else "ops", branch, company, profile)
 
@@ -941,7 +963,7 @@ def get_department_activity(branch=None, company=None):
 	"""
 	scope = dashboard_scope(
 		branch, company, managers_only=True,
-		branch_sources=(*_DASHBOARD_SOURCES, "URY Production Department", "URY Sales Plan"),
+		sources=_DEPARTMENT_SOURCES,
 	)
 	branch, company = scope.branch, scope.company
 	cache_key = f"ury_dashboard_department_activity:v5:{scope.cache_scope}"

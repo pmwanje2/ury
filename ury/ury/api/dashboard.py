@@ -5,7 +5,7 @@ import frappe
 from ury.ury_pos.outlet_context import outlet_permission_limits, outlet_permitted
 from ury.ury.api.branch_ownership import all_branch_companies
 from ury.ury.api.ury_dashboard import (
-	dashboard_scope, dashboard_stats_for_scope,
+	dashboard_scope, dashboard_stats_for_scope, visible_outlet_pairs,
 )
 
 # Masters the Desk-free dashboard (frontend/src) reads through get_module_records.
@@ -45,6 +45,7 @@ def _outlet_counts(scope):
 		         AND (assigned.user IS NOT NULL OR r.role IN ('Cashier', 'URY Cashier'))))
 		WHERE p.disabled = 0 AND (p.branch, p.company) IN %(pairs)s {profile_filter}
 	""", params, as_dict=True)
+	menu_pairs = visible_outlet_pairs(pairs, ("URY Menu", "URY Menu Item", "Item"))
 	items = frappe.db.sql("""
 		SELECT COUNT(DISTINCT menu.name) AS outlets, COUNT(DISTINCT item.name) AS members
 		FROM `tabURY Menu` menu
@@ -52,13 +53,15 @@ def _outlet_counts(scope):
 		    AND entry.parentfield = 'items' AND entry.disabled = 0
 		LEFT JOIN `tabItem` item ON item.name = entry.item AND item.disabled = 0 AND item.is_sales_item = 1
 		WHERE menu.enabled = 1 AND menu.branch IN %(branches)s
-	""", {"branches": tuple(branch for branch, _ in pairs)}, as_dict=True)
+	""", {"branches": tuple(branch for branch, _ in menu_pairs)}, as_dict=True) if menu_pairs else []
 	limits = {user: outlet_permission_limits(user) for user in {row.user for row in cashiers if row.user}}
 	counts = {}
 	if cashiers or scope.branch:
 		counts["active_cashiers"] = len({row.user for row in cashiers if row.user and
 		                                 outlet_permitted(limits[row.user], row.company, row.branch, row.pos_profile)})
-	if items and (items[0].outlets or scope.branch):
+	if not menu_pairs:
+		counts["total_menu_items"] = 0
+	elif items and (items[0].outlets or scope.branch):
 		counts["total_menu_items"] = items[0].members
 	return counts
 
