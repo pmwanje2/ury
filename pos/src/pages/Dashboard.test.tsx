@@ -1,3 +1,4 @@
+import type { KpiStripProps } from "@ury/ui";
 import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -6,7 +7,7 @@ vi.mock("@ury/ui", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ury/ui")>(),
   Card: ({ children, padding }) => <div>{children}</div>,
   CardContent: ({ children }) => <div>{children}</div>,
-  KpiStrip: ({ items }) => <div>{items.map(item => <div key={item.label}><span>{item.label}</span><span>{item.value}</span></div>)}</div>,
+  KpiStrip: ({ items }: KpiStripProps) => <div>{items.map(item => <div key={item.label}><span>{item.label}</span><span>{item.value}</span></div>)}</div>,
   AttentionFeed: () => <div>AttentionFeed</div>,
   cn: (...args) => args.filter(Boolean).join(" "),
 }));
@@ -44,7 +45,7 @@ const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 
 vi.mock("@ury/core", () => ({
   getSessionUser: () => 'cashier@example.test',
-  formatCurrency: (amount) => `Rs. ${amount}`,
+  formatCurrency: (amount: number, currency?: string) => `${currency} ${amount}`,
   call: {
     get,
   },
@@ -72,6 +73,20 @@ describe("Dashboard", () => {
     for (const label of ["Today's Sales", "Orders Today", "Avg. Order Value", "Could not load stats"]) {
       expect(screen.queryByText(label)).not.toBeInTheDocument();
     }
+  });
+
+  it("renders manager order count and each currency in a mixed scope", async () => {
+    get.mockImplementation(async method => ({ message: method.endsWith(".get_dashboard_stats")
+      ? { figures_hidden: false, orders_today: 5, todays_sales: null, avg_order_value: null,
+          active_tables: 1, total_tables: 4, currency_breakdown: [
+            { currency: "AED", sales: 30, avg_order_value: 10 },
+            { currency: "OMR", sales: 8, avg_order_value: 4 },
+          ] } : {} }));
+    render(<Dashboard />);
+    expect(await screen.findByText("Orders Today")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    expect(screen.getByText(/AED 30.*OMR 8/)).toBeInTheDocument();
+    expect(screen.getByText(/AED 10.*OMR 4/)).toBeInTheDocument();
   });
 
   it("renders dashboard title components", async () => {

@@ -17,10 +17,15 @@ from ury.ury.api.ury_dashboard import (
 )
 
 
+from ury.ury.api.dashboard import get_dashboard_summary, get_recent_transactions
+
+
 class TestDashboardVisibility(TestCase):
     def setUp(self):
         self.session = self.enterContext(patch("frappe.session", frappe._dict(user="staff")))
         self.roles = self.enterContext(patch("frappe.get_roles", return_value=[]))
+        self.grants = self.enterContext(patch("frappe.permissions.get_user_permissions", return_value={}))
+        self.outlet = self.enterContext(patch("ury.ury_pos.outlet_context.resolve_active_pos_profile", return_value=None))
         self.cache = self.enterContext(patch("frappe.cache")).return_value
         entries = {}
         self.cache.get_value.side_effect = entries.get
@@ -31,6 +36,103 @@ class TestDashboardVisibility(TestCase):
         self.sql = self.enterContext(patch("frappe.db.sql", return_value=[
             frappe._dict(currency="USD", total_invoices=4, grand_total=100)
         ]))
+
+    def test_global_finance_roles_obey_user_permissions_before_cached_stats(self):
+        for role in ["URY Admin", "Accounts Manager", "System Manager"]:
+            self.roles.return_value = [role]
+            self.grants.return_value = {"Branch": [{"doc": "West"}]}
+            with self.subTest(role=role), self.assertRaises(frappe.PermissionError):
+                get_dashboard_stats("East")
+            self.grants.return_value = {"Company": [{"doc": "A"}]}
+            with self.subTest(role=role), self.assertRaises(frappe.PermissionError):
+                get_dashboard_stats(company="B")
+        self.cache.get_value.assert_not_called()
+
+    def test_company_permission_drives_omitted_financial_scope(self):
+        self.roles.return_value = ["Accounts Manager"]
+        self.grants.return_value = {"Company": [{"doc": "A"}]}
+        with patch("frappe.get_all", return_value=["West"]):
+            get_dashboard_stats()
+        self.assertEqual(self.sql.call_args.args[1].get("company"), "A")
+
+    def test_omitted_branch_includes_only_permitted_branches(self):
+        self.roles.return_value = ["URY Admin"]
+        self.grants.return_value = {"Branch": [{"doc": "West"}, {"doc": "South"}]}
+        get_dashboard_stats()
+        query, params = self.sql.call_args.args
+        self.assertIn("IN %(branch)s", query)
+        self.assertEqual(set(params["branch"]), {"West", "South"})
+
+    def test_recent_transactions_requires_manager_and_scopes_query(self):
+        with patch("frappe.db.exists", return_value=True), patch("frappe.get_all", return_value=[]) as rows:
+            self.roles.return_value = ["URY Cashier"]
+            with self.assertRaises(frappe.PermissionError):
+                get_recent_transactions("East")
+            rows.assert_not_called()
+            self.roles.return_value = ["URY Admin"]
+            self.grants.return_value = {"Branch": [{"doc": "West"}]}
+            get_recent_transactions()
+            self.assertEqual(rows.call_args.kwargs["filters"]["branch"], "West")
+
+    def test_attention_and_floor_deny_outside_outlet_before_cache(self):
+        self.cache.get_value.side_effect = None
+        self.cache.get_value.return_value = ["cached"]
+        for endpoint in [get_needs_attention, get_floor_load]:
+            for role in ["Employee", "URY Captain"]:
+                self.roles.return_value = [role]
+                with self.subTest(endpoint=endpoint, role=role), self.assertRaises(frappe.PermissionError):
+                    endpoint("East")
+        self.cache.get_value.assert_not_called()
+
+    def test_attention_scopes_error_logs_and_opening_profiles(self):
+        self.roles.return_value = ["URY Cashier"]
+        self.sql.return_value = []
+        def select(doctype, **kwargs):
+            return ["West Till"] if doctype == "POS Profile" else []
+        with patch("frappe.get_all", side_effect=select) as rows:
+            get_needs_attention()
+        filters = {call.args[0]: call.kwargs["filters"] for call in rows.call_args_list}
+        self.assertEqual(filters["URY KOT Error Log"]["branch"], "West")
+        self.assertEqual(filters["POS Profile"]["branch"], "West")
+        self.assertEqual(filters["POS Opening Entry"]["pos_profile"], ["in", ["West Till"]])
+        get_floor_load()
+        self.assertEqual(self.sql.call_args.args[1]["branch"], "West")
+
+    def test_operational_summary_uses_session_outlet_without_sitewide_counts(self):
+        self.roles.return_value = ["URY Captain"]
+        with patch("frappe.db.exists", return_value=True), patch("frappe.db.count", return_value=2) as count:
+            summary = get_dashboard_summary()
+        count.assert_any_call("URY KOT", {"docstatus": 0, "branch": "West"})
+        self.assertFalse({"User", "Item"}.intersection(c.args[0] for c in count.call_args_list))
+        self.assertNotIn("active_cashiers", summary)
+        self.assertNotIn("total_menu_items", summary)
+
+    def test_baseline_uses_guest_count(self):
+        self.roles.return_value = ["URY Captain"]
+        self.sql.return_value = []
+        get_baseline()
+        self.assertIn("SUM(b.`no_of_pax`) AS covers", self.sql.call_args.args[0])
+
+    def test_company_only_department_activity_scopes_both_sources(self):
+        self.roles.return_value = ["URY Admin"]
+        self.sql.return_value = []
+        get_department_activity(company="A")
+        for call in self.sql.call_args_list:
+            self.assertIn("%(company)s", call.args[0])
+            self.assertEqual(call.args[1]["company"], "A")
+
+    def test_custom_billing_role_is_operational_only_in_active_outlet(self):
+        self.roles.return_value = ["Weekend Operator"]
+        self.outlet.return_value = {"branch": "West", "pos_profile": "West Till"}
+        profile = frappe._dict(role_allowed_for_billing=[frappe._dict(role="Weekend Operator")])
+        with patch("frappe.get_cached_doc", return_value=profile):
+            self.assertTrue(get_dashboard_stats("West")["figures_hidden"])
+            with self.assertRaises(frappe.PermissionError):
+                get_dashboard_stats("East")
+            profile.role_allowed_for_billing = []
+            with self.assertRaises(frappe.PermissionError):
+                get_dashboard_stats("West")
+        self.sql.assert_not_called()
 
     def test_guest_and_unprivileged_rejected_before_cache(self):
         for user, roles in [("Guest", ["Guest"]), ("employee", ["Employee"])]:
@@ -274,7 +376,7 @@ class TestGetNeedsAttention(FrappeTestCase):
         result = get_needs_attention(branch="URY Branch")
 
         self.assertEqual(result, cached_items)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_needs_attention:URY Branch")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_needs_attention:v2:'URY Branch'")
 
     @patch("ury.ury.api.ury_dashboard.frappe.get_all")
     @patch("ury.ury.api.ury_dashboard.frappe.db.sql")

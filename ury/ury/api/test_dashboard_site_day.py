@@ -101,7 +101,7 @@ class TestDashboardSiteTime(TestCase):
         self.assertEqual(params["hour_low"], 0)
         self.assertEqual(params["hour_high"], 1)
         self.cache.set_value.assert_called_once_with(
-            "ury_dashboard_baseline:mgr:'Branch A':4:0:6", result, expires_in_sec=300,
+            "ury_dashboard_baseline:v2:mgr:'Branch A':4:0:6", result, expires_in_sec=300,
         )
 
     def test_zero_duration_served_ticket_counts(self):

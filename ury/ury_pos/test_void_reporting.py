@@ -103,6 +103,9 @@ class TestVoidReporting(unittest.TestCase):
         dashboard = importlib.import_module("ury.ury.api.ury_dashboard")
         events = importlib.import_module("ury.ury_pos.void_events")
         report = importlib.import_module("ury.ury.report_api.void_reporting")
+        import sys
+        from types import SimpleNamespace
+        self.enterContext(patch.dict(sys.modules, {"frappe.permissions": SimpleNamespace(get_user_permissions=lambda user: {})}))
         # Prime both visibility tiers. Advisory data belongs only to eligible
         # viewers and must never be written back into either cached payload.
         cached = {"ury_dashboard_shift_metrics:mgr:'West'": {"sales": 500},
