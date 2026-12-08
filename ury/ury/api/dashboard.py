@@ -1,7 +1,7 @@
 import frappe
 
 from ury.ury.api.ury_dashboard import (
-	dashboard_branch_filters, dashboard_filter, dashboard_scope, dashboard_stats_for_scope,
+	dashboard_branch_filters, dashboard_scope, dashboard_stats_for_scope,
 )
 
 # Masters the Desk-free dashboard (frontend/src) reads through get_module_records.
@@ -21,10 +21,10 @@ def get_dashboard_summary(branch=None, company=None):
 	Core sales/table metrics come from ``get_dashboard_stats`` (same source as
 	the POS dashboard). Supplemental counts stay management-only.
 	"""
-	tier, branch, company, _profiles = dashboard_scope(branch, company)
-	stats = dashboard_stats_for_scope(tier, branch, company)
-	table_filters = dashboard_branch_filters(branch, company)
-	kot_filters = {"docstatus": 0, **table_filters}
+	scope = dashboard_scope(branch, company)
+	stats = dashboard_stats_for_scope(scope)
+	table_filters = dashboard_branch_filters(scope.branch, scope.company)
+	kot_filters = scope.scoped_filters("URY KOT", {"docstatus": 0, **table_filters}, kitchen=True)
 
 	total_tables = stats.get("total_tables")
 	if total_tables is None:
@@ -40,7 +40,7 @@ def get_dashboard_summary(branch=None, company=None):
 		else 0
 	)
 
-	if tier == "ops":
+	if scope.tier == "ops":
 		return {
 			"occupied_tables": stats["active_tables"],
 			"total_tables": total_tables,
@@ -81,12 +81,8 @@ def get_dashboard_charts(branch=None, company=None):
 
 @frappe.whitelist()
 def get_recent_transactions(branch=None, limit=10, company=None):
-	_tier, branch, company, _profiles = dashboard_scope(branch, company, managers_only=True)
-	filters = {"docstatus": ["in", [0, 1]]}
-	if branch:
-		filters["branch"] = dashboard_filter(branch)
-	if company:
-		filters["company"] = dashboard_filter(company)
+	scope = dashboard_scope(branch, company, managers_only=True)
+	filters = scope.scoped_filters("POS Invoice", {"docstatus": ["in", [0, 1]]})
 
 	if frappe.db.exists("DocType", "POS Invoice"):
 		try:

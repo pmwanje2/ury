@@ -725,13 +725,14 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <MetricTile
                     label="Sales"
-                    value={formatCurrency(shiftMetrics.sales)}
+                    value={formatCurrency(shiftMetrics.sales, shiftMetrics.currency)}
                     delta={
+                      shiftMetrics.currency && shiftMetrics.currency === baseline.currency &&
                       baseline.sample_days > 0 && baseline.median_sales
                         ? {
                             up: shiftMetrics.sales >= baseline.median_sales,
                             text: `${shiftMetrics.sales >= baseline.median_sales ? '+' : ''}${(((shiftMetrics.sales - baseline.median_sales) / baseline.median_sales) * 100).toFixed(0)}%`,
-                            against: formatCurrency(baseline.median_sales),
+                            against: formatCurrency(baseline.median_sales, baseline.currency),
                           }
                         : undefined
                     }

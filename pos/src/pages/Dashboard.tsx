@@ -520,11 +520,12 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                     label={t('dashboard.metric_sales')}
                     value={shiftMoney('sales')}
                     delta={
-                      !shiftBreakdown.length && baseline.sample_days > 0 && baseline.median_sales
+                      !shiftBreakdown.length && shiftMetrics.currency && shiftMetrics.currency === baseline.currency &&
+                      baseline.sample_days > 0 && baseline.median_sales
                         ? {
                             up: shiftMetrics.sales >= baseline.median_sales,
                             text: `${shiftMetrics.sales >= baseline.median_sales ? '+' : ''}${(((shiftMetrics.sales - baseline.median_sales) / baseline.median_sales) * 100).toFixed(0)}%`,
-                            against: formatCurrency(baseline.median_sales, tillCurrency),
+                            against: formatCurrency(baseline.median_sales, baseline.currency),
                           }
                         : undefined
                     }

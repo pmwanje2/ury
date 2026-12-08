@@ -44,8 +44,16 @@ def check_row(doc, rows):
                 cancelled_value=sum(flt(r.get("voided_amount")) for r in lines) if lines else doc.get("grand_total"))
 
 
-def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False):
+def _read(start, end, branch, profile, *, reconstruct=True, checks_only=False, pos_profiles=None):
     scope = report_scope(branch, profile, legacy_manager=True)
+    if pos_profiles:
+        allowed = {pos_profiles} if isinstance(pos_profiles, str) else set(pos_profiles)
+        existing = scope.get("pos_profile")
+        if existing:
+            allowed.intersection_update([existing] if isinstance(existing, str) else existing[1])
+        if not allowed:
+            return [], [], 0
+        scope["pos_profile"] = ["in", sorted(allowed)]
     if not scope["branch"][1]:
         return [], [], 0
     dates = ["between", [start, end]]
@@ -129,8 +137,8 @@ def report(start_date, end_date, branch=None, page=1, page_size=50, tab="cancell
             "pagination": dict(page=page, page_size=size, total=total, total_pages=(total + size - 1) // size)}
 
 
-def day_summary(branch, date):
-    rows, checks, gross = _read(date, date, branch, None, reconstruct=True)
+def day_summary(branch, date, *, pos_profiles=None):
+    rows, checks, gross = _read(date, date, branch, None, reconstruct=True, pos_profiles=pos_profiles)
     rows = [r for r in rows if r["void_type"] != "Cancelled Check" or r.get("source") != "Legacy Reconstructed"]
     summary = summarize(rows, gross)
     # Replace each cancelled check's ledger subtotal with its tax- and discount-inclusive header.
@@ -146,14 +154,14 @@ def day_summary(branch, date):
     return dict(summary, business_date=str(date))
 
 
-def advisory_summary(branch, date):
+def advisory_summary(branch, date, *, pos_profiles=None):
     try:
         # A shift metrics entry cached before the upgrade has no business date.
         if date is None:
             from ury.ury.api.ury_dashboard import _business_day_bounds
             start, _ = _business_day_bounds(branch)
             date = start.date()
-        return day_summary(branch, date)
+        return day_summary(branch, date, pos_profiles=pos_profiles)
     except Exception:
         frappe.log_error(title="Void summary unavailable")
         return dict(summarize([], 0), business_date=str(date or ""), unavailable=True)

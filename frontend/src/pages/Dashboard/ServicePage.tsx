@@ -284,10 +284,16 @@ export const ServicePage: React.FC = () => {
 
   const kpiItems = useMemo(() => {
     if (!shiftMetrics) return [];
+    const shiftAmount = (field: 'sales' | 'avg_per_cover') => {
+      const amount = shiftMetrics[field];
+      if (shiftMetrics.figures_hidden) return '—';
+      if (amount != null) return formatMoney(amount, shiftMetrics.currency);
+      return shiftMetrics.currency_breakdown?.map(row => formatMoney(row[field], row.currency)).join(' · ') || '—';
+    };
     const items: KpiItemProps[] = [
-      { label: __('Net Sales'), value: formatCurrency(shiftMetrics.sales) },
+      { label: __('Net Sales'), value: shiftAmount('sales') },
       { label: __('Covers'), value: shiftMetrics.covers.toLocaleString() },
-      { label: __('Avg / Cover'), value: formatCurrency(shiftMetrics.avg_per_cover) },
+      { label: __('Avg / Cover'), value: shiftAmount('avg_per_cover') },
     ];
     // avg_ticket_minutes has a real backend field but is a duration, not a
     // currency amount -- surfaced separately with its own unit rather than

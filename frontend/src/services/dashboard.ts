@@ -185,16 +185,20 @@ export interface NeedsAttentionItem {
 
 export interface BaselineStats {
   sample_days: number;
-  median_sales: number;
+  median_sales?: number | null;
+  currency?: string | null;
   median_covers: number;
 }
 
 export interface ShiftMetrics {
   voids_today?: { unavailable?: boolean; count: number; total_void_value: number; void_pct_gross: number; business_date: string };
-  sales: number;
+  figures_hidden?: boolean;
+  currency?: string | null;
+  sales: number | null;
   covers: number;
-  avg_per_cover: number;
-  avg_ticket_minutes: number;
+  avg_per_cover: number | null;
+  avg_ticket_minutes: number | null;
+  currency_breakdown?: { currency: string; sales: number; covers: number; avg_per_cover: number }[];
 }
 
 export interface DepartmentActivityRow {
