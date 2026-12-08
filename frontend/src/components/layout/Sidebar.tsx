@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { Badge } from '@ury/ui';
+import { canAccessProfitability } from '../../lib/reportAccess';
 import { useAuth } from '../../store/useAuth';
 import { reportsRegistry, groupReports } from '../../pages/Reports/reportsRegistry';
 import { DayStatusCard } from './DayStatusCard';
@@ -51,6 +52,7 @@ export interface NavItem {
   icon: React.ElementType;
   /** Small numeric count shown next to the label (e.g. unresolved items). Omit when there's nothing to flag. */
   badgeCount?: number;
+  allowed?: (roles: readonly string[]) => boolean;
 }
 
 export interface NavGroup {
@@ -116,7 +118,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Observe',
     items: [
-      { label: __('Profitability'), path: '/department-profitability', icon: TrendingUp },
+      { label: __('Profitability'), path: '/department-profitability', icon: TrendingUp, allowed: canAccessProfitability },
       { label: __('Yield Variance'), path: '/yield-variance', icon: Percent },
       { label: __('Yield Compliance'), path: '/yield-compliance', icon: Gauge },
       { label: __('Close Day'), path: '/close-day', icon: Lock }
@@ -246,7 +248,8 @@ const GroupHeaderButton: React.FC<{
   </button>
 );
 
-const MainPanel: React.FC<{ isManager: boolean; isCollapsed: boolean }> = ({
+const MainPanel: React.FC<{ roles: string[]; isManager: boolean; isCollapsed: boolean }> = ({
+  roles,
   isManager,
   isCollapsed
 }) => {
@@ -292,7 +295,8 @@ const MainPanel: React.FC<{ isManager: boolean; isCollapsed: boolean }> = ({
       <div className={`pb-2 flex-1 space-y-0.5 ${isCollapsed ? 'px-2' : 'px-4'}`}>
         {NAV_GROUPS.map((group) => {
           const key = group.label as GroupKey;
-          const isActive = group.items.some((item) => location.pathname.startsWith(item.path));
+          const items = group.items.filter(item => !item.allowed || item.allowed(roles));
+          const isActive = items.some((item) => location.pathname.startsWith(item.path));
           const isOpen = isGroupOpen(key);
           return (
             <div key={group.label} className="space-y-0.5 pt-3 first:pt-0">
@@ -305,7 +309,7 @@ const MainPanel: React.FC<{ isManager: boolean; isCollapsed: boolean }> = ({
                 />
               )}
               {isOpen &&
-                group.items.map((item) => {
+                items.map((item) => {
                   const Icon = item.icon;
                   return (
                     <NavLink
@@ -433,7 +437,7 @@ const MainPanel: React.FC<{ isManager: boolean; isCollapsed: boolean }> = ({
 };
 
 export const Sidebar: React.FC = () => {
-  const { isManager } = useAuth();
+  const { roles, isManager } = useAuth();
 
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     try {
@@ -470,7 +474,7 @@ export const Sidebar: React.FC = () => {
           )}
         </button>
       </div>
-      <MainPanel isManager={isManager} isCollapsed={isCollapsed} />
+      <MainPanel roles={roles} isManager={isManager} isCollapsed={isCollapsed} />
     </aside>
   );
 };
