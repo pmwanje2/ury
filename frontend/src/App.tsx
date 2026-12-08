@@ -39,7 +39,7 @@ import { StockReservationPage } from './pages/Dashboard/StockReservationPage';
 import { PaymentTerminalPage } from './pages/Dashboard/PaymentTerminalPage';
 import { PrinterConfigPage } from './pages/Dashboard/PrinterConfigPage';
 import { ReportRolesContext, useReportRoles } from './context/ReportRoles';
-import { canAccessDayClose, isProfitabilityDenied, resolveProfitabilityTier } from './lib/reportAccess';
+import { canAccessDayClose, canAccessProfitability } from './lib/reportAccess';
 import { RoleGuard } from './components/RoleGuard';
 import { AuthGuard } from './components/AuthGuard';
 import { Landing } from './components/Landing';
@@ -237,7 +237,7 @@ function AppRoutes() {
         <Route element={<ReportLayout allowed={canAccessDayClose} />}>
           <Route path="close-day" element={<DayClosePage />} />
         </Route>
-        <Route element={<ReportLayout allowed={roles => !isProfitabilityDenied(resolveProfitabilityTier(roles))} />}>
+        <Route element={<ReportLayout allowed={canAccessProfitability} />}>
           <Route path="department-profitability" element={<DepartmentProfitabilityPage />} />
         </Route>
         <Route element={<RoleGuard key="void-audit" voidAudit><DashboardLayout /></RoleGuard>}>

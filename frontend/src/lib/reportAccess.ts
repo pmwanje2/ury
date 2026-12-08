@@ -19,6 +19,7 @@ export function resolveProfitabilityTier(roles: readonly string[]): Profitabilit
 export { resolveProfitabilityTier as resolveReportTier };
 
 export const isProfitabilityDenied = (tier: ProfitabilityTier) => tier === 'NO_ACCESS';
+export const canAccessProfitability = (roles: readonly string[]) => !isProfitabilityDenied(resolveProfitabilityTier(roles));
 export const canSeeCost = (tier: ProfitabilityTier) =>
   tier === 'FULL' || tier === 'BRANCH_MANAGER' || tier === 'DEPT_MANAGER';
 
