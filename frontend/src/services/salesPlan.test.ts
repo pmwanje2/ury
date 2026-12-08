@@ -46,6 +46,19 @@ describe('salesPlan service helpers', () => {
     });
   });
 
+  it('preserves explicit history units and defaults missing units to Nos', () => {
+    const history = normalizeHistoryResponse({
+      items: [
+        { item_code: 'MIXED', stock_uom: '' },
+        { item_code: 'WEIGHED', stock_uom: 'Kg' },
+        { item_code: 'NULL', stock_uom: null },
+        { item_code: 'OMITTED' },
+      ],
+    });
+
+    expect(history.items.map((item) => item.stock_uom)).toEqual(['', 'Kg', 'Nos', 'Nos']);
+  });
+
   it('uses saved draft quantities before rounded comparable averages', () => {
     const draft = buildSalesPlanDraft(
       normalizeHistoryResponse({
