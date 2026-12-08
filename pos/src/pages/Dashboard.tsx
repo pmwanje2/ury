@@ -169,7 +169,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
         });
         const statsData = statsRes.message;
         const breakdown: { currency: string; sales: number; avg_order_value: number }[] = statsData.currency_breakdown ?? [];
-        const showFinancial = !statsData.figures_hidden && statsData.orders_today != null;
+        const showFinancial = statsData.figures_hidden === false && statsData.orders_today != null;
         const money = (field: 'sales' | 'avg_order_value', amount: number | null) =>
           breakdown.length ? breakdown.map(row => formatCurrency(row[field], row.currency)).join(' · ')
             : amount == null ? '—' : formatCurrency(amount, statsData.currency || tillCurrency);
@@ -189,7 +189,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
         ] : [];
         if (cancelled) return;
         setStats({
-          figures_hidden: !!statsData.figures_hidden,
+          figures_hidden: statsData.figures_hidden !== false,
           financialItems,
           tables: {
             label: t('dashboard.stat_active_tables'),
@@ -327,7 +327,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
     fetchOpenEntries();
   }, [posProfile?.name]);
 
-  const showShiftMoney = stats != null && !stats.figures_hidden && !shiftMetrics?.figures_hidden;
+  const showShiftMoney = stats?.figures_hidden === false && shiftMetrics?.figures_hidden === false;
   const shiftBreakdown: { currency: string; sales: number; avg_per_cover: number }[] =
     shiftMetrics?.currency_breakdown ?? [];
   const shiftMoney = (field: 'sales' | 'avg_per_cover') => shiftBreakdown.length

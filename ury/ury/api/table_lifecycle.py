@@ -3,7 +3,7 @@ from frappe import _
 from frappe.utils import cint, get_datetime, now_datetime
 
 from ury.brand import coded_message
-from ury.ury.api.seating_membership import record_table_transfer, update_members
+from ury.ury.api.seating_membership import record_table_transfer, set_table_seating, update_members
 
 ON_SETTLEMENT = "On Settlement (Hospitality Default)"
 _POLICY_FIELDS = [
@@ -69,7 +69,7 @@ def set_table_state(table, state, *, since=None, clear_cluster=False, check=None
         values["custom_dirty_since"] = None
     if clear_cluster:
         values["merged_with"] = None
-    frappe.db.set_value("URY Table", table, values, update_modified=False)
+    set_table_seating(frappe, table, values, update_modified=False)
     if locked == [int(not occupied)]:
         diff = {"changed": [["occupied", int(not occupied), int(occupied)]]}
         if occupied and continuing_visit:

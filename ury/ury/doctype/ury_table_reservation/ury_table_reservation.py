@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Tridz Technologies Pvt. Ltd and contributors
 # For license information, please see license.txt
 
+from ury.ury.api.seating_membership import set_table_seating
 import json
 
 import frappe
@@ -200,9 +201,8 @@ class URYTableReservation(Document):
         old_doc = self.get_doc_before_save()
         old_status = old_doc.status if old_doc else None
         if self.status == "Seated" and old_status != "Seated" and self.reserved_table:
-            frappe.db.set_value(
-                "URY Table",
-                self.reserved_table,
+            set_table_seating(
+                frappe, self.reserved_table,
                 {
                     "occupied": 1,
                     "seating_checks": json.dumps([self.get("pos_invoice")] if self.get("pos_invoice") else []),
@@ -213,7 +213,7 @@ class URYTableReservation(Document):
             )
         if self.status == "Confirmed" and old_status == "Seated" and self.reserved_table:
             # Unseated before ordering: the table is free again.
-            frappe.db.set_value("URY Table", self.reserved_table, {"occupied": 0, "seating_checks": "[]", "latest_invoice_time": None, "custom_table_state": "Available"})
+            set_table_seating(frappe, self.reserved_table, {"occupied": 0, "seating_checks": "[]", "latest_invoice_time": None, "custom_table_state": "Available"})
 
     def validate_conflicts(self):
         # Only Confirmed / Active / Requested reservations require validation rules

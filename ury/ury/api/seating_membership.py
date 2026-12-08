@@ -281,6 +281,24 @@ def table_checks(frappe, table):
     return _legacy_checks(frappe, table) if table.occupied else set()
 
 
+def set_table_seating(frappe, table, *fields, **options):
+    """Write seating fields and expire service panels for every affected scope."""
+    frappe.db.set_value("URY Table", table, *fields, **options)
+    cache = getattr(frappe, "cache", None)
+    delete_keys = getattr(cache() if callable(cache) else cache, "delete_keys", None)
+    if not delete_keys:
+        return
+
+    def invalidate():
+        delete_keys("ury_dashboard_service_line:")
+
+    invalidate()
+    if hasattr(frappe.db, "after_commit"):
+        # A concurrent reader can cache the old seating before this transaction finishes.
+        frappe.db.after_commit.add(invalidate)
+        frappe.db.after_rollback.add(invalidate)
+
+
 def update_members(frappe, table, *, add=(), remove=()):
     if not table:
         return
@@ -300,8 +318,7 @@ def update_members(frappe, table, *, add=(), remove=()):
                     "doctype": "Version", "ref_doctype": "URY Table", "docname": table,
                     "data": json.dumps({"changed": [["seating_checks", row.seating_checks, encoded]]}),
                 }).insert(ignore_permissions=True)
-            frappe.db.set_value("URY Table", table, "seating_checks", encoded,
-                                update_modified=False)
+            set_table_seating(frappe, table, "seating_checks", encoded, update_modified=False)
 
 
 def invoice_tables(doc):

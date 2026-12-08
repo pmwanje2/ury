@@ -1,7 +1,7 @@
 from typing import NamedTuple
 
 import frappe
-from ury.ury.api.branch_ownership import branch_owner, branch_owners
+from ury.ury.api.branch_ownership import all_branch_companies, branch_owner, branch_owners
 from ury.ury.api.kitchen_ticket_history import WHOLE_COMPENSATION
 
 from frappe import _
@@ -497,15 +497,21 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False):
 		assigned_tills = frappe.db.get_all("POS Profile User", filters={
 			"parenttype": "POS Profile", "parentfield": "applicable_for_users", "user": user,
 		}, pluck="parent")
-		if assigned_tills or cashier or not operational:
-			outlet = _billing_outlet(user, roles)
+		billing_required = cashier or not operational
+		if assigned_tills or billing_required:
+			if billing_required:
+				outlet = _billing_outlet(user, roles)
+			else:
+				# A waiter's active till establishes membership without granting billing rights.
+				from ury.ury_pos.outlet_context import resolve_active_pos_profile
+
+				outlet = resolve_active_pos_profile(user=user, allow_ambiguous=True)
 			if outlet and (not assigned_tills or outlet["pos_profile"] in assigned_tills):
 				assigned, profile = outlet["branch"], outlet["pos_profile"]
 				company = company or outlet.get("company")
 			elif assigned_tills:
-				profile = _scope_values(till for till in assigned_tills if _can_bill(till, user, roles))
-			elif not operational:
-				# Role-based billing can authorize several tills in the assigned branch.
+				profile = _scope_values(till for till in assigned_tills if not billing_required or _can_bill(till, user, roles))
+			else:
 				from ury.ury_pos.outlet_context import get_authorized_outlets
 
 				profile = _scope_values(
@@ -791,9 +797,21 @@ def get_shift_metrics(branch=None):
 	return result
 
 
+def _empty_scope_currency(scope):
+	"""Use the enabled tills' currencies when there are no invoices to group."""
+	profiles = frappe.db.get_all("POS Profile", filters=scope.scoped_filters("POS Profile", {"disabled": 0}),
+	                             fields=["currency", "company"])
+	if not profiles:
+		return resolve_scope_currency(scope.branch, scope.company)
+	defaults = {company: resolve_scope_currency(scope.branch, company)
+	            for company in {row.get("company") for row in profiles if not row.get("currency")}}
+	currencies = {row.get("currency") or defaults.get(row.get("company")) for row in profiles}
+	return currencies.pop() if len(currencies) == 1 else None
+
+
 def _shift_metrics(scope):
 	branch, tier = scope.branch, scope.tier
-	cache_key = f"ury_dashboard_shift_metrics:v2:{tier}:{scope.cache_scope}"
+	cache_key = f"ury_dashboard_shift_metrics:v3:{tier}:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -872,7 +890,7 @@ def _shift_metrics(scope):
 		elif breakdown:
 			result.update(breakdown[0])
 		else:
-			result.update(sales=0, avg_per_cover=0)
+			result.update(currency=_empty_scope_currency(scope), sales=0, avg_per_cover=0)
 	frappe.cache().set_value(cache_key, result, expires_in_sec=60)
 	return result
 
@@ -899,7 +917,7 @@ def get_department_activity(branch=None, company=None):
 	"""
 	scope = dashboard_scope(branch, company, managers_only=True)
 	branch, company = scope.branch, scope.company
-	cache_key = f"ury_dashboard_department_activity:v4:{scope.cache_scope}"
+	cache_key = f"ury_dashboard_department_activity:v5:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -948,11 +966,12 @@ def get_department_activity(branch=None, company=None):
 		wo_conditions += f" AND wo.`company` {_sql_operator(company)} %(company)s"
 		wo_params["company"] = company
 
-	owner_join = "INNER JOIN `tabBranch` outlet ON outlet.name = ipc.branch AND outlet.company = wo.company"
-	if scope.branch_companies:
-		owner_join = ""
+	pairs = scope.branch_companies or all_branch_companies()
+	if pairs:
 		wo_conditions += " AND (ipc.branch, wo.company) IN %(branch_companies)s"
-		wo_params["branch_companies"] = scope.branch_companies
+		wo_params["branch_companies"] = pairs
+	else:
+		wo_conditions += " AND 1=0"
 
 	wo_rows = frappe.db.sql(
 		f"""
@@ -965,7 +984,6 @@ def get_department_activity(branch=None, company=None):
 		INNER JOIN `tabURY Sales Plan` sales_plan ON sales_plan.name = plan.custom_ury_sales_plan
 		    AND sales_plan.company = wo.company
 		INNER JOIN `tabURY Item Production Configuration` ipc ON ipc.`item` = wo.`production_item` AND ipc.branch = sales_plan.branch
-		{owner_join}
 		INNER JOIN `tabURY Production Department` dept ON dept.name = ipc.department
 		    AND dept.branch = ipc.branch AND dept.company = wo.company
 		LEFT JOIN `tabURY Production Unit` unit ON unit.name = ipc.production_unit AND unit.branch = ipc.branch
@@ -1111,12 +1129,7 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 	)[0]
 	currency = current_row.currency
 	if current_row.get("invoice_count") == 0:
-		# A till can use a different currency from its company's default.
-		default = resolve_scope_currency(scope.branch, scope.company)
-		profiles = frappe.db.get_all("POS Profile", filters=scope.scoped_filters("POS Profile", {"disabled": 0}),
-		                             fields=["currency", "company"])
-		currencies = {row.get("currency") or default for row in profiles} if profiles else {default}
-		currency = currencies.pop() if len(currencies) == 1 else None
+		currency = _empty_scope_currency(scope)
 	current_sales = round(current_row.sales or 0, 2) if currency else None
 	current_covers = current_row.covers or 0
 	# Group by distance from the local trading day. Two outlets can be on

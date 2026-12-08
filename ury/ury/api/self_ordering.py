@@ -34,6 +34,7 @@ from functools import wraps
 from uuid import uuid4
 
 import frappe
+from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from frappe import _
 from frappe.rate_limiter import rate_limit
@@ -858,8 +859,8 @@ def add_customer_items(session, items, tip=None):
             session.save(ignore_permissions=True)
 
         if invoice.invoice_printed == 0 and invoice.restaurant_table:
-            frappe.db.set_value(
-                "URY Table", invoice.restaurant_table,
+            set_table_seating(
+                frappe, invoice.restaurant_table,
                 {"occupied": 1, "latest_invoice_time": invoice.creation},
             )
 

@@ -4,6 +4,7 @@ from typing import NamedTuple
 import frappe
 from datetime import datetime
 from frappe.utils import now_datetime, get_time, now, flt, getdate, get_first_day, get_last_day, get_datetime
+from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from ury.ury_pos.guest_check import print_required_for_settlement
 from ury.ury.doctype.ury_order.ury_order import release_merge_cluster_tables
@@ -2259,9 +2260,8 @@ def release_merged_tables(doc):
         if any(check.name != invoice.name for check in open_checks_on([invoice.restaurant_table])):
             continue
 
-        frappe.db.set_value(
-            "URY Table",
-            invoice.restaurant_table,
+        set_table_seating(
+            frappe, invoice.restaurant_table,
             {
                 "occupied": 0,
                 "seating_checks": "[]",

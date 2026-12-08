@@ -315,6 +315,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
         const statsData = await uryDashboardService.getDashboardStats(posProfile.branch);
         setStats(statsData);
       } catch (err) {
+        setStats(null);
         setStatsError('Failed to load stats');
         console.error('Error fetching stats:', err);
       } finally {
@@ -484,7 +485,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
   const hasHighSeverity = needsAttention.some((item) => item.severity === 'high');
   const attentionResolved = !needsAttentionLoading && !needsAttentionError && needsAttention.length === 0;
 
-  const showShiftMoney = stats != null && !stats.figures_hidden && !shiftMetrics?.figures_hidden;
+  const showShiftMoney = stats?.figures_hidden === false && shiftMetrics?.figures_hidden === false;
   const breakdown = shiftMetrics?.currency_breakdown ?? [];
   const shiftAmount = (field: 'sales' | 'avg_per_cover') => {
     const amount = shiftMetrics?.[field];
@@ -493,7 +494,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
   };
   const sales = shiftAmount('sales');
   const average = shiftAmount('avg_per_cover');
-  const kpis = stats ? buildDashboardStatsKpiItems(shiftMetrics?.figures_hidden ? { ...stats, figures_hidden: true } : stats, {
+  const kpis = stats ? buildDashboardStatsKpiItems(showShiftMoney ? stats : { ...stats, figures_hidden: true }, {
     currencyFor: code => ({ code: code || tillCurrency, symbol: !code || code === tillCurrency ? currencySymbol : null }),
   }) : [];
 

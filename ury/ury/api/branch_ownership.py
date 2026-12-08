@@ -28,3 +28,9 @@ def branch_owner(branch):
         return owner
     outlets = frappe.db.get_all("Branch", filters={"name": branch}, fields=["name", "company"])
     return branch_owners(outlets, frappe.db.get_all).get(branch)
+
+
+def all_branch_companies():
+    branches = frappe.db.get_all("Branch", filters={}, fields=["name", "company"])
+    return tuple(sorted((branch, owner) for branch, owner in branch_owners(branches, frappe.db.get_all).items()
+                        if owner))

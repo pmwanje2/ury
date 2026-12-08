@@ -1,5 +1,6 @@
 import frappe
 
+from ury.ury.api.branch_ownership import all_branch_companies
 from ury.ury.api.ury_dashboard import (
 	dashboard_scope, dashboard_stats_for_scope,
 )
@@ -12,6 +13,45 @@ MODULE_RECORD_DOCTYPES = frozenset((
 	"URY Menu Course", "URY Production Department", "URY Production Unit", "URY Restaurant",
 	"URY Room", "URY Self Ordering Profile", "URY Table", "User", "Warehouse",
 ))
+
+
+def _outlet_counts(scope):
+	pairs = scope.branch_companies or all_branch_companies()
+	if not pairs:
+		return {}
+	params = {"pairs": pairs}
+	profile_filter = ""
+	if scope.pos_profiles:
+		params["profiles"] = (scope.pos_profiles,) if isinstance(scope.pos_profiles, str) else scope.pos_profiles
+		profile_filter = "AND p.name IN %(profiles)s"
+
+	# An explicit applicable-users list replaces branch membership for that till.
+	cashiers = frappe.db.sql(f"""
+		SELECT COUNT(DISTINCT p.name) AS outlets, COUNT(DISTINCT u.name) AS members
+		FROM `tabPOS Profile` p
+		LEFT JOIN `tabPOS Profile User` assigned ON assigned.parent = p.name
+		    AND assigned.parenttype = 'POS Profile' AND assigned.parentfield = 'applicable_for_users'
+		LEFT JOIN `tabURY User` staff ON assigned.name IS NULL
+		    AND staff.parenttype = 'Branch' AND staff.parent = p.branch AND staff.parentfield = 'user'
+		LEFT JOIN `tabRole Permitted` billing ON billing.parent = p.name
+		    AND billing.parenttype = 'POS Profile' AND billing.parentfield = 'role_allowed_for_billing'
+		LEFT JOIN `tabHas Role` r ON r.parent = COALESCE(assigned.user, staff.user)
+		    AND r.parenttype = 'User' AND r.parentfield = 'roles'
+		LEFT JOIN `tabUser` u ON u.name = COALESCE(assigned.user, staff.user) AND u.enabled = 1
+		    AND (r.role = billing.role OR (billing.name IS NULL
+		         AND (assigned.user IS NOT NULL OR r.role IN ('Cashier', 'URY Cashier'))))
+		WHERE p.disabled = 0 AND (p.branch, p.company) IN %(pairs)s {profile_filter}
+	""", params, as_dict=True)
+	items = frappe.db.sql("""
+		SELECT COUNT(DISTINCT menu.name) AS outlets, COUNT(DISTINCT item.name) AS members
+		FROM `tabURY Menu` menu
+		LEFT JOIN `tabURY Menu Item` entry ON entry.parent = menu.name AND entry.parenttype = 'URY Menu'
+		    AND entry.parentfield = 'items' AND entry.disabled = 0
+		LEFT JOIN `tabItem` item ON item.name = entry.item AND item.disabled = 0 AND item.is_sales_item = 1
+		WHERE menu.enabled = 1 AND menu.branch IN %(branches)s
+	""", {"branches": tuple(branch for branch, _ in pairs)}, as_dict=True)
+	return {key: rows[0].members for key, rows in (("active_cashiers", cashiers), ("total_menu_items", items))
+	        if rows and (rows[0].outlets or scope.branch)}
 
 
 @frappe.whitelist()
@@ -49,6 +89,7 @@ def get_dashboard_summary(branch=None, company=None):
 		}
 
 	return {
+		**_outlet_counts(scope),
 		"today_sales": stats.get("todays_sales") or 0,
 		"today_orders": stats.get("orders_today") or 0,
 		"occupied_tables": stats.get("active_tables") or 0,
@@ -63,13 +104,13 @@ def get_dashboard_summary(branch=None, company=None):
 @frappe.whitelist()
 def get_dashboard_charts(branch=None, company=None):
 	scope = dashboard_scope(branch, company, managers_only=True)
-	params = {}
+	params = {"site_day": frappe.utils.today()}
 	where = scope.row_sql("inv", params)
 	item_join = "JOIN `tabPOS Invoice Item` item ON item.parent = inv.name AND item.parenttype = 'POS Invoice'"
 	payment_join = "JOIN `tabSales Invoice Payment` pay ON pay.parent = inv.name AND pay.parenttype = 'POS Invoice'"
 	series = (
 		("sales_trend", "inv.posting_date", "date", "SUM(inv.grand_total) AS sales", ""),
-		("hourly_sales", "HOUR(inv.posting_time)", "hour", "SUM(inv.grand_total) AS sales", ""),
+		("hourly_sales", "TIME_FORMAT(inv.posting_time, '%%H:00')", "hour", "SUM(inv.grand_total) AS sales", ""),
 		("payment_methods", "pay.mode_of_payment", "method", "SUM(pay.amount) AS total", payment_join),
 		("order_types", "inv.order_type", "order_type", "COUNT(*) AS count, SUM(inv.grand_total) AS total", ""),
 		("top_items", "item.item_name", "item_name", "SUM(item.qty) AS total_qty, SUM(item.amount) AS total_amount", item_join),
@@ -83,7 +124,7 @@ def get_dashboard_charts(branch=None, company=None):
 			f"""SELECT {dimension} AS `{label}`, inv.currency, {metrics}
 			    FROM `tabPOS Invoice` inv {join}
 			    WHERE inv.docstatus = 1 AND inv.status IN ('Paid', 'Consolidated')
-			    AND inv.posting_date BETWEEN CURRENT_DATE - INTERVAL 29 DAY AND CURRENT_DATE
+			    AND inv.posting_date BETWEEN %(site_day)s - INTERVAL 29 DAY AND %(site_day)s
 			    {where} GROUP BY {dimension}, inv.currency ORDER BY {order}""", params, as_dict=True,
 		)
 	return charts

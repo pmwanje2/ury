@@ -16,6 +16,7 @@ from frappe.utils import (
 from datetime import datetime, timedelta, time
 from math import ceil
 
+from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from ury.ury.api.table_lifecycle import assert_outlet_access
 from ury.ury.report.average_table_time.average_table_time import (
@@ -1154,8 +1155,8 @@ def transfer_seated_reservation(from_table, to_table, pos_invoice, *, moving=Non
                 {"reserved_table": old_table, "status": "Seated", "name": ["!=", res.name]},
             )
             if not still_open and not other_seated:
-                frappe.db.set_value(
-                    "URY Table", old_table, {"occupied": 0, "seating_checks": "[]", "latest_invoice_time": None}, update_modified=False
+                set_table_seating(
+                    frappe, old_table, {"occupied": 0, "seating_checks": "[]", "latest_invoice_time": None}, update_modified=False
                 )
     return moved_names
 
@@ -1280,9 +1281,8 @@ def sync_branch_table_occupancy(branch=None):
                 continue
 
             # If no draft invoice, no active lock window, and no seated party -> table is NOT occupied
-            frappe.db.set_value(
-                "URY Table",
-                table_name,
+            set_table_seating(
+                frappe, table_name,
                 {
                     "occupied": 0,
                     "seating_checks": "[]",
