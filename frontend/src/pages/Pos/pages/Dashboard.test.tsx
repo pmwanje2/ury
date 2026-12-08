@@ -11,7 +11,8 @@ vi.mock('@ury/core', () => ({
   call: {
     get: (...args: any[]) => callGetMock(...args),
   },
-  formatCurrency: (value: number) => `₹${value}`,
+  formatCurrency: (value: number, currency?: string | { code: string }) =>
+    `${typeof currency === 'string' ? currency : currency?.code || 'INR'} ${value}`,
 }));
 
 vi.mock('../store/root-store', () => ({
@@ -19,12 +20,12 @@ vi.mock('../store/root-store', () => ({
 }));
 
 vi.mock('../store/pos-store', () => ({
-  usePOSStore: () => ({
+  usePOSStore: Object.assign(() => ({
     posProfile: {
       name: 'POS-Kozhikode',
       branch: 'Kozhikode',
     },
-  }),
+  }), { getState: () => ({ currency: 'INR', currencySymbol: '₹' }) }),
 }));
 
 vi.mock('../lib/pos-closing-api', () => ({
@@ -102,6 +103,32 @@ describe('POS Dashboard branch status', () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+
+  it.each(['mixed', 'single', 'summary hidden', 'shift hidden'])('renders scoped financial figures for %s', async mode => {
+    const mixed = mode === 'mixed';
+    callGetMock.mockImplementation(async (method: string) => ({ message:
+      method.endsWith('.get_dashboard_stats') ? { active_tables: 2, total_tables: 10, orders_today: 2,
+        todays_sales: 100, avg_order_value: 50, figures_hidden: mode === 'summary hidden' } :
+      method.endsWith('.get_shift_metrics') ? { sales: mixed ? null : 40, covers: 2,
+        avg_per_cover: mixed ? null : 20, currency: mixed ? null : 'USD', figures_hidden: mode === 'shift hidden',
+        currency_breakdown: mixed ? [{currency: 'USD', sales: 40, avg_per_cover: 20},
+                                     {currency: 'EUR', sales: 12, avg_per_cover: 4}] : [] } :
+      method.endsWith('.get_baseline') ? { sample_days: 1, median_sales: 80, median_covers: 2, currency: 'EUR' } :
+      dashboardResponses[method] ?? [],
+    }));
+    render(<Dashboard />);
+    expect(await screen.findByText('Covers')).toBeInTheDocument();
+    expect(screen.getByText('Active Tables')).toBeInTheDocument();
+    if (mode.endsWith('hidden')) {
+      expect(screen.queryByText('Sales')).not.toBeInTheDocument();
+      expect(screen.queryByText('Avg per Cover')).not.toBeInTheDocument();
+      if (mode === 'summary hidden') expect(screen.queryByText("Today's Sales")).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText(mixed ? /USD 40.*EUR 12/ : 'USD 40')).toBeInTheDocument();
+      expect(screen.getByText(mixed ? /USD 20.*EUR 4/ : 'USD 20')).toBeInTheDocument();
+      expect(screen.queryByText(/-50%/)).not.toBeInTheDocument();
+    }
   });
 
   it('renders the backend-derived branch phase, health, blockers, and progress', async () => {

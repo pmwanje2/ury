@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 import frappe
+from ury.ury.tests.dashboard_fixtures import mock_branch_companies
 
 from ury.ury.api.ury_dashboard import (
     get_baseline,
@@ -14,6 +15,7 @@ from ury.ury.api.ury_dashboard import (
 
 class TestDashboardSiteTime(TestCase):
     def setUp(self):
+        mock_branch_companies(self, {"Branch A": "A", "A": "Co", "B": "Co", "C": "Other"})
         self.site_now = datetime(2026, 10, 2, 0, 7)
         self.cache = MagicMock()
         self.cache.get_value.return_value = None
@@ -42,7 +44,7 @@ class TestDashboardSiteTime(TestCase):
         self.assertEqual(result["todays_sales"], 84000)
         self.assertEqual(result["orders_today"], 1)
         self.cache.set_value.assert_called_once_with(
-            f"ury_dashboard_stats:mgr:{branch!r}:None:None", result, expires_in_sec=30,
+            f"ury_dashboard_stats:mgr:{branch!r}:'A':None:(('Branch A', 'A'),)", result, expires_in_sec=30,
         )
 
     def test_stats_use_site_day_without_report_settings(self):
@@ -101,7 +103,7 @@ class TestDashboardSiteTime(TestCase):
         self.assertEqual(params["hour_low"], 0)
         self.assertEqual(params["hour_high"], 1)
         self.cache.set_value.assert_called_once_with(
-            "ury_dashboard_baseline:v4:mgr:'Branch A':None:None:4:0:6", result, expires_in_sec=300,
+            "ury_dashboard_baseline:v4:mgr:'Branch A':'A':None:(('Branch A', 'A'),):4:0:6", result, expires_in_sec=300,
         )
 
     def test_zero_duration_served_ticket_counts(self):
@@ -124,4 +126,5 @@ class TestDashboardSiteTime(TestCase):
         self.assertIn("docstatus` = 0", query)
         self.assertIn("MAX(i.`creation`)", query)
         self.assertNotIn("latest_invoice_time", query)
-        self.assertEqual(params, {"threshold": datetime(2026, 10, 1, 23, 7), "branch": "Branch A"})
+        self.assertEqual(params["threshold"], datetime(2026, 10, 1, 23, 7))
+        self.assertEqual(params["branch"], "Branch A")

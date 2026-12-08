@@ -1,3 +1,4 @@
+from ury.ury.tests.dashboard_fixtures import mock_branch_companies
 from unittest import TestCase
 
 import frappe
@@ -22,6 +23,7 @@ from ury.ury.api.dashboard import get_dashboard_summary, get_recent_transactions
 
 class TestDashboardVisibility(TestCase):
     def setUp(self):
+        mock_branch_companies(self, {"West": "A", "South": "B"})
         self.session = self.enterContext(patch("frappe.session", frappe._dict(user="staff")))
         self.roles = self.enterContext(patch("frappe.get_roles", return_value=[]))
         self.grants = self.enterContext(patch("frappe.permissions.get_user_permissions", return_value={}))
@@ -95,9 +97,8 @@ class TestDashboardVisibility(TestCase):
         with patch("frappe.get_all", side_effect=select) as rows:
             get_needs_attention()
         filters = {call.args[0]: call.kwargs["filters"] for call in rows.call_args_list}
-        self.assertEqual(filters["URY KOT Error Log"]["branch"], "West")
-        self.assertEqual(filters["POS Profile"]["branch"], "West")
-        self.assertEqual(filters["POS Opening Entry"]["pos_profile"], ["in", ["West Till"]])
+        self.assertEqual(filters["URY KOT Error Log"][0]["branch"], "West")
+        self.assertEqual(filters["POS Opening Entry"][0]["company"], "A")
         get_floor_load()
         self.assertEqual(self.sql.call_args.args[1]["branch"], "West")
 
@@ -105,7 +106,8 @@ class TestDashboardVisibility(TestCase):
         self.roles.return_value = ["URY Captain"]
         with patch("frappe.db.exists", return_value=True), patch("frappe.db.count", return_value=2) as count:
             summary = get_dashboard_summary()
-        count.assert_any_call("URY KOT", {"docstatus": 0, "branch": "West"})
+        kot_filter = next(c.args[1] for c in count.call_args_list if c.args[0] == "URY KOT")
+        self.assertEqual(kot_filter[0], {"docstatus": 0, "branch": "West"})
         self.assertFalse({"User", "Item"}.intersection(c.args[0] for c in count.call_args_list))
         self.assertNotIn("active_cashiers", summary)
         self.assertNotIn("total_menu_items", summary)
@@ -155,7 +157,7 @@ class TestDashboardVisibility(TestCase):
         for role in ["URY Cashier", "URY Captain", "Restaurant Kitchen"]:
             self.roles.return_value = [role]
             self.assertEqual(get_dashboard_stats(), dict(active_tables=2, total_tables=2, figures_hidden=True))
-        self.cache.get_value.assert_called_with("ury_dashboard_stats:ops:'West':None:None")
+        self.cache.get_value.assert_called_with("ury_dashboard_stats:ops:'West':'A':None:(('West', 'A'),)")
         self.sql.assert_not_called()
 
     def test_scoped_roles_cannot_select_another_branch(self):
@@ -186,8 +188,16 @@ class TestDashboardVisibility(TestCase):
             self.assertNotIn("grand_total", query.args[0])
 
 
-class TestGetDashboardStats(FrappeTestCase):
+class DashboardQueryTestCase(FrappeTestCase):
     def setUp(self):
+        super().setUp()
+        mock_branch_companies(self, {"URY Branch": "A", "URY Barsha": "URY UAE", "URY JVC": "URY UAE",
+                                     "URY Salalah": "URY Oman", "Muscat": "URY Oman"})
+
+
+class TestGetDashboardStats(DashboardQueryTestCase):
+    def setUp(self):
+        super().setUp()
         self.enterContext(patch("frappe.db.get_value", return_value=None))
 
 
@@ -200,7 +210,6 @@ class TestGetDashboardStats(FrappeTestCase):
         mock_sql.return_value = [frappe._dict(currency="AED", total_invoices=4, grand_total=1509.9)]
         result = get_dashboard_stats(company="URY UAE")
         self.assertEqual(result["orders_today"], 4)
-        mock_branches.assert_called_once_with("Branch", filters={"company": "URY UAE"}, pluck="name")
         mock_count.assert_any_call("URY Table", {"branch": ["in", ["URY Barsha", "URY JVC"]]})
         for args, _kwargs in mock_count.call_args_list:
             self.assertNotIn("company", args[1])
@@ -212,9 +221,9 @@ class TestGetDashboardStats(FrappeTestCase):
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
     def test_company_branch_mismatch_does_not_count_another_companys_tables(self, mock_cache, mock_sql, mock_count, mock_currency, mock_branches):
         mock_cache.return_value.get_value.return_value = None
-        get_dashboard_stats(branch="URY Salalah", company="URY UAE")
-        mock_branches.assert_called_once_with("Branch", filters={"company": "URY UAE", "name": "URY Salalah"}, pluck="name")
-        mock_count.assert_any_call("URY Table", {"branch": ["in", []]})
+        with self.assertRaises(frappe.PermissionError):
+            get_dashboard_stats(branch="URY Salalah", company="URY UAE")
+        mock_count.assert_not_called()
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
     def test_cache_hit_returns_immediately(self, mock_cache_obj):
@@ -226,7 +235,7 @@ class TestGetDashboardStats(FrappeTestCase):
         result = get_dashboard_stats(branch="URY Branch")
 
         self.assertEqual(result, cached_data)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_stats:mgr:'URY Branch':None:None")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_stats:mgr:'URY Branch':'A':None:(('URY Branch', 'A'),)")
 
     @patch("ury.ury.api.ury_dashboard.resolve_scope_currency", return_value="INR")
     @patch("ury.ury.api.ury_dashboard.frappe.db.count")
@@ -346,7 +355,7 @@ class TestGetDashboardStats(FrappeTestCase):
 
         self.assertEqual(result["currency"], "AED")
         self.assertEqual(result["todays_sales"], 0)
-        mock_resolve.assert_called_once_with(None, "URY UAE")
+        mock_resolve.assert_called_once_with(("URY Barsha", "URY JVC"), "URY UAE")
 
 
 class TestResolveScopeCurrency(FrappeTestCase):
@@ -367,7 +376,7 @@ class TestResolveScopeCurrency(FrappeTestCase):
         self.assertEqual(resolve_scope_currency(), "AED")
 
 
-class TestGetNeedsAttention(FrappeTestCase):
+class TestGetNeedsAttention(DashboardQueryTestCase):
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
     def test_cache_hit_returns_immediately(self, mock_cache_obj):
@@ -379,7 +388,7 @@ class TestGetNeedsAttention(FrappeTestCase):
         result = get_needs_attention(branch="URY Branch")
 
         self.assertEqual(result, cached_items)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_needs_attention:v3:'URY Branch':None:None")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_needs_attention:v3:'URY Branch':'A':None:(('URY Branch', 'A'),)")
 
     @patch("ury.ury.api.ury_dashboard.frappe.get_all")
     @patch("ury.ury.api.ury_dashboard.frappe.db.sql")
@@ -483,7 +492,7 @@ class TestGetNeedsAttention(FrappeTestCase):
         self.assertTrue(in_window(recent_draft_creation))
 
 
-class TestGetShiftMetrics(FrappeTestCase):
+class TestGetShiftMetrics(DashboardQueryTestCase):
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
     def test_cache_hit_returns_immediately(self, mock_cache_obj):
@@ -540,7 +549,7 @@ class TestGetShiftMetrics(FrappeTestCase):
         self.assertEqual(result["avg_per_cover"], 0)
 
 
-class TestGetDepartmentActivity(FrappeTestCase):
+class TestGetDepartmentActivity(DashboardQueryTestCase):
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
     def test_cache_hit_returns_immediately(self, mock_cache_obj):
@@ -667,7 +676,7 @@ class TestGetDepartmentActivity(FrappeTestCase):
         self.assertEqual([row["department"] for row in result["rows"]], ["Bar", "Salad"])
 
 
-class TestGetBaseline(FrappeTestCase):
+class TestGetBaseline(DashboardQueryTestCase):
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
     @patch("ury.ury.api.ury_dashboard.frappe.db.sql")
@@ -737,7 +746,7 @@ class TestGetBaseline(FrappeTestCase):
         self.assertEqual(result["median_covers"], 10.0)
 
 
-class TestGetFloorLoad(FrappeTestCase):
+class TestGetFloorLoad(DashboardQueryTestCase):
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")
     @patch("ury.ury.api.ury_dashboard.frappe.db.sql")
@@ -800,7 +809,7 @@ class TestDashboardScopedRows(TestCase):
         for dt in ("Branch", "POS Profile", "POS Opening Entry", "POS Invoice", "URY KOT",
                    "URY Table", "URY KOT Error Log", "URY Report Settings", "Work Order",
                    "URY Item Production Configuration", "URY KOT Execution", "URY Production Unit",
-                   "URY Production Department"):
+                   "URY Production Department", "URY Restaurant", "Item", "POS Invoice Item", "Bin"):
             self.cursor.execute(f"SHOW COLUMNS FROM `tab{dt}`")
             columns = ", ".join(f"`{row[0]}` {row[1]}" for row in self.cursor.fetchall())
             self.cursor.execute(f"CREATE TEMPORARY TABLE `tab{dt}` ({columns})")
@@ -963,3 +972,101 @@ class TestDashboardScopedRows(TestCase):
         with self.subTest(source="alerts"):
             alert = next(item for item in get_needs_attention() if item["type"] == "kot_errors")
             self.assertEqual(set(alert["reference"]["names"]), {"east", "west"})
+
+    def test_legacy_dashboard_methods_apply_the_same_till_and_role_boundary(self):
+        from ury.api import dashboard as legacy
+
+        self.grants.return_value["POS Profile"] = [{"doc": "Till A", "applicable_for": "POS Invoice"}]
+        for till, amount in [("Till A", 40), ("Till B", 200)]:
+            self.invoice(till, pos_profile=till, grand_total=amount)
+        with self.subTest(endpoint="transactions"):
+            self.assertEqual([r.name for r in legacy.get_recent_transactions("West")], ["Till A"])
+        with self.subTest(endpoint="summary"):
+            self.assertEqual(legacy.get_dashboard_summary("West")["today_sales"], 40)
+        self.roles.return_value = ["Employee"]
+        for endpoint in [legacy.get_recent_transactions, legacy.get_dashboard_summary, legacy.get_dashboard_charts]:
+            with self.subTest(endpoint=endpoint.__name__), self.assertRaises(frappe.PermissionError):
+                endpoint("Empty")
+
+    def test_service_panels_follow_till_grants_even_after_cache_is_warm(self):
+        from ury.ury.api.ury_service_line import get_running_low, get_service_line
+
+        self.insert("Item", "Tea", is_stock_item=1)
+        self.insert("URY Table", "T1", branch="West", occupied=1, is_take_away=0)
+        for till, qty, minute in [("Till A", 4, 10), ("Till B", 7, 40)]:
+            self.insert("POS Profile", till, branch="West", company="A", warehouse=till)
+            self.insert("Bin", till, warehouse=till, item_code="Tea", actual_qty=qty*2)
+            self.invoice(till, pos_profile=till)
+            self.invoice(till+" draft", pos_profile=till, restaurant_table="T1", docstatus=0,
+                         creation=f"2026-01-16 01:{minute}")
+            self.insert("POS Invoice Item", till, parent=till, item_code="Tea", item_name="Tea", qty=qty)
+        self.invoice("wrong company", company="B", pos_profile="Till A")
+        self.insert("POS Invoice Item", "bad", parent="wrong company", item_code="Tea", item_name="Tea", qty=20)
+        for till, qty, minutes in [("Till A", 4, 50), ("Till B", 7, 20)]:
+            self.grants.return_value["POS Profile"] = [{"doc": till}]
+            low = get_running_low("West")
+            with self.subTest(till=till, endpoint="running low"):
+                self.assertEqual([(r["qty_sold_today"], r["remaining"]) for r in low], [(qty, qty*2)])
+            with self.subTest(till=till, endpoint="service line"):
+                self.assertEqual(get_service_line("West")[0]["minutes"], minutes)
+        for endpoint in [get_running_low, get_service_line]:
+            with self.subTest(endpoint=endpoint.__name__), self.assertRaises(frappe.PermissionError):
+                endpoint("East")
+
+    def test_fallback_owners_match_for_selected_and_combined_branches(self):
+        self.cursor.execute("UPDATE `tabBranch` SET company=NULL WHERE name IN ('West', 'North')")
+        self.insert("URY Restaurant", "West Restaurant", branch="West", company="A")
+        self.insert("POS Profile", "North Till", branch="North", company="B")
+        self.grants.return_value = {"Branch": [{"doc": "West"}, {"doc": "North"}]}
+        for outlet, owner in [("West", "A"), ("North", "B")]:
+            for company in ["A", "B"]:
+                self.invoice(outlet+company, branch=outlet, company=company)
+            with self.subTest(branch=outlet):
+                self.assertEqual([r.name for r in get_recent_transactions(outlet)], [outlet+owner])
+        with self.subTest(branch="both"):
+            self.assertEqual({r.name for r in get_recent_transactions()}, {"WestA", "NorthB"})
+        self.insert("Branch", "Unconfigured")
+        self.grants.return_value = {"Branch": [{"doc": "Unconfigured"}]}
+        for selected in ["Unconfigured", None]:
+            with self.subTest(branch=selected), self.assertRaises(frappe.PermissionError):
+                get_recent_transactions(selected)
+
+    def test_single_branch_kitchen_rows_require_the_profiles_company(self):
+        for till, company, minutes in [("good", "A", 10), ("bad", "B", 50)]:
+            self.insert("POS Profile", till, branch="West", company=company)
+            self.insert("URY KOT", till, branch="West", pos_profile=till, docstatus=0, order_status="Served",
+                        start_time_prep="00:00", start_time_serv=f"00:{minutes}", creation="2026-01-16 01:10")
+            self.insert("URY KOT Error Log", till, branch="West", pos_profile=till, creation="2026-01-16 01:30")
+        for user in ["dashboard-fixture", "Administrator"]:
+            frappe.session.user = user
+            with self.subTest(user=user, source="tickets"):
+                self.assertEqual(get_shift_metrics("West")["avg_ticket_minutes"], 10)
+            with self.subTest(user=user, source="pending"):
+                self.assertEqual(get_dashboard_summary("West")["pending_kitchen_orders"], 1)
+            with self.subTest(user=user, source="errors"):
+                alert = next(i for i in get_needs_attention("West") if i["type"] == "kot_errors")
+                self.assertEqual(alert["reference"]["names"], ["good"])
+
+    def test_comparison_requires_one_matching_currency_across_both_windows(self):
+        self.invoice("today", grand_total=100)
+        self.invoice("previous", grand_total=50, posting_date="2026-01-09")
+        for name, updates, current, previous, pct in [
+            ("same", [], "USD", "USD", 100), ("different", [("previous", "EUR")], "USD", "EUR", None),
+            ("mixed history", [], "USD", None, None), ("mixed current", [], None, None, None),
+        ]:
+            for invoice, code in updates:
+                self.cursor.execute("UPDATE `tabPOS Invoice` SET currency=%s WHERE name=%s", (code, invoice))
+            if name == "mixed history":
+                self.invoice("older", posting_date="2026-01-02", currency="USD")
+            if name == "mixed current":
+                self.invoice("today euros", currency="EUR")
+            self.entries.clear()
+            result = get_baseline_comparison("West")
+            with self.subTest(window=name):
+                self.assertEqual((result["delta"]["sales_pct"], result.get("currency"), result.get("baseline_currency")),
+                                 (pct, current, previous))
+                self.assertIsNotNone(result["delta"]["covers_pct"])
+                if previous is None:
+                    self.assertIsNone(result["baseline"]["sales"])
+                if current is None:
+                    self.assertIsNone(result["current"]["sales"])

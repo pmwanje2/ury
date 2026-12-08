@@ -3,6 +3,7 @@ import unittest
 from datetime import timedelta
 
 import frappe
+from ury.ury.api.ury_dashboard import dashboard_scope
 from frappe.utils import get_datetime, now_datetime
 
 from ury.ury.api import kitchen_ticket_history as history, ury_kot_display as display
@@ -77,7 +78,7 @@ class TestKitchenService(unittest.TestCase):
         old_ticket.update(dict(invoice=prior.name, docstatus=1, validation_dedup_key=None))
         old_ticket.db_insert()
 
-        cache_key = "ury_dashboard_service_line:" + owner.branch
+        cache_key = "ury_dashboard_service_line:" + dashboard_scope(owner.branch).cache_scope
         self.addCleanup(frappe.cache.delete_value, cache_key)
 
         def stage():

@@ -108,8 +108,10 @@ class TestVoidReporting(unittest.TestCase):
         self.enterContext(patch.dict(sys.modules, {"frappe.permissions": SimpleNamespace(get_user_permissions=lambda user: {})}))
         # Prime both visibility tiers. Advisory data belongs only to eligible
         # viewers and must never be written back into either cached payload.
-        cached = {"ury_dashboard_shift_metrics:v2:mgr:'West':None:None": {"sales": 500},
-                  "ury_dashboard_shift_metrics:v2:ops:'West':None:None": {"covers": 8}}
+        self.enterContext(patch.object(self.h.frappe.db, "get_all", create=True,
+                                     return_value=[SimpleNamespace(name="West", company="A")]))
+        cached = {"ury_dashboard_shift_metrics:v2:mgr:'West':'A':None:(('West', 'A'),)": {"sales": 500},
+                  "ury_dashboard_shift_metrics:v2:ops:'West':'A':None:(('West', 'A'),)": {"covers": 8}}
         cache = self.enterContext(patch.object(dashboard.frappe, "cache", create=True))
         cache.return_value.get_value.side_effect = cached.get
         roles = self.enterContext(patch.object(dashboard.frappe, "get_roles", return_value=["URY Admin"]))
@@ -125,7 +127,7 @@ class TestVoidReporting(unittest.TestCase):
                 self.assertTrue(dashboard.get_shift_metrics("West")["voids_today"]["unavailable"])
         self.assertEqual(manager["voids_today"]["void_pct_gross"], 2)
         self.assertEqual(cashier, {"covers": 8})
-        self.assertNotIn("voids_today", cached["ury_dashboard_shift_metrics:v2:mgr:'West':None:None"])
+        self.assertNotIn("voids_today", cached["ury_dashboard_shift_metrics:v2:mgr:'West':'A':None:(('West', 'A'),)"])
 
 
 class TestVoidReportingReview(unittest.TestCase):

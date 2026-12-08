@@ -5,13 +5,14 @@ from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import frappe
+from ury.ury.tests.dashboard_fixtures import mock_branch_companies
 
 from ury.ury.api.ury_service_line import get_running_low, get_service_line
 
 
 class TestServiceLineInvoiceAge(TestCase):
     def setUp(self):
-        self.enterContext(patch("ury.ury.api.ury_service_line.require_dashboard_user"))
+        mock_branch_companies(self, {"Branch A": "A"})
 
     def check_age(self, creation, latest_time, expected_minutes, expected_stage):
         now = datetime(2026, 10, 2, 0, 7)
@@ -29,18 +30,19 @@ class TestServiceLineInvoiceAge(TestCase):
         with patch("ury.ury.api.ury_service_line.frappe.cache", return_value=cache), patch(
             "ury.ury.api.ury_service_line.get_datetime", side_effect=site_datetime,
         ), patch("ury.ury.api.ury_service_line.frappe.get_all", return_value=[
-            frappe._dict(name="Table 1", occupied=1, latest_invoice_time=latest_time, is_take_away=0),
-        ]), patch("ury.ury.api.ury_service_line.frappe.db.sql", side_effect=[
-            invoices, [frappe._dict(order_status="Served")],
-        ]) as sql:
+            frappe._dict(name="Table 1", branch="Branch A", occupied=1, seating_checks="[]", latest_invoice_time=latest_time, is_take_away=0),
+        ]), patch("ury.ury.api.ury_service_line.owned_kots", return_value=[frappe._dict(order_status="Served")]), patch(
+            "ury.ury.api.ury_service_line.frappe.db.sql", return_value=invoices
+        ) as sql:
             result = get_service_line("Branch A")
         self.assertEqual(result, [{"table": "Table 1", "stage": expected_stage, "minutes": expected_minutes}])
         query, params = sql.call_args_list[0].args
         self.assertIn("creation", query.split("FROM")[0])
         self.assertIn("docstatus = 0", query)
         self.assertIn("ORDER BY creation DESC LIMIT 1", query)
-        self.assertEqual(params, {"table": "Table 1"})
-        cache.set_value.assert_called_once_with("ury_dashboard_service_line:Branch A", result, expires_in_sec=15)
+        self.assertEqual(params["table"], "Table 1")
+        self.assertEqual(params["company"], "A")
+        cache.set_value.assert_called_once_with("ury_dashboard_service_line:'Branch A':'A':None:(('Branch A', 'A'),)", result, expires_in_sec=15)
 
     def test_overnight_age_uses_open_invoice_datetime_not_time_only_field(self):
         self.check_age("2026-10-01 23:50:00", timedelta(hours=23, minutes=50), 17, "served")
@@ -60,7 +62,7 @@ class TestServiceLineInvoiceAge(TestCase):
 
 class TestRunningLowSiteTime(TestCase):
     def setUp(self):
-        self.enterContext(patch("ury.ury.api.ury_service_line.require_dashboard_user"))
+        mock_branch_companies(self, {"Branch A": "A"})
         self.utc_now = datetime(2026, 10, 1, 22, 59, tzinfo=timezone.utc)
         self.site_now = self.utc_now.astimezone(ZoneInfo("Africa/Kampala")).replace(tzinfo=None)
         self.cache = MagicMock()
@@ -74,7 +76,7 @@ class TestRunningLowSiteTime(TestCase):
         self.db.create_function("TIMESTAMP", 2, lambda date, clock: f"{date} {clock}")
         self.db.executescript("""
             CREATE TABLE `tabPOS Invoice` (
-                name TEXT, docstatus INTEGER, posting_date TEXT, posting_time TEXT, branch TEXT
+                name TEXT, docstatus INTEGER, posting_date TEXT, posting_time TEXT, branch TEXT, company TEXT
             );
             CREATE TABLE `tabPOS Invoice Item` (
                 parent TEXT, item_code TEXT, item_name TEXT, qty REAL
@@ -92,8 +94,8 @@ class TestRunningLowSiteTime(TestCase):
 
     def add_sale(self, name, posted_at, qty, branch="Branch A", docstatus=1):
         date, clock = posted_at.split(" ")
-        self.db.execute("INSERT INTO `tabPOS Invoice` VALUES (?, ?, ?, ?, ?)", (
-            name, docstatus, date, clock, branch,
+        self.db.execute("INSERT INTO `tabPOS Invoice` VALUES (?, ?, ?, ?, ?, ?)", (
+            name, docstatus, date, clock, branch, "A",
         ))
         self.db.execute("INSERT INTO `tabPOS Invoice Item` VALUES (?, ?, ?, ?)", (
             name, "ITEM1", "Item One", qty,
@@ -111,7 +113,7 @@ class TestRunningLowSiteTime(TestCase):
         def setting(doctype, filters, field):
             return hours if doctype == "URY Report Settings" else "Kitchen - U"
 
-        with patch("frappe.db.get_value", side_effect=setting), patch(
+        with patch("frappe.get_all", return_value=["Kitchen - U"]), patch("frappe.db.get_value", side_effect=setting), patch(
             "ury.ury.api.ury_service_line._bin_actual_qty", return_value=12,
         ), patch("frappe.db.sql", side_effect=self.query_sales) as sql:
             result = get_running_low(branch)
@@ -120,10 +122,11 @@ class TestRunningLowSiteTime(TestCase):
             "qty_sold_today": qty_sold, "eta_minutes": eta_minutes, "data_quality_issue": False,
         }])
         params = sql.call_args.args[1]
-        self.assertEqual(params, {"start": start, "end": end, **({"branch": branch} if branch else {})})
-        self.cache.get_value.assert_called_once_with(f"ury_dashboard_running_low:{branch}")
+        self.assertEqual(params, {"start": start, "end": end, **({"branch": branch, "company": "A"} if branch else {})})
+        key = "ury_dashboard_running_low:" + ("'Branch A':'A':None:(('Branch A', 'A'),)" if branch else "None:None:None")
+        self.cache.get_value.assert_called_once_with(key)
         self.cache.set_value.assert_called_once_with(
-            f"ury_dashboard_running_low:{branch}", result, expires_in_sec=60,
+            key, result, expires_in_sec=60,
         )
 
     def test_site_0159_finds_sales_when_utc_date_is_previous_day(self):

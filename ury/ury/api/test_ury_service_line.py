@@ -1,4 +1,5 @@
 import frappe
+from ury.ury.tests.dashboard_fixtures import mock_branch_companies
 from frappe.tests.utils import FrappeTestCase
 from unittest.mock import patch, MagicMock
 from datetime import datetime, timedelta
@@ -12,9 +13,7 @@ from ury.ury.api.ury_service_line import (
 class TestGetServiceLine(FrappeTestCase):
 
     def setUp(self):
-        patcher = patch("ury.ury.api.ury_service_line.require_dashboard_user")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        mock_branch_companies(self, {"URY Branch": "A"})
 
     @patch("ury.ury.api.ury_service_line.frappe.cache")
     def test_cache_hit_returns_immediately(self, mock_cache_obj):
@@ -26,7 +25,7 @@ class TestGetServiceLine(FrappeTestCase):
         result = get_service_line(branch="URY Branch")
 
         self.assertEqual(result, cached_data)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_service_line:URY Branch")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_service_line:'URY Branch':'A':None:(('URY Branch', 'A'),)")
 
     @patch("ury.ury.api.ury_service_line.frappe.cache")
     @patch("ury.ury.api.ury_service_line.frappe.get_all")
@@ -72,15 +71,15 @@ class TestGetServiceLine(FrappeTestCase):
             frappe._dict({
                 "name": "Table 2",
                 "occupied": 1,
+                "branch": "URY Branch",
+                "seating_checks": "[]",
                 "latest_invoice_time": datetime(2026, 8, 19, 14, 0, 0),
                 "is_take_away": 0,
             })
         ]
 
-        mock_sql.side_effect = [
-            [frappe._dict({"name": "INV-001", "creation": datetime(2026, 8, 19, 14, 0)})],
-            [frappe._dict({"order_status": "Ready For Prepare"})],
-        ]
+        mock_sql.return_value = [frappe._dict({"name": "INV-001", "creation": datetime(2026, 8, 19, 14, 0)})]
+        self.enterContext(patch("ury.ury.api.ury_service_line.owned_kots", return_value=[frappe._dict({"order_status": "Ready For Prepare"})]))
 
         result = get_service_line(branch="URY Branch")
 
@@ -104,15 +103,15 @@ class TestGetServiceLine(FrappeTestCase):
             frappe._dict({
                 "name": "Table 3",
                 "occupied": 1,
+                "branch": "URY Branch",
+                "seating_checks": "[]",
                 "latest_invoice_time": datetime(2026, 8, 19, 14, 0, 0),
                 "is_take_away": 0,
             })
         ]
 
-        mock_sql.side_effect = [
-            [frappe._dict({"name": "INV-002", "creation": datetime(2026, 8, 19, 14, 0)})],
-            [frappe._dict({"order_status": "Served"})],
-        ]
+        mock_sql.return_value = [frappe._dict({"name": "INV-002", "creation": datetime(2026, 8, 19, 14, 0)})]
+        self.enterContext(patch("ury.ury.api.ury_service_line.owned_kots", return_value=[frappe._dict({"order_status": "Served"})]))
 
         result = get_service_line(branch="URY Branch")
 
@@ -134,6 +133,8 @@ class TestGetServiceLine(FrappeTestCase):
             frappe._dict({
                 "name": "Table 4",
                 "occupied": 1,
+                "branch": "URY Branch",
+                "seating_checks": "[]",
                 "latest_invoice_time": datetime(2026, 8, 19, 14, 15, 0),
                 "is_take_away": 0,
             })
@@ -161,6 +162,8 @@ class TestGetServiceLine(FrappeTestCase):
             frappe._dict({
                 "name": "Take Away Table",
                 "occupied": 1,
+                "branch": "URY Branch",
+                "seating_checks": "[]",
                 "latest_invoice_time": datetime(2026, 8, 19, 14, 0, 0),
                 "is_take_away": 1,
             })
@@ -187,15 +190,15 @@ class TestGetServiceLine(FrappeTestCase):
             frappe._dict({
                 "name": "Table 5",
                 "occupied": 1,
+                "branch": "URY Branch",
+                "seating_checks": "[]",
                 "latest_invoice_time": datetime(2026, 8, 19, 14, 0, 0),
                 "is_take_away": 0,
             })
         ]
 
-        mock_sql.side_effect = [
-            [frappe._dict({"name": "INV-003", "creation": datetime(2026, 8, 19, 14, 0)})],
-            [frappe._dict({"order_status": "Served"})],
-        ]
+        mock_sql.return_value = [frappe._dict({"name": "INV-003", "creation": datetime(2026, 8, 19, 14, 0)})]
+        self.enterContext(patch("ury.ury.api.ury_service_line.owned_kots", return_value=[frappe._dict({"order_status": "Served"})]))
 
         result = get_service_line(branch="URY Branch")
 
@@ -206,9 +209,8 @@ class TestGetServiceLine(FrappeTestCase):
 class TestGetRunningLow(FrappeTestCase):
 
     def setUp(self):
-        patcher = patch("ury.ury.api.ury_service_line.require_dashboard_user")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch("frappe.get_all", return_value=["Kitchen - U"]))
+        mock_branch_companies(self, {"URY Branch": "A"})
 
     @patch("ury.ury.api.ury_service_line.frappe.cache")
     def test_cache_hit_returns_immediately(self, mock_cache_obj):
@@ -322,11 +324,7 @@ class TestGetRunningLow(FrappeTestCase):
         result = get_running_low(branch="URY Branch")
 
         self.assertEqual(result, [])
-        # The POS Profile warehouse lookup is gated only on `branch` being
-        # truthy, not on whether any items sold — it always fires once here
-        # since branch="URY Branch". The per-item Bin lookup inside the sold
-        # items loop is what's skipped when there's nothing sold.
-        mock_get_value.assert_called_once_with("POS Profile", {"branch": "URY Branch"}, "warehouse")
+        mock_get_value.assert_not_called()
 
     @patch("ury.ury.api.ury_service_line._bin_actual_qty")
     @patch("ury.ury.api.ury_service_line.frappe.cache")
@@ -387,27 +385,24 @@ class TestBinActualQty(FrappeTestCase):
 
 
 class TestServiceLineRealPermissionBoundary(FrappeTestCase):
-	"""Real (non-mocked) coverage of `require_dashboard_user()` for this module.
-
-	Every test class above in this file patches `require_dashboard_user` out
-	entirely, so the actual permission gate guarding `get_service_line()`
-	and `get_running_low()` has never been exercised against a real
-	session/role table -- only the business logic behind it has. This uses
-	`frappe.set_user()` with a real, role-less user and a real URY Cashier
-	user, asserting the actual `frappe.PermissionError` (or its absence).
-	"""
+	"""Exercise both panels with real login roles and a branch-assigned cashier."""
 
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
-		from ury.ury.tests.factories import make_user
+		from ury.ury.tests.factories import make_user, make_branch
 
 		cls.no_role_user = make_user(
-			email="p4r3-serviceline-norole@ury.test", roles=[]
+			email="p4r3-serviceline-norole@ury.test", first_name="Employee", roles=[]
 		).name
 		cls.cashier_user = make_user(
-			email="p4r3-serviceline-cashier@ury.test", roles=["URY Cashier"]
+			email="p4r3-serviceline-cashier@ury.test", first_name="Cashier", roles=["URY Cashier"]
 		).name
+		company = "Service Panel Test Co"
+		if not frappe.db.exists("Company", company):
+			frappe.get_doc(dict(doctype="Company", name=company, company_name=company, abbr="SPTC",
+			                    default_currency="USD", country="Uganda")).db_insert()
+		make_branch(branch="Dashboard service test", company=company, user=[{"user": cls.cashier_user}])
 
 	def tearDown(self):
 		frappe.set_user("Administrator")

@@ -20,10 +20,18 @@ from ury.ury.api.dashboard import (
 )
 
 
+from ury.ury.tests.dashboard_fixtures import mock_branch_companies
+
 MODULE = "ury.ury.api.dashboard"
 
 
-class TestGetDashboardSummary(FrappeTestCase):
+class DashboardQueryTestCase(FrappeTestCase):
+    def setUp(self):
+        super().setUp()
+        mock_branch_companies(self, {"Main Branch": "A"})
+
+
+class TestGetDashboardSummary(DashboardQueryTestCase):
     """Test get_dashboard_summary endpoint."""
 
     def test_summary_returns_required_fields(self):
@@ -211,7 +219,7 @@ class TestGetDashboardSummary(FrappeTestCase):
             mock_exists.return_value = True
 
             result = get_dashboard_summary(branch="Main Branch")
-            mock_stats.assert_called_once_with(("mgr", "Main Branch", None, None, ()))
+            mock_stats.assert_called_once_with(("mgr", "Main Branch", "A", None, (("Main Branch", "A"),)))
             self.assertEqual(result["today_sales"], 50)
 
     def test_summary_with_all_branch_parameter(self):
@@ -234,7 +242,7 @@ class TestGetDashboardSummary(FrappeTestCase):
             self.assertIsInstance(result, dict)
 
 
-class TestGetDashboardCharts(FrappeTestCase):
+class TestGetDashboardCharts(DashboardQueryTestCase):
     """Test get_dashboard_charts endpoint."""
 
     def test_charts_returns_all_chart_types(self):
@@ -275,7 +283,7 @@ class TestGetDashboardCharts(FrappeTestCase):
         self.assertIsInstance(result, dict)
 
 
-class TestGetRecentTransactions(FrappeTestCase):
+class TestGetRecentTransactions(DashboardQueryTestCase):
     """Test get_recent_transactions endpoint."""
 
     def test_transactions_retrieves_pos_invoices(self):

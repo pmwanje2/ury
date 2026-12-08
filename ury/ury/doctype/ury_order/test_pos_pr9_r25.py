@@ -3,6 +3,7 @@ import unittest
 from datetime import timedelta
 
 import frappe
+from ury.ury.api.ury_dashboard import dashboard_scope
 from frappe.utils import now_datetime
 
 from ury.ury.api import table_lifecycle as floor, ury_kot_display, ury_service_line
@@ -23,12 +24,12 @@ class TestSeatingMembership(unittest.TestCase):
                                         branch=owner.branch, occupied=0))
             table.db_insert()
             tables.append(table)
-        key = "ury_dashboard_service_line:" + owner.branch
+        key = "ury_dashboard_service_line:" + dashboard_scope(owner.branch).cache_scope
         self.addCleanup(frappe.cache.delete_value, key)
         return owner, ticket, *tables
 
     def stage(self, table):
-        frappe.cache.delete_value("ury_dashboard_service_line:" + table.branch)
+        frappe.cache.delete_value("ury_dashboard_service_line:" + dashboard_scope(table.branch).cache_scope)
         rows = ury_service_line.get_service_line(table.branch)
         return next(row["stage"] for row in rows if row["table"] == table.name)
 
