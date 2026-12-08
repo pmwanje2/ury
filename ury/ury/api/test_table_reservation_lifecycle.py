@@ -777,6 +777,20 @@ class TestSeatedLifecycle(_Site):
         doc.status = after
         doc.validate_status_transitions()
 
+    def test_seating_versions_follow_fixture_commit_and_rollback(self):
+        from ury.ury.api.seating_membership import set_table_seating
+
+        cache = self.frappe.cache()
+        set_table_seating(self.frappe, "T1", "occupied", 1)
+        self.frappe.db.rollback()
+        cache.set_value.assert_not_called()
+        for table in ("T1", "T2"):
+            set_table_seating(self.frappe, table, "occupied", 1)
+        cache.set_value.assert_not_called()
+        self.frappe.db.commit()
+        self.assertEqual([call.args[0] for call in cache.set_value.call_args_list],
+                         ["ury:service_line:ver:Branch A", "ury:service_line:all_version"])
+
     def test_seated_sits_between_confirmed_and_completed(self):
         meta = json.loads((ROOT / "ury/doctype/ury_table_reservation/ury_table_reservation.json").read_text())
         status = next(f for f in meta["fields"] if f["fieldname"] == "status")

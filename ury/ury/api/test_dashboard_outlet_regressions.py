@@ -88,8 +88,10 @@ class TestOutletRegressions(TestCase):
     def test_scoped_chart(self):
         self.sql.return_value = [frappe._dict(date="2026-01-01", sales=10, currency="USD")]
         with patch.object(legacy, "dashboard_scope", return_value=self.scope):
-            chart = legacy.get_dashboard_charts()
-        self.assertEqual(chart["sales_trend"], self.sql.return_value)
+            with patch("frappe.utils.today", return_value="2026-01-01"):
+                chart = legacy.get_dashboard_charts()
+        self.assertEqual(chart["sales_trend"][-1], self.sql.return_value[0])
+        self.assertEqual(len(chart["sales_trend"]), 7)
         for call in self.sql.call_args_list:
             self.assertEqual(call.args[1]["pos_profile"], "Till")
 
@@ -254,3 +256,54 @@ class TestOutletRegressions(TestCase):
         before = panel_keys()
         versions.update({"ury:service_line:ver:East": "changed", "ury:service_line:all_version": "changed"})
         self.assertEqual([a != b for a, b in zip(before, panel_keys())], [True, True, False, True])
+
+    def test_catalog_menu_grant_checked_before_menu_read(self):
+        self.roles.return_value = ["System Manager"]
+        self.rows.side_effect = None
+        self.rows.return_value = [frappe._dict(item="Meal")]
+        with patch.object(dash, "branch_owner", return_value="A"), patch("frappe.has_permission", return_value=True), patch(
+            "frappe.permissions.get_user_permissions", return_value={"Branch": [{"doc": "West", "applicable_for": "URY Menu"}]}
+        ), patch("ury.ury.api.ury_production_settings.require_active_menu_for_planning", return_value=True), patch(
+            "frappe.get_all", return_value=[]
+        ) as read:
+            with self.assertRaises(frappe.PermissionError):
+                dash.search_branch_items("East")
+            read.assert_not_called()
+
+    def test_cashier_count_uses_billing_grants(self):
+        self.sql.side_effect = [[frappe._dict(user="cashier", branch="East", company="A", pos_profile="Till")], []]
+        with patch("ury.ury_pos.outlet_context._get_user_permissions_safe", return_value={"Branch": [
+            {"doc": "West", "applicable_for": "POS Invoice"}, {"doc": "East", "applicable_for": "Stock Entry"},
+        ]}):
+            self.assertEqual(legacy._outlet_counts(self.scope)["active_cashiers"], 0)
+
+    def test_disjoint_void_profiles_have_no_currency_row(self):
+        with patch.object(void_reporting, "report_scope", return_value={"branch": ["in", ["East"]], "pos_profile": "Other"}):
+            summary = void_reporting.day_summary("East", "2026-01-01", pos_profiles="Till")
+        self.assertEqual(summary["currency_breakdown"], [])
+        self.assertEqual(summary["total_void_value"], 0)
+
+class TestLegacyChartPeriods(TestCase):
+    def test_only_todays_scoped_invoices_contribute_to_hourly_sales(self):
+        scope = dash.DashboardScope("mgr", "East", "A", "Till", (("East", "A"),))
+        # Shadow just the three chart sources on this connection.
+        tables = {
+            "POS Invoice": """name varchar(40), branch varchar(40), company varchar(40), pos_profile varchar(40),
+                currency varchar(3), docstatus int, status varchar(20), posting_date date, posting_time time,
+                grand_total decimal(12,2), order_type varchar(40)""",
+            "Sales Invoice Payment": "parent varchar(40), parenttype varchar(40), mode_of_payment varchar(40), amount decimal",
+            "POS Invoice Item": """parent varchar(40), parenttype varchar(40), item_name varchar(40), qty int,
+                amount decimal, custom_course varchar(40)""",
+        }
+        for table, columns in tables.items():
+            frappe.db.sql(f"CREATE TEMPORARY TABLE `tab{table}` ({columns})")
+            self.addCleanup(frappe.db._cursor.execute, f"DROP TEMPORARY TABLE `tab{table}`")
+        for day, till, amount in [("2026-01-06", "Till", 30), ("2026-01-07", "Till", 10), ("2026-01-07", "Other", 90)]:
+            frappe.db.sql("""INSERT INTO `tabPOS Invoice` VALUES
+                (%s, 'East', 'A', %s, 'USD', 1, 'Paid', %s, '09:42:00', %s, 'Dine In')""",
+                (day + till, till, day, amount))
+        with patch.object(legacy, "dashboard_scope", return_value=scope), patch("frappe.utils.today", return_value="2026-01-07"):
+            charts = legacy.get_dashboard_charts()
+        self.assertEqual([(r.hour, r.sales) for r in charts["hourly_sales"]], [("09:00", 10)])
+        self.assertEqual([(str(r["date"]), r["sales"]) for r in charts["sales_trend"]],
+                         [(f"2026-01-{i:02}", amount) for i, amount in enumerate([0, 0, 0, 0, 0, 30, 10], start=1)])
