@@ -166,12 +166,15 @@ function DashboardContent({ recipient }: { recipient?: string }) {
           branch: posProfile.branch
         });
         const statsData = statsRes.message;
-        const showFinancial = !statsData.figures_hidden && statsData.todays_sales != null
-          && statsData.orders_today != null && statsData.avg_order_value != null;
+        const breakdown: { currency: string; sales: number; avg_order_value: number }[] = statsData.currency_breakdown ?? [];
+        const showFinancial = !statsData.figures_hidden && statsData.orders_today != null;
+        const money = (field: 'sales' | 'avg_order_value', amount: number | null) =>
+          breakdown.length ? breakdown.map(row => formatCurrency(row[field], row.currency)).join(' · ')
+            : amount == null ? '—' : formatCurrency(amount, statsData.currency || tillCurrency);
         const financialItems = showFinancial ? [
           {
             label: t('dashboard.stat_todays_sales'),
-            value: formatCurrency(statsData.todays_sales, statsData.currency || tillCurrency)
+            value: money('sales', statsData.todays_sales)
           },
           {
             label: t('dashboard.stat_orders_today'),
@@ -179,7 +182,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
           },
           {
             label: t('dashboard.stat_avg_order_value'),
-            value: formatCurrency(statsData.avg_order_value, statsData.currency || tillCurrency)
+            value: money('avg_order_value', statsData.avg_order_value)
           },
         ] : [];
         setStats([

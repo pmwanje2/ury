@@ -1,6 +1,8 @@
 import frappe
 
-from ury.ury.api.ury_dashboard import get_dashboard_stats
+from ury.ury.api.ury_dashboard import (
+	dashboard_branch_filters, dashboard_filter, dashboard_scope, dashboard_stats_for_scope,
+)
 
 # Masters the Desk-free dashboard (frontend/src) reads through get_module_records.
 MODULE_RECORD_DOCTYPES = frozenset((
@@ -19,16 +21,10 @@ def get_dashboard_summary(branch=None, company=None):
 	Core sales/table metrics come from ``get_dashboard_stats`` (same source as
 	the POS dashboard). Supplemental counts stay management-only.
 	"""
-	branch_arg = None if not branch or branch == "all" else branch
-	company_arg = None if not company or company == "all" else company
-	stats = get_dashboard_stats(branch_arg, company_arg) or {}
-
-	table_filters = {"branch": branch_arg} if branch_arg else None
-	item_filters = None
-	user_filters = {"enabled": 1}
-	kot_filters = {"docstatus": 0}
-	if branch_arg:
-		kot_filters = {"docstatus": 0, "branch": branch_arg}
+	tier, branch, company = dashboard_scope(branch, company)
+	stats = dashboard_stats_for_scope(tier, branch, company)
+	table_filters = dashboard_branch_filters(branch, company)
+	kot_filters = {"docstatus": 0, **table_filters}
 
 	total_tables = stats.get("total_tables")
 	if total_tables is None:
@@ -44,6 +40,14 @@ def get_dashboard_summary(branch=None, company=None):
 		else 0
 	)
 
+	if tier == "ops":
+		return {
+			"occupied_tables": stats["active_tables"],
+			"total_tables": total_tables,
+			"pending_kitchen_orders": pending_kitchen_orders,
+			"figures_hidden": True,
+		}
+
 	return {
 		"today_sales": stats.get("todays_sales") or 0,
 		"today_orders": stats.get("orders_today") or 0,
@@ -52,10 +56,10 @@ def get_dashboard_summary(branch=None, company=None):
 		"avg_order_value": stats.get("avg_order_value") or 0,
 		"currency": stats.get("currency"),
 		"currency_breakdown": stats.get("currency_breakdown") or [],
-		"active_cashiers": frappe.db.count("User", user_filters),
+		"active_cashiers": frappe.db.count("User", {"enabled": 1}),
 		"pending_kitchen_orders": pending_kitchen_orders,
 		"total_menu_items": (
-			frappe.db.count("Item", item_filters)
+			frappe.db.count("Item", None)
 			if frappe.db.exists("DocType", "Item")
 			else 0
 		),
@@ -77,11 +81,12 @@ def get_dashboard_charts(branch=None, company=None):
 
 @frappe.whitelist()
 def get_recent_transactions(branch=None, limit=10, company=None):
+	_, branch, company = dashboard_scope(branch, company, managers_only=True)
 	filters = {"docstatus": ["in", [0, 1]]}
-	if branch and branch != "all":
-		filters["branch"] = branch
-	if company and company != "all":
-		filters["company"] = company
+	if branch:
+		filters["branch"] = dashboard_filter(branch)
+	if company:
+		filters["company"] = dashboard_filter(company)
 
 	if frappe.db.exists("DocType", "POS Invoice"):
 		try:
