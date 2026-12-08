@@ -10,6 +10,7 @@ class TestSearchBranchItems(FrappeTestCase):
 	def _allow_search_access(self):
 		"""Mock permissions and access checks for a valid in-branch user."""
 		patches = [
+			patch("ury.ury.api.ury_production_settings.require_active_menu_for_planning", return_value=False),
 			patch("ury.ury.api.ury_dashboard.frappe.has_permission", return_value=True),
 			patch("ury.ury.api.ury_dashboard.frappe.db.get_value", return_value="Company A"),
 			patch("ury.ury.api.ury_dashboard._has_dashboard_cross_branch_access", return_value=False),

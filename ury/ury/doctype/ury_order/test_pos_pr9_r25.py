@@ -1,8 +1,13 @@
 """Seating membership is independent of invoice age and table edits."""
 import unittest
+from unittest.mock import MagicMock
+from types import SimpleNamespace
+from ury.ury.api.seating_membership import set_table_seating
+from frappe.utils import CallbackManager
 from datetime import timedelta
 
 import frappe
+from ury.ury.api.ury_dashboard import dashboard_scope
 from frappe.utils import now_datetime
 
 from ury.ury.api import table_lifecycle as floor, ury_kot_display, ury_service_line
@@ -23,12 +28,12 @@ class TestSeatingMembership(unittest.TestCase):
                                         branch=owner.branch, occupied=0))
             table.db_insert()
             tables.append(table)
-        key = "ury_dashboard_service_line:" + owner.branch
+        key = ury_service_line.service_line_cache_key(dashboard_scope(owner.branch))
         self.addCleanup(frappe.cache.delete_value, key)
         return owner, ticket, *tables
 
     def stage(self, table):
-        frappe.cache.delete_value("ury_dashboard_service_line:" + table.branch)
+        frappe.cache.delete_value(ury_service_line.service_line_cache_key(dashboard_scope(table.branch)))
         rows = ury_service_line.get_service_line(table.branch)
         return next(row["stage"] for row in rows if row["table"] == table.name)
 
@@ -99,3 +104,19 @@ class TestSeatingMembership(unittest.TestCase):
                 self.assertEqual(self.stage(table), "fired")
                 ury_order.cancel_kot(owner.name, reason="Guest")
                 self.assertEqual(self.stage(table), "seated")
+
+
+class TestSeatingInvalidation(unittest.TestCase):
+    def test_coalesces_branch_versions_on_commit_without_scans(self):
+        cache = MagicMock()
+        db = SimpleNamespace(set_value=MagicMock(), get_value=lambda *args: "East",
+                             after_commit=CallbackManager(), after_rollback=CallbackManager())
+        site = SimpleNamespace(db=db, cache=lambda: cache, local=frappe._dict())
+        for table in ("One", "Two"):
+            set_table_seating(site, table, "occupied", 1)
+        cache.set_value.assert_not_called()
+        db.after_commit.run()
+        cache.delete_keys.assert_not_called()
+        cache.keys.assert_not_called()
+        self.assertEqual([c.args[0] for c in cache.set_value.call_args_list],
+                         ["ury:service_line:ver:East", "ury:service_line:all_version"])

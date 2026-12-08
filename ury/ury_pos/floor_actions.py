@@ -15,6 +15,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
+from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from ury.ury_pos.privileged_auth import (
     DEFAULT_MANAGER_ROLES,
@@ -503,9 +504,8 @@ def transfer_check_outlet(
     if target_table_doc is not None:
         inv.restaurant_table = target_table_doc.name
         inv.custom_restaurant_room = target_table_doc.get("restaurant_room")
-        frappe.db.set_value(
-            "URY Table",
-            target_table_doc.name,
+        set_table_seating(
+            frappe, target_table_doc.name,
             {"occupied": 1, "latest_invoice_time": inv.get("creation")},
         )
     elif old_table_name:
@@ -518,9 +518,8 @@ def transfer_check_outlet(
             {"restaurant_table": old_table_name, "docstatus": 0, "name": ["!=", inv.name]},
         )
         if not other_open:
-            frappe.db.set_value(
-                "URY Table",
-                old_table_name,
+            set_table_seating(
+                frappe, old_table_name,
                 {"occupied": 0, "seating_checks": "[]", "latest_invoice_time": None},
             )
 

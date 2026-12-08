@@ -281,6 +281,36 @@ def table_checks(frappe, table):
     return _legacy_checks(frappe, table) if table.occupied else set()
 
 
+ALL_BRANCHES_VERSION = "ury:service_line:all_version"
+
+
+def service_branch_version(branch):
+    return f"ury:service_line:ver:{branch}"
+
+
+def set_table_seating(frappe, table, *fields, **options):
+    """Publish fresh panel versions once the seating writes become visible."""
+    from uuid import uuid4
+
+    frappe.db.set_value("URY Table", table, *fields, **options)
+    branch = frappe.db.get_value("URY Table", table, "branch")
+    pending = getattr(frappe.local, "service_line_dirty_branches", None)
+    if pending is None:
+        pending = set()
+        frappe.local.service_line_dirty_branches = pending
+    if not pending:
+        def publish():
+            cache = frappe.cache()
+            for name in sorted(pending):
+                cache.set_value(service_branch_version(name), uuid4().hex)
+            cache.set_value(ALL_BRANCHES_VERSION, uuid4().hex)
+            pending.clear()
+
+        frappe.db.after_commit.add(publish)
+        frappe.db.after_rollback.add(pending.clear)
+    pending.add(branch or "")
+
+
 def update_members(frappe, table, *, add=(), remove=()):
     if not table:
         return
@@ -300,8 +330,7 @@ def update_members(frappe, table, *, add=(), remove=()):
                     "doctype": "Version", "ref_doctype": "URY Table", "docname": table,
                     "data": json.dumps({"changed": [["seating_checks", row.seating_checks, encoded]]}),
                 }).insert(ignore_permissions=True)
-            frappe.db.set_value("URY Table", table, "seating_checks", encoded,
-                                update_modified=False)
+            set_table_seating(frappe, table, "seating_checks", encoded, update_modified=False)
 
 
 def invoice_tables(doc):

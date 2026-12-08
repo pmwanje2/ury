@@ -284,10 +284,16 @@ export const ServicePage: React.FC = () => {
 
   const kpiItems = useMemo(() => {
     if (!shiftMetrics) return [];
+    const shiftAmount = (field: 'sales' | 'avg_per_cover') => {
+      const amount = shiftMetrics[field];
+      if (shiftMetrics.figures_hidden) return '—';
+      if (amount != null) return formatMoney(amount, shiftMetrics.currency);
+      return shiftMetrics.currency_breakdown?.map(row => formatMoney(row[field], row.currency)).join(' · ') || '—';
+    };
     const items: KpiItemProps[] = [
-      { label: __('Net Sales'), value: formatCurrency(shiftMetrics.sales) },
+      { label: __('Net Sales'), value: shiftAmount('sales') },
       { label: __('Covers'), value: shiftMetrics.covers.toLocaleString() },
-      { label: __('Avg / Cover'), value: formatCurrency(shiftMetrics.avg_per_cover) },
+      { label: __('Avg / Cover'), value: shiftAmount('avg_per_cover') },
     ];
     // avg_ticket_minutes has a real backend field but is a duration, not a
     // currency amount -- surfaced separately with its own unit rather than
@@ -298,12 +304,16 @@ export const ServicePage: React.FC = () => {
     }
     const voids = shiftMetrics.voids_today;
     if (voids) {
+      const amounts = voids.currency_breakdown ?? [];
+      const value = amounts.map(row => formatMoney(row.total_void_value, row.currency)).join(' · ')
+        || (voids.total_void_value === 0 && shiftMetrics.currency ? formatMoney(0, shiftMetrics.currency) : '—');
+      const ratios = amounts.map(row => `${row.currency ?? '—'} ${row.void_pct_gross.toFixed(2)}%`).join(' · ');
       items.push({
         label: __('Voids today'),
-        value: voids.unavailable ? __('Unavailable') : formatCurrency(voids.total_void_value),
-        hint: voids.unavailable ? undefined : __('{0} voids · {1}% item voids / gross · business date {2}',
-          [voids.count, voids.void_pct_gross.toFixed(2), voids.business_date]),
-        tone: voids.void_pct_gross >= 2 ? 'warning' : 'default',
+        value: voids.unavailable ? __('Unavailable') : value,
+        hint: voids.unavailable ? undefined : __('{0} voids · {1} item voids / gross · business date {2}',
+          [voids.count, ratios || '—', voids.business_date]),
+        tone: amounts.some(row => row.void_pct_gross >= 2) ? 'warning' : 'default',
         href: '/ury/reports/cancelled-invoices?' + new URLSearchParams({tab:'voided_items', branch:activeBranchId || '',
           start_date:voids.business_date, end_date:voids.business_date}),
       });

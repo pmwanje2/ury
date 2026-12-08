@@ -16,6 +16,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, get_datetime, get_system_timezone, now_datetime
 from erpnext.controllers.queries import item_query
+from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from ury.ury_pos.api import getBranch, getBranchRoom, getRoom, posOpening
 from ury.ury_pos.checkout_pricing import missing_item_price_rate
@@ -388,9 +389,8 @@ def _sync_active_order_with_merge_cluster(table):
 
     for table_name in sorted(members):
         update_members(frappe, table_name, add=[primary.name])
-        frappe.db.set_value(
-            "URY Table",
-            table_name,
+        set_table_seating(
+            frappe, table_name,
             {
                 "occupied": 1,
                 "latest_invoice_time": primary.creation,
@@ -8413,9 +8413,8 @@ def change_order_type(
             inv.flags.ury_trusted_server_pricing = False
 
     if inv.get("restaurant_table") and inv.get("restaurant_table") != old_table:
-        frappe.db.set_value(
-            "URY Table",
-            inv.restaurant_table,
+        set_table_seating(
+            frappe, inv.restaurant_table,
             {"occupied": 1, "latest_invoice_time": inv.get("creation") or now_datetime()},
         )
     if old_table and inv.get("restaurant_table") != old_table:

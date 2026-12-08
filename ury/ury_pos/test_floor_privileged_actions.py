@@ -31,6 +31,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from ury.ury.tests.transaction_callbacks import install_transaction_callbacks
+
 ROOT = Path(__file__).resolve().parents[1]  # ury/
 
 
@@ -741,6 +743,8 @@ class FloorHarness:
             get_field=lambda fld: SimpleNamespace(length=140),
             default_print_format=None,
         )
+        f.local = SimpleNamespace()
+        install_transaction_callbacks(f)
         return f
 
 

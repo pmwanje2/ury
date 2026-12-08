@@ -212,7 +212,7 @@ def owned_ticket_filters(invoice):
         yield {"name": ("in", received)}
 
 
-def owned_kots(frappe, invoice, *, fields=("name",), filters=None, names=None, active=False):
+def owned_kots(frappe, invoice, *, fields=("name",), filters=None, names=None, active=False, scope_filters=None):
     """Read an owner's tickets in issue order, including receipts from previous checks.
 
     A submitted whole-check cancellation closes its originals immediately. Kitchen
@@ -225,13 +225,20 @@ def owned_kots(frappe, invoice, *, fields=("name",), filters=None, names=None, a
     rows = []
     read_fields = list(dict.fromkeys([*fields, "name", "creation"]))
     closed = set()
+    filters = filters or {}
+    # A cancellation closes its original regardless of the original's display status.
+    outlet_filters = {key: filters[key] for key in ("branch", "pos_profile") if key in filters}
+
+    def scoped(query):
+        return scope_filters(query) if scope_filters else query
+
     for scope in scopes:
+        query = dict(filters, **scope)
         if active:
-            cancels = frappe.get_all("URY KOT", filters=dict(scope, docstatus=1, type="Cancelled"),
-                                     fields=["original_kot"])
+            cancel_filters = dict(outlet_filters, **scope, docstatus=1, type="Cancelled")
+            cancels = frappe.get_all("URY KOT", filters=scoped(cancel_filters), fields=["original_kot"])
             for cancel in cancels:
                 closed.update(original_tickets(cancel.get("original_kot")))
-        query = dict(filters or {}, **scope)
         if active:
             query.update(docstatus=1, type=("not in", CANCELLATIONS))
         if selected is not None:
@@ -242,7 +249,7 @@ def owned_kots(frappe, invoice, *, fields=("name",), filters=None, names=None, a
             if not candidates:
                 continue
             query["name"] = ("in", sorted(candidates))
-        rows.extend(frappe.get_all("URY KOT", filters=query,
+        rows.extend(frappe.get_all("URY KOT", filters=scoped(query),
                                    fields=read_fields,
                                    order_by="creation asc, name asc"))
     if len(scopes) > 1:

@@ -25,6 +25,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from ury.ury.tests.transaction_callbacks import install_transaction_callbacks
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -478,6 +480,8 @@ class ReopenHarness:
         fw.get_doc = _get_doc
         fw.new_doc = lambda dt: _wrap_inv(Doc(doctype=dt))
         fw.get_all = _get_all
+        fw.local = SimpleNamespace()
+        install_transaction_callbacks(fw)
         return fw
 
 

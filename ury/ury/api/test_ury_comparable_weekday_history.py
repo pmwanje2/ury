@@ -67,7 +67,7 @@ class TestComparableWeekdayHistory(FrappeTestCase):
 			"ury.ury.api.ury_dashboard.frappe.has_permission", return_value=True
 		), patch(
 			"ury.ury.api.ury_dashboard.frappe.db.get_value", return_value=None
-		) as get_value, patch(
+		) as get_value, patch("frappe.db.get_all", return_value=[]), patch(
 			"ury.ury.api.ury_dashboard.frappe.db.sql"
 		) as sql:
 			with self.assertRaises(frappe.PermissionError):

@@ -316,6 +316,28 @@ def get_profile_active_shift(pos_profile: str, user: str | None = None) -> dict[
     return own or rows[0]
 
 
+def outlet_permission_limits(user, *, strict=True):
+    permissions = _get_user_permissions_safe(user, strict=strict)
+    limits = []
+    for field in ("Company", "Branch", "POS Profile"):
+        rules = permissions.get(field) or []
+        by_doctype = []
+        for target in ("POS Invoice", "POS Opening Entry", "POS Profile"):
+            allowed = {
+                row["doc"] for row in rules
+                if isinstance(row.get("doc"), str) and row["doc"] and row.get("applicable_for") in (None, "", target)
+            }
+            if allowed:
+                by_doctype.append(allowed)
+        # None is unrestricted. A disjoint intersection permits no outlets.
+        limits.append(set.intersection(*by_doctype) if by_doctype else None)
+    return tuple(limits)
+
+
+def outlet_permitted(limits, company, branch, profile):
+    return all(allowed is None or value in allowed for allowed, value in zip(limits, (company, branch, profile)))
+
+
 def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None = None, strict: bool = False) -> list[dict[str, Any]]:
     """Return every enabled POS Profile the user is authorized to use, fail-closed."""
     resolved_user = user or getattr(getattr(frappe, "session", None), "user", None)
@@ -353,10 +375,7 @@ def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None =
             if isinstance(parent, str) and isinstance(uname, str) and uname:
                 profile_users.setdefault(parent, set()).add(uname)
 
-    perms = _get_user_permissions_safe(resolved_user, strict=strict)
-    company_perms = {p.get("doc") for p in (perms.get("Company") or []) if isinstance(p.get("doc"), str) and p.get("doc")}
-    branch_perms = {p.get("doc") for p in (perms.get("Branch") or []) if isinstance(p.get("doc"), str) and p.get("doc")}
-    profile_perms = {p.get("doc") for p in (perms.get("POS Profile") or []) if isinstance(p.get("doc"), str) and p.get("doc")}
+    restrictions = outlet_permission_limits(resolved_user, strict=strict)
     assigned_branches = _user_branch_memberships(resolved_user)
 
     open_shifts = get_open_shifts_for_user(resolved_user, strict=strict)
@@ -372,11 +391,7 @@ def get_authorized_outlets(user: str | None = None, *, pos_profile: str | None =
             continue
 
         # Strict User Permission enforcement (fail-closed when restricted)
-        if company_perms and company not in company_perms:
-            continue
-        if branch_perms and (not branch or branch not in branch_perms):
-            continue
-        if profile_perms and pname not in profile_perms:
+        if not outlet_permitted(restrictions, company, branch, pname):
             continue
 
         allowed_users = profile_users.get(pname, set())

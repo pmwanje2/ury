@@ -1,6 +1,6 @@
 import { formatCurrency, type CurrencyInfo } from '@ury/core';
 import type { KpiItemProps } from '@ury/ui';
-import type { DashboardStats } from '../services/dashboard';
+import type { DashboardStats, DashboardSummary } from '../services/dashboard';
 import { __ } from '../i18n';
 
 export type BuildDashboardStatsKpiOptions = {
@@ -38,6 +38,14 @@ export function buildDashboardStatsKpiItems(
   const totalTables = stats?.total_tables ?? 0;
   const occupancy = totalTables ? activeTables / totalTables : 0;
 
+  const tables: KpiItemProps = {
+    label: __('Active Tables'),
+    value: `${activeTables} / ${totalTables}`,
+    tone: occupancy >= 0.85 ? 'warning' : undefined,
+    hint: occupancy >= 0.85 ? __('Floor nearly full') : undefined,
+  };
+  if (stats && (stats.figures_hidden || stats.orders_today == null)) return [tables];
+
   const toCurrency = (code: string | null | undefined) =>
     options.currencyFor ? options.currencyFor(code) : code || undefined;
   const money = (amount: number, code: string | null | undefined) => formatCurrency(amount, toCurrency(code));
@@ -67,12 +75,7 @@ export function buildDashboardStatsKpiItems(
       label: __('Avg. Order Value'),
       value: avgValue,
     },
-    {
-      label: __('Active Tables'),
-      value: `${activeTables} / ${totalTables}`,
-      tone: occupancy >= 0.85 ? 'warning' : undefined,
-      hint: occupancy >= 0.85 ? __('Floor nearly full') : undefined,
-    },
+    tables,
   ];
 }
 
@@ -101,9 +104,10 @@ export function dashboardStatsToSummary(
 export function summaryToDashboardStats(summary?: DashboardSummary | null): DashboardStats | null {
   if (!summary) return null;
   return {
-    todays_sales: summary.today_sales ?? 0,
-    orders_today: summary.today_orders ?? 0,
-    avg_order_value: summary.avg_order_value ?? 0,
+    figures_hidden: summary.figures_hidden,
+    ...(summary.today_sales !== undefined && { todays_sales: summary.today_sales }),
+    ...(summary.today_orders !== undefined && { orders_today: summary.today_orders }),
+    ...(summary.avg_order_value !== undefined && { avg_order_value: summary.avg_order_value }),
     active_tables: summary.occupied_tables ?? 0,
     total_tables: summary.total_tables ?? 0,
     currency: summary.currency ?? null,

@@ -108,6 +108,7 @@ def _getdate(val=None):
         return val
     return _dt.date.fromisoformat(str(val or _nowdate())[:10])
 
+from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from ury.ury_pos.complimentary import check_is_comped_for_room_charge
 from ury.ury_pos.approval_currency import (
@@ -638,7 +639,7 @@ def add_open_item(
             _insert_verified(doc)
             if table:
                 try:
-                    frappe.db.set_value("URY Table", table, {"occupied": 1, "latest_invoice_time": doc.get("creation")})
+                    set_table_seating(frappe, table, {"occupied": 1, "latest_invoice_time": doc.get("creation")})
                 except Exception:
                     pass
         else:

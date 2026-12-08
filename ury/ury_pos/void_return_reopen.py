@@ -20,6 +20,7 @@ from typing import Any
 
 import frappe as _default_frappe
 
+from ury.ury.api.seating_membership import set_table_seating
 from ury.ury_pos.approval_currency import company_approval_amount, company_currency_for, profile_approval_currency
 from ury.ury_pos.auth_challenge import attach_auth_challenge
 try:
@@ -3184,7 +3185,7 @@ def reopen_closed_check(
     if isinstance(orig_table, str) and orig_table.strip() and fr.db.exists("URY Table", orig_table):
         is_occupied = cint(fr.db.get_value("URY Table", orig_table, "occupied") or 0) == 1
         if not is_occupied:
-            fr.db.set_value("URY Table", orig_table, "occupied", 1, update_modified=False)
+            set_table_seating(fr, orig_table, "occupied", 1, update_modified=False)
             restored_table = orig_table
             table_restored = True
 

@@ -16,7 +16,7 @@ const { mockCall } = vi.hoisted(() => ({
 
 vi.mock("@ury/core", () => ({
   call: mockCall,
-  formatCurrency: (amount: number) => `Rs. ${amount.toFixed(2)}`,
+  formatCurrency: (amount: number, currency?: string) => `${currency ?? "Rs."} ${amount.toFixed(2)}`,
 }));
 
 const mockComparison = {
@@ -30,6 +30,14 @@ const mockComparison = {
 describe("BaselineComparisonStrip", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("labels the current and historical amounts with their own currencies", async () => {
+    mockCall.get.mockResolvedValueOnce({ message: { ...mockComparison, currency: 'USD', baseline_currency: 'EUR',
+      delta: { ...mockComparison.delta, sales_pct: null } } });
+    render(<BaselineComparisonStrip currency="INR" />);
+    expect(await screen.findByText('USD 5000.00')).toBeInTheDocument();
+    expect(screen.getByText(/EUR 4500.00/)).toBeInTheDocument();
   });
 
   it("renders title", async () => {

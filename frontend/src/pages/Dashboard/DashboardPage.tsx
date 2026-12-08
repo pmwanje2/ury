@@ -3,12 +3,10 @@ import { Page, Section } from '@ury/ui';
 import { useBranchContext } from '../../context/BranchContext';
 import { useCompanyContext } from '../../context/CompanyContext';
 import KPIGrid from './KPIGrid';
-import AnalyticsCharts from './AnalyticsCharts';
 import ReportWidgets from './ReportWidgets';
 import {
   dashboardService,
   DashboardSummary,
-  DashboardChartsData,
   TransactionRecord,
 } from '../../services/dashboard';
 import { __ } from '../../i18n';
@@ -18,7 +16,6 @@ export const DashboardPage: React.FC = () => {
   const { activeCompanyId } = useCompanyContext();
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  const [chartsData, setChartsData] = useState<DashboardChartsData | null>(null);
   const [recentTransactions, setRecentTransactions] = useState<TransactionRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -34,17 +31,14 @@ export const DashboardPage: React.FC = () => {
     setError(null);
     // Drop the previous scope's figures so they never sit under the new one.
     setSummary(null);
-    setChartsData(null);
     setRecentTransactions([]);
     try {
-      const [sumRes, chartRes, txRes] = await Promise.all([
+      const [sumRes, txRes] = await Promise.all([
         dashboardService.getSummary(activeBranchId, activeCompanyId),
-        dashboardService.getCharts(activeBranchId, activeCompanyId),
         dashboardService.getRecentTransactions(activeBranchId, 10, activeCompanyId),
       ]);
       if (requestId !== requestIdRef.current) return;
       setSummary(sumRes);
-      setChartsData(chartRes);
       setRecentTransactions(txRes);
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
@@ -74,9 +68,6 @@ export const DashboardPage: React.FC = () => {
           <KPIGrid summary={summary} loading={loading} />
         )}
       </Section>
-
-      {/* 2. Analytics & Distribution Charts (Commented out for now) */}
-      {/* <AnalyticsCharts chartsData={chartsData} loading={loading} /> */}
 
       {/* 3. Live Recent Transactions */}
       <Section>

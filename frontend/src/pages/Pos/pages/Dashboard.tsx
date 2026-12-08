@@ -5,7 +5,7 @@ import {
   ArrowRight,
   CircleAlert,
 } from 'lucide-react';
-import { Badge, Card, CardContent, KpiStrip, messageToPlainText, cn, type KpiItemProps } from '@ury/ui';
+import { Badge, Card, CardContent, KpiStrip, messageToPlainText, cn } from '@ury/ui';
 import { useState, useEffect } from 'react';
 import { useRootStore } from '../store/root-store';
 import { usePOSStore } from '../store/pos-store';
@@ -15,7 +15,7 @@ import {
   getBranchOperationalState,
   type BranchOperationalState,
 } from '../lib/branch-operational-state-api';
-import { uryDashboardService } from '../../../services/dashboard';
+import { type DashboardStats, type ShiftMetrics, uryDashboardService } from '../../../services/dashboard';
 import { buildDashboardStatsKpiItems } from '../../../lib/dashboardStatsKpis';
 // Helper function to format relative time
 function getRelativeTime(creationDate: string): string {
@@ -254,15 +254,16 @@ function BranchOperationalStatePanel({
 
 export default function Dashboard() {
   const recipient = useRootStore((state) => state.user?.name);
-  return <DashboardContent key={recipient} recipient={recipient} />;
+  const { posProfile } = usePOSStore();
+  return <DashboardContent key={JSON.stringify([recipient, posProfile?.branch, posProfile?.name])} recipient={recipient} />;
 }
 
 function DashboardContent({ recipient }: { recipient?: string }) {
-  const { posProfile } = usePOSStore();
+  const { posProfile, currency: tillCurrency, currencySymbol } = usePOSStore();
   const [operationalState, setOperationalState] = useState<BranchOperationalState | null>(null);
-  const [stats, setStats] = useState<KpiItemProps[]>([]);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
   const [serviceLine, setServiceLine] = useState<any[]>([]);
-  const [shiftMetrics, setShiftMetrics] = useState<any>(null);
+  const [shiftMetrics, setShiftMetrics] = useState<ShiftMetrics | null>(null);
   const [baseline, setBaseline] = useState<any>(null);
   const [floorLoad, setFloorLoad] = useState<any[]>([]);
   const [runningLow, setRunningLow] = useState<any[]>([]);
@@ -312,16 +313,9 @@ function DashboardContent({ recipient }: { recipient?: string }) {
       setStatsError(null);
       try {
         const statsData = await uryDashboardService.getDashboardStats(posProfile.branch);
-        // Stats come back in the branch's currency; reuse the POS profile's
-        // symbol when it is the same currency.
-        const { currency: posCurrency, currencySymbol } = usePOSStore.getState();
-        setStats(buildDashboardStatsKpiItems(statsData, {
-          currencyFor: (code) => {
-            const resolved = code || posCurrency;
-            return { code: resolved, symbol: resolved === posCurrency ? currencySymbol : null };
-          },
-        }));
+        setStats(statsData);
       } catch (err) {
+        setStats(null);
         setStatsError('Failed to load stats');
         console.error('Error fetching stats:', err);
       } finally {
@@ -491,6 +485,19 @@ function DashboardContent({ recipient }: { recipient?: string }) {
   const hasHighSeverity = needsAttention.some((item) => item.severity === 'high');
   const attentionResolved = !needsAttentionLoading && !needsAttentionError && needsAttention.length === 0;
 
+  const showShiftMoney = stats?.figures_hidden === false && shiftMetrics?.figures_hidden === false;
+  const breakdown = shiftMetrics?.currency_breakdown ?? [];
+  const shiftAmount = (field: 'sales' | 'avg_per_cover') => {
+    const amount = shiftMetrics?.[field];
+    if (amount != null) return formatCurrency(amount, shiftMetrics?.currency || tillCurrency);
+    return breakdown.length ? breakdown.map(row => formatCurrency(row[field], row.currency)).join(' · ') : null;
+  };
+  const sales = shiftAmount('sales');
+  const average = shiftAmount('avg_per_cover');
+  const kpis = stats ? buildDashboardStatsKpiItems(showShiftMoney ? stats : { ...stats, figures_hidden: true }, {
+    currencyFor: code => ({ code: code || tillCurrency, symbol: !code || code === tillCurrency ? currencySymbol : null }),
+  }) : [];
+
   return (
     <div className="h-full overflow-y-auto bg-muted">
       <div className="mx-auto max-w-screen-2xl p-6 space-y-5">
@@ -603,7 +610,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
         ) : statsLoading ? (
           <div className="h-20 animate-pulse rounded-lg border border-border bg-card" />
         ) : (
-          <KpiStrip items={stats} />
+          <KpiStrip items={kpis} />
         )}
 
         {/* Service Line — the operational heart of the screen. */}
@@ -723,19 +730,20 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                 <PanelState kind="empty">No data available</PanelState>
               ) : (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <MetricTile
+                  {showShiftMoney && sales != null && <MetricTile
                     label="Sales"
-                    value={formatCurrency(shiftMetrics.sales)}
+                    value={sales}
                     delta={
+                      shiftMetrics.sales != null && !breakdown.length && shiftMetrics.currency && shiftMetrics.currency === baseline.currency &&
                       baseline.sample_days > 0 && baseline.median_sales
                         ? {
                             up: shiftMetrics.sales >= baseline.median_sales,
                             text: `${shiftMetrics.sales >= baseline.median_sales ? '+' : ''}${(((shiftMetrics.sales - baseline.median_sales) / baseline.median_sales) * 100).toFixed(0)}%`,
-                            against: formatCurrency(baseline.median_sales),
+                            against: formatCurrency(baseline.median_sales, baseline.currency),
                           }
                         : undefined
                     }
-                  />
+                  />}
                   <MetricTile
                     label="Covers"
                     value={String(shiftMetrics.covers)}
@@ -749,7 +757,7 @@ function DashboardContent({ recipient }: { recipient?: string }) {
                         : undefined
                     }
                   />
-                  <MetricTile label="Avg per Cover" value={formatCurrency(shiftMetrics.avg_per_cover)} />
+                  {showShiftMoney && average != null && <MetricTile label="Avg per Cover" value={average} />}
                   <MetricTile
                     label="Avg Ticket Time"
                     value={shiftMetrics.avg_ticket_minutes !== null ? `${shiftMetrics.avg_ticket_minutes} min` : '—'}

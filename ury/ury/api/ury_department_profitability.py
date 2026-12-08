@@ -290,7 +290,9 @@ def _require_company_branch(company, branch):
 
 
 def _require_branch_in_company(company, branch):
-    branch_company = frappe.db.get_value("Branch", branch, "company")
+    from ury.ury.api.branch_ownership import branch_owner
+
+    branch_company = branch_owner(branch)
     if not branch_company or branch_company != company:
         frappe.throw(
             _("Branch {0} does not belong to company {1} ({2})").format(

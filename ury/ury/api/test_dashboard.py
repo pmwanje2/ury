@@ -20,15 +20,23 @@ from ury.ury.api.dashboard import (
 )
 
 
+from ury.ury.tests.dashboard_fixtures import mock_branch_companies
+
 MODULE = "ury.ury.api.dashboard"
 
 
-class TestGetDashboardSummary(FrappeTestCase):
+class DashboardQueryTestCase(FrappeTestCase):
+    def setUp(self):
+        super().setUp()
+        mock_branch_companies(self, {"Main Branch": "A"})
+
+
+class TestGetDashboardSummary(DashboardQueryTestCase):
     """Test get_dashboard_summary endpoint."""
 
     def test_summary_returns_required_fields(self):
         """Dashboard summary response includes all required metric fields."""
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -49,9 +57,7 @@ class TestGetDashboardSummary(FrappeTestCase):
                 "occupied_tables",
                 "total_tables",
                 "avg_order_value",
-                "active_cashiers",
                 "pending_kitchen_orders",
-                "total_menu_items",
                 "currency",
                 "currency_breakdown",
             }
@@ -68,7 +74,7 @@ class TestGetDashboardSummary(FrappeTestCase):
             {"currency": "AED", "sales": 300, "orders": 3, "avg_order_value": 100},
             {"currency": "OMR", "sales": 40, "orders": 2, "avg_order_value": 20},
         ]
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -90,7 +96,7 @@ class TestGetDashboardSummary(FrappeTestCase):
 
     def test_summary_counts_ury_table_doctype(self):
         """Summary falls back to URY Table count when stats omit total_tables."""
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -114,7 +120,7 @@ class TestGetDashboardSummary(FrappeTestCase):
 
     def test_summary_handles_missing_ury_table_doctype(self):
         """Summary returns 0 for table count when URY Table DocType doesn't exist."""
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -139,11 +145,11 @@ class TestGetDashboardSummary(FrappeTestCase):
             result = get_dashboard_summary()
 
             self.assertEqual(result["total_tables"], 0)
-            self.assertEqual(result["total_menu_items"], 100)
+            self.assertNotIn("total_menu_items", result)
 
     def test_summary_handles_missing_item_doctype(self):
         """Summary returns 0 for item count when Item DocType doesn't exist."""
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -168,11 +174,11 @@ class TestGetDashboardSummary(FrappeTestCase):
             result = get_dashboard_summary()
 
             self.assertEqual(result["total_tables"], 8)
-            self.assertEqual(result["total_menu_items"], 0)
+            self.assertNotIn("total_menu_items", result)
 
-    def test_summary_counts_active_users(self):
-        """Summary counts enabled User records."""
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+    def test_summary_omits_unscoped_users(self):
+        """A site-wide enabled-user count cannot establish cashier membership."""
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -193,11 +199,11 @@ class TestGetDashboardSummary(FrappeTestCase):
 
             result = get_dashboard_summary()
 
-            self.assertEqual(result["active_cashiers"], 3)
+            self.assertNotIn("active_cashiers", result)
 
     def test_summary_with_branch_parameter_accepted(self):
         """Summary forwards branch to get_dashboard_stats."""
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -211,12 +217,12 @@ class TestGetDashboardSummary(FrappeTestCase):
             mock_exists.return_value = True
 
             result = get_dashboard_summary(branch="Main Branch")
-            mock_stats.assert_called_once_with("Main Branch", None)
+            mock_stats.assert_called_once_with(("mgr", "Main Branch", "A", None, (("Main Branch", "A"),)))
             self.assertEqual(result["today_sales"], 50)
 
     def test_summary_with_all_branch_parameter(self):
         """Summary treats branch='all' as unscoped stats."""
-        with patch(f"{MODULE}.get_dashboard_stats") as mock_stats, \
+        with patch(f"{MODULE}.dashboard_stats_for_scope") as mock_stats, \
              patch(f"{MODULE}.frappe.db.count") as mock_count, \
              patch(f"{MODULE}.frappe.db.exists") as mock_exists:
             mock_stats.return_value = {
@@ -230,11 +236,11 @@ class TestGetDashboardSummary(FrappeTestCase):
             mock_exists.return_value = True
 
             result = get_dashboard_summary(branch="all")
-            mock_stats.assert_called_once_with(None, None)
+            mock_stats.assert_called_once_with(("mgr", None, None, None, ()))
             self.assertIsInstance(result, dict)
 
 
-class TestGetDashboardCharts(FrappeTestCase):
+class TestGetDashboardCharts(DashboardQueryTestCase):
     """Test get_dashboard_charts endpoint."""
 
     def test_charts_returns_all_chart_types(self):
@@ -275,7 +281,7 @@ class TestGetDashboardCharts(FrappeTestCase):
         self.assertIsInstance(result, dict)
 
 
-class TestGetRecentTransactions(FrappeTestCase):
+class TestGetRecentTransactions(DashboardQueryTestCase):
     """Test get_recent_transactions endpoint."""
 
     def test_transactions_retrieves_pos_invoices(self):

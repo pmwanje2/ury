@@ -7,10 +7,12 @@ import { t } from '../../i18n';
 interface BaselineComparison {
   window: string;
   sample_days: number;
-  current: { sales: number; covers: number };
-  baseline: { sales: number; covers: number };
+  currency?: string | null;
+  baseline_currency?: string | null;
+  current: { sales: number | null; covers: number };
+  baseline: { sales: number | null; covers: number };
   delta: {
-    sales: number;
+    sales: number | null;
     covers: number;
     sales_pct: number | null;
     covers_pct: number | null;
@@ -100,11 +102,13 @@ export default function BaselineComparisonStrip({ branch, currency }: BaselineCo
             <div className="p-3 bg-gray-50 rounded-lg">
               <p className="text-xs text-gray-600 mb-1">{t('dash_cards.sales_so_far')}</p>
               <p className="font-mono text-xl font-semibold text-gray-900">
-                {formatCurrency(comparison.current.sales, currency)}
+                {comparison.current.sales == null ? '—' : formatCurrency(comparison.current.sales, comparison.currency ?? currency)}
               </p>
               <p className="text-xs mt-1">
                 <DeltaLabel pct={comparison.delta.sales_pct} />
-                <span className="text-gray-500"> {t('dash_cards.vs_usual', { value: formatCurrency(comparison.baseline.sales, currency) })}</span>
+                {comparison.baseline.sales != null && <span className="text-gray-500"> {t('dash_cards.vs_usual', {
+                  value: formatCurrency(comparison.baseline.sales, comparison.baseline_currency ?? currency),
+                })}</span>}
               </p>
             </div>
             <div className="p-3 bg-gray-50 rounded-lg">
