@@ -371,16 +371,6 @@ def dashboard_filter(value):
 	return ["in", list(value)] if isinstance(value, tuple) else value
 
 
-def dashboard_branch_filters(branch, company):
-	"""Branch filter for doctypes which carry no company of their own."""
-	if company:
-		filters = {"company": dashboard_filter(company)}
-		if branch:
-			filters["name"] = dashboard_filter(branch)
-		return {"branch": ["in", frappe.get_all("Branch", filters=filters, pluck="name")]}
-	return {"branch": dashboard_filter(branch)} if branch else {}
-
-
 def _sql_operator(value):
 	return "IN" if isinstance(value, tuple) else "="
 
@@ -406,6 +396,10 @@ class DashboardScope(NamedTuple):
 	branch_companies: tuple[tuple[str, str], ...] = ()
 
 	@property
+	def table_filters(self):
+		return {"branch": dashboard_filter(self.branch)} if self.branch else {}
+
+	@property
 	def cache_scope(self):
 		key = f"{self.branch!r}:{self.company!r}:{self.pos_profiles!r}"
 		return f"{key}:{self.branch_companies!r}" if self.branch_companies else key
@@ -419,7 +413,7 @@ class DashboardScope(NamedTuple):
 			if value:
 				params[field] = value
 				conditions += _scope_sql(f"{alias}.{field}", field, value)
-		if self.branch_companies:
+		if len(self.branch_companies) > 1:
 			params["branch_companies"] = self.branch_companies
 			conditions += f" AND ({alias}.branch, {alias}.company) IN %(branch_companies)s"
 		return conditions
@@ -434,8 +428,8 @@ class DashboardScope(NamedTuple):
 		if self.company and not kitchen:
 			filters["company"] = dashboard_filter(self.company)
 		if self.pos_profiles:
-			filters.setdefault("pos_profile", dashboard_filter(self.pos_profiles))
-		if not self.branch_companies:
+			filters["name" if doctype == "POS Profile" else "pos_profile"] = dashboard_filter(self.pos_profiles)
+		if not self.branch_companies or (len(self.branch_companies) == 1 and not kitchen and doctype != "POS Opening Entry"):
 			return filters
 		row = frappe.qb.DocType(doctype)
 		owner = frappe.qb.DocType("POS Profile") if kitchen else row
@@ -453,7 +447,37 @@ class DashboardScope(NamedTuple):
 		return [filters, pairs]
 
 
-def dashboard_scope(branch=None, company=None, *, managers_only=False, branch_only=False):
+def _outlet_scope(tier, branch, company, profiles):
+	"""Resolve each outlet once, using the same ownership evidence for every scope size."""
+	if not branch and not company:
+		return DashboardScope(tier, None, None, profiles)
+
+	filters = {"name": dashboard_filter(branch)} if branch else {}
+	outlets = frappe.db.get_all("Branch", filters=filters, fields=["name", "company"])
+	owners = {r.name: r.company for r in outlets}
+	missing = {name for name, owner in owners.items() if not owner}
+	for doctype in ("URY Restaurant", "POS Profile"):
+		if not missing:
+			break
+		rows = frappe.db.get_all(doctype, filters={"branch": ["in", sorted(missing)]}, fields=["branch", "company"])
+		candidates = {}
+		for row in rows:
+			if row.company:
+				candidates.setdefault(row.branch, set()).add(row.company)
+		for name, companies in candidates.items():
+			# Conflicting evidence at this priority cannot establish an owner.
+			missing.remove(name)
+			if len(companies) == 1:
+				owners[name] = next(iter(companies))
+
+	allowed = {company} if isinstance(company, str) else company
+	pairs = tuple(sorted((name, owner) for name, owner in owners.items() if owner and (not allowed or owner in allowed)))
+	branches = _scope_values(name for name, _ in pairs)
+	companies = _scope_values(owner for _, owner in pairs)
+	return DashboardScope(tier, branches, companies, profiles, pairs)
+
+
+def dashboard_scope(branch=None, company=None, *, managers_only=False):
 	from frappe.permissions import get_user_permissions
 
 	for value in (branch, company):
@@ -465,7 +489,7 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False, branch_on
 	if not user or user == "Guest":
 		frappe.throw(_("Dashboard access required"), frappe.PermissionError)
 	if user == "Administrator":
-		return DashboardScope("mgr", branch, company)
+		return _outlet_scope("mgr", branch, company, None)
 
 	roles = set(frappe.get_roles())
 	financial = bool(roles & _FINANCIAL_ROLES)
@@ -492,25 +516,8 @@ def dashboard_scope(branch=None, company=None, *, managers_only=False, branch_on
 	permissions = get_user_permissions(user)
 	branch = _permitted_scope(branch, permissions.get("Branch"))
 	company = _permitted_scope(company, permissions.get("Company"))
-	pairs = ()
-	if isinstance(branch, str):
-		owner = frappe.db.get_value("Branch", branch, "company")
-		if company and owner not in ((company,) if isinstance(company, str) else company):
-			frappe.throw(_("Dashboard company access required"), frappe.PermissionError)
-		company = owner
-	elif isinstance(branch, tuple) or (company and branch_only):
-		filters = {}
-		if branch:
-			filters["name"] = dashboard_filter(branch)
-		if company:
-			filters["company"] = dashboard_filter(company)
-		outlets = frappe.get_all("Branch", filters=filters, fields=["name", "company"])
-		pairs = tuple(sorted((outlet.name, outlet.company) for outlet in outlets if outlet.company))
-		branch = _scope_values(name for name, _ in pairs)
-		if len(pairs) == 1:
-			company = pairs[0][1]
 	profile = _permitted_scope(profile, permissions.get("POS Profile"))
-	return DashboardScope("mgr" if financial else "ops", branch, company, profile, pairs)
+	return _outlet_scope("mgr" if financial else "ops", branch, company, profile)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -520,13 +527,13 @@ def get_dashboard_stats(branch=None, company=None):
 
 
 def dashboard_stats_for_scope(scope):
-	tier, branch, company = scope.tier, scope.branch, scope.company
+	tier = scope.tier
 	cache_key = f"ury_dashboard_stats:{tier}:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
 
-	table_filters = dashboard_branch_filters(branch, company)
+	table_filters = scope.table_filters
 	occupied_count = frappe.db.count("URY Table", {**table_filters, "occupied": 1})
 	total_count = frappe.db.count("URY Table", table_filters)
 
@@ -597,7 +604,7 @@ def _financial_stats(scope):
 @frappe.whitelist(methods=["GET"])
 def get_cancelled_invoices_count(branch=None):
 	"""Count today's cancelled invoices for the Manager Portal warning badge."""
-	scope = dashboard_scope(branch, managers_only=True, branch_only=True)
+	scope = dashboard_scope(branch, managers_only=True)
 	branch = scope.branch
 	cache_key = f"ury_dashboard_cancelled_invoices_count:v2:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
@@ -618,8 +625,8 @@ def get_cancelled_invoices_count(branch=None):
 
 @frappe.whitelist(methods=["GET"])
 def get_needs_attention(branch=None):
-	scope = dashboard_scope(branch, branch_only=True)
-	branch, company, profiles = scope.branch, scope.company, scope.pos_profiles
+	scope = dashboard_scope(branch)
+	branch = scope.branch
 	cache_key = f"ury_dashboard_needs_attention:v3:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
@@ -693,13 +700,6 @@ def get_needs_attention(branch=None):
 		})
 
 	open_filters = {"status": "Open", "docstatus": 1, "posting_date": ["<", today()]}
-	if branch and not scope.branch_companies:
-		profile_filters = {"branch": dashboard_filter(branch)}
-		if profiles:
-			profile_filters["name"] = dashboard_filter(profiles)
-		if company:
-			profile_filters["company"] = dashboard_filter(company)
-		open_filters["pos_profile"] = ["in", frappe.get_all("POS Profile", filters=profile_filters, pluck="name")]
 	stale_sessions = frappe.get_all(
 		"POS Opening Entry",
 		filters=scope.scoped_filters("POS Opening Entry", open_filters),
@@ -774,7 +774,7 @@ def get_shift_metrics(branch=None):
 	from ury.ury_pos.void_events import audit_access
 	from ury.ury.report_api.void_reporting import advisory_summary
 
-	scope = dashboard_scope(branch, branch_only=True)
+	scope = dashboard_scope(branch)
 	tier, branch = scope.tier, scope.branch
 	result = _shift_metrics(scope)
 	if tier == "mgr" and isinstance(branch, str) and audit_access():
@@ -809,6 +809,7 @@ def _shift_metrics(scope):
 	if scope.pos_profiles:
 		kot_conditions += _scope_sql("k.pos_profile", "pos_profile", scope.pos_profiles)
 	if scope.branch_companies:
+		params["branch_companies"] = scope.branch_companies
 		kot_conditions += """ AND EXISTS (SELECT 1 FROM `tabPOS Profile` profile
 		    WHERE profile.name = k.pos_profile AND profile.branch = k.branch
 		    AND (profile.branch, profile.company) IN %(branch_companies)s)"""
@@ -936,6 +937,12 @@ def get_department_activity(branch=None, company=None):
 		wo_conditions += f" AND wo.`company` {_sql_operator(company)} %(company)s"
 		wo_params["company"] = company
 
+	owner_join = "INNER JOIN `tabBranch` outlet ON outlet.name = ipc.branch AND outlet.company = wo.company"
+	if scope.branch_companies:
+		owner_join = ""
+		wo_conditions += " AND (ipc.branch, wo.company) IN %(branch_companies)s"
+		wo_params["branch_companies"] = scope.branch_companies
+
 	wo_rows = frappe.db.sql(
 		f"""
 		SELECT
@@ -944,7 +951,7 @@ def get_department_activity(branch=None, company=None):
 			SUM(wo.`produced_qty`) AS qty_produced
 		FROM `tabWork Order` wo
 		INNER JOIN `tabURY Item Production Configuration` ipc ON ipc.`item` = wo.`production_item`
-		INNER JOIN `tabBranch` outlet ON outlet.name = ipc.branch AND outlet.company = wo.company
+		{owner_join}
 		INNER JOIN `tabURY Production Department` dept ON dept.name = ipc.department
 		    AND dept.branch = ipc.branch AND dept.company = wo.company
 		LEFT JOIN `tabURY Production Unit` unit ON unit.name = ipc.production_unit AND unit.branch = ipc.branch
@@ -986,7 +993,7 @@ def get_department_activity(branch=None, company=None):
 
 @frappe.whitelist(methods=["GET"])
 def get_baseline(branch=None, weeks=6):
-	scope = dashboard_scope(branch, branch_only=True)
+	scope = dashboard_scope(branch)
 	tier = scope.tier
 	weeks = int(weeks)
 	now = get_datetime()
@@ -1063,10 +1070,9 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 	as a param so the frontend contract doesn't need to change if narrower
 	windows are added later.
 	"""
-	scope = dashboard_scope(branch, managers_only=True, branch_only=True)
-	branch = scope.branch
+	scope = dashboard_scope(branch, managers_only=True)
 	weeks = int(weeks)
-	cache_key = f"ury_dashboard_baseline_comparison:v2:{scope.cache_scope}:{window!r}:{weeks}"
+	cache_key = f"ury_dashboard_baseline_comparison:v3:{scope.cache_scope}:{window!r}:{weeks}"
 	cached = frappe.cache().get_value(cache_key)
 	if cached:
 		return cached
@@ -1081,16 +1087,21 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 	source = f"""FROM `tabPOS Invoice` b {join}
 	             WHERE b.docstatus = 1 AND b.status IN ('Consolidated', 'Paid') {conditions}
 	             AND TIME({stamp}) <= TIME({now})"""
+	# A day's money is scalar only if every invoice names the same currency.
+	single_currency = "COUNT(DISTINCT NULLIF(b.currency, '')) = 1 AND COUNT(NULLIF(b.currency, '')) = COUNT(*)"
+	amounts = (f"CASE WHEN {single_currency} THEN MIN(b.currency) END AS currency, "
+	           f"CASE WHEN {single_currency} THEN SUM(b.grand_total) END AS sales")
 	current_row = frappe.db.sql(
-		f"""SELECT ROUND(SUM(b.grand_total), 2) AS sales, SUM(b.no_of_pax) AS covers
+		f"""SELECT {amounts}, SUM(b.no_of_pax) AS covers
 		    {source} AND DATE({stamp}) = DATE({now})""", params, as_dict=True,
 	)[0]
-	current_sales = current_row.sales or 0
+	currency = current_row.currency
+	current_sales = round(current_row.sales or 0, 2) if currency else None
 	current_covers = current_row.covers or 0
 	# Group by distance from the local trading day. Two outlets can be on
 	# different business dates at the same instant.
 	rows = frappe.db.sql(
-		f"""SELECT DATEDIFF({now}, {stamp}) AS days_back, SUM(b.grand_total) AS sales,
+		f"""SELECT DATEDIFF({now}, {stamp}) AS days_back, {amounts},
 		           SUM(b.no_of_pax) AS covers
 		    {source} AND WEEKDAY({stamp}) = WEEKDAY({now})
 		    AND DATE({stamp}) >= DATE_SUB(DATE({now}), INTERVAL %(weeks)s WEEK)
@@ -1099,7 +1110,10 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 	)
 
 	sample_days = len(rows)
-	avg_sales = round(sum(r.sales or 0 for r in rows) / sample_days, 2) if sample_days else 0
+	currencies = {r.currency for r in rows}
+	baseline_currency = currencies.pop() if len(currencies) == 1 else None
+	avg_sales = round(sum(r.sales or 0 for r in rows) / sample_days, 2) if baseline_currency else None
+	comparable = bool(currency and currency == baseline_currency)
 	avg_covers = round(sum(r.covers or 0 for r in rows) / sample_days, 1) if sample_days else 0
 
 	def pct_delta(current, baseline):
@@ -1109,13 +1123,15 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 
 	result = {
 		"window": window,
+		"currency": currency,
+		"baseline_currency": baseline_currency,
 		"sample_days": sample_days,
 		"current": {"sales": current_sales, "covers": current_covers},
 		"baseline": {"sales": avg_sales, "covers": avg_covers},
 		"delta": {
-			"sales": round(current_sales - avg_sales, 2),
+			"sales": round(current_sales - avg_sales, 2) if comparable else None,
 			"covers": round(current_covers - avg_covers, 1),
-			"sales_pct": pct_delta(current_sales, avg_sales),
+			"sales_pct": pct_delta(current_sales, avg_sales) if comparable else None,
 			"covers_pct": pct_delta(current_covers, avg_covers),
 		},
 	}
@@ -1126,7 +1142,7 @@ def get_baseline_comparison(branch=None, window="today", weeks=6):
 
 @frappe.whitelist(methods=["GET"])
 def get_floor_load(branch=None):
-	scope = dashboard_scope(branch, branch_only=True)
+	scope = dashboard_scope(branch)
 	branch = scope.branch
 	cache_key = f"ury_dashboard_floor_load:v3:{scope.cache_scope}"
 	cached = frappe.cache().get_value(cache_key)

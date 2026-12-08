@@ -162,8 +162,9 @@ export const dashboardService = {
 };
 
 export interface DashboardStats {
+  figures_hidden?: boolean;
   todays_sales: number | null;
-  orders_today: number;
+  orders_today?: number | null;
   avg_order_value: number | null;
   active_tables: number;
   total_tables: number;

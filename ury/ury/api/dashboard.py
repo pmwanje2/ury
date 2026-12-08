@@ -1,7 +1,7 @@
 import frappe
 
 from ury.ury.api.ury_dashboard import (
-	dashboard_branch_filters, dashboard_scope, dashboard_stats_for_scope,
+	dashboard_scope, dashboard_stats_for_scope,
 )
 
 # Masters the Desk-free dashboard (frontend/src) reads through get_module_records.
@@ -23,7 +23,7 @@ def get_dashboard_summary(branch=None, company=None):
 	"""
 	scope = dashboard_scope(branch, company)
 	stats = dashboard_stats_for_scope(scope)
-	table_filters = dashboard_branch_filters(scope.branch, scope.company)
+	table_filters = scope.table_filters
 	kot_filters = scope.scoped_filters("URY KOT", {"docstatus": 0, **table_filters}, kitchen=True)
 
 	total_tables = stats.get("total_tables")
@@ -68,6 +68,7 @@ def get_dashboard_summary(branch=None, company=None):
 
 @frappe.whitelist()
 def get_dashboard_charts(branch=None, company=None):
+	dashboard_scope(branch, company, managers_only=True)
 	return {
 		"sales_trend": [],
 		"hourly_sales": [],

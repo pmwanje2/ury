@@ -38,6 +38,14 @@ export function buildDashboardStatsKpiItems(
   const totalTables = stats?.total_tables ?? 0;
   const occupancy = totalTables ? activeTables / totalTables : 0;
 
+  const tables: KpiItemProps = {
+    label: __('Active Tables'),
+    value: `${activeTables} / ${totalTables}`,
+    tone: occupancy >= 0.85 ? 'warning' : undefined,
+    hint: occupancy >= 0.85 ? __('Floor nearly full') : undefined,
+  };
+  if (stats && (stats.figures_hidden || stats.orders_today == null)) return [tables];
+
   const toCurrency = (code: string | null | undefined) =>
     options.currencyFor ? options.currencyFor(code) : code || undefined;
   const money = (amount: number, code: string | null | undefined) => formatCurrency(amount, toCurrency(code));
@@ -67,12 +75,7 @@ export function buildDashboardStatsKpiItems(
       label: __('Avg. Order Value'),
       value: avgValue,
     },
-    {
-      label: __('Active Tables'),
-      value: `${activeTables} / ${totalTables}`,
-      tone: occupancy >= 0.85 ? 'warning' : undefined,
-      hint: occupancy >= 0.85 ? __('Floor nearly full') : undefined,
-    },
+    tables,
   ];
 }
 
