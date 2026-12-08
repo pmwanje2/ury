@@ -42,7 +42,7 @@ class TestDashboardSiteTime(TestCase):
         self.assertEqual(result["todays_sales"], 84000)
         self.assertEqual(result["orders_today"], 1)
         self.cache.set_value.assert_called_once_with(
-            f"ury_dashboard_stats:{branch}:None", result, expires_in_sec=30,
+            f"ury_dashboard_stats:mgr:{branch!r}:None", result, expires_in_sec=30,
         )
 
     def test_stats_use_site_day_without_report_settings(self):
@@ -101,7 +101,7 @@ class TestDashboardSiteTime(TestCase):
         self.assertEqual(params["hour_low"], 0)
         self.assertEqual(params["hour_high"], 1)
         self.cache.set_value.assert_called_once_with(
-            "ury_dashboard_baseline:Branch A:4:0", result, expires_in_sec=300,
+            "ury_dashboard_baseline:mgr:'Branch A':4:0:6", result, expires_in_sec=300,
         )
 
     def test_zero_duration_served_ticket_counts(self):

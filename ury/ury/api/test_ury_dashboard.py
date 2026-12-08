@@ -1,9 +1,13 @@
+from unittest import TestCase
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import get_datetime
 from unittest.mock import patch, MagicMock
 from ury.ury.api.ury_dashboard import (
     get_dashboard_stats,
+    get_cancelled_invoices_count,
+    get_baseline_comparison,
     get_department_activity,
     get_needs_attention,
     get_shift_metrics,
@@ -11,6 +15,70 @@ from ury.ury.api.ury_dashboard import (
     get_floor_load,
     resolve_scope_currency,
 )
+
+
+class TestDashboardVisibility(TestCase):
+    def setUp(self):
+        self.session = self.enterContext(patch("frappe.session", frappe._dict(user="staff")))
+        self.roles = self.enterContext(patch("frappe.get_roles", return_value=[]))
+        self.cache = self.enterContext(patch("frappe.cache")).return_value
+        entries = {}
+        self.cache.get_value.side_effect = entries.get
+        self.cache.set_value.side_effect = lambda key, value, **kw: entries.update({key: value})
+        self.enterContext(patch("ury.ury.api.ury_dashboard.getBranch", return_value="West"))
+        self.enterContext(patch("frappe.db.get_value", return_value=None))
+        self.enterContext(patch("frappe.db.count", return_value=2))
+        self.sql = self.enterContext(patch("frappe.db.sql", return_value=[
+            frappe._dict(currency="USD", total_invoices=4, grand_total=100)
+        ]))
+
+    def test_guest_and_unprivileged_rejected_before_cache(self):
+        for user, roles in [("Guest", ["Guest"]), ("employee", ["Employee"])]:
+            self.session.user = user
+            self.roles.return_value = roles
+            with self.subTest(user=user), self.assertRaises(frappe.PermissionError):
+                get_dashboard_stats("West")
+        self.cache.get_value.assert_not_called()
+
+    def test_warm_manager_cache_is_isolated_from_operational_roles(self):
+        for role in ["URY Manager", "URY Admin", "Accounts Manager", "System Manager"]:
+            self.roles.return_value = [role]
+            stats = get_dashboard_stats("West")
+            self.assertEqual(stats, dict(todays_sales=100, orders_today=4, avg_order_value=25,
+                currency="USD", currency_breakdown=[], active_tables=2, total_tables=2, figures_hidden=False))
+        self.sql.reset_mock()
+        for role in ["URY Cashier", "URY Captain", "Restaurant Kitchen"]:
+            self.roles.return_value = [role]
+            self.assertEqual(get_dashboard_stats(), dict(active_tables=2, total_tables=2, figures_hidden=True))
+        self.cache.get_value.assert_called_with("ury_dashboard_stats:ops:'West':None")
+        self.sql.assert_not_called()
+
+    def test_scoped_roles_cannot_select_another_branch(self):
+        for role in ["URY Cashier", "URY Manager"]:
+            self.roles.return_value = [role]
+            with self.subTest(role=role), self.assertRaises(frappe.PermissionError):
+                get_dashboard_stats("East")
+        self.cache.get_value.assert_not_called()
+
+    def test_manager_only_endpoints_reject_staff_before_cache(self):
+        self.roles.return_value = ["URY Captain"]
+        for endpoint in [get_department_activity, get_cancelled_invoices_count, get_baseline_comparison]:
+            with self.subTest(endpoint=endpoint), self.assertRaises(frappe.PermissionError):
+                endpoint("West")
+        self.cache.get_value.assert_not_called()
+
+    def test_shared_shift_and_baseline_preserve_operational_metrics(self):
+        self.roles.return_value = ["URY Cashier"]
+        self.sql.side_effect = [[frappe._dict(covers=8)], [frappe._dict(avg_ticket_minutes=3)],
+                                [frappe._dict(covers=6)]]
+        shift = get_shift_metrics("West")
+        baseline = get_baseline("West")
+        self.assertEqual((shift["covers"], shift["avg_ticket_minutes"], baseline["median_covers"]), (8, 3, 6))
+        self.assertIsNone(shift.get("sales"))
+        self.assertIsNone(shift.get("avg_per_cover"))
+        self.assertIsNone(baseline.get("median_sales"))
+        for query in self.sql.call_args_list:
+            self.assertNotIn("grand_total", query.args[0])
 
 
 class TestGetDashboardStats(FrappeTestCase):
@@ -53,7 +121,7 @@ class TestGetDashboardStats(FrappeTestCase):
         result = get_dashboard_stats(branch="URY Branch")
 
         self.assertEqual(result, cached_data)
-        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_stats:URY Branch:None")
+        mock_cache_instance.get_value.assert_called_once_with("ury_dashboard_stats:mgr:'URY Branch':None")
 
     @patch("ury.ury.api.ury_dashboard.resolve_scope_currency", return_value="INR")
     @patch("ury.ury.api.ury_dashboard.frappe.db.count")

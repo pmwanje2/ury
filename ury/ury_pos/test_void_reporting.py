@@ -103,20 +103,27 @@ class TestVoidReporting(unittest.TestCase):
         dashboard = importlib.import_module("ury.ury.api.ury_dashboard")
         events = importlib.import_module("ury.ury_pos.void_events")
         report = importlib.import_module("ury.ury.report_api.void_reporting")
-        cached = {"sales": 500}
-        with patch.object(dashboard, "_shift_metrics", return_value=cached), \
-             patch.object(dashboard, "_business_day_bounds", return_value=(datetime(2026,1,1), None)), \
-             patch.object(dashboard.frappe, "has_permission", return_value=True), \
-             patch.object(events, "audit_access", side_effect=[True, False]), \
+        # Prime both visibility tiers. Advisory data belongs only to eligible
+        # viewers and must never be written back into either cached payload.
+        cached = {"ury_dashboard_shift_metrics:mgr:'West'": {"sales": 500},
+                  "ury_dashboard_shift_metrics:ops:'West'": {"covers": 8}}
+        cache = self.enterContext(patch.object(dashboard.frappe, "cache", create=True))
+        cache.return_value.get_value.side_effect = cached.get
+        roles = self.enterContext(patch.object(dashboard.frappe, "get_roles", return_value=["URY Admin"]))
+        self.enterContext(patch.object(dashboard, "getBranch", return_value="West"))
+        with patch.object(events, "audit_access", return_value=True), \
              patch.object(report, "_read", return_value=([dict(invoice="A", void_type="Item Void", voided_amount=10)], [], 500)):
             manager = dashboard.get_shift_metrics("West")
+            roles.return_value = ["URY Cashier"]
             cashier = dashboard.get_shift_metrics("West")
-            with patch.object(events,"audit_access",return_value=True), \
-                 patch.object(report,"day_summary",side_effect=RuntimeError("unavailable")), \
-                 patch.object(self.h.frappe,"log_error",create=True):
+            roles.return_value = ["URY Admin"]
+            with patch.object(report, "day_summary", side_effect=RuntimeError("unavailable")), \
+                 patch.object(self.h.frappe, "log_error", create=True):
                 self.assertTrue(dashboard.get_shift_metrics("West")["voids_today"]["unavailable"])
         self.assertEqual(manager["voids_today"]["void_pct_gross"], 2)
-        self.assertEqual(cashier, {"sales": 500})
+        self.assertEqual(cashier, {"covers": 8})
+        self.assertNotIn("voids_today", cached["ury_dashboard_shift_metrics:mgr:'West'"])
+
 
 class TestVoidReportingReview(unittest.TestCase):
     def setUp(self):

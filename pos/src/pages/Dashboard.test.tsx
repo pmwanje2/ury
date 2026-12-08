@@ -6,7 +6,7 @@ vi.mock("@ury/ui", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ury/ui")>(),
   Card: ({ children, padding }) => <div>{children}</div>,
   CardContent: ({ children }) => <div>{children}</div>,
-  KpiStrip: ({ data }) => <div>{data?.length ? "KpiStrip loaded" : "KpiStrip empty"}</div>,
+  KpiStrip: ({ items }) => <div>{items.map(item => <div key={item.label}><span>{item.label}</span><span>{item.value}</span></div>)}</div>,
   AttentionFeed: () => <div>AttentionFeed</div>,
   cn: (...args) => args.filter(Boolean).join(" "),
 }));
@@ -40,11 +40,13 @@ vi.mock('../lib/realtime', () => ({
   getRealtimeSocket: async () => ({ on: vi.fn(), off: vi.fn() }),
 }));
 
+const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+
 vi.mock("@ury/core", () => ({
   getSessionUser: () => 'cashier@example.test',
   formatCurrency: (amount) => `Rs. ${amount}`,
   call: {
-    get: vi.fn().mockResolvedValue({ message: {} }),
+    get,
   },
 }));
 
@@ -53,6 +55,23 @@ import Dashboard from "./Dashboard";
 describe("Dashboard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    get.mockResolvedValue({ message: {} });
+  });
+
+  it.each([
+    { figures_hidden: true, todays_sales: 100, orders_today: 4, avg_order_value: 25 },
+    { todays_sales: null, orders_today: null, avg_order_value: null },
+  ])("shows occupancy alone for operational stats %#", async fields => {
+    get.mockImplementation(async method => ({
+      message: method === "ury.ury.api.ury_dashboard.get_dashboard_stats"
+        ? { ...fields, active_tables: 2, total_tables: 5 } : {},
+    }));
+    render(<Dashboard />);
+    expect(await screen.findByText("Active Tables")).toBeInTheDocument();
+    expect(screen.getByText(/2 \/ 5/)).toBeInTheDocument();
+    for (const label of ["Today's Sales", "Orders Today", "Avg. Order Value", "Could not load stats"]) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
+    }
   });
 
   it("renders dashboard title components", async () => {
