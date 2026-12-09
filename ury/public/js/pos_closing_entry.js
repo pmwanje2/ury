@@ -32,7 +32,7 @@
                 frm.doc.error_message = closing.error_message || '';
                 frm.refresh_field('status');
                 frm.refresh_field('error_message');
-                active.canRetry = closing.can_retry;
+                active.canRetry = closing.can_retry === true;
                 updateRetryButton(frm, active);
                 if (retry) frappe.show_alert({message: __('Retry request processed.'), indicator: 'blue'});
             },
@@ -43,10 +43,13 @@
         let active = subscriptions.get(frm);
         if (active && active.name === frm.doc.name) return active;
         detach(frm);
-        active = {name: frm.doc.name, request: 0, canRetry: true};
+        active = {name: frm.doc.name, request: 0, canRetry: false};
         active.listener = () => requestStatus(frm, active, false);
         subscriptions.set(frm, active);
         frappe.realtime.on(event, active.listener);
+        if (frm.doc.docstatus > 0 && ['Failed', 'Queued'].includes(frm.doc.status)) {
+            requestStatus(frm, active, false);
+        }
         return active;
     }
 

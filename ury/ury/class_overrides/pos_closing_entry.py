@@ -86,6 +86,18 @@ class CustomPOSClosingEntry(POSClosingEntry):
 		opening = frappe.db.get_value("POS Closing Entry", self.name, "pos_opening_entry")
 		return _retry_existing_closing(opening, closing_name=self.name)
 
+	def check_pce_is_cancellable(self):
+		if self.docstatus == 2 and self.status == "Failed" and self.pos_opening_entry:
+			# Retrying an existing reversal can legitimately find its own till open.
+			# Keep ERPNext's conflict check and message for any other open shift.
+			other_open = frappe.db.exists("POS Opening Entry", {
+				"pos_profile": self.pos_profile, "status": "Open",
+				"name": ["!=", self.pos_opening_entry],
+			})
+			if not other_open:
+				return
+		return super().check_pce_is_cancellable()
+
 	def _run_consolidation_retry(self):
 		if self.docstatus == 2:
 			self.unconsolidate()
@@ -101,6 +113,44 @@ _BLIND_DESK_FIELDS = (
 )
 
 
+def _blind_desk_closing(doc):
+	from ury.ury_pos.till_controls import _is_blind_masked_for_user
+
+	return _is_blind_masked_for_user(frappe.get_cached_doc("POS Profile", doc.pos_profile))
+
+
+def _mask_desk_docinfo():
+	info = frappe.response.get("docinfo")
+	if info:
+		for key in (
+			"versions", "comments", "assignment_logs", "attachment_logs", "info_logs",
+			"like_logs", "workflow_logs", "communications", "automated_messages",
+			"additional_timeline_content", "milestones",
+		):
+			if key in info:
+				info[key] = []
+	frappe.response.pop("_link_titles", None)
+
+
+@frappe.whitelist()
+def get_desk_docinfo(doc=None, doctype: str | None = None, name: str | int | None = None):
+	from frappe.desk.form.load import get_docinfo
+
+	if doc:
+		ref = frappe.parse_json(doc) if isinstance(doc, str) else doc
+		doctype, name = ref.get("doctype"), ref.get("name")
+	if (doctype or "").casefold() != "pos closing entry":
+		return get_docinfo(doc=doc, doctype=doctype, name=name)
+
+	# Resolve access and masking before collecting any sidebar history.
+	stored = frappe.get_lazy_doc("POS Closing Entry", name, check_permission=True)
+	blind = _blind_desk_closing(stored)
+	result = get_docinfo(stored)
+	if blind:
+		_mask_desk_docinfo()
+	return result
+
+
 @frappe.whitelist()
 def get_desk_document(doctype: str, name: str | int):
 	from frappe.desk.form.load import getdoc
@@ -109,17 +159,14 @@ def get_desk_document(doctype: str, name: str | int):
 	if doctype.casefold() != "pos closing entry" or result == [] or not frappe.response.get("docs"):
 		return result
 
-	from ury.ury_pos.till_controls import _blind_safe_close_error, _is_blind_masked_for_user
+	from ury.ury_pos.till_controls import _blind_safe_close_error
 
 	doc = frappe.response.docs[-1]
-	if not doc.docstatus or not _is_blind_masked_for_user(frappe.get_cached_doc("POS Profile", doc.pos_profile)):
+	if not _blind_desk_closing(doc):
 		return result
 
 	masked = {key: doc.get(key) for key in _BLIND_DESK_FIELDS}
 	masked["error_message"] = _blind_safe_close_error(doc.error_message, blind=True)
 	frappe.response.docs[-1] = masked
-	# Desk also returns historical field values and titles of linked child rows.
-	if docinfo := frappe.response.get("docinfo"):
-		docinfo["versions"] = []
-	frappe.response.pop("_link_titles", None)
+	_mask_desk_docinfo()
 	return result
