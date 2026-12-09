@@ -90,3 +90,17 @@ for (const canRetry of [false, true]) {
         assert.equal(buttons.has('Retry'), canRetry);
     });
 }
+
+test('a blind Desk draft disables editing and saving on refresh', () => {
+    let handlers, readOnly = false, saveDisabled = false;
+    const frm = {
+        doc: {name: 'close-A', docstatus: 0, __onload: {ury_blind_close_read_only: true}},
+        set_read_only() { readOnly = true; }, disable_save() { saveDisabled = true; },
+        remove_custom_button() {},
+    };
+    const frappe = {realtime: {on() {}}, ui: {form: {on: (_, h) => { handlers = h; }}}};
+    vm.runInNewContext(readFileSync(resolve(__dirname, '../ury/public/js/pos_closing_entry.js'), 'utf8'),
+        {frappe, __: text => text});
+    handlers.refresh(frm);
+    assert.ok(readOnly && saveDisabled);
+});

@@ -87,7 +87,7 @@ it('E3 completes a synchronous retry and saves the next float', async () => {
   const {post, finished} = setup(failed);
   fireEvent.click(await button(/retry consolidation/i));
   await waitFor(() => expect(finished).toHaveBeenCalledOnce());
-  expect(post).toHaveBeenCalledWith('ury.ury_pos.till_controls.retry_till_close', {pos_opening_entry: opening.name});
+  expect(post).toHaveBeenCalledWith('ury.ury_pos.till_controls.retry_till_close', {pos_opening_entry: opening.name, pos_closing_entry: failed.name});
   expect(readOpeningFloat('Till')).toEqual(closed.next_opening_defaults);
 });
 it('E4 keeps a queued retry open until refresh observes a closed opening', async () => {
@@ -217,4 +217,32 @@ it('ignores an ordinary close checklist completed after reopening the dialog', a
   await screen.findByRole('spinbutton');
   await act(async () => finish());
   expect(create).not.toHaveBeenCalled();
+});
+
+it('refreshes a stale named retry without posting the replacement closing', async () => {
+  const {post, get} = setup(failed, Error('[POS-CLOSE-ALREADY-CLOSED] This closing cannot be retried.'));
+  const retry = await button(/retry consolidation/i);
+  get.mockResolvedValueOnce({message: {...closed, opening_status: 'Open',
+    existing_closing: {...queued, name: 'CLOSE-B'}}});
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByTestId('pos-closing-existing-closing')).toHaveTextContent('CLOSE-B'));
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith('ury.ury_pos.till_controls.retry_till_close',
+    {pos_opening_entry: opening.name, pos_closing_entry: failed.name});
+  expect(await button(/refresh status/i)).toBeEnabled();
+});
+
+it('reloads the recount form after a named cancellation retry completes', async () => {
+  const {get} = setup({...failed, can_reopen: false}, {...closed, opening_status: 'Open',
+    existing_closing: {...failed, status: 'Cancelled'}});
+  const retry = await button(/retry consolidation/i);
+  const original = get.getMockImplementation()!;
+  get.mockImplementation(async (method, args) => {
+    if (method.endsWith('get_till_close_status') || method.endsWith('get_till_close_preview')) {
+      return {message: {pos_opening_entry: opening.name, opening_status: 'Open', existing_closing: null}};
+    }
+    return original(method, args);
+  });
+  fireEvent.click(retry);
+  expect(await screen.findByRole('spinbutton')).toBeInTheDocument();
 });

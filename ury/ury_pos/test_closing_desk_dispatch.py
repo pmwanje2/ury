@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 def desk_method(name):
     from ury.hooks import override_whitelisted_methods
 
-    method = "frappe.desk.form.load." + name
+    method = "frappe.desk.form.save.savedocs" if name == "savedocs" else "frappe.desk.form.load." + name
     module, fn = override_whitelisted_methods.get(method, method).rsplit(".", 1)
     return getattr(import_module(module), fn)
 
@@ -72,6 +72,7 @@ class TestClosingDeskDispatch(unittest.TestCase):
         doc.apply_fieldlevel_read_permissions = doc.add_viewed = doc.add_seen = MagicMock()
         response = frappe._dict(docs=[], docinfo=frappe._dict(
             versions=[{"data": "993750"}], comments=[{"content": "Counted 993750"}],
+            assignments=[{"owner": "manager", "description": "Count 993750"}],
         ))
         with (
             patch.object(frappe, "get_doc", side_effect=lambda dt, name: profile if dt == "POS Profile" else doc),
@@ -89,6 +90,7 @@ class TestClosingDeskDispatch(unittest.TestCase):
             self.assertNotIn("993750", wire)
             visible = json.loads(wire)["docs"][0]
             self.assertEqual(visible["docstatus"], docstatus)
+            self.assertTrue(visible["__onload"]["ury_blind_close_read_only"])
             if docstatus:
                 self.assertIn("manager", visible["error_message"].lower())
             db.set_value.assert_not_called()
@@ -98,6 +100,99 @@ class TestClosingDeskDispatch(unittest.TestCase):
             with patch.object(frappe, "get_roles", return_value=["Accounts Manager"]):
                 desk_method("getdoc")(doc.doctype, doc.name)
             self.assertEqual(response.docs[-1].__json__()["grand_total"], stored["grand_total"])
+
+    def test_masked_draft_cannot_be_saved_by_desk_or_directly(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from frappe.desk.form import load, save
+        from frappe.model.document import Document
+        from ury.ury.class_overrides.pos_closing_entry import CustomPOSClosingEntry
+
+        stored = {"closing_amount": 4200, "expected_amount": 993750}
+        draft = object.__new__(CustomPOSClosingEntry)
+        draft.__dict__.update(doctype="POS Closing Entry", name="CLOSE", pos_profile="Till",
+                              pos_opening_entry="OPEN", docstatus=0, flags=frappe._dict(), error_message=None,
+                              _table_fieldnames={}, payment_reconciliation=[stored.copy()])
+        draft.check_permission = draft.run_method = draft.apply_fieldlevel_read_permissions = MagicMock()
+        draft.add_viewed = draft.add_seen = MagicMock()
+        draft.get_all_children = lambda: []
+        response = frappe._dict(docs=[])
+        profile = frappe._dict(custom_blind_cash_count=1)
+        db = MagicMock()
+        db.get_value.return_value = "Till"
+
+        def get_doc(arg, name=None):
+            if isinstance(arg, dict):
+                draft.payment_reconciliation = arg.get("payment_reconciliation", [])
+            return draft
+
+        def persist(doc):
+            stored["closing_amount"] = next((r["closing_amount"] for r in doc.payment_reconciliation), 0)
+
+        def refuse(message, exc, **kwargs):
+            raise exc(message)
+
+        with (
+            patch.object(frappe, "get_doc", side_effect=get_doc),
+            patch.object(frappe, "get_cached_doc", return_value=profile),
+            patch.object(frappe, "throw", side_effect=refuse),
+            patch.object(frappe, "_", side_effect=lambda text: text),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "response", response), patch.object(frappe, "db", db),
+            patch.object(frappe, "can_cache_doc", return_value=False),
+            patch.object(load, "get_docinfo"), patch.object(load, "set_link_titles"),
+            patch.object(save, "capture_doc"), patch.object(save, "run_onload"),
+            patch.object(save, "send_updated_docs"), patch.object(save, "add_data_to_monitor"),
+            patch.object(frappe, "msgprint"), patch.object(Document, "_save", autospec=True, side_effect=persist) as write,
+        ):
+            desk_method("getdoc")(draft.doctype, draft.name)
+            payload = response.docs.pop()
+            self.assertNotIn("payment_reconciliation", payload)
+            for path in ("savedocs", "direct"):
+                with self.subTest(path=path):
+                    with self.assertRaisesRegex(frappe.PermissionError, "CLOSE-DESK-READ-ONLY") as caught:
+                        if path == "savedocs":
+                            desk_method("savedocs")(doc=json.dumps(payload), action="Save")
+                        else:
+                            get_doc(payload).save()
+                    self.assertNotIn("993750", str(caught.exception))
+                    self.assertEqual(stored["closing_amount"], 4200)
+                    write.assert_not_called()
+
+    def test_savedocs_filters_the_native_document_and_docinfo_before_returning(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from frappe.desk.form import save
+
+        payload = {"doctype": "POS Closing Entry", "name": "CLOSE", "pos_profile": "Till", "docstatus": 0}
+        profile = frappe._dict(custom_blind_cash_count=0)
+        response = frappe._dict(docs=[])
+        db = MagicMock()
+        db.get_value.return_value = "Till"
+
+        def native_save(doc, action):
+            # A policy change during the native action exercises the independent
+            # response boundary even though the pre-save check permitted this call.
+            profile.custom_blind_cash_count = 1
+            response.docs.append(dict(payload, payment_reconciliation=[{"expected_amount": 993750}]))
+            response.docinfo = frappe._dict(doctype=payload["doctype"], name=payload["name"],
+                versions=[{"data": "993750"}], assignments=[{"description": "Count 993750"}])
+
+        with (
+            patch.object(frappe, "response", response), patch.object(frappe, "db", db),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "get_roles", return_value=["Cashier"]),
+            patch.object(frappe, "get_cached_doc", return_value=profile),
+            patch.object(save, "savedocs", side_effect=native_save) as native,
+        ):
+            desk_method("savedocs")(doc=json.dumps(payload), action="Save")
+            native.assert_called_once()
+            self.assertNotIn("993750", json.dumps(response))
+            self.assertEqual(response.docs[0]["name"], payload["name"])
 
     def test_sidebar_docinfo_applies_blind_policy_and_preserves_nonblind_history(self):
         try:
@@ -113,10 +208,12 @@ class TestClosingDeskDispatch(unittest.TestCase):
         db.get_value.return_value = doc.pos_profile
         with ExitStack() as stack:
             # Exercise the real Desk metadata response builder with site queries stubbed.
-            for fn in ("_get_communications", "get_attachments", "get_assignments", "get_doc_permissions",
+            for fn in ("_get_communications", "get_attachments", "get_doc_permissions",
                        "get_view_logs", "get_additional_timeline_content", "get_milestones",
                        "is_document_followed", "get_tags", "get_document_email", "update_user_info"):
                 stack.enter_context(patch.object(load, fn, return_value=[]))
+            stack.enter_context(patch.object(load, "get_assignments", return_value=[
+                {"owner": "manager", "description": "Expected drawer 993750"}]))
             stack.enter_context(patch("frappe.share._get_users", return_value=[]))
             stack.enter_context(patch.object(load, "get_versions", return_value=[{"data": "993750"}]))
             stack.enter_context(patch.object(load, "get_document_comments", return_value=[
