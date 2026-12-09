@@ -422,3 +422,71 @@ describe("Package Allowance", () => {
     expect(payButton()).toBeDisabled();
   });
 });
+
+describe("Room posting status", () => {
+  it.each([0, null, undefined])("shows no posting limit for an approved limit of %s", async limit => {
+    setProfile({ room_lookup_method: METHOD });
+    vi.mocked(call.get).mockResolvedValue({ message: {
+      room_number: "106", guest_name: "Guest", limit, balance: 950000,
+    } });
+    renderDialog();
+    fireEvent.change(amount(), { target: { value: "100" } });
+    enterRoom("106");
+    await checkRoom();
+    const status = screen.getByTestId("room-charge-limits");
+    expect(status).toHaveTextContent("No posting limit");
+    expect(status).not.toHaveTextContent("Limit: UGX 0");
+    expect(status).toHaveTextContent("Balance: UGX 950000.00");
+  });
+
+  const guidance = "Could not complete payment due to a system validation error. Try again or use another payment method, and notify support.";
+  it.each([
+    ["Argument 'docname' in 'frappe.client.has_permission' should be of type 'str | int' but got 'NoneType' instead.", guidance],
+    ["Traceback (most recent call last):\nTypeError: unsupported operand", guidance],
+    ["[HSP-RC-004] Room limit exceeded", "[HSP-RC-004] Room limit exceeded"],
+    ["POS-001: Shift closed", "POS-001: Shift closed"],
+  ])("formats the settlement refusal %s", async (message, expected) => {
+    vi.mocked(call.post).mockRejectedValueOnce({ message });
+    renderDialog();
+    fireEvent.change(amount(), { target: { value: "100" } });
+    enterRoom("106");
+    fireEvent.click(payButton());
+    expect(await screen.findByText(expected)).toBeVisible();
+  });
+});
+
+it.each(["default tender", "split tender"])("can check package eligibility on a fully covered %s", async kind => {
+  setProfile({ package_allowance_enabled: true, default_payment_mode: kind === "default tender" ? "Room Charge" : "" });
+  store.state.paymentModes = ["Room Charge", "Cash"];
+  vi.mocked(call.get).mockResolvedValue({ message: {
+    room_number: "106", reservation: "STAY-1", guest_name: "Guest", covered_amount: 50,
+  } });
+  renderDialog();
+  if (kind === "split tender") {
+    fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "60" } });
+    fireEvent.change(screen.getByTestId("payment-amount-Cash"), { target: { value: "40" } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Check package allowance" }));
+  fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "106" } });
+  fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
+  expect(await screen.findByLabelText("Absorbed amount")).toBeVisible();
+  expect(call.get).toHaveBeenCalledWith("ury.ury_pos.api.preview_package_allowance", { invoice: "BILL-1", room: "106" });
+});
+
+it("uses the same No Post flag for the shared-room picker and selected guest", async () => {
+  setProfile({ room_lookup_method: METHOD });
+  vi.mocked(call.get).mockResolvedValue({ message: { matches: [
+    { room_number: "106", guest_name: "Blocked guest", reservation: "R1", limit: 0, no_post: "true" },
+    { room_number: "106", guest_name: "Eligible guest", reservation: "R2", limit: 0, no_post: "0" },
+  ] } });
+  renderDialog();
+  fireEvent.change(amount(), { target: { value: "100" } });
+  enterRoom("106");
+  await checkRoom();
+  const blocked = screen.getByRole("button", { name: /Blocked guest/ });
+  expect(blocked).not.toHaveTextContent("No posting limit");
+  expect(screen.getByRole("button", { name: /Eligible guest/ })).toHaveTextContent("No posting limit");
+  fireEvent.click(blocked);
+  expect(screen.getByText("This guest's bill is closed to room charges")).toBeVisible();
+  expect(payButton()).toBeDisabled();
+});

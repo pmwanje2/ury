@@ -1,7 +1,7 @@
 export { createFrappeClient, call, db, auth } from './frappe/client';
 export { getLoggedUser, readLoggedUser, isLinkDown, getUserRoles, logout, login } from './frappe/auth';
 export { AI_SETTINGS_READER_ROLES, canReadAiSettings, isUserRestrictedFromTableOrders, shouldMaskAmounts, canCaptainTransfer, derivePOSCapabilities } from './frappe/roles';
-export { parseFrappeError } from './frappe/errors';
+export { parseFrappeError, parseFrappeServerMessages } from './frappe/errors';
 export { watchIdle } from './idle';
 export {
   buildDeskUrl,

@@ -1,3 +1,4 @@
+import { paymentError } from '../lib/payment-error';
 import { useBusinessDateRefresh } from '../lib/business-date-refresh';
 import { useOutbox } from '../offline/use-outbox';
 import { readConfirmedProfileOpening } from '../lib/confirmed-opening';
@@ -213,6 +214,19 @@ function isSafeReferencePattern(raw: string): boolean {
   return !inCharClass && stack.length === 1;
 }
 
+function cashierError(error: unknown, fallback: string): string {
+  return paymentError(error, fallback, t('payment.system_validation_error'));
+}
+
+function isNoPostFlag(flag: unknown): boolean {
+  return Boolean(flag && Number(flag) !== 0);
+}
+
+function roomLimitLabel(limit: number | null | undefined, allowed: boolean, currency?: string): string {
+  if (limit != null && limit > 0) return `${t('payment.room_limit')}: ${formatCurrency(limit, currency)}`;
+  return allowed && (limit == null || limit === 0) ? t('payment.room_no_limit') : '';
+}
+
 function packageError(message: string): string {
   const match = /\b(HSP-PKG-(00[1-4]))\b(?:\s*[:–-]?\s*\1\b)*\s*[:–-]?\s*/.exec(message);
   if (!match) return message;
@@ -281,7 +295,7 @@ interface RoomMatchCandidate {
   departure?: string;
   posting_allowed?: boolean;
   no_post?: unknown;
-  limit?: number;
+  limit?: number | null;
   balance?: number;
   available?: number | null;
   currency?: string;
@@ -302,7 +316,7 @@ interface RoomCheckState {
   error?: string;
   overrideRequired?: boolean;
   noPost?: boolean;
-  limit?: number;
+  limit?: number | null;
   balance?: number;
   available?: number | null;
   currency?: string;
@@ -432,7 +446,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
       try {
         const { message } = await call.get<{message: CreditAccount[]}>('ury.ury_pos.api.credit_accounts', {pos_profile: posProfile, query: query.trim()});
         if (active) { setAccounts(message); setCreditStatus(message.length ? '' : t('payment.no_accounts')); }
-      } catch (err) { if (active) setCreditStatus(parseFrappeError(err, t('payment.account_search_failed'))); }
+      } catch (err) { if (active) setCreditStatus(cashierError(err, t('payment.account_search_failed'))); }
     }, 200);
     return () => { active = false; window.clearTimeout(timer); };
   }, [query, canSelectCredit, posProfile]);
@@ -446,6 +460,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     remaining_allowance: number; covered_amount: number };
   const [allowance, setAllowance] = useState<(AllowanceQuote & { key: string }) | null>(null);
   const [allowanceError, setAllowanceError] = useState('');
+  const [allowanceLookupOpen, setAllowanceLookupOpen] = useState(false);
   const [checkingAllowance, setCheckingAllowance] = useState(false);
   const allowanceKey = JSON.stringify([invoice, posProfile, roomNumber.trim()]);
   const activeAllowance = allowanceEnabled && allowance?.key === allowanceKey ? allowance : null;
@@ -719,6 +734,10 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   const rawShortfall = amountDue - rawTotalTendered;
   const shortfall = Math.max(0, roundToCurrency(rawShortfall, currencyCode));
   const isShort = rawShortfall > minorTolerance;
+  const roomTenderCovered = roomChargeAmount > 0 && !isShort;
+  const showAllowanceLookup = !roomTenderCovered || !!activeAllowance || allowanceAmount > 0 || allowanceLookupOpen;
+  const roomCurrency = roomCheck?.currency || currencyCode;
+  const checkedLimit = roomLimitLabel(roomCheck?.limit, !!roomCheck?.ok, roomCurrency);
   // The POS Profile payment row marked Default is prefilled with the remaining balance due
   // and used as the zero-amount tender row when settling a 100% comped check (Simphony/SAP).
   const defaultPaymentMode = storePosProfile?.default_payment_mode || '';
@@ -822,7 +841,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     setRoomApproval(null);
     setRoomMatches([]);
     const matchCurrency = match.currency || currencyCode;
-    const isNoPost = Boolean(match.no_post && Number(match.no_post) !== 0);
+    const isNoPost = isNoPostFlag(match.no_post);
     if (match.ok === false || (!match.guest_name && !match.reservation)) {
       setRoomCheck({
         room: queryKey,
@@ -958,7 +977,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
       }
       applyRoomCandidate(msg, queryText);
     } catch (err) {
-      setRoomCheck({ room: queryText, ok: false, error: parseFrappeError(err, t('payment.room_check_failed')) });
+      setRoomCheck({ room: queryText, ok: false, error: cashierError(err, t('payment.room_check_failed')) });
     } finally {
       setCheckingRoom(false);
     }
@@ -983,7 +1002,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
       setPaymentInputs(prev => ({ ...prev, 'Package Allowance': String(Math.max(0,
         Math.min(cap, roundToCurrency(balanceDue - other, currencyCode)))) }));
     } catch (err) {
-      setAllowanceError(packageError(parseFrappeError(err, t('payment.no_allowance'))));
+      setAllowanceError(packageError(cashierError(err, t('payment.no_allowance'))));
     } finally {
       setCheckingAllowance(false);
     }
@@ -1259,7 +1278,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
       await fetchOrders();
     } catch (err) {
       console.error('Payment failed:', err);
-      const parsed = packageError(parseFrappeError(err, t('errors.payment_failed')));
+      const parsed = packageError(cashierError(err, t('errors.payment_failed')));
       if (!active.current) return;
       if (parsed.includes('[URY-PRINT-REQUIRED]')) {
         await policy.refresh();
@@ -1283,7 +1302,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
             setActiveApproval('on_account_over_limit');
           }
         } catch (lookupError) {
-          setError(parseFrappeError(lookupError, parsed));
+          setError(cashierError(lookupError, parsed));
           return;
         }
       }
@@ -1598,7 +1617,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                 disabled={tenderBlocked || isProcessing}
               />
             </div>
-            {canSelectCredit && <section>
+            {canSelectCredit && (!roomTenderCovered || account) && <section>
               <label htmlFor="credit-account-search">{t('payment.charge_account')}</label>
               <Input type="search" id="credit-account-search" value={query} disabled={tenderBlocked || isProcessing}
                 onChange={e => { setAccount(null); setAccounts([]); setQuery(e.target.value); }} />
@@ -1614,7 +1633,12 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
               </Button>)}
               {account && <p>{account.customer_name} · {account.name} <Button type="button" variant="ghost" disabled={tenderBlocked || isProcessing} onClick={() => setAccount(null)}>{t('common.cancel')}</Button></p>}
             </section>}
-            {allowanceEnabled && (
+            {allowanceEnabled && !showAllowanceLookup && (
+              <Button type="button" variant="outline" size="sm" onClick={() => setAllowanceLookupOpen(true)}>
+                {t('payment.check_package_allowance')}
+              </Button>
+            )}
+            {allowanceEnabled && showAllowanceLookup && (
               <section className="space-y-2 rounded border p-3">
                 <h4 className="font-semibold">{t('payment.package_allowance')}</h4>
                 <label htmlFor="breakfast-room">{t('payment.breakfast_room')}</label>
@@ -1657,8 +1681,8 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
               </p>
             )}
             {roomChargeAmount > 0 && (
-              <div className="space-y-2">
-                <label htmlFor="room-charge-reference" className="text-sm font-medium">
+              <section className="space-y-2 rounded-lg border border-blue-200 bg-blue-50 p-4">
+                <label htmlFor="room-charge-reference" className="font-semibold">
                   {roomLookupMethod ? t('payment.room_posting') : t('payment.room_folio')}
                 </label>
                 <div className="flex gap-2">
@@ -1686,34 +1710,36 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                 {roomLookupMethod && roomMatches.length > 1 && (
                   <div className="space-y-1.5" data-testid="room-match-picker">
                     <p className="text-xs font-medium text-amber-800">{t('payment.room_pick_guest')}</p>
-                    {roomMatches.map((candidate, idx) => (
-                      <Button
-                        key={candidate.reservation || `${candidate.room_number}-${idx}`}
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="w-full h-auto whitespace-normal justify-start text-start"
-                        onClick={() => {
-                          const chosenRoom = candidate.room_number || roomNumber.trim();
-                          setRoomNumber(chosenRoom);
-                          applyRoomCandidate(candidate, chosenRoom);
-                        }}
-                      >
-                        <span>
-                          {t('payment.room_match', {
-                            room: candidate.room_number || '',
-                            guest: candidate.guest_name || '',
-                            departure: candidate.departure || '',
-                          })}
-                          {candidate.limit !== undefined && (
-                            <> · {t('payment.room_limit')}: {formatCurrency(candidate.limit, candidate.currency || currencyCode)}</>
-                          )}
-                          {candidate.balance !== undefined && (
-                            <> · {t('payment.room_balance')}: {formatCurrency(candidate.balance, candidate.currency || currencyCode)}</>
-                          )}
-                        </span>
-                      </Button>
-                    ))}
+                    {roomMatches.map((candidate, idx) => {
+                      const label = roomLimitLabel(candidate.limit, candidate.ok !== false && candidate.posting_allowed !== false
+                        && !isNoPostFlag(candidate.no_post) && !candidate.override_required, candidate.currency || currencyCode);
+                      return (
+                        <Button
+                          key={candidate.reservation || `${candidate.room_number}-${idx}`}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full h-auto whitespace-normal justify-start text-start"
+                          onClick={() => {
+                            const chosenRoom = candidate.room_number || roomNumber.trim();
+                            setRoomNumber(chosenRoom);
+                            applyRoomCandidate(candidate, chosenRoom);
+                          }}
+                        >
+                          <span>
+                            {t('payment.room_match', {
+                              room: candidate.room_number || '',
+                              guest: candidate.guest_name || '',
+                              departure: candidate.departure || '',
+                            })}
+                            {label && <> · {label}</>}
+                            {candidate.balance !== undefined && (
+                              <> · {t('payment.room_balance')}: {formatCurrency(candidate.balance, candidate.currency || currencyCode)}</>
+                            )}
+                          </span>
+                        </Button>
+                      );
+                    })}
                   </div>
                 )}
                 {roomLookupMethod && roomMatchActive && roomCheck && (
@@ -1721,20 +1747,20 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                     <p role="status" className={`text-sm font-medium ${roomCheck.ok || roomApproval ? 'text-green-700' : 'text-red-700'}`}>
                       {roomCheck.ok ? roomCheck.label : roomCheck.error}
                     </p>
-                    {(roomCheck.limit !== undefined || roomCheck.balance !== undefined) && (
+                    {(checkedLimit || roomCheck.balance != null) && (
                       <p className="text-xs text-gray-700" data-testid="room-charge-limits">
-                        {roomCheck.limit !== undefined && (
-                          <span>
-                            {t('payment.room_limit')}: {formatCurrency(roomCheck.limit, roomCheck.currency || currencyCode)}
-                          </span>
+                        {checkedLimit && <span>{checkedLimit}</span>}
+                        {checkedLimit && roomCheck.balance != null && ' · '}
+                        {roomCheck.balance != null && (
+                          <span>{t('payment.room_balance')}: {formatCurrency(roomCheck.balance, roomCurrency)}</span>
                         )}
-                        {roomCheck.limit !== undefined && roomCheck.balance !== undefined && ' · '}
-                        {roomCheck.balance !== undefined && (
-                          <span>
-                            {t('payment.room_balance')}: {formatCurrency(roomCheck.balance, roomCheck.currency || currencyCode)}
-                          </span>
+                        {roomCheck.limit != null && roomCheck.limit > 0 && roomCheck.available != null && (
+                          <span> · {t('payment.room_available')}: {formatCurrency(roomCheck.available, roomCurrency)}</span>
                         )}
                       </p>
+                    )}
+                    {roomCheck.overrideRequired && !roomCheck.noPost && !roomApproval && (
+                      <p className="text-sm text-amber-800">{t('payment.room_split_guidance')}</p>
                     )}
                     {roomCheck.overrideRequired && !roomApproval && (
                       <Button
@@ -1756,7 +1782,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                 {roomLookupMethod && !roomVerified && !roomMatchActive && (
                   <p className="text-sm text-amber-700">{t('payment.room_check_required')}</p>
                 )}
-              </div>
+              </section>
             )}
             <div className="flex justify-between mt-2 text-sm">
               <span className="font-medium">{t('payment.total_entered')}</span>

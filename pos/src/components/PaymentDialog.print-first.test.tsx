@@ -65,10 +65,15 @@ it.each(['cancel', 'failure'])('keeps settlement retryable after print %s', asyn
   expect(call.post).not.toHaveBeenCalledWith(make, expect.anything());
   expect(props.onClose).not.toHaveBeenCalled();
 });
-it('recovers a print-required refusal with fresh guided actions', async () => {
+const printTrace = 'Traceback (most recent call last):\nfrappe.exceptions.ValidationError: [URY-PRINT-REQUIRED] Print first';
+it.each([
+  { source: 'server message', error: { _server_messages: JSON.stringify([JSON.stringify({ message: 'Error while settling order: [URY-PRINT-REQUIRED]' })]) } },
+  { source: 'server traceback', error: { _server_messages: JSON.stringify([JSON.stringify({ message: printTrace })]) } },
+  { source: 'SDK exception and traceback', error: { exception: 'ValidationError', exc: printTrace } },
+])('recovers a print-required refusal with fresh guided actions from $source', async ({ error }) => {
   let required = false;
   vi.mocked(call.get).mockImplementation(async () => response(required));
-  vi.mocked(call.post).mockImplementation(async () => { required = true; throw {httpStatus: 417, _server_messages: JSON.stringify([JSON.stringify({message: 'Error while settling order: [URY-PRINT-REQUIRED]'})])}; });
+  vi.mocked(call.post).mockImplementation(async () => { required = true; throw { httpStatus: 417, ...error }; });
   render(<PaymentDialog {...props} />);
   const button = screen.getByTestId('payment-submit-btn');
   await waitFor(() => expect(button).toBeEnabled());

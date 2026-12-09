@@ -1,3 +1,79 @@
+const cleanHtml = (str: string): string => {
+  return str
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\n\s*\n/g, '\n')
+    .trim();
+};
+
+/** Format each decoded body before adding its title. An empty result suppresses the title too. */
+export function parseFrappeServerMessages(
+  e: Record<string, unknown>,
+  formatBody: (body: string) => string = body => body,
+): string[] {
+  const parsedMessages: string[] = [];
+  // Strategy 1: Parse _server_messages (from frappe.msgprint / frappe.throw)
+  // Handles double-JSON encoded strings, arrays of JSON strings, or arrays of objects
+  const serverMsgs = e._server_messages ?? (e.response as Record<string, unknown>)?._server_messages;
+
+  if (serverMsgs) {
+    try {
+      const rawList: unknown[] =
+        typeof serverMsgs === 'string'
+          ? JSON.parse(serverMsgs)
+          : Array.isArray(serverMsgs)
+            ? serverMsgs
+            : [];
+
+      for (const item of rawList) {
+        if (!item) continue;
+        let msgObj: Record<string, unknown> | null = null;
+
+        if (typeof item === 'string') {
+          try {
+            msgObj = JSON.parse(item);
+          } catch {
+            const clean = cleanHtml(item);
+            if (clean) parsedMessages.push(formatBody(clean));
+          }
+        } else if (typeof item === 'object') {
+          msgObj = item as Record<string, unknown>;
+        }
+
+        if (msgObj) {
+          const mainMsg =
+            typeof msgObj.message === 'string'
+              ? msgObj.message
+              : typeof msgObj.msg === 'string'
+                ? msgObj.msg
+                : '';
+
+          const title =
+            typeof msgObj.title === 'string' &&
+            msgObj.title !== 'Message' &&
+            msgObj.title !== 'Error' &&
+            msgObj.title !== 'Validation Error'
+              ? msgObj.title
+              : '';
+
+          if (mainMsg) {
+            const cleaned = cleanHtml(mainMsg);
+            if (cleaned) {
+              const body = formatBody(cleaned);
+              parsedMessages.push(title && body ? `${title}: ${body}` : body);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore JSON parse failure for _server_messages
+    }
+  }
+
+  return parsedMessages;
+}
+
 /**
  * Parses any Frappe API error object, exception, or server response into a human-readable string.
  *
@@ -23,75 +99,7 @@ export function parseFrappeError(err: unknown, fallback = 'An unexpected error o
   if (typeof err !== 'object') return fallback;
 
   const e = err as Record<string, unknown>;
-  const parsedMessages: string[] = [];
-
-  // Helper to sanitize HTML markup into readable multiline text
-  const cleanHtml = (str: string): string => {
-    return str
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/p>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-      .replace(/\n\s*\n/g, '\n')
-      .trim();
-  };
-
-  // Strategy 1: Parse _server_messages (from frappe.msgprint / frappe.throw)
-  // Handles double-JSON encoded strings, arrays of JSON strings, or arrays of objects
-  const serverMsgs = e._server_messages ?? (e.response as Record<string, unknown>)?._server_messages;
-
-  if (serverMsgs) {
-    try {
-      const rawList: unknown[] =
-        typeof serverMsgs === 'string'
-          ? JSON.parse(serverMsgs)
-          : Array.isArray(serverMsgs)
-            ? serverMsgs
-            : [];
-
-      for (const item of rawList) {
-        if (!item) continue;
-        let msgObj: Record<string, unknown> | null = null;
-
-        if (typeof item === 'string') {
-          try {
-            msgObj = JSON.parse(item);
-          } catch {
-            const clean = cleanHtml(item);
-            if (clean) parsedMessages.push(clean);
-          }
-        } else if (typeof item === 'object') {
-          msgObj = item as Record<string, unknown>;
-        }
-
-        if (msgObj) {
-          const mainMsg =
-            typeof msgObj.message === 'string'
-              ? msgObj.message
-              : typeof msgObj.msg === 'string'
-                ? msgObj.msg
-                : '';
-
-          const title =
-            typeof msgObj.title === 'string' &&
-            msgObj.title !== 'Message' &&
-            msgObj.title !== 'Error' &&
-            msgObj.title !== 'Validation Error'
-              ? msgObj.title
-              : '';
-
-          if (mainMsg) {
-            const cleaned = cleanHtml(mainMsg);
-            if (cleaned) {
-              parsedMessages.push(title ? `${title}: ${cleaned}` : cleaned);
-            }
-          }
-        }
-      }
-    } catch {
-      // Ignore JSON parse failure for _server_messages
-    }
-  }
-
+  const parsedMessages = parseFrappeServerMessages(e);
   if (parsedMessages.length > 0) {
     // Return all extracted validation messages
     return parsedMessages.join('\n');
