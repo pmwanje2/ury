@@ -146,6 +146,14 @@ export async function retryTillClose(posOpeningEntry: string): Promise<TillClose
 }
 
 export interface TillClosePreview {
+  require_tip_declaration?: number;
+  payment_rows?: Array<{
+    mode_of_payment: string;
+    is_cash: boolean;
+    is_fx?: boolean;
+    opening_amount: number;
+    expected_amount: number | null;
+  }>;
   existing_closing?: ExistingTillClosing | null;
   opening_user_name?: string;
   close_other?: { is_other: boolean; solo: boolean; reason_required: boolean };

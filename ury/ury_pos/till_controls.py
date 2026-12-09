@@ -1616,10 +1616,11 @@ def _refuse_if_existing_closing(opening_name: str, *, current_name: str | None =
 
 
 def _may_retry_till_close(user: str | None, profile, closing) -> bool:
-	is_agent = getattr(_load_override_module(), "_is_non_interactive_or_agent_session", None)
-	if not user or user == "Guest" or (callable(is_agent) and is_agent(user)):
+	if not user or user == "Guest":
 		return False
-	return (closing.owner or "").casefold() == user.casefold() or _may_perform_till_privilege(user, profile, "close_other_till")
+	if (closing.owner or "").casefold() == user.casefold():
+		return True
+	return _may_perform_till_privilege(user, profile, "close_other_till")
 
 
 def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
@@ -1639,6 +1640,20 @@ def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
 		return text[:500]
 	codes = list(dict.fromkeys(_CLOSE_ERROR_CODE_RE.findall(text)))[:3]
 	return _("Consolidation failed{0}. A manager can review the details.").format(f" ({', '.join(codes)})" if codes else "")
+
+
+def _posting_failure_message(closing, profile, exc: Exception) -> str:
+	clear_messages = getattr(frappe, "clear_messages", None)
+	if callable(clear_messages):
+		clear_messages()
+	row = None
+	if closing.name:
+		row = frappe.db.get_value(
+			"POS Closing Entry", closing.name, ["status", "error_message"], as_dict=True
+		)
+	detail = (row and row.get("error_message")) or str(exc)
+	text = _blind_safe_close_error(detail, blind=_is_blind_masked_for_user(profile))
+	return coded_message("CLOSE-POSTING-FAILED", text or _("Posting failed."))
 
 
 def _next_opening_defaults_from_closing(closing) -> list[dict[str, Any]]:
@@ -1713,7 +1728,15 @@ def retry_till_close(pos_opening_entry: str) -> dict[str, Any]:
 				"action": "retry_till_close", "pos_closing_entry": closing.name, "pos_opening_entry": opening.name,
 				"closing_owner": closing.owner, "mode": "retry"}), isolated=True)
 	closing.flags.ignore_permissions = True
-	closing.retry()
+	posting_failure = None
+	try:
+		closing.retry()
+	except frappe.PermissionError:
+		raise
+	except Exception as exc:
+		posting_failure = _posting_failure_message(closing, profile, exc)
+	if posting_failure:
+		frappe.throw(posting_failure)
 	publish_shift_close(profile)
 	return _close_status_payload(opening.name, profile)
 
@@ -1752,13 +1775,14 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 	for p in profile.get("payments") or []:
 		mode = p.mode_of_payment
 		is_cash = frappe.get_cached_value("Mode of Payment", mode, "type") == "Cash"
-		is_local_cash = is_cash and not _is_fx_mode(mode, till_curr)
+		is_fx = bool(is_cash and _is_fx_mode(mode, till_curr))
 		payment_rows.append(
 			{
 				"mode_of_payment": mode,
 				"is_cash": is_cash,
+				"is_fx": is_fx,
 				"opening_amount": opening_by_mode.get(mode, 0),
-				"expected_amount": None if blind else (expected_cash if is_local_cash else opening_by_mode.get(mode, 0)),
+				"expected_amount": None if blind else (expected_cash if is_cash and not is_fx else opening_by_mode.get(mode, 0)),
 			}
 		)
 
@@ -1791,6 +1815,7 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		"carry_privilege": _resolve_privilege_code(_load_override_module(), "carry_open_checks", "close_other_till"),
 		"currency": currency,
 		"blind_close": blind,
+		"require_tip_declaration": cint(profile.get("custom_require_tip_declaration")),
 		"over_short_tolerance": flt(profile.get("custom_over_short_tolerance"), precision),
 		"grand_total": grand_total,
 		"no_sale_count": cint(no_sale_count),
@@ -2041,19 +2066,24 @@ def close_till_with_controls(
 
 	closing.flags.ignore_permissions = True
 	prev_ignore = bool(getattr(frappe.flags, "ignore_permissions", False))
+	posting_failure = None
 	deadlocked = False
 	try:
 		frappe.flags.ignore_permissions = True
 		closing.submit()
+	except frappe.PermissionError:
+		raise
 	except Exception as exc:
 		if _is_concurrent_row_change_error(exc):
 			deadlocked = True
 		else:
-			raise
+			posting_failure = _posting_failure_message(closing, profile, exc)
 	finally:
 		frappe.flags.ignore_permissions = prev_ignore
 	if deadlocked:
 		_raise_already_closed_on_deadlock(opening.name)
+	if posting_failure:
+		frappe.throw(posting_failure)
 	closing.reload()
 	from ury.ury_pos.business_date import publish_shift_close
 
