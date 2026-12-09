@@ -109,6 +109,10 @@ function setupClosingMocks(opts?: {
         modes: [{mode_of_payment: 'Cash', type: 'Cash', default_account: 'Cash - HC'}],
       } });
     }
+    if (method.endsWith('.get_till_close_status')) {
+      return Promise.resolve({message: {pos_opening_entry: entries[0].name, opening_status: 'Closed',
+        next_opening_defaults: [{mode_of_payment: 'Cash', opening_amount: 150000}]}});
+    }
     if (method === 'ury.ury_pos.till_controls.get_till_close_preview') {
       return Promise.resolve({
         message: {

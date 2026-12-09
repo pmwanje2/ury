@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { call, db } from '@ury/core';
 import { initI18n } from '../i18n';
 import { usePOSStore } from '../store/pos-store';
@@ -27,11 +27,11 @@ afterEach(() => {
   usePOSStore.setState(originalPOS, true); useRootStore.setState(originalRoot, true);
 });
 
-function setup(initial: typeof failed | null, retryResult: typeof closed | Error = closed) {
+function setup(initial: typeof failed | null, retryResult: typeof closed | Error = closed, ordinary = false) {
   let existing = initial;
   useRootStore.setState({user: {name: 'cashier', full_name: 'Grace', roles: ['URY Cashier']}});
   usePOSStore.setState({paymentModes: ['Cash'], posProfile: {name: 'Till', company: 'Hotel', currency: 'UGX',
-    owner: 'cashier', multiple_cashier: 0, over_short_tolerance: 5000} as typeof originalPOS.posProfile});
+    owner: 'cashier', multiple_cashier: 0, over_short_tolerance: ordinary ? undefined : 5000} as typeof originalPOS.posProfile});
   vi.spyOn(db, 'getDoc').mockResolvedValue({balance_details: [{mode_of_payment: 'Cash', opening_amount: 100}]} as never);
   const get = vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
     switch (method.split('.').pop()) {
@@ -40,8 +40,8 @@ function setup(initial: typeof failed | null, retryResult: typeof closed | Error
       case 'get_till_invoices': return {message: []};
       case 'get_shift_cash_movement_totals': return {message: {by_mode: {}, pending_count: 0}};
       case 'get_till_close_preview': return {message: {pos_opening_entry: opening.name, existing_closing: existing,
-        open_checks: [], pending_movements: [], over_short_tolerance: 5000}};
-      case 'get_till_close_status': return {message: initial ? closed : {...closed, opening_status: 'Open', existing_closing: failed}};
+        open_checks: [], pending_movements: [], over_short_tolerance: ordinary ? undefined : 5000}};
+      case 'get_till_close_status': return {message: initial ? closed : {...closed, opening_status: 'Open', existing_closing: ordinary ? queued : failed}};
       case 'get_checklist': return {message: {log_status: 'Complete', items: []}};
       case 'list_approvers': return {message: [{user: 'manager', full_name: 'Manager'}]};
       case 'list_reasons': return {message: []};
@@ -60,8 +60,8 @@ function setup(initial: typeof failed | null, retryResult: typeof closed | Error
     }
   });
   const finished = vi.fn();
-  render(<POSClosingDialog open onOpenChange={vi.fn()} onClosingSubmitted={finished} />);
-  return {get, post, finished};
+  const view = render(<POSClosingDialog open onOpenChange={vi.fn()} onClosingSubmitted={finished} />);
+  return {get, post, finished, view};
 }
 const panel = () => screen.findByTestId('pos-closing-existing-closing');
 const button = (name: RegExp) => screen.findByRole('button', {name});
@@ -96,7 +96,7 @@ it('E4 keeps a queued retry open until refresh observes a closed opening', async
 it('E5 shows retry errors and keeps the count available for recovery', async () => {
   setup(failed, Error('Posting unavailable'));
   fireEvent.click(await button(/retry consolidation/i));
-  expect(await screen.findByText(/posting unavailable/i)).toBeInTheDocument();
+  expect(await screen.findByText(/posting unavailable/i)).toHaveAttribute('role', 'alert');
   expect(await panel()).toHaveAttribute('data-status', 'Failed');
 });
 it('E6 withholds retry when the server denies authority', async () => {
@@ -126,4 +126,38 @@ it('E9 refreshes into recovery after a duplicate refusal on submit', async () =>
   fireEvent.click(await button(/Yes, Close POS/i));
   expect(await panel()).toHaveAttribute('data-status', 'Failed');
   expect(get).toHaveBeenCalledWith('ury.ury_pos.till_controls.get_till_close_status', {pos_opening_entry: opening.name});
+});
+
+it('keeps an initially failed controlled submit in recovery', async () => {
+  const {post, finished} = setup(null);
+  post.mockResolvedValue({message: {name: failed.name, docstatus: 1, next_opening_defaults: closed.next_opening_defaults}});
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '100'}});
+  fireEvent.click(await button(/^Close POS$/i));
+  fireEvent.click(await button(/Yes, Close POS/i));
+  expect(await panel()).toHaveAttribute('data-status', 'Failed');
+  expect(finished).not.toHaveBeenCalled();
+  expect(readOpeningFloat('Till')).toEqual([]);
+});
+
+it('ignores a refresh that resolves after the dialog is closed', async () => {
+  const {get, view, finished} = setup(queued);
+  const refresh = await button(/refresh status/i);
+  let resolve!: (value: {message: typeof closed}) => void;
+  get.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  fireEvent.click(refresh);
+  view.rerender(<POSClosingDialog open={false} onOpenChange={vi.fn()} onClosingSubmitted={finished} />);
+  await act(async () => resolve({message: closed}));
+  expect(finished).not.toHaveBeenCalled();
+  expect(readOpeningFloat('Till')).toEqual([]);
+});
+
+it('keeps an initially queued ordinary main submit in recovery', async () => {
+  const {finished} = setup(null, closed, true);
+  vi.spyOn(db, 'createDoc').mockResolvedValue({name: failed.name} as never);
+  vi.spyOn(db, 'updateDoc').mockResolvedValue({name: failed.name} as never);
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '100'}});
+  fireEvent.click(await button(/^Close POS$/i));
+  fireEvent.click(await button(/Yes, Close POS/i));
+  expect(await panel()).toHaveAttribute('data-status', 'Queued');
+  expect(finished).not.toHaveBeenCalled();
 });

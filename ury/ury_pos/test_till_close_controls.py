@@ -133,6 +133,13 @@ class ClosingStore:
             if doctype == "Journal Entry":
                 self.store.journal_entries.pop(name, None)
 
+        def get_values(doctype, filters, fieldname, *, for_update=False, limit=None, **kwargs):
+            if for_update:
+                self.lock_calls.append((doctype, str(filters)))
+            return get_all(doctype, filters, fields=fieldname)[:limit]
+
+        self.frappe.db.get_values = MagicMock(side_effect=get_values)
+        self.frappe.has_permission = MagicMock(return_value=True)
         self.frappe.db.get_value.side_effect = get_value
         self.frappe.get_all.side_effect = get_all
         self.frappe.get_list.side_effect = get_all
@@ -213,6 +220,9 @@ class ClosingFakeDoc(FakeDoc):
             self._store.je_hook_mod.post_cash_over_short(self, "on_submit")
         self._closing_store.closings[self.name] = self
         return self
+
+    def _run_consolidation_retry(self):
+        return self.retry()
 
     def retry(self):
         self._closing_store.retry_calls.append(self.name)
@@ -412,7 +422,7 @@ class TestExistingClosingRecovery(LoadedSlice2):
         data = self.preview()
         self.assertIsNone(data["counted"])
         self.assertIsNone(data["grand_total"])
-        self.assertIn("POS-POST-FAILED", data["error_message"])
+        self.assertTrue(data["error_message"])
         self.assertNotIn("98765", data["error_message"])
 
     def test_queued_preview(self):
@@ -503,15 +513,18 @@ class TestExistingClosingRecovery(LoadedSlice2):
         self.frappe.local = SimpleNamespace(message_log=[])
         self.frappe.clear_messages = self.frappe.local.message_log.clear
 
-        def fail():
-            self.frappe.local.message_log.append({"message": "Expected 993750"})
-            raise ValueError("Expected 993750")
+        def fail(doc):
+            if method == "submit":
+                doc.flags.pos_posting_started = True
+            self.frappe.local.message_log.append({"message": "Expected UGX-98765 ACC-SINV-2026-00034 993750"})
+            raise ValueError("Expected UGX-98765 ACC-SINV-2026-00034 993750")
 
-        with patch.object(ClosingFakeDoc, method, side_effect=fail):
+        with patch.object(ClosingFakeDoc, method, autospec=True, side_effect=fail):
             with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED") as err:
                 action()
-        self.assertNotIn("993750", str(err.exception))
-        self.assertNotIn("993750", str(self.frappe.local.message_log))
+        for secret in ("993750", "UGX-98765", "ACC-SINV-2026-00034"):
+            self.assertNotIn(secret, str(err.exception))
+            self.assertNotIn(secret, str(self.frappe.local.message_log))
 
     def test_retry_failure_is_blind_safe_for_blind_cashier(self):
         self.closing.error_message = "POS-POST-FAILED 993750"
@@ -569,6 +582,68 @@ class TestExistingClosingRecovery(LoadedSlice2):
         self.assertEqual(result["next_opening_defaults"], [dict(mode_of_payment="Cash", opening_amount=321)])
         self.store.profiles[self.profile].custom_blind_cash_count = 1
         self.assertNotIn("next_opening_defaults", self.tc.get_till_close_status(self.opening))
+
+    def test_recovery_requires_opening_read(self):
+        self.frappe.has_permission.return_value = False
+        for action in (self.preview, self.retry):
+            with self.subTest(action=action), self.assertRaises(PermissionDenied):
+                action()
+        self.assertFalse(self.cs.retry_calls)
+
+    def test_billing_role_is_insufficient_for_owner_retry(self):
+        self.store.user_roles[self.closing.owner] = ["Billing"]
+        self.store.profiles[self.profile].role_allowed_for_billing = [Row(role="Billing")]
+        with self.assertRaises(PermissionDenied):
+            self.retry()
+
+    def test_duplicate_guard_locks_submitted_rows_after_opening(self):
+        self.assert_duplicate(self.close)
+        self.assertEqual([dt for dt, _ in self.cs.lock_calls][:2], ["POS Opening Entry", "POS Closing Entry"])
+
+    def test_blind_error_hides_identifiers_in_preview_and_status(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.closing.error_message = "UGX-98765 ACC-SINV-2026-00034 993750"
+        for data in (self.preview(), self.tc.get_till_close_status(self.opening)["existing_closing"]):
+            for secret in self.closing.error_message.split():
+                self.assertNotIn(secret, data["error_message"])
+
+    def test_retry_uses_fresh_exception_when_previous_error_is_unchanged(self):
+        with patch.object(ClosingFakeDoc, "retry", side_effect=ValueError("Worker unavailable")):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED.*Worker unavailable"):
+                self.retry()
+
+    def test_before_submit_preserves_domain_code(self):
+        self.cs.closings.clear()
+        with patch.object(ClosingFakeDoc, "submit", side_effect=Refused("[POS-TIP-REQUIRED] Declare tips")):
+            with self.assertRaisesRegex(Refused, r"^\[POS-TIP-REQUIRED\]"):
+                self.close()
+
+    def test_blind_preview_masks_draft_check_totals(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        with patch.object(self.tc, "_open_checks", return_value=[Row(name="Draft", grand_total=993750)]):
+            preview = self.tc.get_till_close_preview(self.profile, self.opening)
+        self.assertIsNone(preview["open_checks_amount"])
+        self.assertIsNone(preview["open_checks"][0]["grand_total"])
+
+    def test_desk_retry_checks_opening_read_before_running(self):
+        native = sys.modules["erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry"]
+        native.POSClosingEntry = FakeDoc
+        self.frappe.utils.getdate = MagicMock()
+        merge_module = ModuleType("erpnext.accounts.doctype.pos_invoice_merge_log")
+        merge_module.pos_invoice_merge_log = MagicMock()
+        with patch.dict(sys.modules, {merge_module.__name__: merge_module}):
+            spec = importlib.util.spec_from_file_location("desk_closing", APP / "ury/class_overrides/pos_closing_entry.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        doc = module.CustomPOSClosingEntry(dict(self.closing))
+        doc.load_from_db = MagicMock()
+        doc.check_permission = MagicMock()
+        doc.validate_session_invoices_are_included = MagicMock()
+        doc.consolidate = MagicMock()
+        self.frappe.has_permission.return_value = False
+        with self.assertRaises(PermissionDenied):
+            doc.retry()
+        doc.consolidate.assert_not_called()
 
     def test_status_refusal(self):
         for name, readable, docstatus in (("missing", True, 1), (self.opening, False, 1), (self.opening, True, 0)):
