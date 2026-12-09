@@ -115,3 +115,32 @@ it('disables finalization during loading and enables it after counts load', asyn
   await screen.findByText('Cash');
   expect(close()).toBeEnabled();
 });
+
+it('validates the visible blind variance reason on a second finalization', async () => {
+  const {getSpy, postSpy} = setupClosingMocks({blind: true, tolerance: 5000, closeThrowsBlindVarianceFirst: true});
+  render(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '120000'}});
+  fireEvent.click(close());
+  fireEvent.click(await screen.findByRole('button', {name: /yes, close pos/i}));
+  const field = await screen.findByLabelText(/Over\/Short reason/i);
+  getSpy.mockClear();
+  postSpy.mockClear();
+
+  fireEvent.click(close());
+  expect(field).toHaveFocus();
+  expect(field).toHaveAttribute('aria-invalid', 'true');
+  expect(field).toHaveAccessibleDescription('Enter a value');
+  expect(strip()).toHaveAttribute('data-severity', 'error');
+  expect(screen.queryByRole('button', {name: /yes, close pos/i})).toBeNull();
+  expect(getSpy).not.toHaveBeenCalled();
+  expect(postSpy).not.toHaveBeenCalled();
+  const ids = Array.from(screen.getByRole('dialog').querySelectorAll('[id]'), el => el.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(document.body.textContent).not.toMatch(/150,?000|Grand Total/i);
+
+  fireEvent.change(field, {target: {value: 'Verified recount'}});
+  expect(field).not.toHaveAttribute('aria-invalid');
+  expect(screen.queryByTestId('pos-closing-issues-strip')).toBeNull();
+  fireEvent.click(close());
+  expect(await screen.findByRole('button', {name: /yes, close pos/i})).toBeVisible();
+});
