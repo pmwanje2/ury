@@ -44,24 +44,47 @@
         frm.disable_save();
     }
 
-    function applyDeskAccess(frm) {
+    function clearDraftAmounts(frm) {
+        for (const field of ['payment_reconciliation', 'pos_invoices', 'sales_invoices', 'taxes']) {
+            frm.clear_table(field);
+            frm.refresh_field(field);
+        }
+        for (const field of ['grand_total', 'net_total', 'total_taxes_and_charges', 'total_quantity']) {
+            frm.doc[field] = 0;
+            frm.refresh_field(field);
+        }
+    }
+
+    function applyDeskAccess(frm, loadOpening) {
         const doc = frm.doc;
         if (doc.__onload?.ury_blind_close_read_only) {
             setDeskReadOnly(frm);
-        } else if (doc.__islocal && doc.pos_profile) {
-            // New local drafts have no server onload data until their first save.
-            const profile = doc.pos_profile;
-            const lockCurrent = () => {
-                if (frm.doc === doc && doc.pos_profile === profile) setDeskReadOnly(frm);
-            };
-            return frappe.call({
-                method: 'ury.ury.class_overrides.pos_closing_entry.is_new_closing_read_only',
-                type: 'GET',
-                args: {pos_profile: profile},
-                callback: ({message}) => { if (message) lockCurrent(); },
-                error: lockCurrent,
-            });
+            return;
         }
+        if (!doc.__islocal) return loadOpening?.(frm);
+
+        const profile = doc.pos_profile;
+        const opening = doc.pos_opening_entry;
+        if (loadOpening) clearDraftAmounts(frm);
+        if (!profile && !opening) return;
+
+        const isCurrent = () => frm.doc === doc && doc.pos_profile === profile && doc.pos_opening_entry === opening;
+        const lockCurrentDraft = () => {
+            if (isCurrent()) {
+                clearDraftAmounts(frm);
+                setDeskReadOnly(frm);
+            }
+        };
+        return frappe.call({
+            method: 'ury.ury.class_overrides.pos_closing_entry.is_new_closing_read_only',
+            type: 'GET',
+            args: {pos_profile: profile, pos_opening_entry: opening},
+            callback: ({message}) => {
+                if (message !== false) lockCurrentDraft();
+                else if (isCurrent()) loadOpening?.(frm);
+            },
+            error: lockCurrentDraft,
+        });
     }
 
     function attach(frm) {
@@ -78,7 +101,11 @@
         return active;
     }
 
+    // ERPNext registers its opening selector first. Gate that handler before it
+    // can start either financial RPC, leaving other form extensions registered.
+    const nativeOpening = frappe.ui.form.get_event_handler_list('POS Closing Entry', 'pos_opening_entry').shift();
     frappe.ui.form.on('POS Closing Entry', {
+        pos_opening_entry: frm => applyDeskAccess(frm, nativeOpening),
         onload(frm) {
             // ERPNext registers an anonymous listener that reloads the full closing.
             // Socket.IO requires a single argument to remove all listeners for an event.
@@ -87,7 +114,7 @@
             attach(frm);
         },
         on_hide: detach,
-        pos_profile: applyDeskAccess,
+        pos_profile: frm => applyDeskAccess(frm),
         refresh(frm) {
             applyDeskAccess(frm);
             updateRetryButton(frm, attach(frm));

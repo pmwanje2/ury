@@ -1682,7 +1682,7 @@ def _next_opening_defaults_from_closing(closing) -> list[dict[str, Any]]:
 		if frappe.get_cached_value("Mode of Payment", r.mode_of_payment, "type") == "Cash"]
 
 
-def _existing_closing_payload(closing_name: str, profile, *, user: str, blind: bool) -> dict[str, Any]:
+def _existing_closing_payload(closing_name: str, profile, *, opening_status: str, user: str, blind: bool) -> dict[str, Any]:
 	closing = frappe.get_doc("POS Closing Entry", closing_name)
 	failed = closing.status == "Failed"
 	return {
@@ -1694,7 +1694,8 @@ def _existing_closing_payload(closing_name: str, profile, *, user: str, blind: b
 		"counted": None if blind else [{"mode_of_payment": r.mode_of_payment, "closing_amount": flt(r.closing_amount)}
 			for r in closing.get("payment_reconciliation") or []],
 		"can_retry": failed and _may_retry_till_close(user, profile, closing) and (
-			cint(closing.docstatus) == 1 or frappe.has_permission("POS Closing Entry", "cancel", doc=closing.name)
+			(cint(closing.docstatus) == 1 and opening_status == "Open")
+			or (cint(closing.docstatus) == 2 and frappe.has_permission("POS Closing Entry", "cancel", doc=closing.name))
 		),
 		"can_reopen": failed and cint(closing.docstatus) == 1,
 	}
@@ -1714,7 +1715,9 @@ def _close_status_payload(opening_name: str, profile, *, closing_name: str | Non
 		if not existing:
 			frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
 	result = {"pos_opening_entry": opening_name, "opening_status": opening_status,
-		"existing_closing": _existing_closing_payload(existing.name, profile, user=frappe.session.user, blind=blind) if existing else None}
+		"existing_closing": _existing_closing_payload(
+			existing.name, profile, opening_status=opening_status, user=frappe.session.user, blind=blind
+		) if existing else None}
 	if existing and cint(existing.docstatus) == 1 and opening_status == "Closed" and not blind:
 		result["next_opening_defaults"] = _next_opening_defaults_from_closing(frappe.get_doc("POS Closing Entry", existing.name))
 	return result
@@ -1878,7 +1881,9 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 
 	existing = _blocking_closing(opening.name)
 	return {
-		"existing_closing": _existing_closing_payload(existing.name, profile, user=frappe.session.user, blind=blind) if existing else None,
+		"existing_closing": _existing_closing_payload(
+			existing.name, profile, opening_status=opening.status, user=frappe.session.user, blind=blind
+		) if existing else None,
 		"pos_profile": profile.name,
 		"pos_opening_entry": opening.name,
 		"opening_user": opening.user,

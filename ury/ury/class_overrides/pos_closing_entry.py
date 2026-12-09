@@ -152,12 +152,16 @@ def _blind_desk_closing(doc):
 	return False
 
 
-def _refuse_blind_desk_write(doc):
+def _throw_desk_read_only():
 	from ury.brand import coded_message
 
+	frappe.throw(coded_message("CLOSE-DESK-READ-ONLY",
+		frappe._("This closing is read-only in Desk. Use Close POS to record the count.")), frappe.PermissionError)
+
+
+def _refuse_blind_desk_write(doc):
 	if _blind_desk_closing(doc):
-		frappe.throw(coded_message("CLOSE-DESK-READ-ONLY",
-			frappe._("This closing is read-only in Desk. Use Close POS to record the count.")), frappe.PermissionError)
+		_throw_desk_read_only()
 
 
 def _mask_desk_docinfo(info):
@@ -225,10 +229,40 @@ def _mask_desk_closing_response():
 
 
 @frappe.whitelist(methods=["GET"])
-def is_new_closing_read_only(pos_profile: str) -> bool:
+def is_new_closing_read_only(pos_profile: str | None = None, pos_opening_entry: str | None = None) -> bool:
 	draft = frappe.get_doc({"doctype": "POS Closing Entry", "pos_profile": pos_profile})
 	draft.check_permission("create")
-	return _profile_masks_closing(pos_profile)
+	if pos_opening_entry:
+		opening = frappe.get_doc("POS Opening Entry", pos_opening_entry)
+		opening.check_permission("read")
+		if not opening.pos_profile or _profile_masks_closing(opening.pos_profile):
+			return True
+		if not pos_profile or pos_profile == opening.pos_profile:
+			return False
+	return not pos_profile or _profile_masks_closing(pos_profile)
+
+
+@frappe.whitelist()
+def get_client_document(doctype: str, name: str | int | None = None, filters=None, parent: str | None = None):
+	from frappe.client import get
+
+	# frappe.db.get_doc uses this RPC. Preserve native document and field permissions.
+	doc = get(doctype=doctype, name=name, filters=filters, parent=parent)
+	if doc.get("doctype") == "POS Opening Entry":
+		profile = doc.get("pos_profile") or frappe.db.get_value("POS Opening Entry", doc["name"], "pos_profile")
+		if not profile or _profile_masks_closing(profile):
+			_throw_desk_read_only()
+	return doc
+
+
+@frappe.whitelist()
+def get_desk_closing_invoices(start: str, end: str, pos_profile: str, user: str):
+	from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import get_invoices
+
+	frappe.has_permission("POS Profile", doc=pos_profile, throw=True)
+	if not pos_profile or _profile_masks_closing(pos_profile):
+		_throw_desk_read_only()
+	return get_invoices(start, end, pos_profile, user)
 
 
 @frappe.whitelist()
