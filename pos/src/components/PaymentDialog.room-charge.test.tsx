@@ -319,6 +319,49 @@ describe("Package Allowance", () => {
     fireEvent.change(screen.getByTestId(`payment-amount-${mode}`), { target: { value } });
   const findRoom = () => fireEvent.click(screen.getByRole("button", { name: "Find room" }));
 
+  function showBreakdown(extra: Record<string, unknown>) {
+    vi.mocked(call.get).mockResolvedValue({ message: { ...stay, ...extra } });
+    splitDialog();
+    findRoom();
+  }
+
+  it("shows each item's amount and its own breakfast coverage", async () => {
+    const cases = [
+      ["House Breakfast", "ELIGIBLE", 38000, "✓ Covered"],
+      ["Pineapple Juice", "GROUP_NOT_ELIGIBLE", 0, "Not a breakfast item"],
+      ["Nile Special", "ALCOHOL_EXCLUDED", 0, "Alcohol not included"],
+      ["Pool snack", "OUTLET_NOT_ELIGIBLE", 0, "Not valid at this outlet"],
+      ["Toast", "NO_BALANCE", 0, "Allowance used"],
+      ["Tea", "ELIGIBLE", 0, "Allowance used"],
+      ["Eggs", "ELIGIBLE", 500, "✓ Covered UGX 500.00"],
+      ["Special", "NEW_POLICY", 0, "Not covered"],
+    ] as const;
+    showBreakdown({ lines: cases.map(([item, reason, covered], i) => ({
+      item: i ? item : "BR-1", item_name: i ? undefined : item, reason, qty: 1, amount: 38000, covered,
+    })) });
+    for (const [item, , , badge] of cases) {
+      const row = (await screen.findByText(item)).closest("li");
+      expect(row).toHaveTextContent("UGX 38000.00");
+      expect(row).toHaveTextContent(badge);
+    }
+    expect(screen.queryByText("NEW_POLICY")).toBeNull();
+  });
+
+  it("explains the excluded tip outside the covered meal rows", async () => {
+    showBreakdown({ lines: [{ item: "Breakfast", qty: 1, amount: 50, covered: 50, reason: "ELIGIBLE" }],
+      tip_excluded: 10 });
+    expect(await screen.findByText("Tip not included in B&B")).toBeVisible();
+    const rows = screen.getAllByRole("listitem").filter(row => row.textContent?.includes("✓"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Breakfast");
+  });
+
+  it.each([undefined, []])("preserves the summary without line reasons (%j)", async lines => {
+    showBreakdown({ lines, tip_excluded: 10 });
+    expect(await screen.findByRole("button", { name: "Apply B&B" })).toBeVisible();
+    expect(screen.queryByText("Tip not included in B&B")).toBeNull();
+  });
+
   it("applies only the unpaid 30 after 70 was manually entered on Card", async () => {
     vi.mocked(call.get).mockResolvedValue({ message: stay });
     splitDialog();

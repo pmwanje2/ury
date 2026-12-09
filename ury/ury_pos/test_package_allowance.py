@@ -80,9 +80,10 @@ class TestHotelSettlement(unittest.TestCase):
 
     def test_room_context_combines_lookup_and_quote(self):
         line = {"item": "Egg", "qty": 1, "amount": 38000, "covered": 38000, "reason": "ELIGIBLE"}
+        self.doc["items"] = [Record(item_code="Egg")]
         self.doc.custom_package_allowance_policy = {"line_reasons": [line]}
         result = self.context()
-        self.assertEqual(result["lines"], [line])
+        self.assertEqual(result["lines"], [{**line, "item_name": "Egg"}])
         self.assertEqual(result["reservation"], "Stay")
         self.assertEqual(result["package"]["remaining_today"], 32203)
         self.assertEqual(result["package"]["status"], "available")
@@ -104,6 +105,19 @@ class TestHotelSettlement(unittest.TestCase):
         result = self.context()
         self.assertEqual(result["covered_amount"], 38000)
         self.assertEqual(result["balance_due"], 2000)
+        self.assertEqual(result["tip_excluded"], 2000)
+
+    def test_line_reasons_name_invoice_items_and_exclude_tip_tax(self):
+        meal = {"item": "BR-1", "qty": 1, "amount": 38000, "covered": 38000, "reason": "ELIGIBLE"}
+        self.doc["items"] = [Record(item_code="BR-1", item_name="House Breakfast")]
+        self.doc.taxes = [Record(account_head="Staff Tips")]
+        self.doc.custom_charged_tip = 2000
+        self.doc.grand_total += 2000
+        self.doc.custom_package_allowance_policy = {"line_reasons": [
+            meal, {**meal, "item": "Staff Tips", "amount": 2000, "covered": 2000},
+        ]}
+        result = self.context()
+        self.assertEqual(result["lines"], [{**meal, "item_name": "House Breakfast"}])
         self.assertEqual(result["tip_excluded"], 2000)
 
     def test_room_context_without_line_reasons(self):
