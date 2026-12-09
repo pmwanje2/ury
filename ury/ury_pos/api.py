@@ -1233,6 +1233,13 @@ def _profile_business_date_meta(profile_name):
 
 
 @frappe.whitelist()
+def room_context(invoice: str, room: str):
+    from ury.ury_pos.package_allowance import room_context as get_context
+
+    return get_context(invoice, room)
+
+
+@frappe.whitelist()
 def preview_package_allowance(invoice: str, room: str):
     from ury.ury_pos.package_allowance import preview
 

@@ -298,7 +298,8 @@ describe("Package Allowance", () => {
         ]),
       }),
     ));
-    expect(call.get).toHaveBeenCalledExactlyOnceWith("ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "108" });
+    expect(vi.mocked(call.get).mock.calls.filter(([method]) => method === METHOD || method === "ury.ury_pos.api.room_context"))
+      .toEqual([["ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "108" }]]);
   });
 
   function failAllowance(error: { message: string } | { _server_messages: string }) {

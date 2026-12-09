@@ -109,6 +109,27 @@ class TestHotelSettlement(unittest.TestCase):
     def test_room_context_without_line_reasons(self):
         self.assertEqual(self.context()["lines"], [])
 
+    def test_context_checks_credit_before_pricing(self):
+        self.match.return_value.update(posting_allowed=False, override_required=True)
+        result = self.context()
+        self.match.assert_called_once_with(pos_profile="Till", room="101", amount=38000, currency="UGX")
+        self.assertFalse(result["posting_allowed"])
+        self.assertTrue(result["override_required"])
+        self.split.execute_doc.assert_not_called()
+
+    def test_context_keeps_verified_room_when_package_bridge_is_disabled(self):
+        self.f.db.exists.return_value = False
+        result = self.context()
+        self.assertTrue(result["posting_allowed"])
+        self.assertEqual(result["package"]["status"], "unavailable")
+        self.assertEqual(result["balance_due"], 38000)
+
+    def test_context_caps_coverage_at_outstanding_balance(self):
+        self.doc.payments = [Record(mode_of_payment="Cash", amount=5000, custom_tender_received=1)]
+        result = self.context()
+        self.assertEqual(result["covered_amount"], 33000)
+        self.assertEqual(result["balance_due"], 0)
+
     def test_vat_preview_uses_gross_coverage(self):
         self.doc.docstatus = 0
         quote = self.api.preview(self.doc.name, "101")

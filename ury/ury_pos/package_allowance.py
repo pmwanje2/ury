@@ -1,5 +1,6 @@
 """Cashier tender backed by SiteOps F1's room-tender pricing and Kamra allowance rows."""
 
+import inspect
 import json
 from decimal import Decimal, InvalidOperation
 
@@ -45,17 +46,22 @@ def bridge_mode(profile, modes, *, framework=None):
     return mode
 
 
-def configured_mode(profile):
-    import frappe
+def _package_mode(profile):
     from ury.ury_pos.room_charge import profile_room_charge_modes
 
-    mode = bridge_mode(profile, profile_room_charge_modes(profile))
+    return bridge_mode(profile, profile_room_charge_modes(profile))
+
+
+def configured_mode(profile):
+    import frappe
+
+    mode = _package_mode(profile)
     if not mode:
         frappe.throw(_("Package allowance is unavailable on this till."))
     return mode
 
 
-def allowance_balance(doc):
+def _allowance_quote(doc, reservation=None):
     import frappe
     from ury.ury_pos.business_date import property_business_date
     from ury.ury_pos.room_charge import _resolve_verifier
@@ -64,18 +70,25 @@ def allowance_balance(doc):
     if not day or str(day) != str(doc.posting_date):
         frappe.throw(_("The check must use the current hotel business date for Package Allowance."))
     ref = doc.get("custom_package_allowance_ref")
-    if not ref:
-        return None, 0
-    stay = frappe.db.get_value("Reservation Package Allowance", ref, "reservation")
+    stay = frappe.db.get_value("Reservation Package Allowance", ref, "reservation") if ref else reservation
+    if not stay:
+        return None, {}
+    if reservation and stay != reservation:
+        frappe.throw(_("Select a checked-in guest room."))
     quote = _resolve_verifier(PREVIEW)(
         reservation=stay, business_date=str(day), company=doc.company, outlet=doc.pos_profile
     )
-    if not quote.get("meal_plan") or quote.get("currency") != doc.currency:
+    if (ref and not quote.get("meal_plan")) or (quote.get("meal_plan") and quote.get("currency") != doc.currency):
         frappe.throw(_("No eligible package allowance in the check currency."))
-    return stay, quote["remaining_allowance"]
+    return stay, quote
 
 
-def preview(invoice, room):
+def allowance_balance(doc):
+    stay, quote = _allowance_quote(doc)
+    return stay, quote.get("remaining_allowance", 0)
+
+
+def _lookup(invoice, room, *, verify_total):
     import frappe
     from ury.ury_pos.api import _authorize_pos_profile_access
     from ury.ury_pos.room_charge import _resolve_verifier
@@ -86,15 +99,28 @@ def preview(invoice, room):
     _authorize_pos_profile_access(profile)
     if doc.docstatus or doc.get("is_return"):
         frappe.throw(_("Select an open sale for Package Allowance."))
-    mode = configured_mode(profile)
     room = room.strip()
-    match = _resolve_verifier(profile.custom_room_lookup_method, room_number=room)(
-        pos_profile=profile.name, room=room
-    )
-    if not isinstance(match, dict) or not match.get("room_number") or match.get("ok") is False:
+    params = {"pos_profile": profile.name, "room": room}
+    verifier = _resolve_verifier(profile.custom_room_lookup_method, room_number=room)
+    if verify_total:
+        # Legacy lookups accept just the room. Rich verifiers enforce the credit
+        # limit for the largest room tender this invoice can post.
+        parameters = inspect.signature(verifier).parameters
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+        credit = {"amount": doc.get("rounded_total") or doc.grand_total, "currency": doc.currency}
+        params.update({k: v for k, v in credit.items() if accepts_kwargs or k in parameters})
+    match = verifier(**params)
+    if verify_total and isinstance(match, dict) and not match.get("room_number"):
+        if match.get("ok") is False or match.get("posting_allowed") is False or match.get("no_post"):
+            match = {**match, "room_number": room, "posting_allowed": False}
+    if not isinstance(match, dict) or not match.get("room_number"):
         frappe.throw(_("Select a checked-in guest room."))
-    if match.get("no_post") or (match.get("posting_allowed") is False and not match.get("override_required")):
-        frappe.throw(_("Room posting is unavailable for this stay."))
+    return doc, profile, match
+
+
+def _price(doc, profile, mode, match):
+    import frappe
+
     doc.room_number = match["room_number"]
     doc.custom_room_charge_stay = match.get("reservation")
     # Price the saved check in memory with F1's item, outlet, tax and stay rules.
@@ -112,11 +138,81 @@ def preview(invoice, room):
     if script.disabled:
         frappe.throw(_("Package allowance pricing is unavailable."))
     script.execute_doc(doc)
+
+
+def preview(invoice, room):
+    import frappe
+
+    doc, profile, match = _lookup(invoice, room, verify_total=False)
+    if match.get("ok") is False:
+        frappe.throw(_("Select a checked-in guest room."))
+    if match.get("no_post") or (match.get("posting_allowed") is False and not match.get("override_required")):
+        frappe.throw(_("Room posting is unavailable for this stay."))
+    _price(doc, profile, configured_mode(profile), match)
     stay, remaining = allowance_balance(doc)
     return {
         "reservation": stay, "room_number": doc.room_number, "guest_name": match.get("guest_name"),
         "remaining_allowance": remaining,
         "covered_amount": doc.get("custom_package_allowance_applied") or 0,
+    }
+
+
+def _line_reasons(doc):
+    policy = doc.get("custom_package_allowance_policy")
+    if isinstance(policy, str):
+        try:
+            policy = json.loads(policy)
+        except ValueError:
+            return []
+    lines = policy.get("line_reasons") if isinstance(policy, dict) else None
+    return lines if isinstance(lines, list) else []
+
+
+def room_context(invoice, room):
+    doc, profile, match = _lookup(invoice, room, verify_total=True)
+    total = doc.get("rounded_total") or doc.grand_total
+    received = sum(
+        row.get("amount") or 0 for row in doc.get("payments") or []
+        if str(row.get("custom_tender_received")) == "1"
+    )
+    outstanding = max(0, total - received)
+    tip = doc.get("custom_charged_tip") or 0
+    no_post = str(match.get("no_post") or "").strip().lower() not in ("", "0", "false", "no")
+    override = match.get("override_required") not in (None, "", 0, "0", False)
+    allowed = (
+        not no_post and not override
+        and match.get("ok") not in (False, "0", "false")
+        and match.get("posting_allowed") not in (False, "0", "false")
+    )
+    covered, remaining, lines = 0, 0, []
+    quote = {}
+    status = "unavailable"
+    mode = _package_mode(profile) if allowed and match.get("reservation") else None
+    if mode:
+        _price(doc, profile, mode, match)
+        _, quote = _allowance_quote(doc, match["reservation"])
+        remaining = quote.get("remaining_allowance") or 0
+        status = quote.get("status")
+        if status not in ("available", "used", "future", "room_only", "unavailable"):
+            if quote.get("valid_from") and str(quote["valid_from"]) > str(doc.posting_date):
+                status = "future"
+            elif not quote.get("meal_plan"):
+                status = "room_only"
+            else:
+                status = "available" if remaining > 0 else "used"
+        if status == "available":
+            covered = max(0, min(doc.get("custom_package_allowance_applied") or 0, doc.grand_total, total - tip, outstanding))
+        lines = _line_reasons(doc)
+    return {
+        **{key: match[key] for key in ("currency", "charge_amount", "available", "reason", "reason_code") if key in match},
+        "room_number": match["room_number"], "guest_name": match.get("guest_name"),
+        "reservation": match.get("reservation"), "departure": match.get("departure"),
+        "posting_allowed": allowed, "no_post": no_post, "override_required": override,
+        "credit_limit": match.get("credit_limit", match.get("limit")) or 0, "balance": match.get("balance") or 0,
+        "package": {"label": quote.get("meal_plan") or "", "status": status, "remaining_today": remaining,
+                    "currency": doc.currency, "valid_until": quote.get("valid_until"), "valid_from": quote.get("valid_from")},
+        "lines": lines, "covered_amount": covered, "balance_due": outstanding - covered, "tip_excluded": tip,
+        "verified_amount": total,
     }
 
 
