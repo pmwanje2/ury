@@ -136,6 +136,9 @@ _BLIND_DESK_FIELDS = (
 )
 
 
+_DESK_ENTRY_TYPES = {dt.casefold(): dt for dt in ("POS Opening Entry", "POS Closing Entry")}
+
+
 def _profile_masks_closing(profile):
 	from ury.ury_pos.till_controls import _is_blind_masked_for_user
 
@@ -150,6 +153,30 @@ def _blind_desk_closing(doc):
 		if doc.get(field) and _profile_masks_closing(frappe.db.get_value(doctype, doc.get(field), "pos_profile")):
 			return True
 	return False
+
+
+def _blind_desk_entry(doc):
+	doctype = doc.get("doctype")
+	if doctype == "POS Closing Entry":
+		return _blind_desk_closing(doc)
+	if doctype == "POS Opening Entry":
+		profile = doc.get("pos_profile") or frappe.db.get_value(doctype, doc.get("name"), "pos_profile")
+		return not profile or _profile_masks_closing(profile)
+	return False
+
+
+def _desk_document_for_reader(doc):
+	if not _blind_desk_entry(doc):
+		return doc
+	if doc.get("doctype") == "POS Opening Entry":
+		_throw_desk_read_only()
+
+	from ury.ury_pos.till_controls import _blind_safe_close_error
+
+	masked = {key: doc.get(key) for key in _BLIND_DESK_FIELDS}
+	masked["error_message"] = _blind_safe_close_error(doc.get("error_message"), blind=True)
+	masked["__onload"] = {"ury_blind_close_read_only": True}
+	return masked
 
 
 def _throw_desk_read_only():
@@ -184,12 +211,13 @@ def get_desk_docinfo(doc=None, doctype: str | None = None, name: str | int | Non
 	if doc:
 		ref = frappe.parse_json(doc) if isinstance(doc, str) else doc
 		doctype, name = ref.get("doctype"), ref.get("name")
-	if (doctype or "").casefold() != "pos closing entry":
+	entry_type = _DESK_ENTRY_TYPES.get((doctype or "").casefold())
+	if not entry_type:
 		return get_docinfo(doc=doc, doctype=doctype, name=name)
 
 	# Resolve access and masking before collecting any sidebar history.
-	stored = frappe.get_lazy_doc("POS Closing Entry", name, check_permission=True)
-	blind = _blind_desk_closing(stored)
+	stored = frappe.get_lazy_doc(entry_type, name, check_permission=True)
+	blind = _blind_desk_entry(stored)
 	try:
 		return get_docinfo(stored)
 	finally:
@@ -198,9 +226,7 @@ def get_desk_docinfo(doc=None, doctype: str | None = None, name: str | int | Non
 			frappe.response.pop("_link_titles", None)
 
 
-def _mask_desk_closing_response():
-	from ury.ury_pos.till_controls import _blind_safe_close_error
-
+def _mask_desk_entry_response():
 	response = frappe.response
 	# Keep raw financial data off the wire if resolving the mask itself fails.
 	docs = response.pop("docs", None)
@@ -208,16 +234,17 @@ def _mask_desk_closing_response():
 	titles = response.pop("_link_titles", None)
 	blind = False
 	for index, doc in enumerate(docs or []):
-		if doc.get("doctype") == "POS Closing Entry" and _blind_desk_closing(doc):
-			masked = {key: doc.get(key) for key in _BLIND_DESK_FIELDS}
-			masked["error_message"] = _blind_safe_close_error(doc.get("error_message"), blind=True)
-			masked["__onload"] = {"ury_blind_close_read_only": True}
-			docs[index] = masked
+		visible = _desk_document_for_reader(doc)
+		if visible is not doc:
+			docs[index] = visible
 			blind = True
 
 	# send_updated_docs builds docinfo before appending the document.
-	if not blind and info and info.get("doctype") == "POS Closing Entry":
-		blind = _blind_desk_closing(info)
+	if not blind and info and not any(
+		doc.get("doctype") == info.get("doctype") and doc.get("name") == info.get("name")
+		for doc in docs or []
+	):
+		blind = _blind_desk_entry(info)
 	if info is not None:
 		if blind:
 			_mask_desk_docinfo(info)
@@ -247,12 +274,9 @@ def get_client_document(doctype: str, name: str | int | None = None, filters=Non
 	from frappe.client import get
 
 	# frappe.db.get_doc uses this RPC. Preserve native document and field permissions.
+	doctype = _DESK_ENTRY_TYPES.get(doctype.casefold(), doctype)
 	doc = get(doctype=doctype, name=name, filters=filters, parent=parent)
-	if doc.get("doctype") == "POS Opening Entry":
-		profile = doc.get("pos_profile") or frappe.db.get_value("POS Opening Entry", doc["name"], "pos_profile")
-		if not profile or _profile_masks_closing(profile):
-			_throw_desk_read_only()
-	return doc
+	return _desk_document_for_reader(doc)
 
 
 @frappe.whitelist()
@@ -269,12 +293,13 @@ def get_desk_closing_invoices(start: str, end: str, pos_profile: str, user: str)
 def get_desk_document(doctype: str, name: str | int):
 	from frappe.desk.form.load import getdoc
 
-	if doctype.casefold() != "pos closing entry":
+	entry_type = _DESK_ENTRY_TYPES.get(doctype.casefold())
+	if not entry_type:
 		return getdoc(doctype, name)
 	try:
-		return getdoc(doctype, name)
+		return getdoc(entry_type, name)
 	finally:
-		_mask_desk_closing_response()
+		_mask_desk_entry_response()
 
 
 @frappe.whitelist(methods=["POST", "PUT"])
@@ -290,4 +315,4 @@ def save_desk_document(doc: str, action: str):
 		_refuse_blind_desk_write(payload)
 		return savedocs(doc, action)
 	finally:
-		_mask_desk_closing_response()
+		_mask_desk_entry_response()

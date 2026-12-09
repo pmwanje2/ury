@@ -101,16 +101,28 @@
         return active;
     }
 
+    // Replace ERPNext's standard onload before it registers its anonymous
+    // reload listener. Preserve its form defaults and other apps' handlers.
+    const onloadHandlers = frappe.ui.form.get_event_handler_list('POS Closing Entry', 'onload');
+    onloadHandlers[0] = frm => {
+        frm.ignore_doctypes_on_cancel_all = ['POS Invoice Merge Log', 'Sales Invoice'];
+        frm.set_query('pos_opening_entry', () => ({filters: {status: 'Open', docstatus: 1}}));
+        if (frm.doc.docstatus === 0 && !frm.doc.amended_from) {
+            frm.set_value('period_end_date', frappe.datetime.now_datetime());
+        }
+        if (frm.doc.docstatus === 1) {
+            if (!frm.doc.posting_date) frm.set_value('posting_date', frappe.datetime.nowdate());
+            if (!frm.doc.posting_time) frm.set_value('posting_time', frappe.datetime.now_time());
+        }
+    };
+
     // ERPNext registers its opening selector first. Gate that handler before it
     // can start either financial RPC, leaving other form extensions registered.
     const nativeOpening = frappe.ui.form.get_event_handler_list('POS Closing Entry', 'pos_opening_entry').shift();
     frappe.ui.form.on('POS Closing Entry', {
         pos_opening_entry: frm => applyDeskAccess(frm, nativeOpening),
         onload(frm) {
-            // ERPNext registers an anonymous listener that reloads the full closing.
-            // Socket.IO requires a single argument to remove all listeners for an event.
             detach(frm);
-            frappe.realtime.socket?.off(event);
             attach(frm);
         },
         on_hide: detach,
