@@ -1354,6 +1354,11 @@ def restore_split_balance(doc, snapshot):
     # Tender sync uses the configured Tips Payable account for the replacement row.
     # Older snapshots recorded the same Actual charge without a charge-kind marker.
     tip_account = live_tip.get("account_head") if live_tip else None
+    if live_tip is None and doc.get("custom_charged_tip") is not None and not flt(doc.get("custom_charged_tip")):
+        # Clearing the tip removes its live row before restoration.
+        from ury.ury.hooks.ury_pos_tender import _tips_account
+
+        tip_account = _tips_account(doc)
     running = _decimal(snapshot["header"].get("net_total"))
     base_running = _decimal(snapshot["header"].get("base_net_total"))
     rules = _saved_tax_pricing_rules(doc, snapshot)
