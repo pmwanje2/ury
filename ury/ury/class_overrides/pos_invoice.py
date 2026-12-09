@@ -172,13 +172,15 @@ class CustomPOSInvoice(POSInvoice):
 			self.custom_service_date = before.get("custom_service_date")
 			return
 
-		# before_validate has already validated the offline capture. For online
-		# invoices ERPNext has just finalized the posting date and time.
-		moment = (before and before.get("ury_offline_captured_at")) or getattr(
-			getattr(self, "flags", None), "_ury_validated_at", None
-		)
-		if not moment:
-			moment = f"{self.posting_date} {self.posting_time}"
+		flags = getattr(self, "flags", None)
+		moment = (before and before.get("ury_offline_captured_at")) or getattr(flags, "_ury_validated_at", None)
+		capture = getattr(flags, "_ury_offline_posting_dt", None)
+		if not moment and capture and verified_replay(self, capture):
+			moment = capture
+		if not moment and cint(self.get("set_posting_time")):
+			moment = f"{self.posting_date} {self.posting_time or '00:00:00'}"
+		# Without an explicit posting time or capture, the outlet clock reads
+		# an aware UTC instant, preserving both occurrences of a repeated hour.
 		local, _, _ = resolve_outlet_local_datetime(self.get("branch"), at=moment)
 		self.custom_service_date = business_day(local, self._profile_day_cutoff() or time(4))
 
