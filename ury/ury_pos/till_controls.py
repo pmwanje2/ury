@@ -1595,28 +1595,28 @@ def get_target_close_context(pos_opening_entry: str):
 	}
 
 
-def _existing_submitted_closing(opening_name: str):
-	rows = frappe.get_all("POS Closing Entry", filters={"pos_opening_entry": opening_name, "docstatus": 1},
-		fields=["name", "status", "docstatus"], order_by="creation desc", limit_page_length=1)
-	return rows[0] if rows else None
-
-
-def _locked_submitted_closings(opening_name):
-	# A locking read sees the commit of the previous holder of the opening lock,
-	# even when this transaction already has a repeatable-read snapshot.
-	return frappe.db.get_values(
-		"POS Closing Entry", {"pos_opening_entry": opening_name, "docstatus": 1},
-		["name", "status"], as_dict=True, order_by="creation desc", limit=2, for_update=True,
-	)
+def _blocking_closing(opening_name: str, *, for_update=False, current_name=None):
+	# A cancelled document remains active until its asynchronous reversal finishes.
+	# Mutating callers hold the opening lock and must read current closing rows.
+	filters = {"pos_opening_entry": opening_name}
+	if current_name:
+		filters["name"] = ["!=", current_name]
+	for state in ({"docstatus": 2, "status": ["in", ["Queued", "Failed"]]}, {"docstatus": 1}):
+		rows = frappe.db.get_values(
+			"POS Closing Entry", {**filters, **state}, ["name", "status", "docstatus"],
+			as_dict=True, order_by="creation desc", limit=1, for_update=for_update,
+		)
+		if rows:
+			return rows[0]
+	return None
 
 
 def _refuse_if_existing_closing(opening_name: str, *, current_name: str | None = None) -> None:
-	rows = _locked_submitted_closings(opening_name)
-	for other in rows:
-		if other.name != current_name:
-			frappe.throw(coded_message("CLOSE-ALREADY-CLOSED", _(
-				"This shift ({0}) already has a submitted closing ({1}, status {2}). Open Close POS to retry or review it instead of closing again."
-			).format(opening_name, other.name, other.status or "Submitted")))
+	other = _blocking_closing(opening_name, for_update=True, current_name=current_name)
+	if other:
+		frappe.throw(coded_message("CLOSE-ALREADY-CLOSED", _(
+			"This shift ({0}) already has a closing ({1}, status {2}). Open Close POS to retry or review it instead of closing again."
+		).format(opening_name, other.name, other.status or "Submitted")))
 
 
 def _may_retry_till_close(user: str | None, profile, closing) -> bool:
@@ -1704,7 +1704,7 @@ def _close_status_payload(opening_name: str, profile, *, closing_name: str | Non
 	opening_status = frappe.db.get_value("POS Opening Entry", opening_name, "status")
 	blind = _is_blind_masked_for_user(profile)
 	if closing_name is None:
-		existing = _existing_submitted_closing(opening_name)
+		existing = _blocking_closing(opening_name)
 	else:
 		existing = frappe.db.get_value(
 			"POS Closing Entry",
@@ -1738,7 +1738,7 @@ def get_till_close_status(pos_opening_entry: str, pos_closing_entry: str | None 
 		frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
 	_require_opening_read(opening.name)
 	profile = frappe.get_doc("POS Profile", opening.pos_profile)
-	_require_recovery_operator(profile)
+	_check_profile_access(profile)
 	return _close_status_payload(opening.name, profile, closing_name=pos_closing_entry)
 
 
@@ -1756,11 +1756,12 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 	_require_opening_read(opening.name)
 	profile = frappe.get_doc("POS Profile", opening.pos_profile)
 	_require_recovery_operator(profile)
+	requested_closing = closing_name
 	if closing_name is None:
-		rows = _locked_submitted_closings(opening.name)
-		if not rows:
+		active = _blocking_closing(opening.name, for_update=True)
+		if not active:
 			frappe.throw(coded_message("CLOSE-NOT-FOUND", _("No submitted closing found.")))
-		closing_name = rows[0].name
+		closing_name = active.name
 	elif not frappe.db.get_value(
 		"POS Closing Entry", {"name": closing_name, "pos_opening_entry": opening.name}, "name", for_update=True,
 	):
@@ -1813,7 +1814,7 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 	if posting_failure:
 		frappe.throw(posting_failure)
 	publish_shift_close(profile)
-	return _close_status_payload(opening.name, profile, closing_name=closing.name)
+	return _close_status_payload(opening.name, profile, closing_name=requested_closing)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -1874,7 +1875,7 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		)
 		grand_total = flt(sum(flt(i.grand_total) for i in invs), precision)
 
-	existing = _existing_submitted_closing(opening.name)
+	existing = _blocking_closing(opening.name)
 	return {
 		"existing_closing": _existing_closing_payload(existing.name, profile, user=frappe.session.user, blind=blind) if existing else None,
 		"pos_profile": profile.name,

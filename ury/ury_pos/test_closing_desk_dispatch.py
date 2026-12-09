@@ -74,4 +74,9 @@ class TestClosingDeskDispatch(unittest.TestCase):
             self.assertNotIn("993750", wire)
             self.assertIn("manager", json.loads(wire)["docs"][0]["error_message"].lower())
             db.set_value.assert_not_called()
-            self.assertEqual(stored["error_message"], "Posting failed for 993750")
+            self.assertEqual(doc.error_message, stored["error_message"])
+            self.assertEqual(doc.payment_reconciliation, [row])
+            profile.custom_blind_cash_count = 0
+            with patch.object(frappe, "get_roles", return_value=["Accounts Manager"]):
+                getattr(import_module(module), fn)(doc.doctype, doc.name)
+            self.assertEqual(response.docs[-1].__json__()["grand_total"], stored["grand_total"])

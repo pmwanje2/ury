@@ -1037,19 +1037,21 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       const status = await (retry ? retryTillClose : getTillCloseStatus)(name);
       if (request !== activeRequest.current) return;
       if (status?.pos_opening_entry !== name) throw new Error(t('pos_closing.load_failed'));
-      if (status.opening_status === 'Closed') {
+      if (status.existing_closing?.status === 'Queued' || status.existing_closing?.status === 'Failed') {
+        setRecovery({name, closing: status.existing_closing});
+      } else if (status.opening_status === 'Closed') {
         await finishSuccessfulClose(name, status.next_opening_defaults);
       } else if (status.existing_closing) {
         setRecovery({name: status.pos_opening_entry, closing: status.existing_closing});
       } else if (openingEntry?.name === name) {
-        await loadEntryDetails(openingEntry);
+        await loadEntryDetails(openingEntry, request);
       }
     } catch (error) {
       if (request !== activeRequest.current) return;
       const fallback = t(retry ? 'pos_closing.retry_failed' : 'pos_closing.load_failed');
       setSubmitError(retry && existingClosing?.grand_total == null ? fallback : extractServerErrorMessage(error, fallback));
     } finally {
-      if (request.session === activeRequest.current.session) setIsSubmitting(false);
+      if (request === activeRequest.current) setIsSubmitting(false);
     }
   };
 
@@ -1175,12 +1177,14 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     if (posProfile.name) {
       try {
         const { logStatus } = await getChecklist(posProfile.name, 'Closing');
+        if (request !== activeRequest.current) return;
         if (logStatus !== 'Complete') {
           setPreCloseGate(true);
           setShowClosingChecklist(true);
           return;
         }
       } catch (error) {
+        if (request !== activeRequest.current) return;
         console.error('Failed to check closing checklist status:', error);
         setPreCloseGate(true);
         setShowClosingChecklist(true);
@@ -1268,6 +1272,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         // Persist immediately -- if the submit call below throws, a retry
         // must skip straight to submitting this doc rather than creating
         // a second draft.
+        if (request !== activeRequest.current) return;
         setPendingCloseDoc({ name: docName, kind, openingEntryName: openingEntry.name });
       }
 
@@ -1279,35 +1284,14 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         return;
       }
 
-      await revokeConfirmedOpening(user?.name, pendingCloseDoc?.openingEntryName ?? openingEntry.name);
-      // Final success -- stop tracking the draft.
-      setPendingCloseDoc(null);
-
-      // Close submission succeeded -- gate on the Closing checklist before
-      // notifying the parent and dismissing the dialog.
-      if (posProfile?.name) {
-        try {
-          const { logStatus } = await getChecklist(posProfile.name, 'Closing');
-          if (logStatus !== 'Complete') {
-            setShowClosingChecklist(true);
-          } else {
-            await onClosingSubmitted?.();
-            onOpenChange(false);
-          }
-        } catch (error) {
-          console.error('Failed to check closing checklist status:', error);
-          setShowClosingChecklist(true);
-        }
-      } else {
-        await onClosingSubmitted?.();
-        onOpenChange(false);
-      }
+      if (request !== activeRequest.current) return;
+      await finishSuccessfulClose(pendingCloseDoc?.openingEntryName ?? openingEntry.name);
     } catch (error) {
       if (request !== activeRequest.current || await recoverDuplicate(error)) return;
       console.error('Failed to submit POS closing:', error);
       setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
     } finally {
-      setIsSubmitting(false);
+      if (request === activeRequest.current) setIsSubmitting(false);
     }
   };
 
@@ -1349,7 +1333,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         await reopenTill({pos_closing_entry: existingClosing.name, reason: result.reason, approval_token: result.token});
         if (request !== activeRequest.current) return;
         setPendingCloseDoc(null);
-        await loadEntryDetails(openingEntry, request);
+        setRecovery({name: openingEntry.name, closing: null});
+        await updateCloseStatus(openingEntry.name, false, request);
       } catch (error) {
         if (request !== activeRequest.current) return;
         setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
@@ -1644,7 +1629,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
               {existingClosing ? <ExistingClosingPanel closing={existingClosing} currency={tillCurrency}
                 onDiscard={isSubmitting ? undefined : () => setPendingCloseApproval({
                   kind: 'reopen_failed_close', claimReason: '', needsPicker: true,
-                })} /> : <>
+                })} /> : recovery ? null : <>
               {!blindCashCount && (
               <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
                 <div className="rounded-lg border border-border p-3">

@@ -91,3 +91,35 @@ class CustomPOSClosingEntry(POSClosingEntry):
 			self.unconsolidate()
 		else:
 			self.consolidate()
+
+# Fields needed by the Desk form for identification, lifecycle and retry. Financial
+# child tables, free-text reasons and future custom fields stay off the blind response.
+_BLIND_DESK_FIELDS = (
+	"doctype", "name", "docstatus", "status", "owner", "creation", "modified", "modified_by",
+	"company", "branch", "user", "pos_profile", "pos_opening_entry", "amended_from",
+	"posting_date", "posting_time", "period_start_date", "period_end_date",
+)
+
+
+@frappe.whitelist()
+def get_desk_document(doctype: str, name: str | int):
+	from frappe.desk.form.load import getdoc
+
+	result = getdoc(doctype, name)
+	if doctype.casefold() != "pos closing entry" or result == [] or not frappe.response.get("docs"):
+		return result
+
+	from ury.ury_pos.till_controls import _blind_safe_close_error, _is_blind_masked_for_user
+
+	doc = frappe.response.docs[-1]
+	if not doc.docstatus or not _is_blind_masked_for_user(frappe.get_cached_doc("POS Profile", doc.pos_profile)):
+		return result
+
+	masked = {key: doc.get(key) for key in _BLIND_DESK_FIELDS}
+	masked["error_message"] = _blind_safe_close_error(doc.error_message, blind=True)
+	frappe.response.docs[-1] = masked
+	# Desk also returns historical field values and titles of linked child rows.
+	if docinfo := frappe.response.get("docinfo"):
+		docinfo["versions"] = []
+	frappe.response.pop("_link_titles", None)
+	return result
