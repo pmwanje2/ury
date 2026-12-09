@@ -69,6 +69,8 @@ def _allowance_quote(doc, reservation=None):
 
     day = property_business_date(doc.pos_profile)
     if not day or str(day) != str(doc.posting_date):
+        if reservation:
+            return reservation, {"status": "unavailable"}
         frappe.throw(_("The check must use the current hotel business date for Package Allowance."))
     ref = doc.get("custom_package_allowance_ref")
     stay = frappe.db.get_value("Reservation Package Allowance", ref, "reservation") if ref else reservation
@@ -226,7 +228,8 @@ def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=N
     saved_tip = doc.get("custom_charged_tip") or 0
     meal_total = total - saved_tip
     proposed_tip = _proposed_amount(tip, saved_tip)
-    verified_amount = _proposed_amount(room_charge_amount, total)
+    proposed_total = meal_total + proposed_tip
+    verified_amount = _proposed_amount(room_charge_amount, proposed_total)
     match = _room_match(profile, room, amount=verified_amount, currency=doc.currency, reservation=reservation)
     if "room_number" not in match:
         return match
@@ -234,7 +237,8 @@ def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=N
         row.get("amount") or 0 for row in doc.get("payments") or []
         if str(row.get("custom_tender_received")) == "1"
     )
-    outstanding = max(0, meal_total + proposed_tip - received)
+    outstanding = max(0, proposed_total - received)
+    unpaid_meal = max(0, meal_total - received)
     no_post = str(match.get("no_post") or "").strip().lower() not in ("", "0", "false", "no")
     override = match.get("override_required") not in (None, "", 0, "0", False)
     allowed = (
@@ -259,7 +263,7 @@ def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=N
             else:
                 status = "available" if remaining > 0 else "used"
         if status == "available":
-            covered = max(0, min(doc.get("custom_package_allowance_applied") or 0, doc.grand_total, meal_total, outstanding))
+            covered = max(0, min(doc.get("custom_package_allowance_applied") or 0, doc.grand_total, unpaid_meal))
         lines = _line_reasons(doc)
     return {
         **{key: match[key] for key in ("currency", "charge_amount", "available", "reason", "reason_code") if key in match},
