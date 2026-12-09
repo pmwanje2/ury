@@ -225,16 +225,37 @@ describe("Room Charge with a room lookup method on the POS Profile", () => {
 vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
 
 describe("Package Allowance", () => {
-  function breakfast(covered: number, remaining = covered, profile = {}, existingPayments?: POSInvoicePayment[]) {
-    setProfile({ package_allowance_enabled: true, package_allowance_mode: "Room Charge", ...profile });
+  function breakfast(covered: number, remaining = covered, profile = {}, status = "available", blocked = false) {
+    setProfile({ package_allowance_enabled: true, room_lookup_method: METHOD, package_allowance_mode: "Room Charge", ...profile });
     store.state.paymentModes = ["Room Charge", "Cash"];
     vi.mocked(call.get).mockResolvedValue({ message: {
-      room_number: "108", reservation: "STAY-1", guest_name: "Susan K.",
-      remaining_allowance: remaining, covered_amount: covered,
+      room_number: "108", reservation: "STAY-1", guest_name: "Susan K.", posting_allowed: !blocked,
+      package: { status, currency: "UGX", remaining_today: remaining, valid_until: "2027-01-02" },
+      covered_amount: covered, balance_due: 100 - covered,
     } });
-    renderDialog(existingPayments);
-    fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
-    fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
+    renderDialog();
+    enterRoom("108");
+    fireEvent.click(screen.getByRole("button", { name: "Find room" }));
+  }
+
+  it.each([
+    ["used", "B&B already used today"], ["future", "Not valid until 2027-01-02"],
+    ["room_only", "Room only"], ["unavailable", "This room can't take charges"],
+  ])("shows %s status", async (status, label) => {
+    breakfast(0, 0, {}, status, status === "unavailable");
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Apply B&B" })).toBeNull();
+  });
+
+  it("offers offline fallback", () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setProfile({ package_allowance_enabled: true });
+    renderDialog();
+    expect(screen.getByText("Checking B&B needs a connection. Charge to room or take payment.")).toBeVisible();
+  });
+
+  async function apply() {
+    fireEvent.click(await screen.findByRole("button", { name: "Apply B&B" }));
   }
 
   it("labels the package tender in the active language", async () => {
@@ -252,88 +273,40 @@ describe("Package Allowance", () => {
   it("applies gross cover even when the ledger balance is net of VAT", async () => {
     breakfast(100, 84.75);
     await screen.findByText(/Susan K/);
-    expect(screen.getByLabelText("Absorbed amount")).toHaveValue(100);
+    expect(screen.getByText(/B&B included · UGX 84.75 left today/)).toBeVisible();
+    await apply();
     expect(payButton()).toBeEnabled();
   });
 
   it("adds allowance and room excess for the manager limit", async () => {
     breakfast(60, 60, { payment_mode_meta: { "Room Charge": { halo_max_amount: 80 } } });
-    await screen.findByText(/Susan K/);
+    await apply();
     fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "40" } });
     expect(screen.getByText(/High Amount Lockout: Room Charge tender.*100/)).toBeInTheDocument();
   });
 
-  it.each([100, 60])("requests room credit approval for the combined 100 with %s package coverage", async covered => {
-    const verifier = "hotel.verify_room_charge";
-    breakfast(covered, covered, { currency: "UGX", room_lookup_method: verifier });
-    await screen.findByText(/Susan K/);
-    if (covered < 100) {
-      fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "40" } });
-    }
-    vi.mocked(call.get).mockResolvedValue({ message: {
-      room_number: "108", reservation: "STAY-1", guest_name: "Susan K.", override_required: true,
-      posting_allowed: false, currency: "UGX", reason: "Room credit limit exceeded",
-    } });
-    fireEvent.click(screen.getByRole("button", { name: "Check room" }));
-    expect(call.get).toHaveBeenCalledWith(verifier, expect.objectContaining({ amount: 100, currency: "UGX" }));
-    expect(payButton()).toBeDisabled();
-    fireEvent.click(await screen.findByRole("button", { name: "Request manager approval" }));
-    expect(screen.getByLabelText("room_charge_over_limit")).toHaveTextContent(/^100$/);
-  });
-
-  it("requires a fresh room check when the room tender amount changes", async () => {
-    const verifier = "hotel.verify_room_charge";
-    breakfast(60, 60, { currency: "UGX", room_lookup_method: verifier });
-    await screen.findByText(/Susan K/);
-    const cash = screen.getByTestId("payment-amount-Cash");
-    fireEvent.change(cash, { target: { value: "40" } });
-    await checkRoom();
-    expect(call.get).toHaveBeenLastCalledWith(verifier, expect.objectContaining({ amount: 60 }));
-    expect(payButton()).toBeEnabled();
-
-    fireEvent.change(cash, { target: { value: "20" } });
-    fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "20" } });
-    expect(payButton()).toBeDisabled();
-    await checkRoom();
-    expect(call.get).toHaveBeenLastCalledWith(verifier, expect.objectContaining({ amount: 80 }));
-    expect(payButton()).toBeEnabled();
-  });
-
-  it("requires the verified stay to match the allowance stay for the same room", async () => {
-    breakfast(100, 100, { room_lookup_method: METHOD });
-    await screen.findByText(/Susan K/);
-    vi.mocked(call.get).mockResolvedValueOnce({ message: {
-      room_number: "108", reservation: "STAY-2", guest_name: "Another guest", posting_allowed: true,
-    } });
-    await checkRoom();
-    expect(payButton()).toBeDisabled();
-
-    await checkRoom(); // The default lookup returns the allowance holder, STAY-1.
-    expect(payButton()).toBeEnabled();
-  });
-
-  it("includes previously received room charges in the approval amount", async () => {
-    const verifier = "hotel.verify_room_charge";
-    breakfast(65, 65, { currency: "UGX", room_lookup_method: verifier }, [
-      { mode_of_payment: "Room Charge", amount: 25, custom_tender_received: 1 },
-      { mode_of_payment: "Cash", amount: 10, custom_tender_received: 1 },
-    ]);
-    await screen.findByText(/Susan K/);
-    vi.mocked(call.get).mockResolvedValueOnce({ message: {
-      room_number: "108", reservation: "STAY-1", posting_allowed: false, override_required: true,
-    } });
-    await checkRoom();
-    expect(call.get).toHaveBeenLastCalledWith(verifier, expect.objectContaining({ amount: 90, currency: "UGX" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Request manager approval" }));
-    expect(screen.getByLabelText("room_charge_over_limit")).toHaveTextContent(/^90$/);
+  it("settles the balance to the verified room without a second lookup", async () => {
+    breakfast(60);
+    await apply();
+    fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "40" } });
+    expect(screen.getAllByLabelText("Room posting")).toHaveLength(1);
+    fireEvent.click(payButton());
+    await waitFor(() => expect(call.post).toHaveBeenCalledWith(
+      "ury.ury.doctype.ury_order.ury_order.make_invoice", expect.objectContaining({
+        room_number: "108", room_charge_stay: "STAY-1", payments: expect.arrayContaining([
+          { mode_of_payment: "Room Charge", amount: 40 }, { mode_of_payment: "Package Allowance", amount: 60 },
+        ]),
+      }),
+    ));
+    expect(call.get).toHaveBeenCalledExactlyOnceWith("ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "108" });
   });
 
   function failAllowance(error: { message: string } | { _server_messages: string }) {
     setProfile({ package_allowance_enabled: true });
     vi.mocked(call.get).mockRejectedValue(error);
     renderDialog();
-    fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "108" } });
-    fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
+    enterRoom("108");
+    fireEvent.click(screen.getByRole("button", { name: "Find room" }));
   }
 
   it.each([
@@ -378,8 +351,8 @@ describe("Package Allowance", () => {
 
     it("reveals the covered amount and excess", async () => {
       breakfast(40);
-      const status = (await screen.findByText(/Excess due.*60/)).closest('[role="status"]');
-      expect(status).toHaveTextContent(/Available for this check.*40/);
+      const status = (await screen.findByText(/UGX 40.00 covered by B&B · UGX 60.00 to pay/)).closest('[role="status"]');
+      expect(status).toHaveTextContent(/covered by B&B/);
       expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
       expect(scroll.mock.contexts).toContain(status);
     });
@@ -396,7 +369,7 @@ describe("Package Allowance", () => {
 
   it("applies full breakfast coverage to the verified room", async () => {
     breakfast(100);
-    await screen.findByText(/Susan K/);
+    await apply();
     expect(payButton()).toBeEnabled();
     fireEvent.click(payButton());
     await waitFor(() => expect(call.post).toHaveBeenCalledWith(
@@ -408,17 +381,18 @@ describe("Package Allowance", () => {
 
   it("shows excess and enables payment once another tender covers it", async () => {
     breakfast(40);
-    await screen.findByText(/Excess due.*60/);
+    await screen.findByText(/UGX 40.00 covered by B&B · UGX 60.00 to pay/);
+    await apply();
     expect(payButton()).toBeDisabled();
     fireEvent.change(screen.getByTestId("payment-amount-Cash"), { target: { value: "60" } });
     expect(payButton()).toBeEnabled();
-    fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "109" } });
+    enterRoom("109");
     expect(payButton()).toBeDisabled();
   });
 
   it("refuses a stay with no eligible breakfast", async () => {
-    breakfast(0);
-    await screen.findByText(/No eligible package allowance/);
+    breakfast(0, 0, {}, "room_only");
+    await screen.findByText("Room only");
     expect(payButton()).toBeDisabled();
   });
 });
@@ -459,18 +433,17 @@ it.each(["default tender", "split tender"])("can check package eligibility on a 
   setProfile({ package_allowance_enabled: true, default_payment_mode: kind === "default tender" ? "Room Charge" : "" });
   store.state.paymentModes = ["Room Charge", "Cash"];
   vi.mocked(call.get).mockResolvedValue({ message: {
-    room_number: "106", reservation: "STAY-1", guest_name: "Guest", covered_amount: 50,
+    room_number: "106", reservation: "STAY-1", guest_name: "Guest", covered_amount: 50, balance_due: 50, package: { status: "available", remaining_today: 50, currency: "UGX" },
   } });
   renderDialog();
   if (kind === "split tender") {
     fireEvent.change(screen.getByTestId("payment-amount-Room Charge"), { target: { value: "60" } });
     fireEvent.change(screen.getByTestId("payment-amount-Cash"), { target: { value: "40" } });
   }
-  fireEvent.click(screen.getByRole("button", { name: "Check package allowance" }));
-  fireEvent.change(screen.getByLabelText("Breakfast room"), { target: { value: "106" } });
-  fireEvent.click(screen.getByRole("button", { name: "Check allowance" }));
-  expect(await screen.findByLabelText("Absorbed amount")).toBeVisible();
-  expect(call.get).toHaveBeenCalledWith("ury.ury_pos.api.preview_package_allowance", { invoice: "BILL-1", room: "106" });
+  enterRoom("106");
+  fireEvent.click(screen.getByRole("button", { name: "Find room" }));
+  expect(await screen.findByRole("button", { name: "Apply B&B" })).toBeVisible();
+  expect(call.get).toHaveBeenCalledWith("ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "106" });
 });
 
 it("uses the same No Post flag for the shared-room picker and selected guest", async () => {

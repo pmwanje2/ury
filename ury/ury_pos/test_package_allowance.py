@@ -74,6 +74,41 @@ class TestHotelSettlement(unittest.TestCase):
                                                profile_room_charge_modes=lambda p: ["Room Charge"]),
         }))
 
+    def context(self):
+        self.doc.docstatus = 0
+        return self.api.room_context(self.doc.name, "101")
+
+    def test_room_context_combines_lookup_and_quote(self):
+        line = {"item": "Egg", "qty": 1, "amount": 38000, "covered": 38000, "reason": "ELIGIBLE"}
+        self.doc.custom_package_allowance_policy = {"line_reasons": [line]}
+        result = self.context()
+        self.assertEqual(result["lines"], [line])
+        self.assertEqual(result["reservation"], "Stay")
+        self.assertEqual(result["package"]["remaining_today"], 32203)
+        self.assertEqual(result["package"]["status"], "available")
+        self.match.assert_called_once()
+        self.split.execute_doc.assert_called_once()
+        self.quote.assert_called_once()
+
+    def test_room_context_refuses_no_post_room(self):
+        self.match.return_value.update(no_post=True)
+        result = self.context()
+        self.assertFalse(result["posting_allowed"])
+        self.assertTrue(result["no_post"])
+        self.assertEqual(result["covered_amount"], 0)
+        self.split.execute_doc.assert_not_called()
+
+    def test_room_context_excludes_tip(self):
+        self.doc.custom_charged_tip = 2000
+        self.doc.grand_total += 2000
+        result = self.context()
+        self.assertEqual(result["covered_amount"], 38000)
+        self.assertEqual(result["balance_due"], 2000)
+        self.assertEqual(result["tip_excluded"], 2000)
+
+    def test_room_context_without_line_reasons(self):
+        self.assertEqual(self.context()["lines"], [])
+
     def test_vat_preview_uses_gross_coverage(self):
         self.doc.docstatus = 0
         quote = self.api.preview(self.doc.name, "101")
