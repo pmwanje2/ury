@@ -120,6 +120,30 @@ class TestHotelSettlement(unittest.TestCase):
         self.assertEqual(result["lines"], [{**meal, "item_name": "House Breakfast"}])
         self.assertEqual(result["tip_excluded"], 2000)
 
+    def test_partial_payment_allocates_only_unpaid_coverage_in_policy_order(self):
+        amounts = [("Egg", 1000), ("Toast", 5000), ("Breakfast", 32000)]
+        self.doc["items"] = [Record(item_code=item) for item, _ in amounts]
+        self.doc.custom_package_allowance_policy = {"line_reasons": [
+            {"item": item, "qty": 1, "amount": amount, "covered": amount, "reason": "ELIGIBLE"}
+            for item, amount in amounts
+        ]}
+        self.doc.payments = [Record(mode_of_payment="Card", amount=35000, custom_tender_received=1)]
+        result = self.context()
+        self.assertEqual(result["covered_amount"], 3000)
+        self.assertEqual([(line["covered"], line["reason"]) for line in result["lines"]],
+                         [(1000, "ELIGIBLE"), (2000, "ELIGIBLE"), (0, "NO_BALANCE")])
+
+    def test_duplicate_item_codes_keep_each_invoice_rows_label(self):
+        names = ["Small breakfast", "Large breakfast", ""]
+        self.doc["items"] = [Record(item_code="BR", item_name=name, qty=qty)
+                             for qty, name in enumerate(names, 1)]
+        self.doc.custom_package_allowance_policy = {"line_reasons": [
+            {"item": "BR", "qty": qty, "amount": 1000 * qty, "covered": 0, "reason": "NO_BALANCE"}
+            for qty in (1, 2, 3)
+        ]}
+        self.assertEqual([(line["qty"], line["item_name"]) for line in self.context()["lines"]],
+                         [(1, "Small breakfast"), (2, "Large breakfast"), (3, "BR")])
+
     def test_room_context_without_line_reasons(self):
         self.assertEqual(self.context()["lines"], [])
 
