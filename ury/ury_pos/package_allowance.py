@@ -3,6 +3,7 @@
 import inspect
 import json
 import math
+from collections import defaultdict, deque
 from decimal import Decimal, InvalidOperation
 
 try:
@@ -211,7 +212,9 @@ def preview(invoice, room):
     }
 
 
-def _line_reasons(doc):
+def _line_reasons(doc, remaining):
+    from frappe.utils import flt
+
     policy = doc.get("custom_package_allowance_policy")
     if isinstance(policy, str):
         try:
@@ -222,12 +225,27 @@ def _line_reasons(doc):
     if not isinstance(lines, list):
         return []
     # Tips are tax rows. Only merchandise from the priced invoice belongs here.
-    item_names = {row.get("item_code"): row.get("item_name") or row.get("item_code")
-                  for row in doc.get("items") or [] if row.get("item_code")}
-    return [
-        {**line, "item_name": item_names[line["item"]]}
-        for line in lines if isinstance(line, dict) and isinstance(line.get("item"), str) and line["item"] in item_names
-    ]
+    names = defaultdict(deque)
+    for row in doc.get("items") or []:
+        code = row.get("item_code")
+        if code:
+            names[code].append(row.get("item_name") or code)
+
+    result = []
+    precision = doc.precision("grand_total")
+    for line in lines:
+        code = line.get("item") if isinstance(line, dict) else None
+        if not isinstance(code, str) or not names.get(code):
+            continue
+        reason = line.get("reason")
+        covered = 0
+        if reason == "ELIGIBLE":
+            covered = min(remaining, max(0, flt(line.get("covered"), precision)))
+            remaining = flt(remaining - covered, precision)
+            if not covered:
+                reason = "NO_BALANCE"
+        result.append({**line, "item_name": names[code].popleft(), "covered": covered, "reason": reason})
+    return result
 
 
 def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=None):
@@ -272,7 +290,7 @@ def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=N
                 status = "available" if remaining > 0 else "used"
         if status == "available":
             covered = max(0, min(doc.get("custom_package_allowance_applied") or 0, doc.grand_total, unpaid_meal))
-        lines = _line_reasons(doc)
+        lines = _line_reasons(doc, covered)
     return {
         **{key: match[key] for key in ("currency", "charge_amount", "available", "reason", "reason_code") if key in match},
         "room_number": match["room_number"], "guest_name": match.get("guest_name"),

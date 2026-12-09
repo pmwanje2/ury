@@ -276,6 +276,15 @@ function roundToCurrency(amount: number, code?: string | null): number {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
+function capBreakfastLines(lines: BreakfastLine[], remaining: number, currency: string): BreakfastLine[] {
+  return lines.map(line => {
+    if (line.reason !== 'ELIGIBLE') return line;
+    const covered = Math.min(line.covered, remaining);
+    remaining = roundToCurrency(remaining - covered, currency);
+    return { ...line, covered };
+  });
+}
+
 type CreditAccount = {
   credit_hold?: boolean;
   overdue_blocked?: boolean;
@@ -1036,6 +1045,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     && row.mode_of_payment !== autoFilledDefaultRef.current).reduce((sum, row) => sum + row.amount, 0);
   const applicableCoverage = Math.max(0, Math.min(activeAllowance?.covered_amount || 0,
     roundToCurrency(balanceDue - manualTenderTotal, currencyCode)));
+  const displayedCoverage = allowanceAmount || applicableCoverage;
   const packageStatus = activeAllowance && (activeAllowance.posting_allowed === false || isNoPostFlag(activeAllowance.no_post))
     ? 'blocked' : activeAllowance?.package.status;
   const statusColor = packageStatus === 'blocked' ? 'bg-red-100 text-red-800'
@@ -1723,13 +1733,14 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                     })}
                   </span>
                   {activeAllowance.lines && activeAllowance.lines.length > 0 && <BreakfastLines
-                    lines={activeAllowance.lines} currency={activeAllowance.package.currency}
+                    lines={capBreakfastLines(activeAllowance.lines, displayedCoverage, activeAllowance.package.currency)}
+                    currency={activeAllowance.package.currency}
                     tipExcluded={activeAllowance.tip_excluded} />}
                   {packageStatus === 'available' && activeAllowance.covered_amount > 0 && <>
                     <p className="rounded border border-green-200 bg-green-50 p-3">
                       {t('payment.bb_summary', {
-                        covered: formatMoney(allowanceAmount || applicableCoverage),
-                        balance: formatMoney(Math.max(0, balanceDue - (allowanceAmount || applicableCoverage))),
+                        covered: formatMoney(displayedCoverage),
+                        balance: formatMoney(Math.max(0, balanceDue - displayedCoverage)),
                       })}
                     </p>
                     <Button type="button" disabled={tenderBlocked || isProcessing || allowanceOffline || allowanceAmount > 0 || applicableCoverage <= 0}
