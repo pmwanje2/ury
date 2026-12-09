@@ -364,6 +364,7 @@
     "hotel_package_003": "Actualice la cuenta y verifique la asignación del desayuno.",
     "hotel_package_004": "El hotel no pudo conciliar el pago. Revise el cargo a la habitación y cobre la propina por separado.",
     "breakfast_room": "Habitación del desayuno",
+    "check_package_allowance": "Consultar la cobertura del paquete",
     "check_allowance": "Verificar asignación",
     "no_allowance": "No hay asignación disponible",
     "allowance_remaining": "Asignación restante",

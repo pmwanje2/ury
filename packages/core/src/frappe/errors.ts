@@ -1,40 +1,14 @@
-/**
- * Parses any Frappe API error object, exception, or server response into a human-readable string.
- *
- * Frappe sends errors in multiple formats depending on how the exception was raised:
- * 1. `_server_messages`: JSON string (or array) of double-JSON-encoded message objects
- *    produced by `frappe.throw()` or `frappe.msgprint()`. May contain multiple validation messages.
- * 2. `exception` / `exc`: Python exception string (e.g. `frappe.exceptions.ValidationError: <message>`).
- * 3. `message` / `_error_message`: Top-level response message or string.
- * 4. `exc_type`: Exception class name (e.g. `MandatoryError`).
- *
- * This function extracts and surfaces ALL validation messages from Frappe so no error details
- * are hidden from the user.
- */
-export function parseFrappeError(err: unknown, fallback = 'An unexpected error occurred.'): string {
-  if (!err) return fallback;
+const cleanHtml = (str: string): string => {
+  return str
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\n\s*\n/g, '\n')
+    .trim();
+};
 
-  // Direct string errors
-  if (typeof err === 'string') {
-    const trimmed = err.trim();
-    return trimmed || fallback;
-  }
-
-  if (typeof err !== 'object') return fallback;
-
-  const e = err as Record<string, unknown>;
+export function parseFrappeServerMessages(e: Record<string, unknown>): string[] {
   const parsedMessages: string[] = [];
-
-  // Helper to sanitize HTML markup into readable multiline text
-  const cleanHtml = (str: string): string => {
-    return str
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/p>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-      .replace(/\n\s*\n/g, '\n')
-      .trim();
-  };
-
   // Strategy 1: Parse _server_messages (from frappe.msgprint / frappe.throw)
   // Handles double-JSON encoded strings, arrays of JSON strings, or arrays of objects
   const serverMsgs = e._server_messages ?? (e.response as Record<string, unknown>)?._server_messages;
@@ -92,6 +66,35 @@ export function parseFrappeError(err: unknown, fallback = 'An unexpected error o
     }
   }
 
+  return parsedMessages;
+}
+
+/**
+ * Parses any Frappe API error object, exception, or server response into a human-readable string.
+ *
+ * Frappe sends errors in multiple formats depending on how the exception was raised:
+ * 1. `_server_messages`: JSON string (or array) of double-JSON-encoded message objects
+ *    produced by `frappe.throw()` or `frappe.msgprint()`. May contain multiple validation messages.
+ * 2. `exception` / `exc`: Python exception string (e.g. `frappe.exceptions.ValidationError: <message>`).
+ * 3. `message` / `_error_message`: Top-level response message or string.
+ * 4. `exc_type`: Exception class name (e.g. `MandatoryError`).
+ *
+ * This function extracts and surfaces ALL validation messages from Frappe so no error details
+ * are hidden from the user.
+ */
+export function parseFrappeError(err: unknown, fallback = 'An unexpected error occurred.'): string {
+  if (!err) return fallback;
+
+  // Direct string errors
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    return trimmed || fallback;
+  }
+
+  if (typeof err !== 'object') return fallback;
+
+  const e = err as Record<string, unknown>;
+  const parsedMessages = parseFrappeServerMessages(e);
   if (parsedMessages.length > 0) {
     // Return all extracted validation messages
     return parsedMessages.join('\n');

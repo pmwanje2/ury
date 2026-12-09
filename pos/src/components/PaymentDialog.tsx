@@ -218,6 +218,10 @@ function cashierError(error: unknown, fallback: string): string {
   return paymentError(error, fallback, t('payment.system_validation_error'));
 }
 
+function isNoPostFlag(flag: unknown): boolean {
+  return Boolean(flag && Number(flag) !== 0);
+}
+
 function roomLimitLabel(limit: number | null | undefined, allowed: boolean, currency?: string): string {
   if (limit != null && limit > 0) return `${t('payment.room_limit')}: ${formatCurrency(limit, currency)}`;
   return allowed && (limit == null || limit === 0) ? t('payment.room_no_limit') : '';
@@ -456,6 +460,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     remaining_allowance: number; covered_amount: number };
   const [allowance, setAllowance] = useState<(AllowanceQuote & { key: string }) | null>(null);
   const [allowanceError, setAllowanceError] = useState('');
+  const [allowanceLookupOpen, setAllowanceLookupOpen] = useState(false);
   const [checkingAllowance, setCheckingAllowance] = useState(false);
   const allowanceKey = JSON.stringify([invoice, posProfile, roomNumber.trim()]);
   const activeAllowance = allowanceEnabled && allowance?.key === allowanceKey ? allowance : null;
@@ -730,6 +735,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   const shortfall = Math.max(0, roundToCurrency(rawShortfall, currencyCode));
   const isShort = rawShortfall > minorTolerance;
   const roomTenderCovered = roomChargeAmount > 0 && !isShort;
+  const showAllowanceLookup = !roomTenderCovered || !!activeAllowance || allowanceAmount > 0 || allowanceLookupOpen;
   const roomCurrency = roomCheck?.currency || currencyCode;
   const checkedLimit = roomLimitLabel(roomCheck?.limit, !!roomCheck?.ok, roomCurrency);
   // The POS Profile payment row marked Default is prefilled with the remaining balance due
@@ -835,7 +841,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     setRoomApproval(null);
     setRoomMatches([]);
     const matchCurrency = match.currency || currencyCode;
-    const isNoPost = Boolean(match.no_post && Number(match.no_post) !== 0);
+    const isNoPost = isNoPostFlag(match.no_post);
     if (match.ok === false || (!match.guest_name && !match.reservation)) {
       setRoomCheck({
         room: queryKey,
@@ -1627,7 +1633,12 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
               </Button>)}
               {account && <p>{account.customer_name} · {account.name} <Button type="button" variant="ghost" disabled={tenderBlocked || isProcessing} onClick={() => setAccount(null)}>{t('common.cancel')}</Button></p>}
             </section>}
-            {allowanceEnabled && (!roomTenderCovered || activeAllowance || allowanceAmount > 0) && (
+            {allowanceEnabled && !showAllowanceLookup && (
+              <Button type="button" variant="outline" size="sm" onClick={() => setAllowanceLookupOpen(true)}>
+                {t('payment.check_package_allowance')}
+              </Button>
+            )}
+            {allowanceEnabled && showAllowanceLookup && (
               <section className="space-y-2 rounded border p-3">
                 <h4 className="font-semibold">{t('payment.package_allowance')}</h4>
                 <label htmlFor="breakfast-room">{t('payment.breakfast_room')}</label>
@@ -1701,7 +1712,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                     <p className="text-xs font-medium text-amber-800">{t('payment.room_pick_guest')}</p>
                     {roomMatches.map((candidate, idx) => {
                       const label = roomLimitLabel(candidate.limit, candidate.ok !== false && candidate.posting_allowed !== false
-                        && !Number(candidate.no_post) && !candidate.override_required, candidate.currency || currencyCode);
+                        && !isNoPostFlag(candidate.no_post) && !candidate.override_required, candidate.currency || currencyCode);
                       return (
                         <Button
                           key={candidate.reservation || `${candidate.room_number}-${idx}`}

@@ -1,27 +1,55 @@
-import { parseFrappeError } from '@ury/core';
+import { parseFrappeError, parseFrappeServerMessages } from '@ury/core';
 
-const technicalError = /Argument ['"][^'"]+['"] in ['"][^'"]+['"] should be of type|Traceback \(most recent call last\)|\bNoneType\b|\b(?:AttributeError|TypeError|KeyError):/i;
-const businessCode = /\b(?:HSP|POS|SAL|KMR|DOA)-[A-Z0-9-]+\b/i;
+const technicalError = /Argument ['"][^'"]+['"] in ['"][^'"]+['"] should be of type|\bNoneType\b|\b(?:AttributeError|TypeError|KeyError|OperationalError|FrappeTypeError)(?=:|$)/i;
+const businessCode = /\b(?:HSP|POS|SAL|KMR|DOA|URY)-[A-Z0-9-]+\b/i;
+const traceback = 'Traceback (most recent call last)';
+const exceptionLine = /^(?:[\w.]+\.)?(\w+Error):\s*([\s\S]*)$/;
+
+function tracebackReason(message: string): string {
+  // Frappe can serialize exc as a JSON list of Python tracebacks.
+  if (message.trimStart().startsWith('[')) {
+    try {
+      const traces: unknown = JSON.parse(message);
+      if (Array.isArray(traces) && typeof traces[traces.length - 1] === 'string') {
+        message = traces[traces.length - 1];
+      }
+    } catch { /* Plain-text exception with a bracketed prefix. */ }
+  }
+  const lines = message.slice(message.lastIndexOf(traceback)).trimEnd().split('\n');
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (exceptionLine.test(lines[i])) return lines.slice(i).join('\n');
+  }
+  const lastLine = lines[lines.length - 1];
+  return businessCode.test(lastLine) && !/^\s/.test(lastLine) ? lastLine : '';
+}
+
+function cashierMessage(message: string): string {
+  const hasTrace = message.includes(traceback);
+  const terminal = hasTrace ? tracebackReason(message) : message;
+  const exception = exceptionLine.exec(terminal);
+  const reason = exception?.[2] ?? terminal;
+  if (businessCode.test(reason)) return reason;
+  if (technicalError.test(terminal)) return '';
+  if (exception && /^(Validation|Permission|Mandatory)Error$/.test(exception[1])) return reason;
+  return hasTrace ? '' : terminal;
+}
 
 export function paymentError(error: unknown, fallback: string, validationMessage: string): string {
-  const message = parseFrappeError(error, fallback);
-  if (message.includes('Traceback (most recent call last)')) {
-    const lastLine = message.trim().split('\n').pop() || '';
-    return businessCode.test(lastLine)
-      ? lastLine.replace(/^[\w.]+Error:\s*/, '')
-      : validationMessage;
-  }
-  if (businessCode.test(message)) return message;
-  if (technicalError.test(message)) return validationMessage;
-
-  // Frappe's parser can strip the class from a bare Python exception.
   if (error && typeof error === 'object') {
-    const { exception, exc } = error as { exception?: unknown; exc?: unknown };
-    for (const detail of [exception, exc]) {
-      if (typeof detail !== 'string' || !technicalError.test(detail)) continue;
-      if (message === fallback || /^(?:AttributeError|TypeError|KeyError):/.test(detail)
-          && detail.slice(detail.indexOf(':') + 1).trim().startsWith(message)) return validationMessage;
+    const response = error as Record<string, unknown>;
+    if (response._server_messages || response.response) {
+      const messages = parseFrappeServerMessages(response);
+      if (messages.length) return messages.map(cashierMessage).filter(Boolean).join('\n') || validationMessage;
+    }
+
+    // Inspect the exception before the shared parser removes its type or formats exc_type.
+    const detail = response.exception || response.exc;
+    if (typeof detail === 'string' && (detail.includes(traceback) || technicalError.test(detail))) {
+      return cashierMessage(detail) || validationMessage;
+    }
+    if (typeof response.exc_type === 'string' && technicalError.test(response.exc_type) && !response.message) {
+      return validationMessage;
     }
   }
-  return message;
+  return cashierMessage(parseFrappeError(error, fallback)) || validationMessage;
 }
