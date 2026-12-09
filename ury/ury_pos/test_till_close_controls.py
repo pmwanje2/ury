@@ -670,6 +670,27 @@ class TestExistingClosingRecovery(LoadedSlice2):
                 self.retry()
         self.assertFalse(self.cs.retry_calls)
 
+    def test_named_cancelled_retry_and_refresh_report_queued_status(self):
+        self.closing.docstatus = 2
+        self.closing.check_permission = MagicMock()
+        self.closing.pos_invoices = [Row()] * 10
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        response = self.tc.retry_till_close(self.opening, pos_closing_entry=self.closing.name)
+        self.closing.check_permission.assert_called_once_with("cancel")
+        self.assertIsNotNone(response["existing_closing"])
+        refreshed = self.tc.get_till_close_status(self.opening, pos_closing_entry=self.closing.name)
+        for closing in (response["existing_closing"], refreshed["existing_closing"]):
+            self.assertEqual((closing["name"], closing["status"]), (self.closing.name, "Queued"))
+            self.assertIsNone(closing["error_message"])
+            self.assertIsNone(closing["counted"])
+            self.assertIsNone(closing["grand_total"])
+        self.assertIsNone(self.tc.get_till_close_status(self.opening)["existing_closing"])
+
+    def test_named_status_refuses_a_closing_from_another_opening(self):
+        self.closing.pos_opening_entry = "OTHER"
+        with self.assertRaises(PermissionDenied):
+            self.tc.get_till_close_status(self.opening, pos_closing_entry=self.closing.name)
+
     def test_cancelled_retry_preserves_cancellation_validation(self):
         self.closing.docstatus = 2
         self.closing.check_permission = MagicMock()

@@ -4,6 +4,7 @@ import POSOpeningProvider from './POSOpeningProvider';
 import POSCloseFlow from './POSCloseFlow';
 import * as openingApi from '../lib/pos-opening-api';
 import * as closingApi from '../lib/pos-closing-api';
+import * as tillApi from '../lib/till-controls-api';
 import * as checklistApi from '../lib/checklist-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -632,4 +633,24 @@ it('loads the selected opening’s void summary in the closing dialog', async ()
   render(<POSClosingDialog open onOpenChange={vi.fn()} />);
   await waitFor(() => expect(call.get).toHaveBeenCalledWith(expect.stringMatching(/shift_void_summary$/),
     expect.objectContaining({pos_opening_entry:'POS-OPE-1'})));
+});
+
+it('discards the previous till counts when the selected till changes during the checklist', async () => {
+  const entry = {user: 'cashier@example.com', period_start_date: '2026-11-24 08:00:00', pos_profile: 'Main Till', is_own: true};
+  const close = vi.spyOn(tillApi, 'closeTillWithControls').mockResolvedValue({name: 'CLOSE-A', docstatus: 1});
+  setupClosingMocks({carryApproval: false, openEntries: [
+    {...entry, name: 'OPEN-A'}, {...entry, name: 'OPEN-B'},
+  ]});
+  render(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
+  let release!: () => void;
+  vi.spyOn(checklistApi, 'getChecklist').mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({logStatus: 'Complete', items: []} as Awaited<ReturnType<typeof checklistApi.getChecklist>>);
+  }));
+  fireEvent.click(await screen.findByRole('button', {name: /close shift & carry over/i}));
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  fireEvent.change(screen.getByRole('combobox'), {target: {value: 'OPEN-B'}});
+  await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('OPEN-B'));
+  await act(async () => release());
+  expect(close).not.toHaveBeenCalled();
 });
