@@ -29,17 +29,18 @@ afterEach(() => {
 
 function setup(initial: typeof failed | null, retryResult: typeof closed | Error = closed, ordinary = false) {
   let existing = initial;
+  let selected = opening;
   useRootStore.setState({user: {name: 'cashier', full_name: 'Grace', roles: ['URY Cashier']}});
   usePOSStore.setState({paymentModes: ['Cash'], posProfile: {name: 'Till', company: 'Hotel', currency: 'UGX',
     owner: 'cashier', multiple_cashier: 0, over_short_tolerance: ordinary ? undefined : 5000} as typeof originalPOS.posProfile});
   vi.spyOn(db, 'getDoc').mockResolvedValue({balance_details: [{mode_of_payment: 'Cash', opening_amount: 100}]} as never);
   const get = vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
     switch (method.split('.').pop()) {
-      case 'list_open_tills': case 'get_open_pos_opening_entries': return {message: [opening]};
+      case 'list_open_tills': case 'get_open_pos_opening_entries': return {message: [selected]};
       case 'get_server_time': return {message: '2026-11-24T18:04:00'};
       case 'get_till_invoices': return {message: []};
       case 'get_shift_cash_movement_totals': return {message: {by_mode: {}, pending_count: 0}};
-      case 'get_till_close_preview': return {message: {pos_opening_entry: opening.name, existing_closing: existing,
+      case 'get_till_close_preview': return {message: {pos_opening_entry: selected.name, existing_closing: existing,
         open_checks: [], pending_movements: [], over_short_tolerance: ordinary ? undefined : 5000}};
       case 'get_till_close_status': return {message: initial ? closed : {...closed, opening_status: 'Open', existing_closing: ordinary ? queued : failed}};
       case 'get_checklist': return {message: {log_status: 'Complete', items: []}};
@@ -61,7 +62,7 @@ function setup(initial: typeof failed | null, retryResult: typeof closed | Error
   });
   const finished = vi.fn();
   const view = render(<POSClosingDialog open onOpenChange={vi.fn()} onClosingSubmitted={finished} />);
-  return {get, post, finished, view};
+  return {get, post, finished, view, switchOpening: (name: string) => { selected = {...opening, name}; }};
 }
 const panel = () => screen.findByTestId('pos-closing-existing-closing');
 const button = (name: RegExp) => screen.findByRole('button', {name});
@@ -160,4 +161,23 @@ it('keeps an initially queued ordinary main submit in recovery', async () => {
   fireEvent.click(await button(/Yes, Close POS/i));
   expect(await panel()).toHaveAttribute('data-status', 'Queued');
   expect(finished).not.toHaveBeenCalled();
+});
+
+it('discards an old reopen completion after closing and reopening the dialog', async () => {
+  const {post, get, view, switchOpening} = setup(failed);
+  fireEvent.click(await button(/discard closing and recount/i));
+  fireEvent.change(await screen.findByLabelText(/^Reason/i), {target: {value: 'Count again'}});
+  for (const digit of '2468') fireEvent.click(await button(new RegExp('^' + digit + '$')));
+  let finish!: () => void;
+  post.mockResolvedValueOnce({message: {token: 'approved', approver: 'manager'}})
+    .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({message: {status: 'Cancelled'}}); }));
+  fireEvent.click(await button(/^Approve$/i));
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  view.rerender(<POSClosingDialog open={false} onOpenChange={vi.fn()} />);
+  switchOpening('OPEN-2');
+  view.rerender(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  await panel();
+  get.mockClear();
+  await act(async () => finish());
+  expect(get).not.toHaveBeenCalledWith('ury.ury_pos.till_controls.get_till_close_preview', expect.anything());
 });

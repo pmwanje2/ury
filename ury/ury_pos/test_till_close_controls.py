@@ -221,6 +221,12 @@ class ClosingFakeDoc(FakeDoc):
         self._closing_store.closings[self.name] = self
         return self
 
+    def validate_session_invoices_are_included(self):
+        pass
+
+    def check_pce_is_cancellable(self):
+        pass
+
     def _run_consolidation_retry(self):
         return self.retry()
 
@@ -618,12 +624,59 @@ class TestExistingClosingRecovery(LoadedSlice2):
             with self.assertRaisesRegex(Refused, r"^\[POS-TIP-REQUIRED\]"):
                 self.close()
 
-    def test_blind_preview_masks_draft_check_totals(self):
+    def test_blind_preview_only_returns_counts_for_drafts_and_movements(self):
         self.store.profiles[self.profile].custom_blind_cash_count = 1
-        with patch.object(self.tc, "_open_checks", return_value=[Row(name="Draft", grand_total=993750)]):
+        self.store.journal_entries["JE-private"] = Row(name="JE-private", custom_pos_opening_entry=self.opening,
+            docstatus=0, total_debit=993750, custom_cash_movement_reason="private reason")
+        with patch.object(self.tc, "_open_checks", return_value=[Row(name="Draft-private", grand_total=993750)]):
             preview = self.tc.get_till_close_preview(self.profile, self.opening)
         self.assertIsNone(preview["open_checks_amount"])
-        self.assertIsNone(preview["open_checks"][0]["grand_total"])
+        self.assertEqual(preview["open_checks_count"], 1)
+        self.assertEqual(preview["pending_movements_count"], 1)
+        self.assertEqual((preview["open_checks"], preview["pending_movements"]), ([], []))
+
+    def test_blind_insert_validation_clears_native_messages(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.cs.closings.clear()
+        message = "[POS-CLOSE-CHANGE-NO-TILL-MODE] Account PRIVATE-ID"
+        self.frappe.local = SimpleNamespace(message_log=[message])
+        self.frappe.clear_messages = self.frappe.local.message_log.clear
+        with patch.object(ClosingFakeDoc, "insert", side_effect=Refused(message)):
+            with self.assertRaisesRegex(Refused, "POS-CLOSE-CHANGE-NO-TILL-MODE") as caught:
+                self.close()
+        self.assertNotIn("PRIVATE-ID", str(caught.exception))
+        self.assertNotIn("PRIVATE-ID", str(self.frappe.local.message_log))
+
+    def test_blind_validation_uses_configured_prefix_and_account_code(self):
+        self.frappe.conf["ury_message_code_prefix"] = "MAX"
+        error = self.tc._blind_validation_failure(Refused("[MAX-CLOSE-OVER-SHORT-ACCOUNT] PRIVATE-ID"))
+        self.assertIn("[MAX-CLOSE-OVER-SHORT-ACCOUNT]", error)
+        self.assertNotIn("PRIVATE-ID", error)
+
+    def test_status_only_write_does_not_replace_retry_exception(self):
+        def queue_then_fail():
+            self.closing.status = "Queued"
+            self.closing.modified = "2026-12-09 16:00:00"
+            raise ValueError("Scheduler unavailable")
+        with patch.object(ClosingFakeDoc, "retry", side_effect=queue_then_fail):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED.*Scheduler unavailable"):
+                self.retry()
+
+    def test_retry_invoice_validation_preserves_code_before_posting(self):
+        message = "[POS-CLOSE-LATE-INVOICE] Check period"
+        with patch.object(ClosingFakeDoc, "validate_session_invoices_are_included", side_effect=Refused(message)):
+            with self.assertRaisesRegex(Refused, r"^\[POS-CLOSE-LATE-INVOICE\]"):
+                self.retry()
+        self.assertFalse(self.cs.retry_calls)
+
+    def test_cancelled_retry_preserves_cancellation_validation(self):
+        self.closing.docstatus = 2
+        self.closing.check_permission = MagicMock()
+        message = "[POS-REOPEN-LOCKED] Already reversed"
+        with patch.object(ClosingFakeDoc, "check_pce_is_cancellable", side_effect=Refused(message)):
+            with self.assertRaisesRegex(Refused, r"^\[POS-REOPEN-LOCKED\]"):
+                self.tc._retry_existing_closing(self.opening, closing_name=self.closing.name)
+        self.assertFalse(self.cs.retry_calls)
 
     def test_desk_retry_checks_opening_read_before_running(self):
         native = sys.modules["erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry"]
