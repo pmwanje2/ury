@@ -51,3 +51,29 @@ describe('cashier payment errors', () => {
       'Payment failed', copy.system_validation_error)).toBe(copy.system_validation_error);
   });
 });
+
+describe('titled Frappe server messages', () => {
+  const paymentMessages = (...bodies: string[]) => ({
+    _server_messages: JSON.stringify(bodies.map(message => JSON.stringify({ title: 'Payment', message }))),
+  });
+
+  describe.each(['en', 'fr', 'es', 'ar'])('%s', language => {
+    it.each(['KeyError', 'TypeError', 'AttributeError', 'FrappeTypeError'])(
+      'uses localized recovery guidance for a titled %s containing an invoice ID', async type => {
+        const locale = await loadLocale(language);
+        const { system_validation_error: recovery } = locale.payment as Record<string, string>;
+        expect(recovery).toBeTruthy();
+        expect(paymentError(paymentMessages(`${type}: POS-INV-00042`), 'Payment failed', recovery)).toBe(recovery);
+      },
+    );
+  });
+
+  it('preserves the title and wording of a genuine business refusal', () => {
+    expect(format(paymentMessages('POS-001: Shift closed'))).toBe('Payment: POS-001: Shift closed');
+  });
+
+  it('keeps only the actionable titled refusal in a mixed response', () => {
+    expect(format(paymentMessages('KeyError: POS-INV-00042', 'POS-001: Shift closed')))
+      .toBe('Payment: POS-001: Shift closed');
+  });
+});
