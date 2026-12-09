@@ -129,3 +129,14 @@ it.each([en, fr, es, ar])('localizes close validation and preserves placeholders
     expect(placeholders(strings[key])).toBe(placeholders(english[key]));
   }
 });
+
+it.each([['en', en], ['fr', fr], ['es', es], ['ar', ar]] as const)(
+  'localizes every breakfast line status and the tip note in %s', (_locale, catalog) => {
+    const strings = flatten(catalog as Tree);
+    for (const key of ['covered', 'partial', 'group', 'alcohol', 'outlet', 'used', 'other', 'tip']) {
+      const value = strings[`payment.bb_line_${key}`];
+      expect(value?.trim(), key).toBeTruthy();
+      expect(placeholders(value)).toBe(key === 'partial' ? '{{amount}}' : '');
+    }
+  },
+);

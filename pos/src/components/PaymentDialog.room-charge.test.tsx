@@ -53,14 +53,14 @@ function setProfile(extra: Record<string, unknown> = {}) {
   };
 }
 
-function renderDialog(existingPayments?: POSInvoicePayment[]) {
+function renderDialog(existingPayments?: POSInvoicePayment[], total = 100) {
   return render(
     <PaymentDialog
       order={{ invoice_printed: 1 }}
       existingPayments={existingPayments}
       onClose={vi.fn()}
-      grandTotal={100}
-      roundedTotal={100}
+      grandTotal={total}
+      roundedTotal={total}
       invoice="BILL-1"
       customer="Walk-in Customer"
       posProfile="Till A"
@@ -302,10 +302,10 @@ describe("Package Allowance", () => {
       .toEqual([["ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "108" }]]);
   });
 
-  function splitDialog() {
+  function splitDialog(total = 100) {
     setProfile({ package_allowance_enabled: true, room_lookup_method: METHOD });
     store.state.paymentModes = ["Room Charge", "Card"];
-    renderDialog();
+    renderDialog(undefined, total);
     enterRoom("108");
   }
 
@@ -318,6 +318,61 @@ describe("Package Allowance", () => {
   const tender = (mode: string, value: string) =>
     fireEvent.change(screen.getByTestId(`payment-amount-${mode}`), { target: { value } });
   const findRoom = () => fireEvent.click(screen.getByRole("button", { name: "Find room" }));
+
+  function showBreakdown(extra: Record<string, unknown>, total = 100) {
+    vi.mocked(call.get).mockResolvedValue({ message: { ...stay, ...extra } });
+    splitDialog(total);
+    findRoom();
+  }
+
+  it("shows each item's amount and its own breakfast coverage", async () => {
+    const cases = [
+      ["House Breakfast", "ELIGIBLE", 38000, "✓ Covered"],
+      ["Pineapple Juice", "GROUP_NOT_ELIGIBLE", 0, "Not a breakfast item"],
+      ["Nile Special", "ALCOHOL_EXCLUDED", 0, "Alcohol not included"],
+      ["Pool snack", "OUTLET_NOT_ELIGIBLE", 0, "Not valid at this outlet"],
+      ["Toast", "NO_BALANCE", 0, "Allowance used"],
+      ["Tea", "ELIGIBLE", 0, "Allowance used"],
+      ["Eggs", "ELIGIBLE", 500, "✓ Covered UGX 500.00"],
+      ["Special", "NEW_POLICY", 0, "Not covered"],
+    ] as const;
+    showBreakdown({ covered_amount: 38500, lines: cases.map(([item, reason, covered], i) => ({
+      item: i ? item : "BR-1", item_name: i ? undefined : item, reason, qty: 1, amount: 38000, covered,
+    })) }, 304000);
+    for (const [item, , , badge] of cases) {
+      const row = (await screen.findByText(item)).closest("li");
+      expect(row).toHaveTextContent("UGX 38000.00");
+      expect(row).toHaveTextContent(badge);
+    }
+    expect(screen.queryByText("NEW_POLICY")).toBeNull();
+  });
+
+  it("explains the excluded tip outside the covered meal rows", async () => {
+    showBreakdown({ lines: [{ item: "Breakfast", qty: 1, amount: 50, covered: 50, reason: "ELIGIBLE" }],
+      tip_excluded: 10 });
+    expect(await screen.findByText("Tip not included in B&B")).toBeVisible();
+    const rows = screen.getAllByRole("listitem").filter(row => row.textContent?.includes("✓"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Breakfast");
+  });
+
+  it.each([undefined, []])("preserves the summary without line reasons (%j)", async lines => {
+    showBreakdown({ lines, tip_excluded: 10 });
+    expect(await screen.findByRole("button", { name: "Apply B&B" })).toBeVisible();
+    expect(screen.queryByText("Tip not included in B&B")).toBeNull();
+  });
+
+  it("updates the breakfast chips when a card split leaves only UGX 3000 payable", async () => {
+    showBreakdown({ covered_amount: 38000, lines: [
+      { item: "Breakfast", qty: 1, amount: 32000, covered: 32000, reason: "ELIGIBLE" },
+      { item: "Tea", qty: 1, amount: 6000, covered: 6000, reason: "ELIGIBLE" },
+    ] }, 38000);
+    await screen.findByText("Breakfast");
+    tender("Card", "35000");
+    expect(screen.getByText("Breakfast").closest("li")).toHaveTextContent("✓ Covered UGX 3000.00");
+    expect(screen.getByText("Tea").closest("li")).toHaveTextContent("Allowance used");
+    expect(screen.getByText(/UGX 3000.00 covered by B&B/)).toBeVisible();
+  });
 
   it("applies only the unpaid 30 after 70 was manually entered on Card", async () => {
     vi.mocked(call.get).mockResolvedValue({ message: stay });
