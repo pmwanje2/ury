@@ -28,6 +28,7 @@ function cashierMessage(message: string): string {
   const terminal = hasTrace ? tracebackReason(message) : message;
   const exception = exceptionLine.exec(terminal);
   const reason = exception?.[2] ?? terminal;
+  if (exception && technicalError.test(exception[1])) return '';
   if (businessCode.test(reason)) return reason;
   if (technicalError.test(terminal)) return '';
   if (exception && /^(Validation|Permission|Mandatory)Error$/.test(exception[1])) return reason;
@@ -43,7 +44,14 @@ export function paymentError(error: unknown, fallback: string, validationMessage
     }
 
     // Inspect the exception before the shared parser removes its type or formats exc_type.
-    const detail = response.exception || response.exc;
+    const exception = response.exception;
+    if (typeof exception === 'string' && /^(?:\w+\.)*\w+Error$/.test(exception.trim())) {
+      if (technicalError.test(exception.trim())) return validationMessage;
+      if (typeof response.exc === 'string' && response.exc.trim()) {
+        return cashierMessage(response.exc.trim()) || validationMessage;
+      }
+    }
+    const detail = exception || response.exc;
     if (typeof detail === 'string' && (detail.includes(traceback) || technicalError.test(detail))) {
       return cashierMessage(detail) || validationMessage;
     }
