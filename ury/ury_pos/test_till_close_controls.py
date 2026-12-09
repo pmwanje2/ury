@@ -639,11 +639,20 @@ class TestExistingClosingRecovery(LoadedSlice2):
         doc.load_from_db = MagicMock()
         doc.check_permission = MagicMock()
         doc.validate_session_invoices_are_included = MagicMock()
-        doc.consolidate = MagicMock()
+        consolidate = self.enterContext(patch.object(module.CustomPOSClosingEntry, "consolidate"))
         self.frappe.has_permission.return_value = False
         with self.assertRaises(PermissionDenied):
             doc.retry()
-        doc.consolidate.assert_not_called()
+        consolidate.assert_not_called()
+
+        # Desk runs its timestamp check before invoking the whitelisted method.
+        def lock_document(document, **kwargs):
+            self.frappe.db.get_value("POS Closing Entry", document.name, "name", for_update=True)
+
+        self.cs.lock_calls.clear()
+        with patch.object(FakeDoc, "load_doc_before_save", lock_document, create=True):
+            doc.load_doc_before_save(raise_exception=True)
+        self.assertEqual(self.cs.lock_calls, [("POS Opening Entry", self.opening), ("POS Closing Entry", doc.name)])
 
     def test_status_refusal(self):
         for name, readable, docstatus in (("missing", True, 1), (self.opening, False, 1), (self.opening, True, 0)):

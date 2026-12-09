@@ -3,7 +3,7 @@ import ShiftVoidSummary from './ShiftVoidSummary';
 import { saveOpeningFloat, type OpeningFloat } from '../lib/next-opening-defaults';
 import { revokeConfirmedOpening } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -472,7 +472,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const [rows, setRows] = useState<ClosingPaymentSummary[]>([]);
   // Sales-only tenders hidden by blind count; reconciled at zero count on submit.
   const [hiddenRows, setHiddenRows] = useState<ClosingPaymentSummary[]>([]);
-  const [existingClosing, setExistingClosing] = useState<ExistingTillClosing | null>(null);
+  const activeRequest = useRef({name: '', session: 0});
+  const [recovery, setRecovery] = useState<{name: string; closing: ExistingTillClosing | null} | null>(null);
+  const existingClosing = recovery?.name === openingEntry?.name ? recovery?.closing : null;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingCashMovements, setPendingCashMovements] = useState(0);
@@ -524,6 +526,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const loadEntryDetails = useCallback(
     async (selectedEntry: OpenTillRow) => {
       if (!posProfile || !user) return;
+      const request = {name: selectedEntry.name, session: activeRequest.current.session};
+      activeRequest.current = request;
+      setRecovery(null);
       setOpeningEntry(selectedEntry);
       setBlindVarianceMessage(null);
       setCloseOtherToken(null);
@@ -548,9 +553,11 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           subCashier = posProfile.owner !== user.name;
         }
       }
+      if (request !== activeRequest.current) return;
       setIsSubCashier(subCashier);
 
       const now = await getServerNow();
+      if (request !== activeRequest.current) return;
       setPeriodEndDate(now);
       const end = formatDateTime(now);
 
@@ -577,9 +584,12 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           : getShiftTipDeclarationRows(selectedEntry.name).catch(() => null),
       ]);
 
+      if (request !== activeRequest.current) return;
       setCountWithoutInvoices(physicalCountOnly);
       setClosePreview(preview);
-      setExistingClosing(preview?.existing_closing ?? null);
+      if (preview?.pos_opening_entry === selectedEntry.name && preview.existing_closing) {
+        setRecovery({name: preview.pos_opening_entry, closing: preview.existing_closing});
+      }
       const invoices = Array.isArray(invoiceResult) ? invoiceResult : (invoiceResult?.invoices || []);
       const payments = Array.isArray(invoiceResult) ? undefined : invoiceResult?.payments;
       setInvoiceCount(invoices.length);
@@ -649,6 +659,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const loadClosingDetails = useCallback(async () => {
     if (!posProfile || !user) return;
 
+    const session = activeRequest.current.session;
     setIsLoading(true);
     setLoadError(null);
     setSubmitError(null);
@@ -660,6 +671,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         return;
       }
       const listedTills = await listOpenTills(posProfile.name, requiredOpeningId);
+      if (session !== activeRequest.current.session) return;
       let eligibleEntries: OpenTillRow[];
       if (requiredOpeningId) {
         if (!listedTills || listedTills.some(entry => entry.name !== requiredOpeningId)) {
@@ -675,6 +687,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           is_own: entry.user === user.name,
         }));
       }
+      if (session !== activeRequest.current.session) return;
       setAvailableOpenTills(eligibleEntries);
       const ownEntry = eligibleEntries.find((entry) => entry.user === user.name) ?? null;
       const chosenEntry = ownEntry ?? eligibleEntries[0] ?? null;
@@ -682,7 +695,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       if (!chosenEntry) {
         setOpeningEntry(null);
         setClosePreview(null);
-        setExistingClosing(null);
+        setRecovery(null);
         setLoadError(t('pos_closing.no_open_entry'));
         if (requiredOpeningId) onRequiredOpeningMissing?.();
         return;
@@ -690,20 +703,25 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
 
       await loadEntryDetails(chosenEntry);
     } catch (error) {
+      if (session !== activeRequest.current.session) return;
       console.error('Failed to load POS closing details:', error);
       setLoadError(extractServerErrorMessage(error, t('pos_closing.load_failed')));
     } finally {
-      setIsLoading(false);
+      if (session === activeRequest.current.session) setIsLoading(false);
     }
   }, [posProfile, user, loadEntryDetails, mandatory, requiredOpeningId, onRequiredOpeningMissing]);
 
   useEffect(() => {
     if (!open) {
-      setExistingClosing(null);
+      setRecovery(null);
       return;
     }
     setSubmitError(null);
-    loadClosingDetails();
+    setIsSubmitting(false);
+    void loadClosingDetails();
+    return () => {
+      activeRequest.current = {name: '', session: activeRequest.current.session + 1};
+    };
   }, [open, loadClosingDetails]);
 
   const handleRowChange = (modeOfPayment: string, closingAmount: number) => {
@@ -870,7 +888,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     [rows, hiddenRows, tillCurrency],
   );
 
-  const carrying = !!closePreview?.open_checks_count && closePreview.open_checks_amount != null;
+  const carrying = !!closePreview?.open_checks_count && closePreview.open_checks_amount !== undefined;
   const useControlledClose =
     !isSubCashier && (carrying || effectiveTolerance !== null || blindCashCount || isClosingOther);
 
@@ -983,8 +1001,10 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   };
 
   const finishSuccessfulClose = async (openingName: string, nextDefaults?: OpeningFloat[]) => {
+    const request = activeRequest.current;
     if (nextDefaults && posProfile) saveOpeningFloat(posProfile.name, nextDefaults);
     await revokeConfirmedOpening(user?.name, openingName);
+    if (request !== activeRequest.current) return;
     setPendingCloseDoc(null);
     setCloseOtherToken(null);
     setCloseOtherReason(null);
@@ -992,53 +1012,64 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     if (posProfile?.name) {
       try {
         const { logStatus } = await getChecklist(posProfile.name, 'Closing');
+        if (request !== activeRequest.current) return;
         if (logStatus !== 'Complete') {
           setShowClosingChecklist(true);
         } else {
           await onClosingSubmitted?.();
-          onOpenChange(false);
+          if (request === activeRequest.current) onOpenChange(false);
         }
       } catch (error) {
+        if (request !== activeRequest.current) return;
         console.error('Failed to check closing checklist status:', error);
         setShowClosingChecklist(true);
       }
     } else {
       await onClosingSubmitted?.();
-      onOpenChange(false);
+      if (request === activeRequest.current) onOpenChange(false);
     }
   };
 
-  const updateCloseStatus = async (retry: boolean) => {
-    if (!openingEntry) return;
+  const updateCloseStatus = async (name: string, retry: boolean, request = activeRequest.current) => {
+    if (request !== activeRequest.current || request.name !== name) return;
     setIsSubmitting(true);
     setSubmitError(null);
     try {
-      const status = await (retry ? retryTillClose : getTillCloseStatus)(openingEntry.name);
-      if (status.opening_status === 'Closed' || (!retry && status.existing_closing?.status === 'Submitted')) {
-        await finishSuccessfulClose(openingEntry.name, status.next_opening_defaults);
+      const status = await (retry ? retryTillClose : getTillCloseStatus)(name);
+      if (request !== activeRequest.current) return;
+      if (status?.pos_opening_entry !== name) throw new Error(t('pos_closing.load_failed'));
+      if (status.opening_status === 'Closed') {
+        await finishSuccessfulClose(name, status.next_opening_defaults);
       } else if (status.existing_closing) {
-        setExistingClosing(status.existing_closing);
-      } else {
+        setRecovery({name: status.pos_opening_entry, closing: status.existing_closing});
+      } else if (openingEntry?.name === name) {
         await loadEntryDetails(openingEntry);
       }
     } catch (error) {
+      if (request !== activeRequest.current) return;
       const fallback = t(retry ? 'pos_closing.retry_failed' : 'pos_closing.load_failed');
       setSubmitError(retry && existingClosing?.grand_total == null ? fallback : extractServerErrorMessage(error, fallback));
     } finally {
-      setIsSubmitting(false);
+      if (request.session === activeRequest.current.session) setIsSubmitting(false);
     }
   };
 
-  const refreshCloseStatus = () => updateCloseStatus(false);
-  const handleRetryClose = () => updateCloseStatus(true);
+  const checkSubmittedStatus = async (name: string, request: typeof activeRequest.current) => {
+    if (request !== activeRequest.current) return;
+    setPendingCloseDoc(null);
+    setRecovery({name, closing: null});
+    await updateCloseStatus(name, false, request);
+  };
+
   const recoverDuplicate = async (error: unknown) => {
     if (!extractServerErrorMessage(error, '').includes('CLOSE-ALREADY-CLOSED')) return false;
     setShowConfirm(false);
-    await refreshCloseStatus();
+    if (openingEntry) await updateCloseStatus(openingEntry.name, false);
     return true;
   };
 
   const executeControlledClose = async (tokens?: CloseTokens) => {
+    const request = activeRequest.current;
     if (!openingEntry || !posProfile || !user) return;
     if (posProfile.name) {
       try {
@@ -1080,7 +1111,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
               remarks: row.remarks || '',
             }))
           : undefined;
-      const result = await closeTillWithControls({
+      await closeTillWithControls({
         carry_open_checks: carrying ? 1 : undefined,
         carry_approval_token: tokens?.carryToken,
         carry_reason: tokens?.carryReasonOverride || undefined,
@@ -1094,9 +1125,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         period_end_date: formatDateTime(periodEndDate),
         tip_declarations: tipDeclarationsPayload,
       });
-      await finishSuccessfulClose(openingEntry.name, result?.next_opening_defaults);
+      await checkSubmittedStatus(openingEntry.name, request);
     } catch (error) {
-      if (await recoverDuplicate(error)) return;
+      if (request !== activeRequest.current || await recoverDuplicate(error)) return;
       const rawMsg = extractServerErrorMessage(error, t('pos_closing.submit_failed'));
       const rawText = String(readErrorProp(error, 'message') ?? rawMsg);
       if (
@@ -1128,6 +1159,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   };
 
   const handleConfirmSubmit = async () => {
+    const request = activeRequest.current;
     if (!openingEntry || !posProfile || !user) return;
     if (useControlledClose) {
       await executeControlledClose();
@@ -1242,6 +1274,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         await submitSubPosClosing(docName);
       } else {
         await submitPosClosingEntry(docName);
+        await checkSubmittedStatus(openingEntry.name, request);
+        return;
       }
 
       await revokeConfirmedOpening(user?.name, pendingCloseDoc?.openingEntryName ?? openingEntry.name);
@@ -1268,7 +1302,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         onOpenChange(false);
       }
     } catch (error) {
-      if (await recoverDuplicate(error)) return;
+      if (request !== activeRequest.current || await recoverDuplicate(error)) return;
       console.error('Failed to submit POS closing:', error);
       setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
     } finally {
@@ -1301,6 +1335,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   };
 
   const handleManagerApprovedClose = async (result: ManagerApprovalResult) => {
+    const request = activeRequest.current;
     const pending = pendingCloseApproval;
     setPendingCloseApproval(null);
     if (!pending || !openingEntry || !posProfile) return;
@@ -1382,12 +1417,10 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 }))
               : undefined,
         });
-        await revokeConfirmedOpening(user?.name, openingEntry.name);
         setShowForceClose(false);
-        await onClosingSubmitted?.();
-        onOpenChange(false);
+        await checkSubmittedStatus(openingEntry.name, request);
       } catch (error) {
-        if (await recoverDuplicate(error)) return;
+        if (request !== activeRequest.current || await recoverDuplicate(error)) return;
         setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
       } finally {
         setIsSubmitting(false);
@@ -1413,9 +1446,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         privilege: closePreview.carry_privilege ?? 'carry_open_checks',
         reference: {doctype: 'POS Opening Entry', name: openingEntry.name},
         requireReason: undefined,
-        summaryLines: [t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount ?? 0})],
+        summaryLines: [t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount ?? MASKED})],
         claim: {action: 'carry_open_checks', pos_profile: posProfile.name, pos_opening_entry: openingEntry.name,
-          carried_open_checks: closePreview.open_checks_count, carried_open_checks_amount: closePreview.open_checks_amount},
+          carried_open_checks: closePreview.open_checks_count},
       };
     }
     if (pendingCloseApproval.kind === 'close_other_till') {
@@ -1575,10 +1608,14 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                         if (!found) return;
                         setIsLoading(true);
                         setSubmitError(null);
-                        setExistingClosing(null);
-                        void loadEntryDetails(found)
-                          .catch(error => setLoadError(extractServerErrorMessage(error, t('pos_closing.load_failed'))))
-                          .finally(() => setIsLoading(false));
+                        setRecovery(null);
+                        const loading = loadEntryDetails(found);
+                        const request = activeRequest.current;
+                        void loading.catch(error => {
+                          if (request === activeRequest.current) setLoadError(extractServerErrorMessage(error, t('pos_closing.load_failed')));
+                        }).finally(() => {
+                          if (request === activeRequest.current) setIsLoading(false);
+                        });
                       }}
                       className="min-h-11"
                     >
@@ -1791,7 +1828,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
               )}
 
               {carrying && <section className="rounded bg-amber-50 p-3">
-                <strong>{t('floor.carry_summary', {count: closePreview.open_checks_count, amount: formatCurrency(closePreview.open_checks_amount!, tillCurrency)})}</strong>
+                <strong>{t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount == null ? MASKED : formatCurrency(closePreview.open_checks_amount, tillCurrency)})}</strong>
                 <ul>{closePreview.open_checks.map(check => <li key={check.name}>{check.name}</li>)}</ul>
               </section>}
               {closePreview && closePreview.no_sale_count > 0 && (
@@ -1945,12 +1982,12 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         </div>
 
         {submitError && (
-          <p className="shrink-0 px-6 pb-2 text-sm font-medium text-red-600 break-words">{submitError}</p>
+          <p role="alert" className="shrink-0 px-6 pb-2 text-sm font-medium text-red-600 break-words">{submitError}</p>
         )}
 
         <DialogFooter className="shrink-0 border-t border-border bg-card px-4 sm:px-6 py-3 sm:py-4 flex-wrap">
           <TillLogout />
-          {!existingClosing && !isSubCashier && openingEntry && (
+          {!recovery && !isSubCashier && openingEntry && (
             <Button
               type="button"
               variant="outline"
@@ -1963,12 +2000,12 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
             {t('common.cancel')}
           </Button>
-          {existingClosing ? (
+          {recovery ? (
             <Button disabled={isLoading || isSubmitting} onClick={
-              existingClosing.can_retry ? handleRetryClose : refreshCloseStatus
+              () => updateCloseStatus(recovery.name, !!existingClosing?.can_retry)
             }>
-              {t(existingClosing.status === 'Submitted' ? 'pos_closing.done' :
-                existingClosing.can_retry ? (isSubmitting ? 'pos_closing.retrying' : 'pos_closing.retry_consolidation') :
+              {t(existingClosing?.status === 'Submitted' ? 'pos_closing.done' :
+                existingClosing?.can_retry ? (isSubmitting ? 'pos_closing.retrying' : 'pos_closing.retry_consolidation') :
                 'pos_closing.refresh_status')}
             </Button>
           ) : <Button

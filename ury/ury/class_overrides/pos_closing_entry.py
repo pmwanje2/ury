@@ -3,11 +3,19 @@ from itertools import groupby
 import frappe
 from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import POSClosingEntry
 from erpnext.accounts.doctype.pos_invoice_merge_log import pos_invoice_merge_log as merge
-from frappe import _
 from frappe.utils import getdate
 
 
 class CustomPOSClosingEntry(POSClosingEntry):
+	def load_doc_before_save(self, *, raise_exception=False):
+		# Desk's run_doc_method checks the timestamp before calling retry. The
+		# parent implementation takes a closing row lock during that check.
+		if self.name and not self.is_new():
+			opening = frappe.db.get_value("POS Closing Entry", self.name, "pos_opening_entry")
+			if opening:
+				frappe.db.get_value("POS Opening Entry", opening, "name", for_update=True)
+		return super().load_doc_before_save(raise_exception=raise_exception)
+
 	def consolidate(self):
 		def posting_date(row):
 			return getdate(
@@ -42,6 +50,7 @@ class CustomPOSClosingEntry(POSClosingEntry):
 			merge.create_merge_logs(groups, self)
 
 	def on_submit(self):
+		self.flags.pos_posting_started = True
 		self.consolidate()
 		frappe.publish_realtime(
 			f"poe_{self.pos_opening_entry}",
@@ -71,14 +80,15 @@ class CustomPOSClosingEntry(POSClosingEntry):
 
 	@frappe.whitelist(methods=["POST"])
 	def retry(self):
-		self.load_from_db()
-		if self.docstatus == 0 or self.status != "Failed":
-			frappe.throw(_("Only a POS Closing Entry with status Failed can be retried"))
+		from ury.ury_pos.till_controls import _retry_existing_closing
+
+		opening = frappe.db.get_value("POS Closing Entry", self.name, "pos_opening_entry")
+		return _retry_existing_closing(opening, closing_name=self.name)
+
+	def _run_consolidation_retry(self):
 		if self.docstatus == 2:
-			self.check_permission("cancel")
 			self.check_pce_is_cancellable()
 			self.unconsolidate()
 		else:
-			self.check_permission("submit")
 			self.validate_session_invoices_are_included()
 			self.consolidate()

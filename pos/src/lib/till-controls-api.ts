@@ -157,7 +157,7 @@ export interface TillClosePreview {
   existing_closing?: ExistingTillClosing | null;
   opening_user_name?: string;
   close_other?: { is_other: boolean; solo: boolean; reason_required: boolean };
-  open_checks_amount?: number;
+  open_checks_amount?: number | null;
   needs_carry_approval?: boolean;
   carry_privilege?: string;
   is_other_till?: boolean;
@@ -169,7 +169,7 @@ export interface TillClosePreview {
   over_short_tolerance: number;
   no_sale_count: number;
   open_checks_count: number;
-  open_checks: Array<{ name: string; restaurant_table?: string; grand_total?: number }>;
+  open_checks: Array<{ name: string; restaurant_table?: string; grand_total?: number | null }>;
   pending_movements_count: number;
   pending_movements: Array<{ name: string; movement_type?: string; amount?: number }>;
 }
