@@ -126,3 +126,67 @@ class TestSettlementItemTaxes(unittest.TestCase):
 
 	def test_split_target_new_tax_and_recalculation(self):
 		self.settle(self.bill("Breakfast"), self.bill("Coffee", new_tax=True, recalculate=True))
+
+	def check_hook_dispatch(self, sign, over=0):
+		from types import SimpleNamespace
+		from ury.ury.hooks import ury_pos_tender as tender
+
+		doc = self.bill("Breakfast")
+		doc.is_return = sign < 0
+		doc.taxes = [
+			frappe._dict(name=name, base_tax_amount_after_discount_amount=sign * amount,
+						 dont_recompute_tax=name == "Levy")
+			for name, amount in (("VAT", 72), ("Levy", 8), ("Tip", 4))
+		]
+
+		def details(tax):
+			return [frappe._dict(item=item, tax=tax, amount=tax.base_tax_amount_after_discount_amount * share,
+								 rate=18, taxable_amount=100 * share * sign)
+					for item, share in zip(doc["items"], (0.25, 0.75), strict=True)]
+
+		doc._item_wise_tax_details = details(doc.taxes[1])
+
+		def calculate():
+			taxes_and_totals.calculate_taxes_and_totals.reset_item_wise_tax_details(SimpleNamespace(doc=doc))
+			for tax in doc.taxes:
+				if not tax.dont_recompute_tax:
+					doc._item_wise_tax_details.extend(details(tax))
+
+		doc.calculate_taxes_and_totals = calculate
+		calculate()
+		order._prepare_settlement_item_tax_details(doc)
+		for method in ("_sync_return_tip", "sync_charged_tip", "_enforce_tender_sanity_and_halo"):
+			self.enterContext(patch.object(tender, method))
+		self.enterContext(patch.object(tender, "_non_cash_overtender", return_value=(over, ["Card"])))
+		self.enterContext(patch.object(tender, "_overtender_rule", return_value=tender.OVERTENDER_TO_TIP))
+		tender.before_validate(doc)
+
+		def assert_allocations():
+			for tax in doc.taxes:
+				rows = [r for r in doc.item_wise_tax_details if r.tax_row == tax.name]
+				self.assertCountEqual([r.item_row for r in rows], [i.name for i in doc["items"]])
+				self.assertEqual(sum(r.amount for r in rows), tax.base_tax_amount_after_discount_amount)
+
+		assert_allocations()  # Frappe dispatches Before Validate Server Scripts here.
+		calculate()
+		with patch.object(taxes_and_totals, "bulk_insert") as insert:
+			taxes_and_totals.process_item_wise_tax_details(doc)
+			insert.assert_called_once()
+		assert_allocations()
+
+	def test_server_script_dispatch_on_sale(self):
+		self.check_hook_dispatch(1)
+
+	def test_server_script_dispatch_after_overtender_becomes_tip(self):
+		self.check_hook_dispatch(1, over=4)
+
+	def test_server_script_dispatch_on_return(self):
+		self.check_hook_dispatch(-1)
+
+	def test_collection_leaves_order_framework_binding_to_test_fixtures(self):
+		import subprocess
+		import sys
+
+		subprocess.run([sys.executable, "-c",
+						f"import {__name__}; import sys; assert 'ury.ury.doctype.ury_order.ury_order' not in sys.modules"],
+					   check=True)
