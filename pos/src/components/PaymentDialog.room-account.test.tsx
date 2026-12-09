@@ -132,3 +132,14 @@ test('a named account short-settles on a verified Room Charge and posts the room
 });
 
 vi.mock('../lib/business-date-refresh', () => import('../test/current-shift'));
+
+test('corporate search returns when a full room tender becomes a split', async () => {
+  await render('Walk-in Customer');
+  const search = () => document.querySelector('#credit-account-search');
+  expect(search()).toBeVisible();
+  await enterRoomCharge('100');
+  expect(search()).toBeNull();
+  expect(document.querySelector('#room-charge-reference')).toBeVisible();
+  await enterRoomCharge('40');
+  expect(search()).toBeVisible();
+});

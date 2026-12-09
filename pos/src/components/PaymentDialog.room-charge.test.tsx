@@ -422,3 +422,35 @@ describe("Package Allowance", () => {
     expect(payButton()).toBeDisabled();
   });
 });
+
+describe("Room posting status", () => {
+  it.each([0, null, undefined])("shows no posting limit for an approved limit of %s", async limit => {
+    setProfile({ room_lookup_method: METHOD });
+    vi.mocked(call.get).mockResolvedValue({ message: {
+      room_number: "106", guest_name: "Guest", limit, balance: 950000,
+    } });
+    renderDialog();
+    fireEvent.change(amount(), { target: { value: "100" } });
+    enterRoom("106");
+    await checkRoom();
+    const status = screen.getByTestId("room-charge-limits");
+    expect(status).toHaveTextContent("No posting limit");
+    expect(status).not.toHaveTextContent("Limit: UGX 0");
+    expect(status).toHaveTextContent("Balance: UGX 950000.00");
+  });
+
+  const guidance = "Could not complete payment due to a system validation error. Try again or use another payment method, and notify support.";
+  it.each([
+    ["Argument 'docname' in 'frappe.client.has_permission' should be of type 'str | int' but got 'NoneType' instead.", guidance],
+    ["Traceback (most recent call last):\nTypeError: unsupported operand", guidance],
+    ["[HSP-RC-004] Room limit exceeded", "[HSP-RC-004] Room limit exceeded"],
+    ["POS-001: Shift closed", "POS-001: Shift closed"],
+  ])("formats the settlement refusal %s", async (message, expected) => {
+    vi.mocked(call.post).mockRejectedValueOnce({ message });
+    renderDialog();
+    fireEvent.change(amount(), { target: { value: "100" } });
+    enterRoom("106");
+    fireEvent.click(payButton());
+    expect(await screen.findByText(expected)).toBeVisible();
+  });
+});
