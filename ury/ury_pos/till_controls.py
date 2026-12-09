@@ -1645,13 +1645,13 @@ def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
 	return _("Consolidation failed. A manager can review the details.")
 
 
-def _posting_failure_message(closing, profile, exc: Exception, *, previous_error=None) -> str:
+def _posting_failure_message(closing, exc: Exception, *, blind: bool, previous_error=None) -> str:
 	frappe.clear_messages()
 	stored_error = frappe.db.get_value(
 		"POS Closing Entry", closing.name, "error_message", for_update=True,
 	) if closing.name else None
 	detail = stored_error if stored_error and stored_error != previous_error else str(exc)
-	text = _blind_safe_close_error(detail, blind=_is_blind_masked_for_user(profile))
+	text = _blind_safe_close_error(detail, blind=blind)
 	return coded_message("CLOSE-POSTING-FAILED", text or _("Posting failed."))
 
 
@@ -1790,6 +1790,8 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 			reason=_("Retry consolidation of {0}").format(closing.name), claim_json=override_mod._canonical_claim_json({
 				"action": "retry_till_close", "pos_closing_entry": closing.name, "pos_opening_entry": opening.name,
 				"closing_owner": closing.owner, "mode": "retry"}), isolated=True)
+	can_read_closing = frappe.has_permission("POS Closing Entry", "read", doc=closing)
+	mask_failure_details = not can_read_closing or _is_blind_masked_for_user(profile)
 	closing.flags.ury_controlled_close = True
 	closing.flags.ignore_permissions = True
 	validation_failure = None
@@ -1801,7 +1803,7 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 	except frappe.PermissionError:
 		raise
 	except Exception as exc:
-		if not _is_blind_masked_for_user(profile):
+		if not mask_failure_details:
 			raise
 		validation_failure = _blind_validation_failure(exc)
 	if validation_failure:
@@ -1814,7 +1816,7 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 	except frappe.PermissionError:
 		raise
 	except Exception as exc:
-		posting_failure = _posting_failure_message(closing, profile, exc, previous_error=previous_error)
+		posting_failure = _posting_failure_message(closing, exc, blind=mask_failure_details, previous_error=previous_error)
 	if posting_failure:
 		frappe.throw(posting_failure)
 	publish_shift_close(profile)
@@ -1855,8 +1857,11 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 
 	till_curr = _till_currency(profile, profile.company)
 	payment_rows = []
-	for p in profile.get("payments") or []:
-		mode = p.mode_of_payment
+	modes = [p.mode_of_payment for p in profile.get("payments") or []]
+	if blind:
+		# Keep profile order, then append tenders held at opening in their original order.
+		modes = list(dict.fromkeys([*modes, *opening_by_mode]))
+	for mode in modes:
 		is_cash = frappe.get_cached_value("Mode of Payment", mode, "type") == "Cash"
 		is_fx = bool(is_cash and _is_fx_mode(mode, till_curr))
 		payment_rows.append(
@@ -2170,7 +2175,7 @@ def close_till_with_controls(
 		if _is_concurrent_row_change_error(exc):
 			deadlocked = True
 		elif getattr(closing.flags, "pos_posting_started", False):
-			posting_failure = _posting_failure_message(closing, profile, exc)
+			posting_failure = _posting_failure_message(closing, exc, blind=_is_blind_masked_for_user(profile))
 		elif _is_blind_masked_for_user(profile):
 			posting_failure = _blind_validation_failure(exc)
 		else:
