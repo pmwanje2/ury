@@ -5,28 +5,36 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 const { Emitter } = require('@socket.io/component-emitter');
 
-test('background failure refreshes masked status and detaches when Desk hides the form', async () => {
+for (const withSubClosing of [false, true]) {
+    test(withSubClosing ? 'Sub POS Closing still receives completion before and after closing form cleanup'
+        : 'background failure refreshes masked status and detaches when Desk hides the form',
+    () => checkRealtime(withSubClosing));
+}
+
+async function checkRealtime(withSubClosing) {
     const event = 'closing_process_complete';
     const socket = new Emitter();
     const realtime = { socket, on: (e, fn) => socket.on(e, fn), off: (e, fn) => socket.off(e, fn) };
     const displayed = [];
     const buttons = new Map();
     const requests = [];
-    let handlers, reloads = 0;
+    let handlers, reloads = 0, subEvents = 0;
+    if (withSubClosing) realtime.on(event, () => { subEvents++; });
     const frm = {
         doc: {name: 'close-A', pos_opening_entry: 'open-A', docstatus: 2, status: 'Queued', error_message: ''},
+        set_query() {},
         async reload_doc() { reloads++; this.doc.error_message = 'Private amount 993750'; },
         add_custom_button(label, fn) { buttons.set(label, fn); },
         remove_custom_button(label) { buttons.delete(label); },
         refresh_field() {},
     };
     // ERPNext registers an anonymous listener in its POS Closing Entry onload.
-    realtime.on(event, async () => {
+    const nativeLoad = [() => realtime.on(event, async () => {
         await frm.reload_doc();
         displayed.push(frm.doc.error_message);
-    });
+    })];
     const frappe = {
-        realtime, ui: {form: {get_event_handler_list: () => [], on: (_, h) => { handlers = h; }}},
+        realtime, ui: {form: {get_event_handler_list: (_, key) => key === 'onload' ? nativeLoad : [], on: (_, h) => { handlers = h; }}},
         user: {has_role: () => false},
         msgprint: value => displayed.push(value), show_alert: value => displayed.push(value),
         call: async options => {
@@ -40,6 +48,7 @@ test('background failure refreshes masked status and detaches when Desk hides th
     };
     vm.runInNewContext(readFileSync(resolve(__dirname, '../ury/public/js/pos_closing_entry.js'), 'utf8'),
         {frappe, __: text => text, cur_frm: frm});
+    for (const load of nativeLoad) await load(frm);
     await handlers.onload?.(frm);
     await handlers.refresh(frm);
     await handlers.refresh(frm);
@@ -56,8 +65,11 @@ test('background failure refreshes masked status and detaches when Desk hides th
     assert.ok(buttons.has('Retry'));
     assert.doesNotMatch(JSON.stringify(displayed), /993750/);
     await handlers.on_hide?.(frm);
-    assert.equal(socket.listeners(event).length, 0);
-});
+    assert.equal(subEvents, Number(withSubClosing));
+    socket.emit(event);
+    assert.equal(subEvents, 2 * Number(withSubClosing));
+    assert.equal(socket.listeners(event).length, Number(withSubClosing));
+}
 
 for (const canRetry of [false, true]) {
     test(`initial failed form waits for server retry authority (can_retry=${canRetry})`, async () => {

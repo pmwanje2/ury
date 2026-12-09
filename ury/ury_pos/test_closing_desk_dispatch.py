@@ -74,6 +74,75 @@ class TestClosingDeskDispatch(unittest.TestCase):
                 get("POS Opening Entry", "OPEN")
             self.assertNotIn("4200", str(caught.exception))
 
+    def test_client_get_closing_masks_reconciliation_and_error_only_for_blind_reader(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+
+        stored = frappe._dict(doctype="POS Closing Entry", name="CLOSE", pos_profile="Till",
+            status="Failed", error_message="Expected 993750", payment_reconciliation=[{"expected_amount": 993750}])
+        closing = MagicMock()
+        closing.as_dict.return_value = stored
+        profile = frappe._dict(custom_blind_cash_count=0)
+        with (
+            patch.object(frappe, "get_doc", return_value=closing),
+            patch.object(frappe, "db", MagicMock()),
+            patch.object(frappe, "get_cached_doc", return_value=profile),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "get_roles", return_value=["Cashier"]),
+            patch("ury.ury_pos.till_controls._", side_effect=str),
+        ):
+            get = hooked_rpc("frappe.client.get")
+            self.assertEqual(get(stored.doctype, stored.name), stored)
+            profile.custom_blind_cash_count = 1
+            visible = get(stored.doctype, stored.name)
+            self.assertEqual(visible["status"], "Failed")
+            self.assertNotIn("payment_reconciliation", visible)
+            self.assertNotIn("993750", json.dumps(visible))
+            self.assertIn("manager", visible["error_message"].lower())
+            self.assertEqual(stored.payment_reconciliation[0]["expected_amount"], 993750)
+            closing.check_permission.assert_called()
+
+    def test_getdoc_opening_refuses_blind_reader_without_returning_balances_or_history(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from frappe.desk.form import load
+
+        stored = frappe._dict(doctype="POS Opening Entry", name="OPEN", pos_profile="Till",
+            balance_details=[{"opening_amount": 993750}])
+        response = frappe._dict(docs=[])
+        profile = frappe._dict(custom_blind_cash_count=0)
+
+        def native_getdoc(doctype, name):
+            response.docs.append(stored.copy())
+            response.docinfo = frappe._dict(doctype=doctype, name=name, versions=[{"data": "993750"}],
+                assignments=[{"description": "Opening amount 993750"}])
+            response._link_titles = {"note": "993750"}
+
+        with (
+            patch.object(load, "getdoc", side_effect=native_getdoc),
+            patch.object(frappe, "response", response),
+            patch.object(frappe, "get_cached_doc", return_value=profile),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "get_roles", return_value=["Cashier"]),
+            patch.object(frappe, "_", side_effect=str),
+            patch.object(frappe, "throw", side_effect=throw_coded),
+        ):
+            get = desk_method("getdoc")
+            get(stored.doctype, stored.name)
+            self.assertEqual(response.docs[0], stored)
+            self.assertIn("993750", response.docinfo.assignments[0]["description"])
+            response.clear()
+            response.docs = []
+            profile.custom_blind_cash_count = 1
+            with self.assertRaisesRegex(frappe.PermissionError, "CLOSE-DESK-READ-ONLY"):
+                get(stored.doctype, stored.name)
+            self.assertNotIn("993750", json.dumps(response))
+            self.assertEqual(stored.balance_details[0]["opening_amount"], 993750)
+
     def test_native_invoice_loader_refuses_blind_profile_before_query(self):
         try:
             import frappe
@@ -259,6 +328,12 @@ class TestClosingDeskDispatch(unittest.TestCase):
             self.assertEqual(response.docs[0]["name"], payload["name"])
 
     def test_sidebar_docinfo_applies_blind_policy_and_preserves_nonblind_history(self):
+        self.assert_sidebar_policy("POS Closing Entry")
+
+    def test_opening_sidebar_masks_versions_and_assignments_for_blind_reader(self):
+        self.assert_sidebar_policy("POS Opening Entry")
+
+    def assert_sidebar_policy(self, doctype):
         try:
             import frappe
         except ModuleNotFoundError:
@@ -266,7 +341,7 @@ class TestClosingDeskDispatch(unittest.TestCase):
         from frappe.desk.form import load
 
         profile = frappe._dict(custom_blind_cash_count=1)
-        doc = frappe._dict(doctype="POS Closing Entry", name="CLOSE-1", pos_profile="Till")
+        doc = frappe._dict(doctype=doctype, name="ENTRY-1", pos_profile="Till")
         response = frappe._dict()
         db = MagicMock()
         db.get_value.return_value = doc.pos_profile
