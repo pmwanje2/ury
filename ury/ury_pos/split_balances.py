@@ -1351,12 +1351,18 @@ def restore_split_balance(doc, snapshot):
     tax_rows_by_index = {}
     existing_tip, existing_base_tip = Decimal(0), Decimal(0)
     live_tip = next((row for row in native_taxes if row.get("custom_pos_charge_kind") == "Charged Tip"), None)
+    # Tender sync uses the configured Tips Payable account for the replacement row.
+    # Older snapshots recorded the same Actual charge without a charge-kind marker.
+    tip_account = live_tip.get("account_head") if live_tip else None
     running = _decimal(snapshot["header"].get("net_total"))
     base_running = _decimal(snapshot["header"].get("base_net_total"))
     rules = _saved_tax_pricing_rules(doc, snapshot)
     invalid_rules = set()
     for index, (data, rule) in enumerate(zip(snapshot["taxes"], rules, strict=True)):
-        if data.get("custom_pos_charge_kind") == "Charged Tip":
+        kind = data.get("custom_pos_charge_kind")
+        if kind == "Charged Tip" or (
+            not kind and tip_account and data.get("account_head") == tip_account and data.get("charge_type") == "Actual"
+        ):
             existing_tip += _decimal(data.get("tax_amount_after_discount_amount"))
             existing_base_tip += _decimal(data.get("base_tax_amount_after_discount_amount"))
             continue
