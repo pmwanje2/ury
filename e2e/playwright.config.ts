@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { defineConfig } from "@playwright/test";
 
 /**
  * Playwright config for the URY frontend SPAs (frontend/, pos/,
@@ -32,6 +32,10 @@ export default defineConfig({
   projects: [
     { name: "frontend", testMatch: "frontend.spec.ts" },
     { name: "pos", testMatch: ["pos.spec.ts", "pos-session.spec.ts"] },
+    { name: "pos-close-mobile", testMatch: "pos-close-mobile.spec.ts", use: {
+      launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH },
+      isMobile: true, hasTouch: true, reducedMotion: "reduce",
+    } },
     { name: "urypos", testMatch: "legacy-logout.spec.ts" },
     { name: "self-order", testMatch: "self-order.spec.ts" },
     { name: "mosaic", testMatch: "mosaic.spec.ts" },
