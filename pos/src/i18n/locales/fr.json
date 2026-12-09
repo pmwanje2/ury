@@ -942,6 +942,14 @@
     "session_opened_success": "Session PDV ouverte"
   },
   "pos_closing": {
+    "go_to_field": "Aller au champ",
+    "more_issues": "+{{count}} de plus",
+    "field_required": "Saisissez une valeur",
+    "close_other_solo_notice": "Clôture de la caisse de {{cashier}} · Motif d’audit obligatoire",
+    "close_other_reason_placeholder": "ex. : le caissier est parti sans clôturer ; tiroir compté avec l’auditeur de nuit",
+    "close_other_reason_hint": "Enregistré dans le journal d’audit avec votre nom et l’heure.",
+    "close_other_reason_required": "Saisissez un motif pour clôturer la caisse de {{cashier}}.",
+    "tip_amount_required": "Saisissez un montant (0 si aucun)",
     "existing_failed_title": "Échec de la consolidation de la clôture",
     "existing_queued_title": "Clôture en attente de consolidation",
     "existing_queued_body": "La consolidation est en cours. Actualisez pour vérifier son état.",

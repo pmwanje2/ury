@@ -525,6 +525,14 @@
     "failed_to_load": "تعذر تحميل نقطة البيع"
   },
   "pos_closing": {
+    "go_to_field": "الانتقال إلى الحقل",
+    "more_issues": "+{{count}} أخرى",
+    "field_required": "أدخل قيمة",
+    "close_other_solo_notice": "إغلاق صندوق {{cashier}} · سبب التدقيق مطلوب",
+    "close_other_reason_placeholder": "مثال: غادر أمين الصندوق دون إغلاق، وعُدّ الدرج مع المدقق الليلي",
+    "close_other_reason_hint": "يُحفظ في سجل التدقيق مع اسمك والوقت.",
+    "close_other_reason_required": "أدخل سببًا لإغلاق صندوق {{cashier}}.",
+    "tip_amount_required": "أدخل مبلغًا (0 إن لم يوجد)",
     "existing_failed_title": "فشل تجميع فواتير الإغلاق",
     "existing_queued_title": "الإغلاق في قائمة انتظار التجميع",
     "existing_queued_body": "جارٍ تجميع الفواتير. حدّث الحالة لمتابعة التقدم.",

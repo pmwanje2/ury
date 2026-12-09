@@ -518,6 +518,14 @@
     "failed_to_load": "Failed to load POS"
   },
   "pos_closing": {
+    "go_to_field": "Go to field",
+    "more_issues": "+{{count}} more",
+    "field_required": "Enter a value",
+    "close_other_solo_notice": "Closing {{cashier}}’s till · Audit reason required",
+    "close_other_reason_placeholder": "e.g. Cashier left without closing; drawer counted with the night auditor",
+    "close_other_reason_hint": "Saved to the audit log with your name and the time.",
+    "close_other_reason_required": "Enter a reason for closing {{cashier}}’s till.",
+    "tip_amount_required": "Enter an amount (0 if none)",
     "existing_failed_title": "Closing consolidation failed",
     "existing_queued_title": "Closing queued for consolidation",
     "existing_queued_body": "Consolidation is in progress. Refresh to check its status.",
