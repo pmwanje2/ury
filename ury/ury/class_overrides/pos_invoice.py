@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import time, timedelta
 from html import escape
 
 import frappe
@@ -145,6 +145,8 @@ class CustomPOSInvoice(POSInvoice):
 			self.ignore_pricing_rule = 1
 		try:
 			res = super().validate()
+			if frappe.get_meta("POS Invoice").has_field("custom_service_date"):
+				self._stamp_service_date()
 			if protected_rows:
 				self._restore_authorized_pricing_rows(protected_rows)
 			return res
@@ -153,6 +155,32 @@ class CustomPOSInvoice(POSInvoice):
 				self.ignore_pricing_rule = original_ignore
 			if temp_offline_spt:
 				self.set_posting_time = 0
+
+	def _profile_day_cutoff(self):
+		if frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
+			value = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
+			# MariaDB represents an explicit midnight cutoff as timedelta(0).
+			if value not in (None, ""):
+				return frappe.utils.get_time(value)
+		return None
+
+	def _stamp_service_date(self):
+		from ury.ury_pos.dayparts import resolve_outlet_local_datetime
+
+		before = self.get_doc_before_save()
+		if before and before.get("custom_service_date"):
+			self.custom_service_date = before.get("custom_service_date")
+			return
+
+		# before_validate has already validated the offline capture. For online
+		# invoices ERPNext has just finalized the posting date and time.
+		moment = (before and before.get("ury_offline_captured_at")) or getattr(
+			getattr(self, "flags", None), "_ury_validated_at", None
+		)
+		if not moment:
+			moment = f"{self.posting_date} {self.posting_time}"
+		local, _, _ = resolve_outlet_local_datetime(self.get("branch"), at=moment)
+		self.custom_service_date = business_day(local, self._profile_day_cutoff() or time(4))
 
 	def set_missing_item_details(self, for_validate=False):
 		if not (self.get("ignore_pricing_rule") and self.get("staff_discount_policy")
@@ -197,7 +225,7 @@ class CustomPOSInvoice(POSInvoice):
 		return result
 
 	def validate_pos_opening_entry(self):
-		from frappe.utils import get_datetime, get_time
+		from frappe.utils import get_datetime
 
 		has_late_marker = frappe.get_meta("POS Invoice").has_field("custom_late_after_audit")
 		if has_late_marker:
@@ -206,11 +234,7 @@ class CustomPOSInvoice(POSInvoice):
 		if not self.posting_date:
 			frappe.throw(_("POS-SHIFT-001: Posting date is required."))
 
-		start_time = None
-		if frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
-			start_time = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
-		# MariaDB can return midnight as timedelta(0).
-		cutoff = get_time(start_time) if start_time not in (None, "") else None
+		cutoff = self._profile_day_cutoff()
 		prop = profile_property(self.pos_profile)
 		hotel_date = hotel_business_date(prop)
 		if cutoff is None and not hotel_date:

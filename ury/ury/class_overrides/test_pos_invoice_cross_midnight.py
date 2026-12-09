@@ -12,6 +12,7 @@ from ury.ury.class_overrides.pos_invoice import CustomPOSInvoice
 
 class TestShiftWindow(unittest.TestCase):
 	def setUp(self):
+		self.enterContext(patch("ury.ury_pos.dayparts.get_system_timezone", return_value="UTC"))
 		self.invoice = object.__new__(CustomPOSInvoice)
 		self.invoice.pos_profile = "Bar"
 		self.invoice.posting_date = "2026-11-24"
@@ -47,7 +48,6 @@ class TestShiftWindow(unittest.TestCase):
 			patch("ury.ury.api.kitchen_ticket_history.protect_issued_bindings"),
 			patch.object(CustomPOSInvoice, "_snapshot_authorized_pricing_rows", return_value={}),
 			patch.object(POSInvoice, "validate"),
-			patch("ury.ury_pos.dayparts.get_system_timezone", return_value="UTC"),
 		):
 			self.invoice.validate()
 		return str(self.invoice.get("custom_service_date"))

@@ -53,6 +53,7 @@ class Refused(Exception):
 
 def _make_frappe():
     framework = MagicMock()
+    framework.get_meta.return_value.has_field.side_effect = lambda field: field != "custom_service_date"
     framework.ValidationError = Refused
     framework.PermissionError = type("PermissionError", (Exception,), {})
     framework._ = lambda msg, *args: msg
