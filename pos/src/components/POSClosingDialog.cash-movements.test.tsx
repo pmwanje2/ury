@@ -180,7 +180,9 @@ describe('POSClosingDialog cash movements expected & difference', () => {
     fireEvent.change(closingInput, { target: { value: '40000' } });
     const reasonInput = screen.getByLabelText(/pos_closing\.over_short_reason_label/i);
     expect(reasonInput).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'pos_closing.submit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'pos_closing.submit' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'pos_closing.submit' }));
+    expect(reasonInput).toHaveFocus();
 
     fireEvent.change(reasonInput, { target: { value: 'Dropped note behind counter' } });
     expect(screen.getByRole('button', { name: 'pos_closing.submit' })).not.toBeDisabled();
