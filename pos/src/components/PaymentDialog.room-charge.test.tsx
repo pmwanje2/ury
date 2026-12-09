@@ -516,7 +516,8 @@ it.each(["default tender", "split tender"])("can check package eligibility on a 
   enterRoom("106");
   fireEvent.click(screen.getByRole("button", { name: "Find room" }));
   expect(await screen.findByRole("button", { name: "Apply B&B" })).toBeVisible();
-  expect(call.get).toHaveBeenCalledWith("ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "106" });
+  expect(call.get).toHaveBeenCalledWith("ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "106",
+    room_charge_amount: kind === "default tender" ? 100 : 60 });
 });
 
 it("uses the same No Post flag for the shared-room picker and selected guest", async () => {

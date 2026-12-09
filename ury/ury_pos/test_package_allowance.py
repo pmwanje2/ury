@@ -140,6 +140,16 @@ class TestHotelSettlement(unittest.TestCase):
                 self.assertEqual(result["package"]["status"], "unavailable")
                 self.assertEqual((result["covered_amount"], result["balance_due"]), (0, 38000))
 
+    def test_quote_validation_keeps_room_but_permission_errors_propagate(self):
+        self.f.ValidationError = ValueError
+        self.quote.side_effect = ValueError("Stay is ineligible for a package")
+        result = self.context()
+        self.assertTrue(result["posting_allowed"])
+        self.assertEqual((result["package"]["status"], result["covered_amount"]), ("unavailable", 0))
+        self.quote.side_effect = PermissionError("Staff access required")
+        with self.assertRaises(PermissionError):
+            self.context()
+
     def test_context_verifies_proposed_room_split(self):
         self.doc.docstatus = 0
         self.doc.grand_total = 100

@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import math
 from decimal import Decimal, InvalidOperation
 
 try:
@@ -75,10 +76,18 @@ def _allowance_quote(doc, reservation=None):
         return None, {}
     if reservation and stay != reservation:
         frappe.throw(_("Select a checked-in guest room."))
-    quote = _resolve_verifier(PREVIEW)(
-        reservation=stay, business_date=str(day), company=doc.company, outlet=doc.pos_profile
-    )
+    preview_stay = _resolve_verifier(PREVIEW)
+    try:
+        quote = preview_stay(reservation=stay, business_date=str(day), company=doc.company, outlet=doc.pos_profile)
+    except frappe.ValidationError:
+        # The hotel verified posting separately. A rejected entitlement can
+        # disable the package while the guest still pays by Room Charge.
+        if reservation:
+            return stay, {"status": "unavailable"}
+        raise
     if (ref and not quote.get("meal_plan")) or (quote.get("meal_plan") and quote.get("currency") != doc.currency):
+        if reservation:
+            return stay, {"status": "unavailable"}
         frappe.throw(_("No eligible package allowance in the check currency."))
     return stay, quote
 
@@ -88,10 +97,24 @@ def allowance_balance(doc):
     return stay, quote.get("remaining_allowance", 0)
 
 
-def _lookup(invoice, room, *, verify_total):
+def _proposed_amount(value, default):
     import frappe
+
+    if value is None:
+        return default
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        amount = -1
+    if not math.isfinite(amount) or amount < 0:
+        frappe.throw(_("Enter a valid payment amount."))
+    return amount
+
+
+def _open_check(invoice):
+    import frappe
+
     from ury.ury_pos.api import _authorize_pos_profile_access
-    from ury.ury_pos.room_charge import _resolve_verifier
 
     doc = frappe.get_doc("POS Invoice", invoice)
     doc.check_permission("read")
@@ -99,23 +122,51 @@ def _lookup(invoice, room, *, verify_total):
     _authorize_pos_profile_access(profile)
     if doc.docstatus or doc.get("is_return"):
         frappe.throw(_("Select an open sale for Package Allowance."))
+    return doc, profile
+
+
+def _room_match(profile, room, *, amount=None, currency=None, reservation=None):
+    import frappe
+
+    from ury.ury_pos.room_charge import _resolve_verifier
+
     room = room.strip()
     params = {"pos_profile": profile.name, "room": room}
-    verifier = _resolve_verifier(profile.custom_room_lookup_method, room_number=room)
-    if verify_total:
-        # Legacy lookups accept just the room. Rich verifiers enforce the credit
-        # limit for the largest room tender this invoice can post.
+    surname = amount is not None and not reservation and len(room) >= 2 and all(
+        char.isalpha() or char in " '-" for char in room
+    )
+    verifier = _resolve_verifier(profile.custom_room_lookup_method, room_number="" if surname else room)
+    if amount is not None:
         parameters = inspect.signature(verifier).parameters
         accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
-        credit = {"amount": doc.get("rounded_total") or doc.grand_total, "currency": doc.currency}
+        if reservation and (accepts_kwargs or "reservation" in parameters):
+            params = {"pos_profile": profile.name, "reservation": reservation}
+            if "room" in parameters:
+                params["room"] = room
+        elif surname and (accepts_kwargs or "surname" in parameters):
+            params = {"pos_profile": profile.name, "surname": room}
+        credit = {"amount": amount, "currency": currency}
         params.update({k: v for k, v in credit.items() if accepts_kwargs or k in parameters})
     match = verifier(**params)
-    if verify_total and isinstance(match, dict) and not match.get("room_number"):
+    if amount is not None and isinstance(match, dict) and isinstance(match.get("matches"), list) and match["matches"]:
+        candidates = match["matches"]
+        if reservation:
+            candidates = [row for row in candidates if row.get("reservation") == reservation]
+        if len(candidates) == 1:
+            match = candidates[0]
+        elif len(candidates) > 1 and not reservation:
+            return {"matches": candidates, "posting_allowed": False}
+        else:
+            frappe.throw(_("Select a checked-in guest room."))
+    if reservation and (not isinstance(match, dict) or match.get("reservation") != reservation
+                        or match.get("room_number") != room):
+        frappe.throw(_("Select a checked-in guest room."))
+    if amount is not None and isinstance(match, dict) and not match.get("room_number"):
         if match.get("ok") is False or match.get("posting_allowed") is False or match.get("no_post"):
             match = {**match, "room_number": room, "posting_allowed": False}
     if not isinstance(match, dict) or not match.get("room_number"):
         frappe.throw(_("Select a checked-in guest room."))
-    return doc, profile, match
+    return match
 
 
 def _price(doc, profile, mode, match):
@@ -143,7 +194,8 @@ def _price(doc, profile, mode, match):
 def preview(invoice, room):
     import frappe
 
-    doc, profile, match = _lookup(invoice, room, verify_total=False)
+    doc, profile = _open_check(invoice)
+    match = _room_match(profile, room)
     if match.get("ok") is False:
         frappe.throw(_("Select a checked-in guest room."))
     if match.get("no_post") or (match.get("posting_allowed") is False and not match.get("override_required")):
@@ -168,15 +220,21 @@ def _line_reasons(doc):
     return lines if isinstance(lines, list) else []
 
 
-def room_context(invoice, room):
-    doc, profile, match = _lookup(invoice, room, verify_total=True)
+def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=None):
+    doc, profile = _open_check(invoice)
     total = doc.get("rounded_total") or doc.grand_total
+    saved_tip = doc.get("custom_charged_tip") or 0
+    meal_total = total - saved_tip
+    proposed_tip = _proposed_amount(tip, saved_tip)
+    verified_amount = _proposed_amount(room_charge_amount, total)
+    match = _room_match(profile, room, amount=verified_amount, currency=doc.currency, reservation=reservation)
+    if "room_number" not in match:
+        return match
     received = sum(
         row.get("amount") or 0 for row in doc.get("payments") or []
         if str(row.get("custom_tender_received")) == "1"
     )
-    outstanding = max(0, total - received)
-    tip = doc.get("custom_charged_tip") or 0
+    outstanding = max(0, meal_total + proposed_tip - received)
     no_post = str(match.get("no_post") or "").strip().lower() not in ("", "0", "false", "no")
     override = match.get("override_required") not in (None, "", 0, "0", False)
     allowed = (
@@ -201,7 +259,7 @@ def room_context(invoice, room):
             else:
                 status = "available" if remaining > 0 else "used"
         if status == "available":
-            covered = max(0, min(doc.get("custom_package_allowance_applied") or 0, doc.grand_total, total - tip, outstanding))
+            covered = max(0, min(doc.get("custom_package_allowance_applied") or 0, doc.grand_total, meal_total, outstanding))
         lines = _line_reasons(doc)
     return {
         **{key: match[key] for key in ("currency", "charge_amount", "available", "reason", "reason_code") if key in match},
@@ -211,8 +269,8 @@ def room_context(invoice, room):
         "credit_limit": match.get("credit_limit", match.get("limit")) or 0, "balance": match.get("balance") or 0,
         "package": {"label": quote.get("meal_plan") or "", "status": status, "remaining_today": remaining,
                     "currency": doc.currency, "valid_until": quote.get("valid_until"), "valid_from": quote.get("valid_from")},
-        "lines": lines, "covered_amount": covered, "balance_due": outstanding - covered, "tip_excluded": tip,
-        "verified_amount": total,
+        "lines": lines, "covered_amount": covered, "balance_due": outstanding - covered, "tip_excluded": proposed_tip,
+        "verified_amount": verified_amount,
     }
 
 

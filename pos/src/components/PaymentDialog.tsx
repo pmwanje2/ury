@@ -717,7 +717,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   const roomChargeAmount = newPayments.some(isRoomTender)
     ? roundToCurrency(combinedPayments.filter(isRoomTender).reduce((sum, row) => sum + row.amount, 0), currencyCode)
     : 0;
-  const roomAmountVerified = activeAllowance && checkedRoomAmount != null
+  const roomAmountVerified = activeAllowance && roomCheck?.ok && checkedRoomAmount != null
     ? roomChargeAmount <= checkedRoomAmount : checkedRoomAmount === roomChargeAmount;
   const roomMatchActive = !!roomCheck && roomCheck.room === roomNumber.trim() && roomAmountVerified
     && (!activeAllowance || !roomCheck.reservation || roomCheck.reservation === activeAllowance.reservation);
@@ -988,19 +988,31 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     }
   };
 
-  const checkAllowance = async () => {
+  const checkAllowance = async (room = roomNumber.trim(), reservation = activeAllowance?.reservation) => {
     setCheckingAllowance(true);
     setRoomCheck(null);
     setRoomApproval(null);
-    setPaymentInputs(prev => ({ ...prev, 'Package Allowance': '' }));
+    setRoomMatches([]);
     setAllowance(null);
     setAllowanceError('');
     try {
-      const { message } = await call.get<{message: AllowanceQuote}>('ury.ury_pos.api.room_context',
-        { invoice, room: roomNumber.trim() });
+      const proposed = roomChargeAmount || (tipAmount !== existingTip ? amountDue : undefined);
+      const { message } = await call.get<{message: AllowanceQuote | { matches: RoomMatchCandidate[] }}>(
+        'ury.ury_pos.api.room_context', {
+          invoice, room,
+          ...(reservation ? { reservation } : {}),
+          ...(proposed !== undefined ? { room_charge_amount: proposed } : {}),
+          ...tipFields,
+        });
+      if ('matches' in message) {
+        setRoomMatches(message.matches);
+        return;
+      }
+      const verifiedRoom = message.room_number || room;
+      setRoomNumber(verifiedRoom);
       setCheckedRoomAmount(message.verified_amount ?? message.covered_amount + message.balance_due);
-      applyRoomCandidate({ ...message, limit: message.credit_limit }, roomNumber.trim());
-      setAllowance({ ...message, key: allowanceKey });
+      applyRoomCandidate({ ...message, limit: message.credit_limit }, verifiedRoom);
+      setAllowance({ ...message, key: JSON.stringify([invoice, posProfile, verifiedRoom]) });
     } catch (err) {
       setAllowanceError(packageError(cashierError(err, t('payment.no_allowance'))));
     } finally {
@@ -1009,6 +1021,19 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   };
 
   const allowanceOffline = navigator.onLine === false || linkDown || policy.status === 'offline' || localInvoice;
+  // A verified ceiling covers smaller tenders. A credit refusal is specific to
+  // its amount, so ask the hotel again after the cashier finishes editing it.
+  useEffect(() => {
+    if (!activeAllowance || !roomCheck || roomCheck.noPost || allowanceOffline || checkingAllowance
+        || roomAmountVerified || roomChargeAmount <= 0 || !(roomCheck.ok || roomCheck.overrideRequired)) return;
+    const timer = window.setTimeout(() => { void checkAllowance(); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeAllowance, roomCheck, roomAmountVerified, roomChargeAmount, allowanceOffline, checkingAllowance, tipAmount]);
+
+  const manualTenderTotal = newPayments.filter(row => row.mode_of_payment !== 'Package Allowance'
+    && row.mode_of_payment !== autoFilledDefaultRef.current).reduce((sum, row) => sum + row.amount, 0);
+  const applicableCoverage = Math.max(0, Math.min(activeAllowance?.covered_amount || 0,
+    roundToCurrency(balanceDue - manualTenderTotal, currencyCode)));
   const packageStatus = activeAllowance && (activeAllowance.posting_allowed === false || isNoPostFlag(activeAllowance.no_post))
     ? 'blocked' : activeAllowance?.package.status;
   const statusColor = packageStatus === 'blocked' ? 'bg-red-100 text-red-800'
@@ -1666,6 +1691,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                       setAllowance(null);
                       setAllowanceError('');
                       setRoomCheck(null);
+                      setRoomMatches([]);
                       setPaymentInputs(prev => ({ ...prev, 'Package Allowance': '' }));
                     }}
                     className="w-full"
@@ -1677,7 +1703,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={allowanceEnabled ? checkAllowance : handleCheckRoom}
+                      onClick={allowanceEnabled ? () => checkAllowance() : handleCheckRoom}
                       disabled={tenderBlocked || isProcessing || checkingRoom || checkingAllowance || (allowanceOffline && allowanceEnabled) || !roomNumber.trim()}
                     >
                       {checkingRoom || checkingAllowance ? t('payment.checking_room') : t(allowanceEnabled ? 'payment.find_room' : 'payment.check_room')}
@@ -1697,21 +1723,21 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                   {packageStatus === 'available' && activeAllowance.covered_amount > 0 && <>
                     <p className="rounded border border-green-200 bg-green-50 p-3">
                       {t('payment.bb_summary', {
-                        covered: formatMoney(activeAllowance.covered_amount),
-                        balance: formatMoney(Math.max(0, balanceDue - activeAllowance.covered_amount)),
+                        covered: formatMoney(allowanceAmount || applicableCoverage),
+                        balance: formatMoney(Math.max(0, balanceDue - (allowanceAmount || applicableCoverage))),
                       })}
                     </p>
-                    <Button type="button" disabled={tenderBlocked || isProcessing || allowanceOffline || allowanceAmount > 0 || activeAllowance.covered_amount > balanceDue}
+                    <Button type="button" disabled={tenderBlocked || isProcessing || allowanceOffline || allowanceAmount > 0 || applicableCoverage <= 0}
                       onClick={() => {
                         clearAutoFilledDefaultIfOther('Package Allowance');
-                        setPaymentInputs(prev => ({ ...prev, 'Package Allowance': String(activeAllowance.covered_amount) }));
+                        setPaymentInputs(prev => ({ ...prev, 'Package Allowance': String(applicableCoverage) }));
                       }}>{t('payment.bb_apply')}</Button>
                   </>}
-                  {allowanceAmount > 0 && <Button type="button" variant="outline" disabled={isProcessing}
-                    onClick={() => setPaymentInputs(prev => ({ ...prev, 'Package Allowance': '' }))}>
-                    {t('payment.remove_allowance')}
-                  </Button>}
                 </div>}
+                {allowanceAmount > 0 && <Button type="button" variant="outline" disabled={isProcessing || checkingAllowance}
+                  onClick={() => setPaymentInputs(prev => ({ ...prev, 'Package Allowance': '' }))}>
+                  {t('payment.remove_allowance')}
+                </Button>}
                 {roomLookupMethod && roomMatches.length > 1 && (
                   <div className="space-y-1.5" data-testid="room-match-picker">
                     <p className="text-xs font-medium text-amber-800">{t('payment.room_pick_guest')}</p>
@@ -1728,7 +1754,8 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                           onClick={() => {
                             const chosenRoom = candidate.room_number || roomNumber.trim();
                             setRoomNumber(chosenRoom);
-                            applyRoomCandidate(candidate, chosenRoom);
+                            if (allowanceEnabled) void checkAllowance(chosenRoom, candidate.reservation);
+                            else applyRoomCandidate(candidate, chosenRoom);
                           }}
                         >
                           <span>

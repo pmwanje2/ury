@@ -1233,10 +1233,10 @@ def _profile_business_date_meta(profile_name):
 
 
 @frappe.whitelist()
-def room_context(invoice: str, room: str):
+def room_context(invoice: str, room: str, room_charge_amount=None, tip=None, reservation: str | None = None):
     from ury.ury_pos.package_allowance import room_context as get_context
 
-    return get_context(invoice, room)
+    return get_context(invoice, room, room_charge_amount=room_charge_amount, tip=tip, reservation=reservation)
 
 
 @frappe.whitelist()
