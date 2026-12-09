@@ -415,6 +415,14 @@ class TestExistingClosingRecovery(LoadedSlice2):
     def retry(self):
         return self.tc.retry_till_close(self.opening)
 
+    def test_retry_authority_on_closed_opening_depends_on_closing_docstatus(self):
+        self.store.openings[self.opening].status = "Closed"
+        for docstatus, allowed in ((1, False), (2, True)):
+            with self.subTest(docstatus=docstatus):
+                self.closing.docstatus = docstatus
+                status = self.tc.get_till_close_status(self.opening, pos_closing_entry=self.closing.name)
+                self.assertIs(status["existing_closing"]["can_retry"], allowed)
+
     def test_failed_preview(self):
         data = self.preview()
         self.assertEqual(data["counted"], [dict(mode_of_payment="Cash", closing_amount=321)])

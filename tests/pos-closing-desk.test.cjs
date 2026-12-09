@@ -26,7 +26,7 @@ test('background failure refreshes masked status and detaches when Desk hides th
         displayed.push(frm.doc.error_message);
     });
     const frappe = {
-        realtime, ui: {form: {on: (_, h) => { handlers = h; }}},
+        realtime, ui: {form: {get_event_handler_list: () => [], on: (_, h) => { handlers = h; }}},
         user: {has_role: () => false},
         msgprint: value => displayed.push(value), show_alert: value => displayed.push(value),
         call: async options => {
@@ -71,7 +71,7 @@ for (const canRetry of [false, true]) {
         };
         let handlers;
         const frappe = {
-            realtime: {on() {}, off() {}}, ui: {form: {on: (_, h) => { handlers = h; }}},
+            realtime: {on() {}, off() {}}, ui: {form: {get_event_handler_list: () => [], on: (_, h) => { handlers = h; }}},
             user: {has_role: () => false},
             call(options) { calls.push(options); },
         };
@@ -98,9 +98,53 @@ test('a blind Desk draft disables editing and saving on refresh', () => {
         set_read_only() { readOnly = true; }, disable_save() { saveDisabled = true; },
         remove_custom_button() {},
     };
-    const frappe = {realtime: {on() {}}, ui: {form: {on: (_, h) => { handlers = h; }}}};
+    const frappe = {realtime: {on() {}}, ui: {form: {get_event_handler_list: () => [], on: (_, h) => { handlers = h; }}}};
     vm.runInNewContext(readFileSync(resolve(__dirname, '../ury/public/js/pos_closing_entry.js'), 'utf8'),
         {frappe, __: text => text});
     handlers.refresh(frm);
     assert.ok(readOnly && saveDisabled);
 });
+
+for (const blind of [true, false]) {
+    test(`new Desk opening selection waits for financial-read authority (blind=${blind})`, async () => {
+        let resolvePolicy;
+        const reads = [];
+        const fields = ['pos_invoices', 'sales_invoices', 'payment_reconciliation', 'taxes'];
+        const doc = {__islocal: 1, pos_opening_entry: 'OPEN', pos_profile: 'Till'};
+        for (const field of fields) doc[field] = [{amount: 4200}];
+        let readOnly = false, saveDisabled = false;
+        const frm = {
+            doc, is_new: () => true,
+            clear_table(field) { doc[field] = []; }, refresh_field() {},
+            set_read_only() { readOnly = true; }, disable_save() { saveDisabled = true; },
+        };
+        const events = {pos_opening_entry: [() => reads.push('opening balances', 'invoice payments')]};
+        const form = {
+            get_event_handler_list: (_, event) => events[event] ||= [],
+            on(_, handlers) {
+                for (const [event, fn] of Object.entries(handlers)) (events[event] ||= []).push(fn);
+            },
+        };
+        const frappe = {ui: {form}, call(options) {
+            assert.equal(options.method, 'ury.ury.class_overrides.pos_closing_entry.is_new_closing_read_only');
+            assert.equal(options.args.pos_opening_entry, 'OPEN');
+            return new Promise(resolve => {
+                resolvePolicy = () => {
+                    options.callback?.({message: blind});
+                    resolve({message: blind});
+                };
+            });
+        }};
+        vm.runInNewContext(readFileSync(resolve(__dirname, '../ury/public/js/pos_closing_entry.js'), 'utf8'),
+            {frappe, __: text => text});
+        const pending = events.pos_opening_entry.map(fn => fn(frm));
+        assert.deepEqual(reads, []);
+        resolvePolicy();
+        await Promise.all(pending);
+        assert.deepEqual(reads, blind ? [] : ['opening balances', 'invoice payments']);
+        if (blind) {
+            for (const field of fields) assert.equal(doc[field].length, 0);
+            assert.ok(readOnly && saveDisabled);
+        }
+    });
+}

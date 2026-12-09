@@ -6,10 +6,18 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 
+def throw_coded(message, exception):
+    raise exception(message)
+
+
 def desk_method(name):
+    method = "frappe.desk.form.save.savedocs" if name == "savedocs" else "frappe.desk.form.load." + name
+    return hooked_rpc(method)
+
+
+def hooked_rpc(method):
     from ury.hooks import override_whitelisted_methods
 
-    method = "frappe.desk.form.save.savedocs" if name == "savedocs" else "frappe.desk.form.load." + name
     module, fn = override_whitelisted_methods.get(method, method).rsplit(".", 1)
     return getattr(import_module(module), fn)
 
@@ -39,6 +47,62 @@ class TestClosingDeskDispatch(unittest.TestCase):
                 run_doc_method("retry", dt="POS Closing Entry", dn="fixture-closing")
         doc.run_method.assert_not_called()
         self.assertEqual(response.docs, [])
+
+    def test_opening_balance_rpc_obeys_actual_opening_profile(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+
+        opening = MagicMock()
+        opening.as_dict.return_value = frappe._dict(doctype="POS Opening Entry", name="OPEN",
+            pos_profile="Till", balance_details=[{"opening_amount": 4200}])
+        profile = frappe._dict(custom_blind_cash_count=0)
+        with (
+            patch.object(frappe, "get_doc", return_value=opening),
+            patch.object(frappe, "get_cached_doc", return_value=profile),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "get_roles", return_value=["Cashier"]),
+            patch.object(frappe, "_", side_effect=str),
+            patch.object(frappe, "throw", side_effect=throw_coded),
+        ):
+            get = hooked_rpc("frappe.client.get")
+            self.assertEqual(get("POS Opening Entry", "OPEN")["balance_details"], [{"opening_amount": 4200}])
+            opening.check_permission.assert_called()
+            profile.custom_blind_cash_count = 1
+            with self.assertRaisesRegex(frappe.PermissionError, "CLOSE-DESK-READ-ONLY") as caught:
+                get("POS Opening Entry", "OPEN")
+            self.assertNotIn("4200", str(caught.exception))
+
+    def test_native_invoice_loader_refuses_blind_profile_before_query(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from erpnext.accounts.doctype.pos_closing_entry import pos_closing_entry as native
+
+        profile = frappe._dict(custom_blind_cash_count=0)
+        with (
+            patch.object(frappe, "has_permission", return_value=True),
+            patch.object(frappe, "db", MagicMock()),
+            patch.object(frappe, "get_cached_doc", return_value=profile),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "get_roles", return_value=["Cashier"]),
+            patch.object(frappe, "_", side_effect=str),
+            patch.object(frappe, "throw", side_effect=throw_coded),
+            patch.object(native, "get_session_invoices", return_value=[]) as query,
+            patch.object(native, "get_payments", return_value=[{"amount": 4200}]),
+            patch.object(native, "get_taxes", return_value=[]),
+        ):
+            get = hooked_rpc(native.__name__ + ".get_invoices")
+            args = ("2026-01-01", "2026-01-02", "Till", "cashier")
+            self.assertEqual(get(*args)["payments"], [{"amount": 4200}])
+            query.reset_mock()
+            profile.custom_blind_cash_count = 1
+            with self.assertRaisesRegex(frappe.PermissionError, "CLOSE-DESK-READ-ONLY") as caught:
+                get(*args)
+            query.assert_not_called()
+            self.assertNotIn("4200", str(caught.exception))
 
     def test_initial_getdoc_masks_blind_failure_without_writing_the_closing(self):
         self.assert_masked_getdoc(2, "Failed")
