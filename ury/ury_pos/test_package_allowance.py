@@ -109,6 +109,36 @@ class TestHotelSettlement(unittest.TestCase):
     def test_room_context_without_line_reasons(self):
         self.assertEqual(self.context()["lines"], [])
 
+    def test_context_only_covers_the_unpaid_meal_when_a_tip_is_added(self):
+        self.doc.docstatus = 0
+        self.doc.grand_total = 100
+        self.doc.custom_package_allowance_applied = 100
+        for paid, unpaid_meal in [(100, 0), (80, 20)]:
+            with self.subTest(paid=paid):
+                self.doc.payments = [Record(mode_of_payment="Card", amount=paid, custom_tender_received=1)]
+                result = self.api.room_context(self.doc.name, "101", tip=10)
+                self.assertEqual((result["covered_amount"], result["balance_due"], result["tip_excluded"]),
+                                 (unpaid_meal, 10, 10))
+
+    def test_context_keeps_verified_room_when_package_business_date_rolls(self):
+        self.date.return_value = "2026-12-06"
+        result = self.context()
+        self.assertTrue(result["posting_allowed"])
+        self.assertEqual((result["room_number"], result["reservation"]), ("101", "Stay"))
+        self.assertEqual(result["package"]["status"], "unavailable")
+        self.assertEqual((result["covered_amount"], result["balance_due"]), (0, 38000))
+        self.quote.assert_not_called()
+
+    def test_context_default_credit_amount_includes_revised_tip(self):
+        self.doc.docstatus = 0
+        for saved_tip in (0, 5):
+            with self.subTest(saved_tip=saved_tip):
+                self.doc.grand_total = 100 + saved_tip
+                self.doc.custom_charged_tip = saved_tip
+                result = self.api.room_context(self.doc.name, "101", tip=10)
+                self.match.assert_called_with(pos_profile="Till", room="101", amount=110, currency="UGX")
+                self.assertEqual(result["verified_amount"], 110)
+
     def test_context_checks_credit_before_pricing(self):
         self.match.return_value.update(posting_allowed=False, override_required=True)
         result = self.context()
