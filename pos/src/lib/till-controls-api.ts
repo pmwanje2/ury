@@ -106,7 +106,7 @@ export interface ClosedTillRow {
   no_sale_count?: number;
 }
 
-export type ExistingTillClosingStatus = 'Queued' | 'Failed' | 'Submitted';
+export type ExistingTillClosingStatus = 'Queued' | 'Failed' | 'Submitted' | 'Cancelled';
 
 export interface ExistingTillClosing {
   name: string;
@@ -136,11 +136,11 @@ export async function getTillCloseStatus(posOpeningEntry: string): Promise<TillC
   return res.message;
 }
 
-export async function retryTillClose(posOpeningEntry: string): Promise<TillCloseStatus> {
+export async function retryTillClose(posOpeningEntry: string, posClosingEntry: string): Promise<TillCloseStatus> {
   return withEmptyOutbox(async () => {
     await assertOfflineActionAllowed('till close');
     const res = await call.post<{message: TillCloseStatus}>('ury.ury_pos.till_controls.retry_till_close',
-      {pos_opening_entry: posOpeningEntry});
+      {pos_opening_entry: posOpeningEntry, pos_closing_entry: posClosingEntry});
     return res.message;
   });
 }

@@ -39,6 +39,31 @@
         });
     }
 
+    function setDeskReadOnly(frm) {
+        frm.set_read_only();
+        frm.disable_save();
+    }
+
+    function applyDeskAccess(frm) {
+        const doc = frm.doc;
+        if (doc.__onload?.ury_blind_close_read_only) {
+            setDeskReadOnly(frm);
+        } else if (doc.__islocal && doc.pos_profile) {
+            // New local drafts have no server onload data until their first save.
+            const profile = doc.pos_profile;
+            const lockCurrent = () => {
+                if (frm.doc === doc && doc.pos_profile === profile) setDeskReadOnly(frm);
+            };
+            return frappe.call({
+                method: 'ury.ury.class_overrides.pos_closing_entry.is_new_closing_read_only',
+                type: 'GET',
+                args: {pos_profile: profile},
+                callback: ({message}) => { if (message) lockCurrent(); },
+                error: lockCurrent,
+            });
+        }
+    }
+
     function attach(frm) {
         let active = subscriptions.get(frm);
         if (active && active.name === frm.doc.name) return active;
@@ -62,7 +87,9 @@
             attach(frm);
         },
         on_hide: detach,
+        pos_profile: applyDeskAccess,
         refresh(frm) {
+            applyDeskAccess(frm);
             updateRetryButton(frm, attach(frm));
             if (frm.doc.docstatus !== 1) return;
             const canPushTips =

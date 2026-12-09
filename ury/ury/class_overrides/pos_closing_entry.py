@@ -1,3 +1,4 @@
+import json
 from itertools import groupby
 
 import frappe
@@ -7,6 +8,28 @@ from frappe.utils import getdate
 
 
 class CustomPOSClosingEntry(POSClosingEntry):
+	def _check_desk_write(self):
+		# Frappe excludes flags when constructing a Document from client JSON.
+		if not self.flags.get("ury_controlled_close"):
+			_refuse_blind_desk_write(self)
+
+	def save(self, *args, **kwargs):
+		self._check_desk_write()
+		return super().save(*args, **kwargs)
+
+	def insert(self, *args, **kwargs):
+		self._check_desk_write()
+		return super().insert(*args, **kwargs)
+
+	def before_discard(self):
+		self._check_desk_write()
+
+	def before_rename(self, old, new, merge=False):
+		self._check_desk_write()
+
+	def on_trash(self):
+		self._check_desk_write()
+
 	def load_doc_before_save(self, *, raise_exception=False):
 		# Desk's run_doc_method checks the timestamp before calling retry. The
 		# parent implementation takes a closing row lock during that check.
@@ -113,15 +136,34 @@ _BLIND_DESK_FIELDS = (
 )
 
 
-def _blind_desk_closing(doc):
+def _profile_masks_closing(profile):
 	from ury.ury_pos.till_controls import _is_blind_masked_for_user
 
-	return _is_blind_masked_for_user(frappe.get_cached_doc("POS Profile", doc.pos_profile))
+	return bool(profile and _is_blind_masked_for_user(frappe.get_cached_doc("POS Profile", profile)))
 
 
-def _mask_desk_docinfo():
-	info = frappe.response.get("docinfo")
+def _blind_desk_closing(doc):
+	if _profile_masks_closing(doc.get("pos_profile")):
+		return True
+	# A Desk save can change or omit the profile on its incoming document.
+	for doctype, field in (("POS Closing Entry", "name"), ("POS Opening Entry", "pos_opening_entry")):
+		if doc.get(field) and _profile_masks_closing(frappe.db.get_value(doctype, doc.get(field), "pos_profile")):
+			return True
+	return False
+
+
+def _refuse_blind_desk_write(doc):
+	from ury.brand import coded_message
+
+	if _blind_desk_closing(doc):
+		frappe.throw(coded_message("CLOSE-DESK-READ-ONLY",
+			frappe._("This closing is read-only in Desk. Use Close POS to record the count.")), frappe.PermissionError)
+
+
+def _mask_desk_docinfo(info):
 	if info:
+		for assignment in info.get("assignments") or []:
+			assignment.pop("description", None)
 		for key in (
 			"versions", "comments", "assignment_logs", "attachment_logs", "info_logs",
 			"like_logs", "workflow_logs", "communications", "automated_messages",
@@ -129,7 +171,6 @@ def _mask_desk_docinfo():
 		):
 			if key in info:
 				info[key] = []
-	frappe.response.pop("_link_titles", None)
 
 
 @frappe.whitelist()
@@ -145,28 +186,74 @@ def get_desk_docinfo(doc=None, doctype: str | None = None, name: str | int | Non
 	# Resolve access and masking before collecting any sidebar history.
 	stored = frappe.get_lazy_doc("POS Closing Entry", name, check_permission=True)
 	blind = _blind_desk_closing(stored)
-	result = get_docinfo(stored)
-	if blind:
-		_mask_desk_docinfo()
-	return result
+	try:
+		return get_docinfo(stored)
+	finally:
+		if blind:
+			_mask_desk_docinfo(frappe.response.get("docinfo"))
+			frappe.response.pop("_link_titles", None)
+
+
+def _mask_desk_closing_response():
+	from ury.ury_pos.till_controls import _blind_safe_close_error
+
+	response = frappe.response
+	# Keep raw financial data off the wire if resolving the mask itself fails.
+	docs = response.pop("docs", None)
+	info = response.pop("docinfo", None)
+	titles = response.pop("_link_titles", None)
+	blind = False
+	for index, doc in enumerate(docs or []):
+		if doc.get("doctype") == "POS Closing Entry" and _blind_desk_closing(doc):
+			masked = {key: doc.get(key) for key in _BLIND_DESK_FIELDS}
+			masked["error_message"] = _blind_safe_close_error(doc.get("error_message"), blind=True)
+			masked["__onload"] = {"ury_blind_close_read_only": True}
+			docs[index] = masked
+			blind = True
+
+	# send_updated_docs builds docinfo before appending the document.
+	if not blind and info and info.get("doctype") == "POS Closing Entry":
+		blind = _blind_desk_closing(info)
+	if info is not None:
+		if blind:
+			_mask_desk_docinfo(info)
+		response["docinfo"] = info
+	if docs is not None:
+		response["docs"] = docs
+	if not blind and titles is not None:
+		response["_link_titles"] = titles
+
+
+@frappe.whitelist(methods=["GET"])
+def is_new_closing_read_only(pos_profile: str) -> bool:
+	draft = frappe.get_doc({"doctype": "POS Closing Entry", "pos_profile": pos_profile})
+	draft.check_permission("create")
+	return _profile_masks_closing(pos_profile)
 
 
 @frappe.whitelist()
 def get_desk_document(doctype: str, name: str | int):
 	from frappe.desk.form.load import getdoc
 
-	result = getdoc(doctype, name)
-	if doctype.casefold() != "pos closing entry" or result == [] or not frappe.response.get("docs"):
-		return result
+	if doctype.casefold() != "pos closing entry":
+		return getdoc(doctype, name)
+	try:
+		return getdoc(doctype, name)
+	finally:
+		_mask_desk_closing_response()
 
-	from ury.ury_pos.till_controls import _blind_safe_close_error
 
-	doc = frappe.response.docs[-1]
-	if not _blind_desk_closing(doc):
-		return result
+@frappe.whitelist(methods=["POST", "PUT"])
+def save_desk_document(doc: str, action: str):
+	from frappe.desk.form.save import savedocs
 
-	masked = {key: doc.get(key) for key in _BLIND_DESK_FIELDS}
-	masked["error_message"] = _blind_safe_close_error(doc.error_message, blind=True)
-	frappe.response.docs[-1] = masked
-	_mask_desk_docinfo()
-	return result
+	payload = json.loads(doc)
+	if payload.get("doctype", "").casefold() != "pos closing entry":
+		return savedocs(doc, action)
+
+	try:
+		# Refuse before savedocs can enqueue a submit or reconstruct missing rows.
+		_refuse_blind_desk_write(payload)
+		return savedocs(doc, action)
+	finally:
+		_mask_desk_closing_response()

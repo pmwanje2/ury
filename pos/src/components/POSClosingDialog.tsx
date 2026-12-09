@@ -43,6 +43,7 @@ import {
   loadActivePosReasonForClaim,
   type OpenTillRow,
   type TillClosePreview,
+  type TillCloseStatus,
 } from '../lib/till-controls-api';
 import {
   getOpenPosOpeningEntries,
@@ -889,7 +890,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
 
   const carrying = !!closePreview?.open_checks_count && closePreview.open_checks_amount !== undefined;
   const useControlledClose =
-    !isSubCashier && (carrying || effectiveTolerance !== null || blindCashCount || isClosingOther);
+    !isSubCashier && (carrying || effectiveTolerance !== null || blindCashCount || closePreview?.blind_close || maskAmounts || isClosingOther);
 
   const requireOverShortReason = Number(posProfile?.require_over_short_reason ?? 0) === 1;
   const overShortTolerance = Number(posProfile?.over_short_reason_tolerance ?? 0) || 0;
@@ -1029,12 +1030,25 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     }
   };
 
-  const updateCloseStatus = async (name: string, retry: boolean, request = activeRequest.current) => {
+  const updateCloseStatus = async (name: string, closingToRetry?: string, request = activeRequest.current) => {
     if (request !== activeRequest.current || request.name !== name) return;
     setIsSubmitting(true);
     setSubmitError(null);
     try {
-      const status = await (retry ? retryTillClose : getTillCloseStatus)(name);
+      let status: TillCloseStatus | undefined;
+      if (closingToRetry) {
+        try {
+          status = await retryTillClose(name, closingToRetry);
+        } catch (error) {
+          const message = extractServerErrorMessage(error, '');
+          if (!/-CLOSE-(?:NOT-FOUND|ALREADY-CLOSED|QUEUED)\]/.test(message)) throw error;
+          // The displayed closing changed. Read the opening's current state without retrying its replacement.
+        }
+      }
+      if (request !== activeRequest.current) return;
+      if (!status || status.existing_closing?.status === 'Cancelled') {
+        status = await getTillCloseStatus(name);
+      }
       if (request !== activeRequest.current) return;
       if (status?.pos_opening_entry !== name) throw new Error(t('pos_closing.load_failed'));
       if (status.existing_closing?.status === 'Queued' || status.existing_closing?.status === 'Failed') {
@@ -1048,8 +1062,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       }
     } catch (error) {
       if (request !== activeRequest.current) return;
-      const fallback = t(retry ? 'pos_closing.retry_failed' : 'pos_closing.load_failed');
-      setSubmitError(retry && existingClosing?.grand_total == null ? fallback : extractServerErrorMessage(error, fallback));
+      const fallback = t(closingToRetry ? 'pos_closing.retry_failed' : 'pos_closing.load_failed');
+      setSubmitError(closingToRetry && existingClosing?.grand_total == null ? fallback : extractServerErrorMessage(error, fallback));
     } finally {
       if (request === activeRequest.current) setIsSubmitting(false);
     }
@@ -1059,13 +1073,13 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     if (request !== activeRequest.current) return;
     setPendingCloseDoc(null);
     setRecovery({name, closing: null});
-    await updateCloseStatus(name, false, request);
+    await updateCloseStatus(name, undefined, request);
   };
 
   const recoverDuplicate = async (error: unknown) => {
     if (!extractServerErrorMessage(error, '').includes('CLOSE-ALREADY-CLOSED')) return false;
     setShowConfirm(false);
-    if (openingEntry) await updateCloseStatus(openingEntry.name, false);
+    if (openingEntry) await updateCloseStatus(openingEntry.name);
     return true;
   };
 
@@ -1334,7 +1348,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         if (request !== activeRequest.current) return;
         setPendingCloseDoc(null);
         setRecovery({name: openingEntry.name, closing: null});
-        await updateCloseStatus(openingEntry.name, false, request);
+        await updateCloseStatus(openingEntry.name, undefined, request);
       } catch (error) {
         if (request !== activeRequest.current) return;
         setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
@@ -1994,7 +2008,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           </Button>
           {recovery ? (
             <Button disabled={isLoading || isSubmitting} onClick={
-              () => updateCloseStatus(recovery.name, !!existingClosing?.can_retry)
+              () => updateCloseStatus(recovery.name, existingClosing?.can_retry ? existingClosing.name : undefined)
             }>
               {t(existingClosing?.status === 'Submitted' ? 'pos_closing.done' :
                 existingClosing?.can_retry ? (isSubmitting ? 'pos_closing.retrying' : 'pos_closing.retry_consolidation') :

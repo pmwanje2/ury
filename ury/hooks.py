@@ -539,6 +539,7 @@ before_tests = "ury.install.before_tests"
 # ------------------------------
 #
 override_whitelisted_methods = {
+	"frappe.desk.form.save.savedocs": "ury.ury.class_overrides.pos_closing_entry.save_desk_document",
 	"frappe.desk.form.load.get_docinfo": "ury.ury.class_overrides.pos_closing_entry.get_desk_docinfo",
 	"frappe.desk.form.load.getdoc": "ury.ury.class_overrides.pos_closing_entry.get_desk_document",
 	"erpnext.setup.demo.clear_demo_data": "ury.setup.demo.clear_demo_data",

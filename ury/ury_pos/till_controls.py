@@ -1787,6 +1787,7 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 			reason=_("Retry consolidation of {0}").format(closing.name), claim_json=override_mod._canonical_claim_json({
 				"action": "retry_till_close", "pos_closing_entry": closing.name, "pos_opening_entry": opening.name,
 				"closing_owner": closing.owner, "mode": "retry"}), isolated=True)
+	closing.flags.ury_controlled_close = True
 	closing.flags.ignore_permissions = True
 	validation_failure = None
 	try:
@@ -2022,6 +2023,7 @@ def close_till_with_controls(
 		frappe.throw(coded_message("CLOSE-OTHER-REASON", _("Enter a reason for closing this shift.")))
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
+	closing.flags.ury_controlled_close = True
 	checks = _open_checks(profile)
 	needs_carry_approval = False
 	if checks:
@@ -2298,6 +2300,7 @@ def reopen_till(
 	approver = approval.approver if approval else None
 
 	closing_doc = frappe.get_doc("POS Closing Entry", closing_meta.name, for_update=True)
+	closing_doc.flags.ury_controlled_close = True
 	closing_doc.flags.reopen_till_approval = {
 		"approver": approver or frappe.session.user,
 		"token_consumed": bool(approval),
@@ -2387,6 +2390,7 @@ def force_close_till(
 		)
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
+	closing.flags.ury_controlled_close = True
 	checks = _open_checks(profile)
 	_stamp_carry(closing, checks)
 	if checks:
