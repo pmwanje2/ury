@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -1646,14 +1645,12 @@ def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
 	return _("Consolidation failed. A manager can review the details.")
 
 
-def _posting_failure_message(closing, profile, exc: Exception, *, previous=None) -> str:
+def _posting_failure_message(closing, profile, exc: Exception, *, previous_error=None) -> str:
 	frappe.clear_messages()
-	row = frappe.db.get_value(
-		"POS Closing Entry", closing.name, ["modified", "error_message"], as_dict=True, for_update=True,
+	stored_error = frappe.db.get_value(
+		"POS Closing Entry", closing.name, "error_message", for_update=True,
 	) if closing.name else None
-	detail = str(exc)
-	if row and row.error_message and (row.modified, row.error_message) != previous:
-		detail = row.error_message
+	detail = stored_error if stored_error and stored_error != previous_error else str(exc)
 	text = _blind_safe_close_error(detail, blind=_is_blind_masked_for_user(profile))
 	return coded_message("CLOSE-POSTING-FAILED", text or _("Posting failed."))
 
@@ -1663,16 +1660,19 @@ _BLIND_VALIDATION_CODES = frozenset({
 	"TIP-REQUIRED", "CLOSE-LATE-INVOICE", "CLOSE-ORPHAN-INVOICE", "CLOSE-UNREADABLE-INVOICE",
 	"CLOSE-TIP-DECLARATION-REQUIRED", "CLOSE-TIP-DUPLICATE-SERVER", "CLOSE-TIP-NEGATIVE",
 	"CLOSE-ALREADY-CLOSED", "CLOSE-VARIANCE-APPROVAL", "CLOSE-NEGATIVE-AMOUNT",
-	"CLOSE-CHANGE-NO-TILL-MODE", "CLOSE-MOVEMENT-NO-TILL-MODE",
+	"CLOSE-CHANGE-NO-TILL-MODE", "CLOSE-MOVEMENT-NO-TILL-MODE", "CLOSE-OVER-SHORT-ACCOUNT",
+	"CLOSE-OVER-SHORT-REASON", "CLOSE-PENDING-MOVEMENT", "CLOSE-OTHER-REASON", "CLOSE-INVALID-COUNT",
+	"CASH-PRECISION", "REOPEN-LOCKED",
 })
 
 
 def _blind_validation_failure(exc):
 	frappe.clear_messages()
-	match = re.match(r"^\[((?:POS|HSP)-([A-Z-]+))\]", str(exc))
+	reported_code, delimiter, _detail = str(exc).partition("]")
 	text = _("Closing validation failed. A manager can review the details.")
-	if match and match.group(2) in _BLIND_VALIDATION_CODES:
-		return f"[{match.group(1)}] {text}"
+	for key in _BLIND_VALIDATION_CODES:
+		if reported_code + delimiter == coded_message(key):
+			return coded_message(key, text)
 	return coded_message("CLOSE-VALIDATION-FAILED", text)
 
 
@@ -1731,8 +1731,8 @@ def get_till_close_status(pos_opening_entry: str) -> dict[str, Any]:
 
 
 @frappe.whitelist(methods=["POST"])
-def retry_till_close(pos_opening_entry: str) -> dict[str, Any]:
-	return _retry_existing_closing(pos_opening_entry)
+def retry_till_close(pos_opening_entry: str, pos_closing_entry: str | None = None) -> dict[str, Any]:
+	return _retry_existing_closing(pos_opening_entry, closing_name=pos_closing_entry)
 
 
 def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
@@ -1749,6 +1749,10 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 		if not rows:
 			frappe.throw(coded_message("CLOSE-NOT-FOUND", _("No submitted closing found.")))
 		closing_name = rows[0].name
+	elif not frappe.db.get_value(
+		"POS Closing Entry", {"name": closing_name, "pos_opening_entry": opening.name}, "name", for_update=True,
+	):
+		frappe.throw(coded_message("CLOSE-NOT-FOUND", _("Closing not found on this till.")))
 	closing = frappe.get_doc("POS Closing Entry", closing_name, for_update=True)
 	if closing.pos_opening_entry != opening.name or cint(closing.docstatus) not in (1, 2):
 		frappe.throw(coded_message("CLOSE-NOT-FOUND", _("Closing not found on this till.")))
@@ -1770,15 +1774,30 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 			reason=_("Retry consolidation of {0}").format(closing.name), claim_json=override_mod._canonical_claim_json({
 				"action": "retry_till_close", "pos_closing_entry": closing.name, "pos_opening_entry": opening.name,
 				"closing_owner": closing.owner, "mode": "retry"}), isolated=True)
-	previous = (closing.modified, closing.error_message)
 	closing.flags.ignore_permissions = True
+	validation_failure = None
+	try:
+		if cint(closing.docstatus) == 2:
+			closing.check_pce_is_cancellable()
+		else:
+			closing.validate_session_invoices_are_included()
+	except frappe.PermissionError:
+		raise
+	except Exception as exc:
+		if not _is_blind_masked_for_user(profile):
+			raise
+		validation_failure = _blind_validation_failure(exc)
+	if validation_failure:
+		frappe.throw(validation_failure)
+
+	previous_error = closing.error_message
 	posting_failure = None
 	try:
 		closing._run_consolidation_retry()
 	except frappe.PermissionError:
 		raise
 	except Exception as exc:
-		posting_failure = _posting_failure_message(closing, profile, exc, previous=previous)
+		posting_failure = _posting_failure_message(closing, profile, exc, previous_error=previous_error)
 	if posting_failure:
 		frappe.throw(posting_failure)
 	publish_shift_close(profile)
@@ -1802,12 +1821,14 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		opening_by_mode[row.mode_of_payment] = flt(opening_by_mode.get(row.mode_of_payment, 0) + flt(row.opening_amount), precision)
 
 	expected_cash = _compute_expected_drawer_cash(profile, opening)
-	open_checks = _open_checks(profile)
+	open_checks = [] if blind else _open_checks(profile)
+	open_count = frappe.db.count("POS Invoice", {"pos_profile": profile.name, "docstatus": 0}) if blind else len(open_checks)
 	state = _carry_shift_state(opening)
 	is_other = (opening.user or "").casefold() != (frappe.session.user or "").casefold()
-	pending_movements = frappe.get_all(
-		"Journal Entry",
-		filters={"custom_pos_opening_entry": opening.name, "docstatus": 0},
+	movement_filters = {"custom_pos_opening_entry": opening.name, "docstatus": 0}
+	pending_count = frappe.db.count("Journal Entry", movement_filters)
+	pending_movements = [] if blind else frappe.get_all(
+		"Journal Entry", filters=movement_filters,
 		fields=["name", "custom_cash_movement_type", "total_debit", "custom_cash_movement_reason"],
 		limit_page_length=50,
 	)
@@ -1855,7 +1876,7 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 			"reason_required": is_other,
 		},
 		"business_date_state": state,
-		"needs_carry_approval": bool(open_checks) and (is_other or state not in {"closed", "expired"}),
+		"needs_carry_approval": bool(open_count) and (is_other or state not in {"closed", "expired"}),
 		"open_checks_amount": None if blind else _carry_amount(open_checks),
 		"carry_privilege": _resolve_privilege_code(_load_override_module(), "carry_open_checks", "close_other_till"),
 		"currency": currency,
@@ -1864,9 +1885,9 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		"over_short_tolerance": flt(profile.get("custom_over_short_tolerance"), precision),
 		"grand_total": grand_total,
 		"no_sale_count": cint(no_sale_count),
-		"open_checks_count": len(open_checks),
-		"open_checks": [dict(row, grand_total=None) for row in open_checks] if blind else open_checks,
-		"pending_movements_count": len(pending_movements),
+		"open_checks_count": open_count,
+		"open_checks": open_checks,
+		"pending_movements_count": pending_count,
 		"pending_movements": pending_movements,
 		"payment_rows": payment_rows,
 	}
@@ -2003,16 +2024,23 @@ def close_till_with_controls(
 	for tip_row in _parse_tip_declarations(tip_declarations):
 		closing.append("custom_tip_declarations", tip_row)
 	closing.flags.ignore_permissions = True
+	validation_failure = None
 	deadlocked = False
 	try:
 		closing.insert(ignore_permissions=True)
+	except frappe.PermissionError:
+		raise
 	except Exception as exc:
 		if _is_concurrent_row_change_error(exc):
 			deadlocked = True
+		elif _is_blind_masked_for_user(profile):
+			validation_failure = _blind_validation_failure(exc)
 		else:
 			raise
 	if deadlocked:
 		_raise_already_closed_on_deadlock(opening.name)
+	if validation_failure:
+		frappe.throw(validation_failure)
 
 	# Evaluate server-computed cash variances against till tolerance BEFORE consuming any token
 	exceeding, tolerance, _precision = _cash_variances_above_tolerance(closing, profile)

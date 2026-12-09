@@ -1,6 +1,28 @@
 frappe.ui.form.on('POS Closing Entry', {
     // Client-side logic for stock correction validation has been moved server-side.
     refresh(frm) {
+        if (frm.doc.docstatus > 0 && frm.doc.status === 'Failed') {
+            frm.remove_custom_button(__('Retry'));
+            frm.add_custom_button(__('Retry'), () => frappe.call({
+                method: 'ury.ury_pos.till_controls.retry_till_close',
+                args: {
+                    pos_opening_entry: frm.doc.pos_opening_entry,
+                    pos_closing_entry: frm.doc.name,
+                },
+                freeze: true,
+                callback({ message }) {
+                    const closing = message?.existing_closing;
+                    if (closing?.name === frm.doc.name) {
+                        frm.doc.status = closing.status;
+                        frm.doc.error_message = closing.error_message || '';
+                        frm.refresh_field('status');
+                        frm.refresh_field('error_message');
+                    }
+                    if (closing?.status !== 'Failed') frm.remove_custom_button(__('Retry'));
+                    frappe.show_alert({ message: __('Retry request processed.'), indicator: 'blue' });
+                },
+            }));
+        }
         if (frm.doc.docstatus !== 1) return;
         const canPushTips =
             frappe.user.has_role('HR Manager') || frappe.user.has_role('Accounts Manager');

@@ -78,7 +78,8 @@ class CustomPOSClosingEntry(POSClosingEntry):
 		self.unconsolidate()
 		self.update_sales_invoices_closing_entry(cancel=True)
 
-	@frappe.whitelist(methods=["POST"])
+	# Shadow ERPNext's whitelisted method. Desk must use the status-only RPC,
+	# because run_doc_method also serializes the whole document on success.
 	def retry(self):
 		from ury.ury_pos.till_controls import _retry_existing_closing
 
@@ -87,8 +88,6 @@ class CustomPOSClosingEntry(POSClosingEntry):
 
 	def _run_consolidation_retry(self):
 		if self.docstatus == 2:
-			self.check_pce_is_cancellable()
 			self.unconsolidate()
 		else:
-			self.validate_session_invoices_are_included()
 			self.consolidate()

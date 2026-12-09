@@ -628,8 +628,9 @@ class TestExistingClosingRecovery(LoadedSlice2):
         self.store.profiles[self.profile].custom_blind_cash_count = 1
         self.store.journal_entries["JE-private"] = Row(name="JE-private", custom_pos_opening_entry=self.opening,
             docstatus=0, total_debit=993750, custom_cash_movement_reason="private reason")
-        with patch.object(self.tc, "_open_checks", return_value=[Row(name="Draft-private", grand_total=993750)]):
-            preview = self.tc.get_till_close_preview(self.profile, self.opening)
+        self.store.pos_invoices["Draft-private"] = Row(name="Draft-private", grand_total=993750,
+            docstatus=0, pos_profile=self.profile)
+        preview = self.tc.get_till_close_preview(self.profile, self.opening)
         self.assertIsNone(preview["open_checks_amount"])
         self.assertEqual(preview["open_checks_count"], 1)
         self.assertEqual(preview["pending_movements_count"], 1)

@@ -524,9 +524,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const [showConfirm, setShowConfirm] = useState(false);
 
   const loadEntryDetails = useCallback(
-    async (selectedEntry: OpenTillRow) => {
+    async (selectedEntry: OpenTillRow, request = {name: selectedEntry.name, session: activeRequest.current.session}) => {
       if (!posProfile || !user) return;
-      const request = {name: selectedEntry.name, session: activeRequest.current.session};
       activeRequest.current = request;
       setRecovery(null);
       setOpeningEntry(selectedEntry);
@@ -593,7 +592,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       const invoices = Array.isArray(invoiceResult) ? invoiceResult : (invoiceResult?.invoices || []);
       const payments = Array.isArray(invoiceResult) ? undefined : invoiceResult?.payments;
       setInvoiceCount(invoices.length);
-      setPendingCashMovements(cashMovements.pending_count);
+      setPendingCashMovements(Math.max(cashMovements.pending_count, preview?.pending_movements_count ?? 0));
       setJobSummary(tipDeclarationData?.job_summary ?? []);
       if (tipDeclarationData && Array.isArray(tipDeclarationData.rows)) {
         setTipRows(tipDeclarationData.rows);
@@ -1346,12 +1345,14 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       setIsSubmitting(true);
       try {
         await reopenTill({pos_closing_entry: existingClosing.name, reason: result.reason, approval_token: result.token});
+        if (request !== activeRequest.current) return;
         setPendingCloseDoc(null);
-        await loadEntryDetails(openingEntry);
+        await loadEntryDetails(openingEntry, request);
       } catch (error) {
+        if (request !== activeRequest.current) return;
         setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
       } finally {
-        setIsSubmitting(false);
+        if (request === activeRequest.current) setIsSubmitting(false);
       }
       return;
     }
@@ -1446,7 +1447,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         privilege: closePreview.carry_privilege ?? 'carry_open_checks',
         reference: {doctype: 'POS Opening Entry', name: openingEntry.name},
         requireReason: undefined,
-        summaryLines: [t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount ?? MASKED})],
+        summaryLines: [closePreview.open_checks_amount == null
+          ? t('timeclock.open_checks_count', {count: closePreview.open_checks_count})
+          : t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount})],
         claim: {action: 'carry_open_checks', pos_profile: posProfile.name, pos_opening_entry: openingEntry.name,
           carried_open_checks: closePreview.open_checks_count},
       };
@@ -1828,8 +1831,10 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
               )}
 
               {carrying && <section className="rounded bg-amber-50 p-3">
-                <strong>{t('floor.carry_summary', {count: closePreview.open_checks_count, amount: closePreview.open_checks_amount == null ? MASKED : formatCurrency(closePreview.open_checks_amount, tillCurrency)})}</strong>
-                <ul>{closePreview.open_checks.map(check => <li key={check.name}>{check.name}</li>)}</ul>
+                <strong>{closePreview.open_checks_amount == null
+                  ? t('timeclock.open_checks_count', {count: closePreview.open_checks_count})
+                  : t('floor.carry_summary', {count: closePreview.open_checks_count, amount: formatCurrency(closePreview.open_checks_amount, tillCurrency)})}</strong>
+                {closePreview.open_checks.length > 0 && <ul>{closePreview.open_checks.map(check => <li key={check.name}>{check.name}</li>)}</ul>}
               </section>}
               {closePreview && closePreview.no_sale_count > 0 && (
                 <p className="mt-2 text-xs text-gray-600">
