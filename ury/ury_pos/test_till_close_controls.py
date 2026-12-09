@@ -591,6 +591,17 @@ class TestExistingClosingRecovery(LoadedSlice2):
         self.assertEqual(result["existing_closing"]["status"], "Queued")
         self.assertNotIn("next_opening_defaults", result)
 
+    def test_opening_only_reader_receives_status_without_closing_financials(self):
+        self.frappe.has_permission.side_effect = lambda dt, action, doc=None: dt != "POS Closing Entry"
+        for payload in (self.preview(), self.tc.get_till_close_status(self.opening)["existing_closing"]):
+            self.assertEqual(payload["name"], self.closing.name)
+            self.assertEqual(payload["status"], "Failed")
+            self.assertIsNone(payload["grand_total"])
+            self.assertIsNone(payload["counted"])
+            self.assertNotIn("98765", payload["error_message"])
+        self.store.openings[self.opening].status = "Closed"
+        self.assertNotIn("next_opening_defaults", self.tc.get_till_close_status(self.opening))
+
     def test_closed_defaults_except_blind(self):
         result = self.retry()
         self.assertEqual(result["next_opening_defaults"], [dict(mode_of_payment="Cash", opening_amount=321)])

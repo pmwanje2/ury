@@ -143,6 +143,89 @@ class TestClosingDeskDispatch(unittest.TestCase):
             self.assertNotIn("993750", json.dumps(response))
             self.assertEqual(stored.balance_details[0]["opening_amount"], 993750)
 
+    def test_resource_opening_filters_financials_in_v1_and_v2(self):
+        self.assert_resource_projection("POS Opening Entry", {"balance_details": [{"opening_amount": 993750}]})
+
+    def test_resource_closing_filters_financials_in_v1_and_v2(self):
+        self.assert_resource_projection("POS Closing Entry", {"payment_reconciliation": [{"expected_amount": 993750}],
+            "pos_invoices": [{"grand_total": 993750}], "taxes": [{"amount": 993750}],
+            "grand_total": 993750, "net_total": 993750, "total_quantity": 993750,
+            "error_message": "Expected drawer 993750"})
+
+    def assert_resource_projection(self, doctype, financials):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from erpnext.accounts.doctype.pos_opening_entry.pos_opening_entry import POSOpeningEntry
+        from frappe.api import v1, v2
+        from frappe.model.document import _get_extended_class
+        from frappe.utils.response import json_handler
+        from ury.hooks import extend_doctype_class
+        from ury.ury.class_overrides.pos_closing_entry import CustomPOSClosingEntry
+
+        profile = frappe._dict(custom_blind_cash_count=0)
+        data = dict(name="ENTRY", pos_profile="Till", status="Open", **financials)
+        with (
+            patch.object(frappe, "get_hooks", return_value=extend_doctype_class),
+            patch.object(frappe, "get_attr", side_effect=lambda path: getattr(import_module(
+                path.rsplit(".", 1)[0]), path.rsplit(".", 1)[1])),
+            patch.object(frappe, "get_cached_doc", return_value=profile),
+            patch.object(frappe, "db", MagicMock()),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "form_dict", frappe._dict()),
+            patch.object(frappe, "get_roles", return_value=["Cashier"]),
+            patch("ury.ury_pos.till_controls._", side_effect=str),
+        ):
+            controller = _get_extended_class(POSOpeningEntry if doctype == "POS Opening Entry"
+                                             else CustomPOSClosingEntry, doctype)
+            for api in (v1, v2):
+                for blind in (False, True):
+                    with self.subTest(api=api.__name__, blind=blind):
+                        profile.custom_blind_cash_count = int(blind)
+                        doc = object.__new__(controller)
+                        doc.__dict__.update(data, doctype=doctype, flags=frappe._dict(), _table_fieldnames={},
+                                            meta=MagicMock(fields=[]))
+                        doc.get_valid_dict = lambda **kwargs: frappe._dict(data)
+                        doc.check_permission = MagicMock()
+                        doc.mask_fields = MagicMock()
+                        with patch.object(frappe, "get_doc", return_value=doc):
+                            wire = json.loads(json.dumps(api.read_doc(doctype, doc.name), default=json_handler))
+                        doc.check_permission.assert_called_once_with("read")
+                        self.assertEqual(wire["name"], "ENTRY")
+                        if blind:
+                            self.assertNotIn("993750", json.dumps(wire))
+                            for field in financials.keys() - {"error_message"}:
+                                self.assertNotIn(field, wire)
+                        else:
+                            for field, value in financials.items():
+                                self.assertEqual(wire[field], value)
+                        self.assertEqual(doc.get(next(iter(financials))), data[next(iter(financials))])
+
+    def test_opening_savedocs_hides_sidebar_metadata_from_blind_operator(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from frappe.desk.form import save
+
+        opening = dict(doctype="POS Opening Entry", name="OPEN", pos_profile="Till")
+        response = frappe._dict(docs=[])
+        def save_opening(doc, action):
+            response.docs.append(dict(opening, balance_details=[{"opening_amount": 993750}]))
+            response.docinfo = frappe._dict(**opening, attachments=[{"file_name": "993750.pdf"}], tags="993750")
+
+        with (
+            patch.object(frappe, "response", response),
+            patch.object(frappe, "get_cached_doc", return_value=frappe._dict(custom_blind_cash_count=1)),
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(save, "savedocs", side_effect=save_opening) as saved,
+        ):
+            desk_method("savedocs")(doc=json.dumps(opening), action="Save")
+            saved.assert_called_once()
+            self.assertNotIn("993750", json.dumps(response))
+            self.assertEqual(response.docs[0]["name"], opening["name"])
+
     def test_native_invoice_loader_refuses_blind_profile_before_query(self):
         try:
             import frappe
@@ -347,10 +430,13 @@ class TestClosingDeskDispatch(unittest.TestCase):
         db.get_value.return_value = doc.pos_profile
         with ExitStack() as stack:
             # Exercise the real Desk metadata response builder with site queries stubbed.
-            for fn in ("_get_communications", "get_attachments", "get_doc_permissions",
+            for fn in ("_get_communications", "get_doc_permissions",
                        "get_view_logs", "get_additional_timeline_content", "get_milestones",
-                       "is_document_followed", "get_tags", "get_document_email", "update_user_info"):
+                       "is_document_followed", "get_document_email", "update_user_info"):
                 stack.enter_context(patch.object(load, fn, return_value=[]))
+            stack.enter_context(patch.object(load, "get_tags", return_value="drawer-993750"))
+            stack.enter_context(patch.object(load, "get_attachments", return_value=[
+                {"file_name": "drawer-993750.pdf", "file_url": "/private/files/drawer-993750.pdf"}]))
             stack.enter_context(patch.object(load, "get_assignments", return_value=[
                 {"owner": "manager", "description": "Expected drawer 993750"}]))
             stack.enter_context(patch("frappe.share._get_users", return_value=[]))

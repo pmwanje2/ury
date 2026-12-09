@@ -32,8 +32,13 @@ let container: HTMLDivElement;
 let root: Root;
 // Frappe SDK doc typings require audit fields the dialog never reads.
 type AnyDoc = never;
-const openingDoc = (balance_details: Array<{ mode_of_payment: string; opening_amount: number }>) =>
-  ({ name: 'POS-OPE-1', balance_details }) as AnyDoc;
+type Balance = { mode_of_payment: string; opening_amount: number };
+let previewBalances: Balance[];
+let serverBlind: boolean | undefined;
+function setOpeningBalances(rows: Balance[]) {
+  previewBalances = rows;
+  vi.mocked(db.getDoc).mockResolvedValue({ name: 'POS-OPE-1', balance_details: rows } as AnyDoc);
+}
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -49,10 +54,16 @@ beforeEach(async () => {
     change_amount: 0, account_for_change_amount: 'Cash', taxes: [],
     payments: [{ mode_of_payment: 'Cash', amount: 654.32, account: 'Cash' }],
   } as never]);
-  vi.spyOn(db, 'getDoc').mockResolvedValue(openingDoc([{ mode_of_payment: 'Cash', opening_amount: 10 }]));
+  vi.spyOn(db, 'getDoc');
+  setOpeningBalances([{ mode_of_payment: 'Cash', opening_amount: 10 }]);
+  serverBlind = undefined;
   vi.spyOn(call, 'get').mockImplementation(async <T,>(method: string): Promise<T> => {
     if (method === 'ury.ury.api.ury_server_time.get_server_time') {
       return { message: '2026-10-01T10:12:13.123456' } as T;
+    }
+    if (method.endsWith('.get_till_close_preview')) {
+      return { message: { pos_opening_entry: 'POS-OPE-1', blind_close: serverBlind ?? !!state.profile.custom_blind_cash_count,
+        payment_rows: previewBalances, pending_movements: [], open_checks: [] } } as T;
     }
     if (method === 'ury.ury_pos.api.get_checklist') {
       return { message: { items: [], log_name: null, log_status: 'Complete' } } as T;
@@ -104,6 +115,17 @@ async function renderPaymentModes(withCardSales: boolean) {
 }
 
 describe('blind cash count payment modes', () => {
+  it('uses the server blind preview without reading the raw opening resource', async () => {
+    state.profile.custom_blind_cash_count = 0;
+    state.paymentModes = [];
+    serverBlind = true;
+    previewBalances = [{ mode_of_payment: 'Preview Cash', opening_amount: 10 }];
+    const text = await renderClosing();
+    expect(db.getDoc).not.toHaveBeenCalledWith('POS Opening Entry', 'POS-OPE-1');
+    expect(rowModes()).toEqual(['Preview Cash']);
+    expect(text).not.toContain('Grand Total');
+  });
+
   it.each([
     { profileModes: ['Cash', 'Card', 'Cash'], expectedModes: ['Cash', 'Card'] },
     { profileModes: [], expectedModes: ['Cash'] },
@@ -203,10 +225,10 @@ describe('non-blind expected cash display', () => {
   it('moves card-only invoice change to the mode mapped to the change account', async () => {
     state.profile.custom_blind_cash_count = 0;
     state.paymentModes = ['Cash', 'Card'];
-    vi.mocked(db.getDoc).mockResolvedValue(openingDoc([
+    setOpeningBalances([
         { mode_of_payment: 'Cash', opening_amount: 100000 },
         { mode_of_payment: 'Card', opening_amount: 0 },
-      ]));
+      ]);
     vi.mocked(getMainCashierPosInvoices).mockResolvedValue([
       {
         name: 'POS-INV-TIP', grand_total: 50000, net_total: 50000, total_qty: 1,
@@ -280,10 +302,10 @@ describe('blind cash count totals', () => {
 });
 
 async function countPayments(cardSales: number, cashOpening = 10, cashCount = 100, cardCount = 0) {
-  vi.mocked(db.getDoc).mockResolvedValue(openingDoc([
+  setOpeningBalances([
       { mode_of_payment: 'Cash', opening_amount: cashOpening },
       { mode_of_payment: 'Card', opening_amount: 0 },
-    ]));
+    ]);
   vi.mocked(getMainCashierPosInvoices).mockResolvedValue([{
     name: 'POS-INV-1', grand_total: 100 + cardSales, net_total: 100 + cardSales, total_qty: 1,
     change_amount: 0, account_for_change_amount: 'Cash', taxes: [],
@@ -339,10 +361,10 @@ describe('blind cash count zero-row warnings', () => {
 async function renderCountedClose({ blind, cashSales }: { blind: boolean; cashSales: number }) {
   state.profile.custom_blind_cash_count = blind ? 1 : 0;
   state.paymentModes = ['Cash', 'Card'];
-  vi.mocked(db.getDoc).mockResolvedValue(openingDoc([
+  setOpeningBalances([
       { mode_of_payment: 'Cash', opening_amount: 0 },
       { mode_of_payment: 'Card', opening_amount: 0 },
-    ]));
+    ]);
   vi.mocked(getMainCashierPosInvoices).mockResolvedValue(
     (cashSales === 0
       ? [
