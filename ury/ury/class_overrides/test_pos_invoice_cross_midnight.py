@@ -1,6 +1,7 @@
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 import frappe
 from erpnext.accounts.doctype.pos_invoice.pos_invoice import POSInvoice
@@ -12,7 +13,10 @@ from ury.ury.class_overrides.pos_invoice import CustomPOSInvoice
 
 class TestShiftWindow(unittest.TestCase):
 	def setUp(self):
+		self.enterContext(patch("ury.ury_pos.dayparts.get_system_timezone", return_value="UTC"))
 		self.invoice = object.__new__(CustomPOSInvoice)
+		self.enterContext(patch.object(frappe, "flags", frappe._dict()))
+		self.invoice.flags = frappe._dict()
 		self.invoice.pos_profile = "Bar"
 		self.invoice.posting_date = "2026-11-24"
 		self.invoice.posting_time = "00:30:00"
@@ -41,6 +45,109 @@ class TestShiftWindow(unittest.TestCase):
 	def check_refused(self, code="001"):
 		with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-" + code):
 			self.invoice.validate_pos_opening_entry()
+
+	def validate_service_date(self, finalize_posting=None):
+		with (
+			patch("ury.ury.api.kitchen_ticket_history.protect_issued_bindings"),
+			patch.object(CustomPOSInvoice, "_snapshot_authorized_pricing_rows", return_value={}),
+			patch.object(POSInvoice, "validate", side_effect=finalize_posting or self.invoice.validate_posting_time),
+		):
+			self.invoice.validate()
+		return str(self.invoice.get("custom_service_date"))
+
+	def test_service_date_uses_start_of_day_cutoff(self):
+		for cutoff, posting_time, day in (
+			(None, "03:30:00", "2026-11-23"),
+			(None, "04:00:00", "2026-11-24"),
+			(None, "07:30:00", "2026-11-24"),
+			("06:00:00", "05:59:59", "2026-11-23"),
+			(timedelta(0), "00:00:00", "2026-11-24"),
+		):
+			self.cutoff.return_value = cutoff
+			self.invoice.posting_time = posting_time
+			self.assertEqual(self.validate_service_date(), day, (cutoff, posting_time))
+
+	def test_offline_replay_uses_capture_time(self):
+		from ury.ury_pos.business_date import mark_verified_replay
+
+		capture = datetime(2026, 11, 24, 3, 30)
+		self.invoice.flags = frappe._dict()
+		mark_verified_replay(self.invoice, capture)
+		self.invoice.ury_offline_captured_at = capture
+		self.invoice.posting_time = "08:30:00"
+		self.assertEqual(self.validate_service_date(), "2026-11-23")
+
+	def test_service_date_empty_explicit_posting_time_is_midnight(self):
+		self.invoice.set_posting_time = 1
+		for value in (None, ""):
+			self.invoice.posting_time = value
+			self.check_allowed()
+			self.assertEqual(self.validate_service_date(), "2026-11-23")
+
+	def test_service_date_automatic_posting_during_repeated_hour(self):
+		site = ZoneInfo("America/New_York")
+		self.invoice.set_posting_time = 0
+		self.invoice.posting_date = "2026-11-01"
+		self.invoice.posting_time = "01:30:00"
+		self.cutoff.return_value = "06:00:00"
+
+		with (
+			patch("ury.ury_pos.dayparts.get_system_timezone", return_value=site.key),
+			patch("ury.ury_pos.dayparts.get_outlet_timezone", return_value="UTC"),
+			patch.object(frappe.utils, "get_system_timezone", return_value=site.key),
+			patch("ury.ury.class_overrides.pos_invoice.datetime", wraps=datetime) as clock,
+		):
+			for fold, expected in ((0, "2026-10-31"), (1, "2026-11-01")):
+				clock.now.return_value = datetime(2026, 11, 1, 1, 30, tzinfo=site, fold=fold)
+				self.assertEqual(self.validate_service_date(), expected, fold)
+				self.assertEqual(self.invoice.posting_time, "01:30:00.000000")
+
+	def test_service_date_automatic_posting_crossing_cutoff(self):
+		self.invoice.set_posting_time = 0
+		before_cutoff = datetime(2026, 11, 24, 3, 59, 59, 999999, tzinfo=timezone.utc)
+		after_cutoff = before_cutoff + timedelta(microseconds=1)
+
+		with (
+			patch("ury.ury.class_overrides.pos_invoice.datetime", wraps=datetime) as clock,
+			patch.object(frappe.utils, "get_system_timezone", return_value="UTC"),
+		):
+			clock.now.side_effect = [before_cutoff, after_cutoff]
+
+			def finalize_posting():
+				self.invoice.validate_posting_time()
+				outlet_clock = self.enterContext(patch("ury.ury_pos.dayparts.datetime", wraps=datetime))
+				outlet_clock.now.return_value = after_cutoff
+
+			self.assertEqual(self.validate_service_date(finalize_posting), "2026-11-23")
+			clock.now.assert_called_once_with(ZoneInfo("UTC"))
+		self.assertEqual(self.invoice.posting_date, "2026-11-24")
+		self.assertEqual(self.invoice.posting_time, "03:59:59.999999")
+		self.assertEqual(self.invoice.set_posting_time, 0)
+
+	def test_service_date_verified_capture_precedes_finalized_posting_time(self):
+		from ury.ury_pos.business_date import mark_verified_replay
+
+		self.invoice.flags = frappe._dict()
+		mark_verified_replay(self.invoice, "2026-11-24T03:30:00Z")
+
+		def finalize_posting():
+			self.invoice.posting_time = "08:30:00"
+			self.invoice.validate_posting_time()
+
+		self.assertEqual(self.validate_service_date(finalize_posting), "2026-11-23")
+		self.assertEqual(self.invoice.posting_time, "08:30:00")
+
+	def test_service_date_independent_of_hotel_bd(self):
+		self.configure_hotel("2026-11-23")
+		self.invoice.custom_business_date = "2026-11-23"
+		self.invoice.posting_time = "07:30:00"
+		self.assertEqual(self.validate_service_date(), "2026-11-24")
+
+	def test_submit_preserves_saved_service_date(self):
+		self.invoice._doc_before_save = frappe._dict(custom_service_date="2026-11-22")
+		self.invoice.docstatus = 1
+		self.invoice.custom_service_date = "2026-11-25"
+		self.assertEqual(self.validate_service_date(), "2026-11-22")
 
 	def test_automatic_cross_midnight(self):
 		self.invoice.set_posting_time = 0
