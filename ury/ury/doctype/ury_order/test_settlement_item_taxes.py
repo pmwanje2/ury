@@ -349,3 +349,76 @@ class TestSettlementItemTaxes(unittest.TestCase):
 
 	def test_legacy_split_return_counts_tip_once(self):
 		self.check_saved_split_tip(-1, legacy_tip=True)
+
+	def check_cleared_legacy_tip(self, sign):
+		import sys
+
+		from ury.ury.hooks import ury_pos_tender as tender
+
+		self.enterContext(patch.dict(sys.modules))
+		from ury.ury_pos.split_balances import restore_split_balance
+
+		doc = self.bill("Breakfast")
+		doc.is_new = lambda: False
+		doc.is_return = sign < 0
+		doc.custom_charged_tip = 0
+
+		def actual(account, amount):
+			return dict(
+				account_head=account,
+				charge_type="Actual",
+				tax_amount=amount * sign,
+				tax_amount_after_discount_amount=amount * sign,
+				base_tax_amount_after_discount_amount=amount * sign,
+			)
+
+		service = actual("Service Charge", 8)
+		tip = actual("Tips Payable", 4)
+		doc.taxes = [frappe._dict(service, name="service"), frappe._dict(tip, name="old-tip")]
+		items = doc["items"]
+		for row in items:
+			row.qty = sign
+			row.conversion_factor = 1
+		snapshot = {
+			"header": dict(
+				net_total=110 * sign,
+				base_net_total=110 * sign,
+				grand_total=122 * sign,
+				base_grand_total=122 * sign,
+			),
+			"items": {i.name: dict(item_code=i.item_code, qty=sign, conversion_factor=1) for i in items},
+			"taxes": [service, tip],
+			"details": [
+				dict(item=i.name, tax=index, rate=0, base_amount=amount * sign)
+				for index, amount in enumerate((4, 2))
+				for i in items
+			],
+		}
+
+		def calculate():
+			self.assertEqual([r.account_head for r in doc.taxes], ["Service Charge"])
+			restore_split_balance(doc, snapshot)
+
+		self.enterContext(patch.object(Invoice, "calculate_taxes_and_totals", side_effect=calculate))
+		self.enterContext(patch.object(tender, "_enforce_tender_sanity_and_halo"))
+		db = Mock(_disable_transaction_control=0)
+		db.get_value.return_value = "Tips Payable"
+
+		def observe():
+			self.assertEqual(
+				([r.account_head for r in doc.taxes], doc.grand_total, doc.base_grand_total),
+				(["Service Charge"], 118 * sign, 118 * sign),
+			)
+			self.assertEqual(doc.taxes[0].tax_amount, 8 * sign)
+			self.assertCountEqual(
+				[(r.tax_row, r.item_row, r.amount) for r in doc.item_wise_tax_details],
+				[("service", i.name, 4 * sign) for i in items],
+			)
+
+		self.dispatch_before_validate(doc, observe, db)
+
+	def test_cleared_legacy_tip_sale_preserves_service_charge(self):
+		self.check_cleared_legacy_tip(1)
+
+	def test_cleared_legacy_tip_return_preserves_service_charge(self):
+		self.check_cleared_legacy_tip(-1)
