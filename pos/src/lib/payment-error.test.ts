@@ -15,6 +15,24 @@ describe('cashier payment errors', () => {
     expect(format(traceback(`frappe.exceptions.${type}: Room is marked No Post`))).toBe('Room is marked No Post');
   });
 
+  it.each([
+    ['ValidationError', '[URY-PRINT-REQUIRED] Print first'],
+    ['PermissionError', 'Room is marked No Post'],
+    ['MandatoryError', 'Select a guest'],
+  ])('reads the detailed refusal from exc when the SDK supplies bare %s', (type, reason) => {
+    expect(format({ exception: type, exc: traceback(`frappe.exceptions.${type}: ${reason}`) })).toBe(reason);
+  });
+
+  it.each(['en', 'fr', 'es', 'ar'])('uses %s technical guidance for a KeyError containing an invoice ID', async language => {
+    const locale = await loadLocale(language);
+    const copy = locale.payment as Record<string, string>;
+    expect(copy.system_validation_error).toBeTruthy();
+    for (const detail of ["KeyError: 'POS-INV-00042'", 'KeyError: POS-INV-00042']) {
+      expect(paymentError({ exc: traceback(detail) }, 'Payment failed', copy.system_validation_error))
+        .toBe(copy.system_validation_error);
+    }
+  });
+
   it('keeps actionable server messages in order while suppressing technical messages', () => {
     expect(format(messages('POS-001: Shift closed', traceback('KeyError: docname'), 'Select an open shift')))
       .toBe('POS-001: Shift closed\nSelect an open shift');
