@@ -16,6 +16,8 @@ class SplitTaxParity(unittest.TestCase):
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         split_balances = importlib.import_module("ury.ury_pos.split_balances")
+        self.enterContext(patch.object(harness.order, "get_branch_stock_policy",
+                                     return_value=SimpleNamespace(reservation_control_enabled=False)))
         self.h = harness
         self.balance = split_balances
         self.enterContext(patch.object(split_balances, "flt", lambda v, p=None: (
@@ -93,6 +95,24 @@ class SplitTaxParity(unittest.TestCase):
         with patch.object(self.balance.frappe, "_dict", FakeDict):
             self.balance.restore_split_balance(doc, snapshot)
         return doc
+
+    def test_settlement_tip_added_after_split_keeps_native_allocations(self):
+        from ury.ury_pos.test_pricing_privileged_actions import FakeDict
+
+        doc = self.restored(dict(charge_type="On Net Total", rate=18))
+        snapshot = json.loads(doc.custom_split_balance)
+        tip = doc.append("taxes", {"custom_pos_charge_kind": "Charged Tip",
+                                   "tax_amount_after_discount_amount": 4,
+                                   "base_tax_amount_after_discount_amount": 4})
+        doc._item_wise_tax_details.extend(
+            FakeDict(tax=tip, item=row, amount=amount, rate=0, taxable_amount=0)
+            for row, amount in zip(doc["items"], (1, 3), strict=True)
+        )
+        with patch.object(self.balance.frappe, "_dict", FakeDict):
+            self.balance.restore_split_balance(doc, snapshot)
+        self.assertEqual([(d.item.name, d.amount) for d in doc._item_wise_tax_details if d.tax is tip],
+                         [("b", 1), ("a", 3)])
+        self.assertEqual(len(doc._item_wise_tax_details), 4)
 
     def test_native_inclusive_rule_restored(self):
         doc = self.restored(dict(charge_type="On Net Total", rate=18, included_in_print_rate=1))

@@ -1351,12 +1351,23 @@ def restore_split_balance(doc, snapshot):
     tax_rows_by_index = {}
     existing_tip, existing_base_tip = Decimal(0), Decimal(0)
     live_tip = next((row for row in native_taxes if row.get("custom_pos_charge_kind") == "Charged Tip"), None)
+    # Tender sync uses the configured Tips Payable account for the replacement row.
+    # Older snapshots recorded the same Actual charge without a charge-kind marker.
+    tip_account = live_tip.get("account_head") if live_tip else None
+    if live_tip is None and doc.get("custom_charged_tip") is not None and not flt(doc.get("custom_charged_tip")):
+        # Clearing the tip removes its live row before restoration.
+        from ury.ury.hooks.ury_pos_tender import _tips_account
+
+        tip_account = _tips_account(doc)
     running = _decimal(snapshot["header"].get("net_total"))
     base_running = _decimal(snapshot["header"].get("base_net_total"))
     rules = _saved_tax_pricing_rules(doc, snapshot)
     invalid_rules = set()
     for index, (data, rule) in enumerate(zip(snapshot["taxes"], rules, strict=True)):
-        if data.get("custom_pos_charge_kind") == "Charged Tip":
+        kind = data.get("custom_pos_charge_kind")
+        if kind == "Charged Tip" or (
+            not kind and tip_account and data.get("account_head") == tip_account and data.get("charge_type") == "Actual"
+        ):
             existing_tip += _decimal(data.get("tax_amount_after_discount_amount"))
             existing_base_tip += _decimal(data.get("base_tax_amount_after_discount_amount"))
             continue
@@ -1400,6 +1411,11 @@ def restore_split_balance(doc, snapshot):
     if doc.meta.has_field("item_wise_tax_details"):
         doc.set("item_wise_tax_details", [])
         item_order = {key: i for i, key in enumerate(allocated_rows)}
+        # The saved allocation excludes the live tip, which settlement can add or change.
+        tip_details = [
+            row for row in doc.get("_item_wise_tax_details") or ()
+            if live_tip is not None and row.tax is live_tip
+        ]
         doc._item_wise_tax_details = [
             frappe._dict(
                 item=allocated_rows[detail["item"]],
@@ -1411,6 +1427,7 @@ def restore_split_balance(doc, snapshot):
             for detail in sorted(snapshot["details"], key=lambda d: (d["tax"], item_order[d["item"]]))
             if detail["tax"] in tax_rows_by_index
         ]
+        doc._item_wise_tax_details.extend(tip_details)
         doc.update_item_wise_tax_details = True
     # A new tender may add a tip after splitting. The saved bill amount
     # remains fixed while the separate payable row follows that tender.

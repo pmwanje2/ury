@@ -63,6 +63,7 @@ from ury.ury.doctype.alert_settings.alert_settings import get_alert_rule
 from ury.ury.api.ury_kot_notification import create_system_notification, get_users_with_role
 from ury.ury.api.item_price import item_price_release_states, price_valid_on
 from ury.ury.hooks.ury_pos_tender import sync_charged_tip
+from ury.ury_pos.item_tax_details import prepare_item_tax_details
 from ury.ury_pos.approval_currency import company_approval_amount
 from ury.ury_pos.auth_challenge import attach_auth_challenge
 from ury.ury_pos.fx import (
@@ -7794,6 +7795,7 @@ def make_invoice(
             try:
                 # Tender allocation has installed new payment rows since entry.
                 with with_currency_precision(target):
+                    prepare_item_tax_details(target)
                     target.save(ignore_permissions=True)
             finally:
                 frappe.flags.ury_server_tender_received = prev_tender_flag
@@ -7886,6 +7888,7 @@ def make_invoice(
             frappe.flags.ury_server_discount_write = True
         try:
             with with_currency_precision(invoice):
+                prepare_item_tax_details(invoice)
                 invoice.save()
         finally:
             frappe.flags.ury_server_tender_received = prev_tender_flag
