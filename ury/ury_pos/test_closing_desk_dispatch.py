@@ -1,7 +1,17 @@
 """Check the real Frappe dispatcher and whitelist without opening a database connection."""
+from contextlib import ExitStack
+from importlib import import_module
 import json
 import unittest
 from unittest.mock import MagicMock, patch
+
+
+def desk_method(name):
+    from ury.hooks import override_whitelisted_methods
+
+    method = "frappe.desk.form.load." + name
+    module, fn = override_whitelisted_methods.get(method, method).rsplit(".", 1)
+    return getattr(import_module(module), fn)
 
 
 class TestClosingDeskDispatch(unittest.TestCase):
@@ -31,18 +41,22 @@ class TestClosingDeskDispatch(unittest.TestCase):
         self.assertEqual(response.docs, [])
 
     def test_initial_getdoc_masks_blind_failure_without_writing_the_closing(self):
+        self.assert_masked_getdoc(2, "Failed")
+
+    def test_saved_draft_hides_expected_amounts_without_writing_the_closing(self):
+        self.assert_masked_getdoc(0, "Draft")
+
+    def assert_masked_getdoc(self, docstatus, status):
         try:
             import frappe
         except ModuleNotFoundError:
             self.skipTest("Requires the Frappe runtime")
         from frappe.desk.form import load
-        from importlib import import_module
-        from ury.hooks import override_whitelisted_methods
         from frappe.utils.response import json_handler
         from ury.ury.class_overrides.pos_closing_entry import CustomPOSClosingEntry
 
         stored = dict(name="CLOSE-1", doctype="POS Closing Entry", pos_profile="Till",
-                      docstatus=2, status="Failed", error_message="Posting failed for 993750",
+                      docstatus=docstatus, status=status, error_message="Posting failed for 993750" if docstatus else "",
                       grand_total=993750, net_total=993750, custom_over_short_reason="Variance 993750")
         profile = frappe._dict(custom_blind_cash_count=1)
         # Keep getdoc, run_onload, and Frappe's JSON encoder. Stub the site metadata
@@ -56,9 +70,9 @@ class TestClosingDeskDispatch(unittest.TestCase):
         doc.get_valid_dict = lambda **kwargs: frappe._dict({k: doc.get(k) for k in stored})
         doc.check_permission = MagicMock()
         doc.apply_fieldlevel_read_permissions = doc.add_viewed = doc.add_seen = MagicMock()
-        response = frappe._dict(docs=[], docinfo=frappe._dict(versions=[{"data": "993750"}]))
-        method = "frappe.desk.form.load.getdoc"
-        module, fn = override_whitelisted_methods.get(method, method).rsplit(".", 1)
+        response = frappe._dict(docs=[], docinfo=frappe._dict(
+            versions=[{"data": "993750"}], comments=[{"content": "Counted 993750"}],
+        ))
         with (
             patch.object(frappe, "get_doc", side_effect=lambda dt, name: profile if dt == "POS Profile" else doc),
             patch.object(frappe, "get_cached_doc", return_value=profile),
@@ -66,17 +80,113 @@ class TestClosingDeskDispatch(unittest.TestCase):
             patch.object(frappe, "response", response),
             patch.object(frappe, "session", frappe._dict(user="cashier")),
             patch.object(frappe, "_", side_effect=lambda text: text),
+            patch("ury.ury_pos.till_controls._", side_effect=lambda text: text),
             patch.object(load, "get_docinfo"), patch.object(load, "set_link_titles"),
             patch.object(frappe, "db", MagicMock()) as db,
         ):
-            getattr(import_module(module), fn)(doc.doctype, doc.name)
+            desk_method("getdoc")(doc.doctype, doc.name)
             wire = json.dumps(response, default=json_handler)
             self.assertNotIn("993750", wire)
-            self.assertIn("manager", json.loads(wire)["docs"][0]["error_message"].lower())
+            visible = json.loads(wire)["docs"][0]
+            self.assertEqual(visible["docstatus"], docstatus)
+            if docstatus:
+                self.assertIn("manager", visible["error_message"].lower())
             db.set_value.assert_not_called()
             self.assertEqual(doc.error_message, stored["error_message"])
             self.assertEqual(doc.payment_reconciliation, [row])
             profile.custom_blind_cash_count = 0
             with patch.object(frappe, "get_roles", return_value=["Accounts Manager"]):
-                getattr(import_module(module), fn)(doc.doctype, doc.name)
+                desk_method("getdoc")(doc.doctype, doc.name)
             self.assertEqual(response.docs[-1].__json__()["grand_total"], stored["grand_total"])
+
+    def test_sidebar_docinfo_applies_blind_policy_and_preserves_nonblind_history(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from frappe.desk.form import load
+
+        profile = frappe._dict(custom_blind_cash_count=1)
+        doc = frappe._dict(doctype="POS Closing Entry", name="CLOSE-1", pos_profile="Till")
+        response = frappe._dict()
+        db = MagicMock()
+        db.get_value.return_value = doc.pos_profile
+        with ExitStack() as stack:
+            # Exercise the real Desk metadata response builder with site queries stubbed.
+            for fn in ("_get_communications", "get_attachments", "get_assignments", "get_doc_permissions",
+                       "get_view_logs", "get_additional_timeline_content", "get_milestones",
+                       "is_document_followed", "get_tags", "get_document_email", "update_user_info"):
+                stack.enter_context(patch.object(load, fn, return_value=[]))
+            stack.enter_context(patch("frappe.share._get_users", return_value=[]))
+            stack.enter_context(patch.object(load, "get_versions", return_value=[{"data": "993750"}]))
+            stack.enter_context(patch.object(load, "get_document_comments", return_value=[
+                frappe._dict(comment_type="Info", content="Variance 993750")]))
+            read = stack.enter_context(patch.object(frappe, "get_lazy_doc", return_value=doc))
+            stack.enter_context(patch.object(frappe, "get_cached_doc", return_value=profile))
+            stack.enter_context(patch.object(frappe, "get_roles", return_value=["Cashier"]))
+            stack.enter_context(patch.object(frappe, "db", db))
+            stack.enter_context(patch.object(frappe, "response", response))
+            stack.enter_context(patch.object(frappe, "session", frappe._dict(user="cashier")))
+            for blind in (False, True):
+                profile.custom_blind_cash_count = int(blind)
+                desk_method("get_docinfo")(doctype=doc.doctype, name=doc.name)
+                wire = json.dumps(response.docinfo)
+                if blind:
+                    self.assertNotIn("993750", wire)
+                else:
+                    self.assertIn("993750", wire)
+                self.assertEqual(response.docinfo.name, doc.name)
+            read.assert_any_call(doc.doctype, doc.name, check_permission=True)
+
+    def test_cancellation_retry_distinguishes_own_open_shift_from_other_open_shift(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from erpnext.accounts.doctype.pos_closing_entry import pos_closing_entry as native
+        from ury.ury.class_overrides.pos_closing_entry import CustomPOSClosingEntry
+        from ury.ury_pos import till_controls as tc
+
+        opening = frappe._dict(name="OPEN-A", status="Open", pos_profile="Till", docstatus=1)
+        profile = frappe._dict(name="Till")
+        closing = object.__new__(CustomPOSClosingEntry)
+        closing.__dict__.update(name="CLOSE", doctype="POS Closing Entry", pos_profile="Till",
+                                pos_opening_entry=opening.name, docstatus=2, status="Failed",
+                                owner="cashier", flags=frappe._dict(), error_message="failed")
+        closing.check_permission = MagicMock()
+        closing._run_consolidation_retry = MagicMock()
+        opens = [opening.name]
+
+        def exists(doctype, filters):
+            self.assertEqual(doctype, "POS Opening Entry")
+            self.assertEqual((filters["pos_profile"], filters["status"]), ("Till", "Open"))
+            excluded = filters.get("name", [None, None])[1]
+            return next((name for name in opens if name != excluded), None)
+
+        with (
+            patch.object(frappe, "session", frappe._dict(user="cashier")),
+            patch.object(frappe, "db", MagicMock()) as db,
+            patch.object(frappe, "get_doc", side_effect=lambda dt, name, **kw: profile if dt == "POS Profile" else closing),
+            patch.object(native, "_", side_effect=lambda text: text),
+            patch.object(frappe, "bold", side_effect=str),
+            patch.object(frappe, "throw", side_effect=frappe.ValidationError("Open shift")),
+            patch.object(tc, "_lock_opening_entry_for_close", return_value=opening),
+            patch.object(tc, "_require_opening_read"), patch.object(tc, "_require_recovery_operator"),
+            patch.object(tc, "_may_retry_till_close", return_value=True),
+            patch.object(tc, "_is_blind_masked_for_user", return_value=False),
+            patch.object(tc, "_close_status_payload", return_value={}),
+            patch("ury.ury_pos.business_date.publish_shift_close"),
+        ):
+            db.exists.side_effect = exists
+            # The native predicate really refuses even the original, still-open shift.
+            with self.assertRaises(frappe.ValidationError):
+                native.POSClosingEntry.check_pce_is_cancellable(closing)
+            opens.append("OPEN-B")
+            with self.assertRaises(frappe.ValidationError):
+                tc.retry_till_close(opening.name, pos_closing_entry=closing.name)
+            closing._run_consolidation_retry.assert_not_called()
+            opens.remove("OPEN-B")
+            tc.retry_till_close(opening.name, pos_closing_entry=closing.name)
+            closing._run_consolidation_retry.assert_called_once_with()
+            self.assertEqual(closing.check_permission.call_count, 2)
+            closing.check_permission.assert_called_with("cancel")

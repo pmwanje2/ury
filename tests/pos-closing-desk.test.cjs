@@ -43,6 +43,7 @@ test('background failure refreshes masked status and detaches when Desk hides th
     await handlers.onload?.(frm);
     await handlers.refresh(frm);
     await handlers.refresh(frm);
+    requests.length = 0;
     await Promise.all(socket.listeners(event).map(fn => fn({})));
     assert.equal(reloads, 0);
     assert.equal(requests.length, 1);
@@ -57,3 +58,35 @@ test('background failure refreshes masked status and detaches when Desk hides th
     await handlers.on_hide?.(frm);
     assert.equal(socket.listeners(event).length, 0);
 });
+
+for (const canRetry of [false, true]) {
+    test(`initial failed form waits for server retry authority (can_retry=${canRetry})`, async () => {
+        const buttons = new Map();
+        const calls = [];
+        const frm = {
+            doc: {name: 'close-A', pos_opening_entry: 'open-A', docstatus: 1, status: 'Failed'},
+            add_custom_button(label, fn) { buttons.set(label, fn); },
+            remove_custom_button(label) { buttons.delete(label); },
+            refresh_field() {},
+        };
+        let handlers;
+        const frappe = {
+            realtime: {on() {}, off() {}}, ui: {form: {on: (_, h) => { handlers = h; }}},
+            user: {has_role: () => false},
+            call(options) { calls.push(options); },
+        };
+        vm.runInNewContext(readFileSync(resolve(__dirname, '../ury/public/js/pos_closing_entry.js'), 'utf8'),
+            {frappe, __: text => text});
+        await handlers.onload(frm);
+        // ERPNext adds its own button on refresh before the URY handler runs.
+        frm.add_custom_button('Retry', () => {});
+        await handlers.refresh(frm);
+        assert.equal(buttons.has('Retry'), false);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].method, 'ury.ury_pos.till_controls.get_till_close_status');
+        assert.equal(calls[0].args.pos_closing_entry, frm.doc.name);
+        calls[0].callback({message: {existing_closing: {name: frm.doc.name, status: 'Failed',
+            error_message: 'A manager can review the details.', can_retry: canRetry}}});
+        assert.equal(buttons.has('Retry'), canRetry);
+    });
+}
