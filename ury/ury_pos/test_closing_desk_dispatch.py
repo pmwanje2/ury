@@ -513,3 +513,54 @@ class TestClosingDeskDispatch(unittest.TestCase):
             closing._run_consolidation_retry.assert_called_once_with()
             self.assertEqual(closing.check_permission.call_count, 2)
             closing.check_permission.assert_called_with("cancel")
+
+    def test_retry_permission_denial_masks_private_details_for_opening_only_reader(self):
+        try:
+            import frappe
+        except ModuleNotFoundError:
+            self.skipTest("Requires the Frappe runtime")
+        from frappe.api import ApiVersion
+        from frappe.utils.response import as_json
+        from ury.ury_pos import till_controls as tc
+
+        opening = frappe._dict(name="OPEN", status="Open", pos_profile="Till", docstatus=1)
+        profile = frappe._dict(name="Till", custom_blind_cash_count=0)
+        closing = MagicMock()
+        closing.name = "CLOSE"
+        closing.pos_opening_entry = opening.name
+        closing.owner, closing.docstatus, closing.status = "cashier", 1, "Failed"
+        invoice = "PRIVATE-INVOICE-0091"
+        denial = frappe.PermissionError(f"Access denied for {invoice}")
+        local = frappe._dict(response=frappe._dict(), message_log=[])
+
+        def deny_posting():
+            frappe.flags.error_message = str(denial)
+            frappe.local.message_log.append({"message": str(denial)})
+            raise denial
+
+        closing._run_consolidation_retry.side_effect = deny_posting
+        with (
+            patch.object(tc, "_lock_opening_entry_for_close", return_value=opening),
+            patch.object(tc, "_blocking_closing", return_value=closing),
+            patch.object(tc, "_check_profile_access"),
+            patch.object(tc, "_", side_effect=str),
+            patch.object(frappe, "session", frappe._dict(user=closing.owner)),
+            patch.object(frappe, "get_roles", return_value=["URY Cashier"]),
+            patch.object(frappe, "get_doc", side_effect=lambda dt, *a, **kw: profile if dt == "POS Profile" else closing),
+            patch.object(frappe, "has_permission", side_effect=lambda dt, *a, **kw: dt == "POS Opening Entry"),
+            patch.object(frappe, "flags", frappe._dict()), patch.object(frappe, "local", local),
+            patch.object(frappe, "debug_log", []), patch.object(frappe, "error_log", []),
+            patch("frappe.api.get_api_version", return_value=ApiVersion.V1),
+        ):
+            with self.assertRaises(frappe.PermissionError) as caught:
+                tc.retry_till_close(opening.name)
+            closing._run_consolidation_retry.assert_called_once_with()
+            surfaces = {
+                "exception": str(caught.exception),
+                "flag": frappe.flags.error_message,
+                "messages": local.message_log,
+                "response": as_json().get_data(as_text=True),
+            }
+            for surface, value in surfaces.items():
+                with self.subTest(surface=surface):
+                    self.assertNotIn(invoice, str(value))
