@@ -132,9 +132,6 @@ class TestSettlementItemTaxes(unittest.TestCase):
 	def check_hook_dispatch(self, sign, over=0):
 		from types import SimpleNamespace
 
-		from frappe.model import document
-
-		from ury import hooks
 		from ury.ury.hooks import ury_pos_tender as tender
 
 		doc = self.bill("Breakfast")
@@ -182,6 +179,21 @@ class TestSettlementItemTaxes(unittest.TestCase):
 				self.assertCountEqual([r.item_row for r in rows], [i.name for i in doc["items"]])
 				self.assertEqual(sum(r.amount for r in rows), tax.base_tax_amount_after_discount_amount)
 
+		self.dispatch_before_validate(
+			doc, assert_allocations, SimpleNamespace(_disable_transaction_control=0)
+		)
+		calculate()
+		with patch.object(taxes_and_totals, "bulk_insert") as insert:
+			taxes_and_totals.process_item_wise_tax_details(doc)
+			insert.assert_called_once()
+		assert_allocations()
+
+	def dispatch_before_validate(self, doc, observe, db):
+		from frappe.model import document
+
+		from ury import hooks
+		from ury.ury.hooks import ury_pos_tender as tender
+
 		doc.doctype = "POS Invoice"
 		doc.run_notifications = Mock()
 		last_hook = hooks.doc_events[doc.doctype]["before_validate"][-1]
@@ -192,19 +204,14 @@ class TestSettlementItemTaxes(unittest.TestCase):
 			)
 		)
 		self.enterContext(patch.object(frappe, "get_attr", return_value=tender.before_validate))
-		self.enterContext(patch.object(frappe, "db", SimpleNamespace(_disable_transaction_control=0)))
+		self.enterContext(patch.object(frappe, "db", db))
 		self.enterContext(patch.object(document, "run_webhooks"))
 		self.enterContext(patch.object(document, "run_automations"))
 		with patch.object(
-			document, "run_server_script_for_doc_event", side_effect=lambda *_: assert_allocations()
+			document, "run_server_script_for_doc_event", side_effect=lambda *_: observe()
 		) as dispatch:
 			document.Document.run_method(doc, "before_validate")
 			dispatch.assert_called_once_with(doc, "before_validate")
-		calculate()
-		with patch.object(taxes_and_totals, "bulk_insert") as insert:
-			taxes_and_totals.process_item_wise_tax_details(doc)
-			insert.assert_called_once()
-		assert_allocations()
 
 	def test_server_script_dispatch_on_sale(self):
 		self.check_hook_dispatch(1)
@@ -227,3 +234,91 @@ class TestSettlementItemTaxes(unittest.TestCase):
 			],
 			check=True,
 		)
+
+	def check_saved_split_tip(self, sign):
+		import sqlite3
+
+		from ury.ury.hooks import ury_pos_tender as tender
+		from ury.ury_pos.split_balances import restore_split_balance
+
+		doc = self.bill("Breakfast")
+		doc.is_new = lambda: False
+		doc.is_return = sign < 0
+		doc.waiter = "Server"
+		doc.custom_charged_tip = 4 * sign
+		account = "Tips Payable"
+		doc.taxes[0].account_head = "VAT"
+		doc.taxes[0].name = "saved-vat"
+		prior_tip = doc.append("taxes", {"account_head": account, "name": "old-tip"})
+		items = doc["items"]
+		for row in items:
+			row.qty = sign
+			row.conversion_factor = 1
+		snapshot = {
+			"header": {"grand_total": 118 * sign},
+			"items": {i.name: dict(item_code=i.item_code, qty=sign, conversion_factor=1) for i in items},
+			"taxes": [dict(account_head="VAT", charge_type="On Net Total", rate=18)],
+			"details": [
+				dict(item=i.name, tax=0, rate=18, base_amount=v * sign)
+				for i, v in zip(items, (5, 13), strict=True)
+			],
+		}
+
+		def calculate():
+			# Native calculation stages allocations against the newly constructed tax object.
+			(tip,) = [tax for tax in doc.taxes if tax.account_head == account]
+			self.assertIsNot(tip, prior_tip)
+			tip.tax_amount_after_discount_amount = tip.base_tax_amount_after_discount_amount = tip.tax_amount
+			doc._item_wise_tax_details = [
+				frappe._dict(item=i, tax=tip, amount=tip.tax_amount * share, rate=0, taxable_amount=0)
+				for i, share in zip(items, (0.25, 0.75), strict=True)
+			]
+			restore_split_balance(doc, snapshot)
+
+		self.enterContext(patch.object(Invoice, "calculate_taxes_and_totals", side_effect=calculate))
+		self.enterContext(patch.object(tender, "_enforce_tender_sanity_and_halo"))
+		self.enterContext(patch.object(tender, "_", side_effect=str))
+		db = Mock(_disable_transaction_control=0)
+		db.get_value.side_effect = lambda dt, name, field, **kw: (
+			frappe._dict(company=doc.company, root_type="Liability")
+			if dt == "Account"
+			else account
+			if field == "custom_tips_payable_account"
+			else "Hotel"
+		)
+		expected = [(items[0].name, sign), (items[1].name, 3 * sign)]
+
+		def observe():
+			tips = [tax for tax in doc.taxes if tax.account_head == account]
+			self.assertEqual([tax.custom_pos_charge_kind for tax in tips], ["Charged Tip"])
+			self.assertEqual(tips[0].tax_amount, 4 * sign)
+			self.assertCountEqual(
+				[(r.item_row, r.amount) for r in doc.item_wise_tax_details if r.tax_row == tips[0].name],
+				expected,
+			)
+
+		self.dispatch_before_validate(doc, observe, db)
+		calculate()
+		connection = sqlite3.connect(":memory:")
+		self.addCleanup(connection.close)
+		connection.execute("CREATE TABLE detail (tax TEXT, item TEXT, amount REAL, PRIMARY KEY (tax, item))")
+
+		def insert(doctype, rows):
+			self.assertEqual(doctype, "Item Wise Tax Detail")
+			with connection:
+				connection.executemany(
+					"INSERT INTO detail VALUES (?, ?, ?)", [(r.tax_row, r.item_row, r.amount) for r in rows]
+				)
+
+		with patch.object(taxes_and_totals, "bulk_insert", side_effect=insert):
+			taxes_and_totals.process_item_wise_tax_details(doc)
+		(tip,) = [tax for tax in doc.taxes if tax.custom_pos_charge_kind == "Charged Tip"]
+		self.assertCountEqual(
+			connection.execute("SELECT item, amount FROM detail WHERE tax = ?", (tip.name,)), expected
+		)
+
+	def test_saved_split_sale_tip_survives_dispatch_and_persistence(self):
+		self.check_saved_split_tip(1)
+
+	def test_saved_split_return_tip_survives_dispatch_and_persistence(self):
+		self.check_saved_split_tip(-1)
