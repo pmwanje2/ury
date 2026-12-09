@@ -44,6 +44,7 @@ class ClosingStore:
         self.closings: dict[str, FakeDoc] = {}
         self.sales_invoices: dict[str, FakeDoc] = {}
         self.lock_calls: list[tuple[str, str]] = []
+        self.retry_calls: list[str] = []
         self.consolidations: list[dict] = []
         self.closing_hook_mod = None
         self.install_hooks()
@@ -214,6 +215,7 @@ class ClosingFakeDoc(FakeDoc):
         return self
 
     def retry(self):
+        self._closing_store.retry_calls.append(self.name)
         if not self.flags.ignore_permissions:
             raise PermissionDenied("Native retry requires submit permission")
         if len(self.pos_invoices) >= 10:
@@ -465,13 +467,76 @@ class TestExistingClosingRecovery(LoadedSlice2):
         self.assertEqual(self.retry()["existing_closing"]["name"], self.closing.name)
         self.log.assert_not_called()
 
-    def test_unauthorized_and_agent(self):
-        for user, agent in (("cashier2@example.com", False), (self.closing.owner, True)):
+    def test_non_owner_retry_refused_for_agent_session(self):
+        for user, agent in (("cashier2@example.com", False), ("manager@example.com", True)):
             self.store.current_user = user
             self.override.force_non_interactive = agent
             with self.assertRaisesRegex(PermissionDenied, "AUTH-REQUIRED"):
                 self.retry()
+        self.assertEqual(self.cs.retry_calls, [])
         self.log.assert_not_called()
+
+    def test_owner_retry_allowed_for_agent_session_without_privilege(self):
+        self.override.force_non_interactive = True
+        self.assertEqual(self.retry()["opening_status"], "Closed")
+        self.assertEqual(self.cs.retry_calls, [self.closing.name])
+        self.log.assert_not_called()
+
+    def test_preview_and_status_can_retry_true_for_owner_in_agent_session(self):
+        self.override.force_non_interactive = True
+        for user, expected in ((self.closing.owner, True), ("manager@example.com", False)):
+            self.store.current_user = user
+            self.assertIs(self.preview()["can_retry"], expected)
+            status = self.tc.get_till_close_status(self.opening)
+            self.assertIs(status["existing_closing"]["can_retry"], expected)
+
+    def test_revoked_owner_cannot_read_status_or_retry(self):
+        self.override.force_non_interactive = True
+        self.store.user_roles[self.closing.owner] = []
+        for action in (self.retry, lambda: self.tc.get_till_close_status(self.opening)):
+            with self.assertRaisesRegex(PermissionDenied, "Not permitted to operate"):
+                action()
+        self.assertEqual(self.cs.retry_calls, [])
+
+    def assert_blind_failure(self, method, action):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.frappe.local = SimpleNamespace(message_log=[])
+        self.frappe.clear_messages = self.frappe.local.message_log.clear
+
+        def fail():
+            self.frappe.local.message_log.append({"message": "Expected 993750"})
+            raise ValueError("Expected 993750")
+
+        with patch.object(ClosingFakeDoc, method, side_effect=fail):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED") as err:
+                action()
+        self.assertNotIn("993750", str(err.exception))
+        self.assertNotIn("993750", str(self.frappe.local.message_log))
+
+    def test_retry_failure_is_blind_safe_for_blind_cashier(self):
+        self.closing.error_message = "POS-POST-FAILED 993750"
+        self.assert_blind_failure("retry", self.retry)
+
+    def test_close_synchronous_failure_is_blind_safe_for_blind_cashier(self):
+        self.cs.closings.clear()
+        self.assert_blind_failure("submit", self.close)
+
+    def test_preview_includes_require_tip_declaration(self):
+        for flag in (1, 0):
+            self.store.profiles[self.profile].custom_require_tip_declaration = flag
+            preview = self.tc.get_till_close_preview(self.profile, self.opening)
+            self.assertIs(type(preview["require_tip_declaration"]), int)
+            self.assertEqual(preview["require_tip_declaration"], flag)
+
+    def test_preview_payment_rows_include_is_fx(self):
+        self.store.profiles[self.profile].payments.append(Row(mode_of_payment="Cash USD"))
+        for mode in ("Cash USD", "Card"):
+            self.store.modes[mode].custom_tender_currency = "USD"
+        preview = self.tc.get_till_close_preview(self.profile, self.opening)
+        flags = {row["mode_of_payment"]: row["is_fx"] for row in preview["payment_rows"]}
+        self.assertIs(flags["Cash USD"], True)
+        self.assertIs(flags["Cash"], False)
+        self.assertIs(flags["Card"], False)
 
     def test_queued_refusal(self):
         self.closing.status = "Queued"
@@ -487,8 +552,9 @@ class TestExistingClosingRecovery(LoadedSlice2):
             self.retry()
 
     def test_retry_error(self):
+        self.closing.error_message = None
         with patch.object(ClosingFakeDoc, "retry", side_effect=ValueError("native error")):
-            with self.assertRaisesRegex(ValueError, "native error"):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED.*native error"):
                 self.retry()
 
     def test_large_retry_stays_open(self):
