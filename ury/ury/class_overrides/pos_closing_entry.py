@@ -165,18 +165,44 @@ def _blind_desk_entry(doc):
 	return False
 
 
-def _desk_document_for_reader(doc):
-	if not _blind_desk_entry(doc):
-		return doc
-	if doc.get("doctype") == "POS Opening Entry":
-		_throw_desk_read_only()
-
+def _blind_entry_payload(doc):
 	from ury.ury_pos.till_controls import _blind_safe_close_error
 
-	masked = {key: doc.get(key) for key in _BLIND_DESK_FIELDS}
-	masked["error_message"] = _blind_safe_close_error(doc.get("error_message"), blind=True)
-	masked["__onload"] = {"ury_blind_close_read_only": True}
+	masked = frappe._dict({key: doc.get(key) for key in _BLIND_DESK_FIELDS})
+	if doc.get("doctype") == "POS Closing Entry":
+		masked["error_message"] = _blind_safe_close_error(doc.get("error_message"), blind=True)
+		masked["__onload"] = {"ury_blind_close_read_only": True}
 	return masked
+
+
+class BlindEntryReadPermissions:
+	"""Project permission-filtered documents at serialization, leaving stored fields intact."""
+
+	def apply_fieldlevel_read_permissions(self):
+		super().apply_fieldlevel_read_permissions()
+		self.flags.ury_blind_entry_read = _blind_desk_entry(self)
+
+	def as_dict(self, *args, **kwargs):
+		data = super().as_dict(*args, **kwargs)
+		if not self.flags.get("ury_blind_entry_read"):
+			return data
+		from frappe.utils.data import sbool
+
+		masked = _blind_entry_payload(data)
+		# The v1 link expander iterates every child table in the schema.
+		form = getattr(frappe.local, "form_dict", None) or {}
+		if sbool(form.get("expand_links")):
+			for field in self.meta.get_table_fields():
+				masked[field.fieldname] = []
+		return masked
+
+
+def _desk_document_for_reader(doc, *, refuse_opening=True):
+	if not _blind_desk_entry(doc):
+		return doc
+	if refuse_opening and doc.get("doctype") == "POS Opening Entry":
+		_throw_desk_read_only()
+	return _blind_entry_payload(doc)
 
 
 def _throw_desk_read_only():
@@ -192,16 +218,19 @@ def _refuse_blind_desk_write(doc):
 
 
 def _mask_desk_docinfo(info):
-	if info:
-		for assignment in info.get("assignments") or []:
-			assignment.pop("description", None)
-		for key in (
-			"versions", "comments", "assignment_logs", "attachment_logs", "info_logs",
-			"like_logs", "workflow_logs", "communications", "automated_messages",
-			"additional_timeline_content", "milestones",
-		):
-			if key in info:
-				info[key] = []
+	# Desk expects arrays for timelines and a string for tags. Keep the shape
+	# of each section while withholding both current and future sidebar content.
+	for key, value in (info or {}).items():
+		if key in ("doctype", "name", "permissions"):
+			continue
+		if isinstance(value, list):
+			info[key] = []
+		elif isinstance(value, dict):
+			info[key] = {}
+		elif isinstance(value, str):
+			info[key] = ""
+		else:
+			info[key] = None
 
 
 @frappe.whitelist()
@@ -226,7 +255,7 @@ def get_desk_docinfo(doc=None, doctype: str | None = None, name: str | int | Non
 			frappe.response.pop("_link_titles", None)
 
 
-def _mask_desk_entry_response():
+def _mask_desk_entry_response(*, refuse_opening=True):
 	response = frappe.response
 	# Keep raw financial data off the wire if resolving the mask itself fails.
 	docs = response.pop("docs", None)
@@ -234,7 +263,7 @@ def _mask_desk_entry_response():
 	titles = response.pop("_link_titles", None)
 	blind = False
 	for index, doc in enumerate(docs or []):
-		visible = _desk_document_for_reader(doc)
+		visible = _desk_document_for_reader(doc, refuse_opening=refuse_opening)
 		if visible is not doc:
 			docs[index] = visible
 			blind = True
@@ -307,12 +336,14 @@ def save_desk_document(doc: str, action: str):
 	from frappe.desk.form.save import savedocs
 
 	payload = json.loads(doc)
-	if payload.get("doctype", "").casefold() != "pos closing entry":
+	entry_type = _DESK_ENTRY_TYPES.get(payload.get("doctype", "").casefold())
+	if not entry_type:
 		return savedocs(doc, action)
 
 	try:
 		# Refuse before savedocs can enqueue a submit or reconstruct missing rows.
-		_refuse_blind_desk_write(payload)
+		if entry_type == "POS Closing Entry":
+			_refuse_blind_desk_write(payload)
 		return savedocs(doc, action)
 	finally:
-		_mask_desk_entry_response()
+		_mask_desk_entry_response(refuse_opening=False)

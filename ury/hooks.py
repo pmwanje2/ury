@@ -251,6 +251,8 @@ permission_query_conditions = {
 # Override standard doctype classes
 
 extend_doctype_class = {
+    "POS Opening Entry": ["ury.ury.class_overrides.pos_closing_entry.BlindEntryReadPermissions"],
+    "POS Closing Entry": ["ury.ury.class_overrides.pos_closing_entry.BlindEntryReadPermissions"],
     "Sales Invoice": ["ury.ury_pos.split_balances.ConsolidatedSplitStock"],
 }
 

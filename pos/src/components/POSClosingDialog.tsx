@@ -459,7 +459,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const [countWithoutInvoices, setCountWithoutInvoices] = useState(false);
   const blindCashCount = profileBlind || countWithoutInvoices;
   // Roles configured on the POS Profile do not see totals/expected amounts (display only).
-  const maskAmounts = targetContext ? blindCashCount : shouldMaskAmounts(user, store.posProfile);
+  const roleMasked = !targetContext && shouldMaskAmounts(user, store.posProfile);
+  const maskAmounts = targetContext ? blindCashCount : roleMasked;
 
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -562,7 +563,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       const end = formatDateTime(now);
 
       let physicalCountOnly = profileBlind;
-      const [invoiceResult, openingDoc, cashMovements, preview, tipDeclarationData] = await Promise.all([
+      const [invoiceResult, cashMovements, entryPreview, tipDeclarationData] = await Promise.all([
         subCashier
           ? getSubCashierPosInvoices(selectedEntry.period_start_date, end, posProfile.name, selectedEntry.user)
           : getMainCashierPosInvoices(selectedEntry.period_start_date, end, posProfile.name, selectedEntry.user)
@@ -572,19 +573,22 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 physicalCountOnly = true;
                 return [];
               }),
-        db.getDoc<OpeningEntryDoc>('POS Opening Entry', selectedEntry.name),
         subCashier
           ? Promise.resolve({ by_mode: {}, pending_count: 0 })
           : getShiftCashMovementTotals(selectedEntry.name),
-        subCashier
-          ? Promise.resolve(null)
-          : getTillClosePreview(posProfile.name, selectedEntry.name),
+        getTillClosePreview(posProfile.name, selectedEntry.name),
         subCashier
           ? Promise.resolve(null)
           : getShiftTipDeclarationRows(selectedEntry.name).catch(() => null),
       ]);
 
       if (request !== activeRequest.current) return;
+      physicalCountOnly ||= entryPreview?.blind_close === true;
+      const openingBalances = physicalCountOnly || roleMasked
+        ? entryPreview?.payment_rows ?? []
+        : (await db.getDoc<OpeningEntryDoc>('POS Opening Entry', selectedEntry.name))?.balance_details ?? [];
+      if (request !== activeRequest.current) return;
+      const preview = subCashier ? null : entryPreview;
       setCountWithoutInvoices(physicalCountOnly);
       setClosePreview(preview);
       if (preview?.pos_opening_entry === selectedEntry.name && preview.existing_closing) {
@@ -638,7 +642,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       });
       setTotals(aggregatedTotals);
       const { visible, hidden } = buildRows(
-        openingDoc?.balance_details ?? [],
+        openingBalances,
         expectedByMode,
         physicalCountOnly,
         paymentModes,
@@ -653,7 +657,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       setCloseOtherToken(null);
       setCloseOtherReason(null);
     },
-    [posProfile, user, profileBlind, paymentModes, paymentModeDetails, tillCurrency, targetContext],
+    [posProfile, user, profileBlind, roleMasked, paymentModes, paymentModeDetails, tillCurrency, targetContext],
   );
 
   const loadClosingDetails = useCallback(async () => {

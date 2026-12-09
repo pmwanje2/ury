@@ -1676,15 +1676,10 @@ def _blind_validation_failure(exc):
 	return coded_message("CLOSE-VALIDATION-FAILED", text)
 
 
-def _next_opening_defaults_from_closing(closing) -> list[dict[str, Any]]:
-	return [{"mode_of_payment": r.mode_of_payment, "opening_amount": flt(r.closing_amount)}
-		for r in closing.get("payment_reconciliation") or []
-		if frappe.get_cached_value("Mode of Payment", r.mode_of_payment, "type") == "Cash"]
-
-
 def _existing_closing_payload(closing_name: str, profile, *, opening_status: str, user: str, blind: bool) -> dict[str, Any]:
 	closing = frappe.get_doc("POS Closing Entry", closing_name)
 	failed = closing.status == "Failed"
+	blind = blind or not frappe.has_permission("POS Closing Entry", "read", doc=closing)
 	return {
 		"name": closing.name, "status": closing.status or "Submitted", "owner": closing.owner,
 		"owner_name": _user_full_name(closing.owner), "creation": closing.creation, "modified": closing.modified,
@@ -1718,8 +1713,13 @@ def _close_status_payload(opening_name: str, profile, *, closing_name: str | Non
 		"existing_closing": _existing_closing_payload(
 			existing.name, profile, opening_status=opening_status, user=frappe.session.user, blind=blind
 		) if existing else None}
-	if existing and cint(existing.docstatus) == 1 and opening_status == "Closed" and not blind:
-		result["next_opening_defaults"] = _next_opening_defaults_from_closing(frappe.get_doc("POS Closing Entry", existing.name))
+	if existing and cint(existing.docstatus) == 1 and opening_status == "Closed":
+		counted = result["existing_closing"]["counted"]
+		if counted is not None:
+			result["next_opening_defaults"] = [
+				{"mode_of_payment": row["mode_of_payment"], "opening_amount": row["closing_amount"]}
+				for row in counted if frappe.get_cached_value("Mode of Payment", row["mode_of_payment"], "type") == "Cash"
+			]
 	return result
 
 
