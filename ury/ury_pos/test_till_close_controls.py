@@ -684,7 +684,44 @@ class TestExistingClosingRecovery(LoadedSlice2):
             self.assertIsNone(closing["error_message"])
             self.assertIsNone(closing["counted"])
             self.assertIsNone(closing["grand_total"])
+        self.assertEqual(self.tc.get_till_close_status(self.opening)["existing_closing"], refreshed["existing_closing"])
+
+    def test_unfinished_cancellation_blocks_close_before_pin(self):
+        self.closing.docstatus = 2
+        self.store.current_user = "cashier2@example.com"
+        for status in ("Queued", "Failed"):
+            self.closing.status = status
+            with self.subTest(status=status), patch.object(ClosingFakeDoc, "insert") as insert:
+                with self.assertRaisesRegex(Refused, "CLOSE-ALREADY-CLOSED"):
+                    self.close(close_other_approval_token="pin")
+                insert.assert_not_called()
+                self.assertFalse(self.override.consumed)
+                self.log.assert_not_called()
+        self.closing.status = "Cancelled"
+        self.tc._refuse_if_existing_closing(self.opening)
+
+    def test_cancellation_recovery_disappears_only_after_completion(self):
+        self.closing.docstatus = 2
+        for status in ("Queued", "Failed"):
+            self.closing.status = status
+            for data in (self.preview(), self.tc.get_till_close_status(self.opening)["existing_closing"]):
+                with self.subTest(status=status):
+                    self.assertIsNotNone(data)
+                    self.assertEqual(data["status"], status)
+                    self.assertFalse(data["can_reopen"])
+                    self.assertEqual(data["can_retry"], status == "Failed")
+        self.closing.status = "Cancelled"
+        self.assertIsNone(self.preview())
         self.assertIsNone(self.tc.get_till_close_status(self.opening)["existing_closing"])
+
+    def test_billing_role_can_read_status_after_closing(self):
+        self.store.user_roles[self.closing.owner] = ["Billing"]
+        self.store.profiles[self.profile].role_allowed_for_billing = [Row(role="Billing")]
+        self.assertFalse(self.preview()["can_retry"])
+        self.store.openings[self.opening].status = "Closed"
+        self.assertEqual(self.tc.get_till_close_status(self.opening)["opening_status"], "Closed")
+        with self.assertRaises(PermissionDenied):
+            self.retry()
 
     def test_named_status_refuses_a_closing_from_another_opening(self):
         self.closing.pos_opening_entry = "OTHER"

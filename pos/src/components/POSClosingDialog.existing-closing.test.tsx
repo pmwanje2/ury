@@ -6,6 +6,8 @@ import { initI18n } from '../i18n';
 import { usePOSStore } from '../store/pos-store';
 import { useRootStore } from '../store/root-store';
 import { readOpeningFloat } from '../lib/next-opening-defaults';
+import * as checklistApi from '../lib/checklist-api';
+import * as closingApi from '../lib/pos-closing-api';
 import POSClosingDialog from './POSClosingDialog';
 
 const originalPOS = usePOSStore.getState();
@@ -30,6 +32,8 @@ afterEach(() => {
 function setup(initial: typeof failed | null, retryResult: typeof closed | Error = closed, ordinary = false) {
   let existing = initial;
   let selected = opening;
+  let discarded = false;
+  let cancellation: typeof failed | null = null;
   useRootStore.setState({user: {name: 'cashier', full_name: 'Grace', roles: ['URY Cashier']}});
   usePOSStore.setState({paymentModes: ['Cash'], posProfile: {name: 'Till', company: 'Hotel', currency: 'UGX',
     owner: 'cashier', multiple_cashier: 0, over_short_tolerance: ordinary ? undefined : 5000} as typeof originalPOS.posProfile});
@@ -42,7 +46,7 @@ function setup(initial: typeof failed | null, retryResult: typeof closed | Error
       case 'get_shift_cash_movement_totals': return {message: {by_mode: {}, pending_count: 0}};
       case 'get_till_close_preview': return {message: {pos_opening_entry: selected.name, existing_closing: existing,
         open_checks: [], pending_movements: [], over_short_tolerance: ordinary ? undefined : 5000}};
-      case 'get_till_close_status': return {message: initial ? closed : {...closed, opening_status: 'Open', existing_closing: ordinary ? queued : failed}};
+      case 'get_till_close_status': return {message: discarded ? {pos_opening_entry: opening.name, opening_status: cancellation ? 'Closed' : 'Open', existing_closing: cancellation} : initial ? closed : {...closed, opening_status: 'Open', existing_closing: ordinary ? queued : failed}};
       case 'get_checklist': return {message: {log_status: 'Complete', items: []}};
       case 'list_approvers': return {message: [{user: 'manager', full_name: 'Manager'}]};
       case 'list_reasons': return {message: []};
@@ -56,13 +60,13 @@ function setup(initial: typeof failed | null, retryResult: typeof closed | Error
         return {message: retryResult};
       case 'close_till_with_controls': throw Error('[POS-CLOSE-ALREADY-CLOSED] Already closed');
       case 'authorise': return {message: {token: 'approved', approver: 'manager'}};
-      case 'reopen_till': existing = null; return {message: {status: 'Cancelled'}};
+      case 'reopen_till': discarded = true; existing = null; return {message: {status: 'Cancelled'}};
       default: return {message: {}};
     }
   });
   const finished = vi.fn();
   const view = render(<POSClosingDialog open onOpenChange={vi.fn()} onClosingSubmitted={finished} />);
-  return {get, post, finished, view, switchOpening: (name: string) => { selected = {...opening, name}; }};
+  return {get, post, finished, view, setCancellation: (value: typeof failed | null) => { cancellation = value; }, switchOpening: (name: string) => { selected = {...opening, name}; }};
 }
 const panel = () => screen.findByTestId('pos-closing-existing-closing');
 const button = (name: RegExp) => screen.findByRole('button', {name});
@@ -180,4 +184,37 @@ it('discards an old reopen completion after closing and reopening the dialog', a
   get.mockClear();
   await act(async () => finish());
   expect(get).not.toHaveBeenCalledWith('ury.ury_pos.till_controls.get_till_close_preview', expect.anything());
+});
+
+it('waits for queued cancellation to finish before offering a recount', async () => {
+  const {setCancellation, finished} = setup(failed);
+  setCancellation(queued);
+  fireEvent.click(await button(/discard closing and recount/i));
+  fireEvent.change(await screen.findByLabelText(/^Reason/i), {target: {value: 'Count again'}});
+  for (const digit of '2468') fireEvent.click(await button(new RegExp('^' + digit + '$')));
+  fireEvent.click(await button(/^Approve$/i));
+  await waitFor(() => expect(screen.getByTestId('pos-closing-existing-closing')).toHaveAttribute('data-status', 'Queued'));
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(finished).not.toHaveBeenCalled();
+  setCancellation(null);
+  fireEvent.click(await button(/refresh status/i));
+  expect(await screen.findByRole('spinbutton')).toBeInTheDocument();
+});
+
+it('ignores an ordinary close checklist completed after reopening the dialog', async () => {
+  const {view} = setup(null, closed, true);
+  const create = vi.spyOn(closingApi, 'createPosClosingEntry').mockResolvedValue({name: failed.name});
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '100'}});
+  fireEvent.click(await button(/^Close POS$/i));
+  let finish!: () => void;
+  vi.spyOn(checklistApi, 'getChecklist').mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({logStatus: 'Complete', logName: null, blockedBy: null, items: []});
+  }));
+  fireEvent.click(await button(/Yes, Close POS/i));
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  view.rerender(<POSClosingDialog open={false} onOpenChange={vi.fn()} />);
+  view.rerender(<POSClosingDialog open onOpenChange={vi.fn()} />);
+  await screen.findByRole('spinbutton');
+  await act(async () => finish());
+  expect(create).not.toHaveBeenCalled();
 });
