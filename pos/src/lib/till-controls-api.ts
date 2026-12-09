@@ -106,7 +106,48 @@ export interface ClosedTillRow {
   no_sale_count?: number;
 }
 
+export type ExistingTillClosingStatus = 'Queued' | 'Failed' | 'Submitted';
+
+export interface ExistingTillClosing {
+  name: string;
+  status: ExistingTillClosingStatus;
+  owner: string;
+  owner_name: string;
+  creation: string;
+  modified: string;
+  error_message: string | null;
+  invoices_count: number;
+  grand_total: number | null;
+  counted: Array<{mode_of_payment: string; closing_amount: number}> | null;
+  can_retry: boolean;
+  can_reopen: boolean;
+}
+
+export interface TillCloseStatus {
+  pos_opening_entry: string;
+  opening_status: string;
+  existing_closing: ExistingTillClosing | null;
+  next_opening_defaults?: import('./next-opening-defaults').OpeningFloat[];
+}
+
+export async function getTillCloseStatus(posOpeningEntry: string): Promise<TillCloseStatus> {
+  const res = await call.get<{message: TillCloseStatus}>('ury.ury_pos.till_controls.get_till_close_status',
+    {pos_opening_entry: posOpeningEntry});
+  return res.message;
+}
+
+export async function retryTillClose(posOpeningEntry: string): Promise<TillCloseStatus> {
+  return withEmptyOutbox(async () => {
+    await assertOfflineActionAllowed('till close');
+    const res = await call.post<{message: TillCloseStatus}>('ury.ury_pos.till_controls.retry_till_close',
+      {pos_opening_entry: posOpeningEntry});
+    return res.message;
+  });
+}
+
 export interface TillClosePreview {
+  existing_closing?: ExistingTillClosing | null;
+  opening_user_name?: string;
   close_other?: { is_other: boolean; solo: boolean; reason_required: boolean };
   open_checks_amount?: number;
   needs_carry_approval?: boolean;

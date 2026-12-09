@@ -1,5 +1,6 @@
+import ExistingClosingPanel from './ExistingClosingPanel';
 import ShiftVoidSummary from './ShiftVoidSummary';
-import { saveOpeningFloat } from '../lib/next-opening-defaults';
+import { saveOpeningFloat, type OpeningFloat } from '../lib/next-opening-defaults';
 import { revokeConfirmedOpening } from '../lib/confirmed-opening';
 import TillLogout from './TillLogout';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -33,6 +34,10 @@ import {
 import {
   closeTillWithControls,
   forceCloseTill,
+  getTillCloseStatus,
+  retryTillClose,
+  reopenTill,
+  type ExistingTillClosing,
   getTillClosePreview,
   listOpenTills,
   loadActivePosReasonForClaim,
@@ -467,6 +472,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const [rows, setRows] = useState<ClosingPaymentSummary[]>([]);
   // Sales-only tenders hidden by blind count; reconciled at zero count on submit.
   const [hiddenRows, setHiddenRows] = useState<ClosingPaymentSummary[]>([]);
+  const [existingClosing, setExistingClosing] = useState<ExistingTillClosing | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingCashMovements, setPendingCashMovements] = useState(0);
@@ -484,7 +490,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const [closeOtherReason, setCloseOtherReason] = useState<string | null>(null);
   const [carryTokens, setCarryTokens] = useState<CloseTokens>();
   const [pendingCloseApproval, setPendingCloseApproval] = useState<null | {
-    kind: 'over_short_close' | 'close_other_till' | 'force_close' | 'carry_open_checks';
+    kind: 'over_short_close' | 'close_other_till' | 'force_close' | 'carry_open_checks' | 'reopen_failed_close';
     claimReason: string;
     needsPicker: boolean;
   }>(null);
@@ -573,6 +579,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
 
       setCountWithoutInvoices(physicalCountOnly);
       setClosePreview(preview);
+      setExistingClosing(preview?.existing_closing ?? null);
       const invoices = Array.isArray(invoiceResult) ? invoiceResult : (invoiceResult?.invoices || []);
       const payments = Array.isArray(invoiceResult) ? undefined : invoiceResult?.payments;
       setInvoiceCount(invoices.length);
@@ -675,6 +682,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       if (!chosenEntry) {
         setOpeningEntry(null);
         setClosePreview(null);
+        setExistingClosing(null);
         setLoadError(t('pos_closing.no_open_entry'));
         if (requiredOpeningId) onRequiredOpeningMissing?.();
         return;
@@ -690,7 +698,10 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   }, [posProfile, user, loadEntryDetails, mandatory, requiredOpeningId, onRequiredOpeningMissing]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setExistingClosing(null);
+      return;
+    }
     setSubmitError(null);
     loadClosingDetails();
   }, [open, loadClosingDetails]);
@@ -971,6 +982,62 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     setShowConfirm(true);
   };
 
+  const finishSuccessfulClose = async (openingName: string, nextDefaults?: OpeningFloat[]) => {
+    if (nextDefaults && posProfile) saveOpeningFloat(posProfile.name, nextDefaults);
+    await revokeConfirmedOpening(user?.name, openingName);
+    setPendingCloseDoc(null);
+    setCloseOtherToken(null);
+    setCloseOtherReason(null);
+
+    if (posProfile?.name) {
+      try {
+        const { logStatus } = await getChecklist(posProfile.name, 'Closing');
+        if (logStatus !== 'Complete') {
+          setShowClosingChecklist(true);
+        } else {
+          await onClosingSubmitted?.();
+          onOpenChange(false);
+        }
+      } catch (error) {
+        console.error('Failed to check closing checklist status:', error);
+        setShowClosingChecklist(true);
+      }
+    } else {
+      await onClosingSubmitted?.();
+      onOpenChange(false);
+    }
+  };
+
+  const updateCloseStatus = async (retry: boolean) => {
+    if (!openingEntry) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      const status = await (retry ? retryTillClose : getTillCloseStatus)(openingEntry.name);
+      if (status.opening_status === 'Closed' || (!retry && status.existing_closing?.status === 'Submitted')) {
+        await finishSuccessfulClose(openingEntry.name, status.next_opening_defaults);
+      } else if (status.existing_closing) {
+        setExistingClosing(status.existing_closing);
+      } else {
+        await loadEntryDetails(openingEntry);
+      }
+    } catch (error) {
+      const fallback = t(retry ? 'pos_closing.retry_failed' : 'pos_closing.load_failed');
+      setSubmitError(retry && existingClosing?.grand_total == null ? fallback : extractServerErrorMessage(error, fallback));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const refreshCloseStatus = () => updateCloseStatus(false);
+  const handleRetryClose = () => updateCloseStatus(true);
+  const recoverDuplicate = async (error: unknown) => {
+    if (!extractServerErrorMessage(error, '').includes('CLOSE-ALREADY-CLOSED')) return false;
+    setShowConfirm(false);
+    await refreshCloseStatus();
+    return true;
+  };
+
   const executeControlledClose = async (tokens?: CloseTokens) => {
     if (!openingEntry || !posProfile || !user) return;
     if (posProfile.name) {
@@ -1027,30 +1094,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         period_end_date: formatDateTime(periodEndDate),
         tip_declarations: tipDeclarationsPayload,
       });
-      if (result?.next_opening_defaults) saveOpeningFloat(posProfile.name, result.next_opening_defaults);
-      await revokeConfirmedOpening(user?.name, openingEntry.name);
-      setPendingCloseDoc(null);
-      setCloseOtherToken(null);
-      setCloseOtherReason(null);
-
-      if (posProfile?.name) {
-        try {
-          const { logStatus } = await getChecklist(posProfile.name, 'Closing');
-          if (logStatus !== 'Complete') {
-            setShowClosingChecklist(true);
-          } else {
-            await onClosingSubmitted?.();
-            onOpenChange(false);
-          }
-        } catch (error) {
-          console.error('Failed to check closing checklist status:', error);
-          setShowClosingChecklist(true);
-        }
-      } else {
-        await onClosingSubmitted?.();
-        onOpenChange(false);
-      }
+      await finishSuccessfulClose(openingEntry.name, result?.next_opening_defaults);
     } catch (error) {
+      if (await recoverDuplicate(error)) return;
       const rawMsg = extractServerErrorMessage(error, t('pos_closing.submit_failed'));
       const rawText = String(readErrorProp(error, 'message') ?? rawMsg);
       if (
@@ -1222,6 +1268,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         onOpenChange(false);
       }
     } catch (error) {
+      if (await recoverDuplicate(error)) return;
       console.error('Failed to submit POS closing:', error);
       setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
     } finally {
@@ -1258,6 +1305,21 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     setPendingCloseApproval(null);
     if (!pending || !openingEntry || !posProfile) return;
 
+    if (pending.kind === 'reopen_failed_close') {
+      if (!existingClosing || !result.reason) return;
+      setSubmitError(null);
+      setIsSubmitting(true);
+      try {
+        await reopenTill({pos_closing_entry: existingClosing.name, reason: result.reason, approval_token: result.token});
+        setPendingCloseDoc(null);
+        await loadEntryDetails(openingEntry);
+      } catch (error) {
+        setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
     if (pending.kind === 'carry_open_checks') {
       await executeControlledClose({...carryTokens, carryToken: result.token, carryReasonOverride: result.reason});
       return;
@@ -1325,6 +1387,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         await onClosingSubmitted?.();
         onOpenChange(false);
       } catch (error) {
+        if (await recoverDuplicate(error)) return;
         setSubmitError(extractServerErrorMessage(error, t('pos_closing.submit_failed')));
       } finally {
         setIsSubmitting(false);
@@ -1334,6 +1397,17 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
 
   const closeApprovalProps = useMemo(() => {
     if (!pendingCloseApproval || !openingEntry || !posProfile) return null;
+    if (pendingCloseApproval.kind === 'reopen_failed_close') {
+      if (!existingClosing) return null;
+      return {
+        privilege: 'reopen_till',
+        reference: {doctype: 'POS Closing Entry', name: existingClosing.name},
+        requireReason: true,
+        summaryLines: [t('pos_closing.discard_summary', {closing: existingClosing.name})],
+        claim: {action: 'reopen_till', pos_profile: posProfile.name, pos_closing_entry: existingClosing.name,
+          pos_opening_entry: openingEntry.name},
+      };
+    }
     if (pendingCloseApproval.kind === 'carry_open_checks' && closePreview) {
       return {
         privilege: closePreview.carry_privilege ?? 'carry_open_checks',
@@ -1402,7 +1476,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       },
     };
   }, [
-    pendingCloseApproval, closePreview,
+    pendingCloseApproval, closePreview, existingClosing,
     openingEntry,
     posProfile,
     cashVarianceInfo.maxAbsDiff,
@@ -1465,7 +1539,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           data-testid="pos-closing-scroll-body"
           className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pb-4"
         >
-          {open && openingEntry && <ShiftVoidSummary profile={openingEntry.pos_profile} opening={openingEntry.name} currency={posProfile?.currency} />}
+          {open && !existingClosing && openingEntry && <ShiftVoidSummary profile={openingEntry.pos_profile} opening={openingEntry.name} currency={posProfile?.currency} />}
           {isLoading ? (
             <div className="flex items-center justify-center py-12">
               <Spinner message={t('pos_closing.loading')} />
@@ -1474,7 +1548,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
             <p className="py-8 text-center text-sm text-red-600">{loadError}</p>
           ) : (
             <>
-              {soloCloseOther && (
+              {!existingClosing && soloCloseOther && (
                 <label className="block text-sm">
                   {t('pos_closing.close_other_reason')}
                   <Input required className="block w-full rounded border p-2" value={closeOtherReason ?? ''}
@@ -1498,7 +1572,13 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                       disabled={isSubmitting}
                       onChange={(e) => {
                         const found = availableOpenTills.find((entry) => entry.name === e.target.value);
-                        if (found) void loadEntryDetails(found);
+                        if (!found) return;
+                        setIsLoading(true);
+                        setSubmitError(null);
+                        setExistingClosing(null);
+                        void loadEntryDetails(found)
+                          .catch(error => setLoadError(extractServerErrorMessage(error, t('pos_closing.load_failed'))))
+                          .finally(() => setIsLoading(false));
                       }}
                       className="min-h-11"
                     >
@@ -1519,6 +1599,10 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 </div>
               )}
 
+              {existingClosing ? <ExistingClosingPanel closing={existingClosing} currency={tillCurrency}
+                onDiscard={isSubmitting ? undefined : () => setPendingCloseApproval({
+                  kind: 'reopen_failed_close', claimReason: '', needsPicker: true,
+                })} /> : <>
               {!blindCashCount && (
               <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
                 <div className="rounded-lg border border-border p-3">
@@ -1855,6 +1939,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                   </div>
                 </div>
               )}
+              </>}
             </>
           )}
         </div>
@@ -1865,7 +1950,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
 
         <DialogFooter className="shrink-0 border-t border-border bg-card px-4 sm:px-6 py-3 sm:py-4 flex-wrap">
           <TillLogout />
-          {!isSubCashier && openingEntry && (
+          {!existingClosing && !isSubCashier && openingEntry && (
             <Button
               type="button"
               variant="outline"
@@ -1878,12 +1963,20 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
             {t('common.cancel')}
           </Button>
-          <Button
+          {existingClosing ? (
+            <Button disabled={isLoading || isSubmitting} onClick={
+              existingClosing.can_retry ? handleRetryClose : refreshCloseStatus
+            }>
+              {t(existingClosing.status === 'Submitted' ? 'pos_closing.done' :
+                existingClosing.can_retry ? (isSubmitting ? 'pos_closing.retrying' : 'pos_closing.retry_consolidation') :
+                'pos_closing.refresh_status')}
+            </Button>
+          ) : <Button
             onClick={handleRequestSubmit}
             disabled={isSubmitting || isLoading || !!loadError || !openingEntry || !hasRows || !validation.isValid || (soloCloseOther && !closeOtherReason?.trim())}
           >
             {isSubmitting ? t('pos_closing.submitting') : t(carrying ? 'floor.close_carry' : 'pos_closing.submit')}
-          </Button>
+          </Button>}
         </DialogFooter>
       </DialogContent>
 
