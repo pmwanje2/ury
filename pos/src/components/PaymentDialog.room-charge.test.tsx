@@ -302,6 +302,78 @@ describe("Package Allowance", () => {
       .toEqual([["ury.ury_pos.api.room_context", { invoice: "BILL-1", room: "108" }]]);
   });
 
+  function splitDialog() {
+    setProfile({ package_allowance_enabled: true, room_lookup_method: METHOD });
+    store.state.paymentModes = ["Room Charge", "Card"];
+    renderDialog();
+    enterRoom("108");
+  }
+
+  const contextMethod = "ury.ury_pos.api.room_context";
+  const stay = {
+    room_number: "108", reservation: "R2", guest_name: "Guest Smith", posting_allowed: true,
+    package: { status: "available", remaining_today: 50, currency: "UGX" },
+    covered_amount: 50, balance_due: 50, verified_amount: 100,
+  };
+  const tender = (mode: string, value: string) =>
+    fireEvent.change(screen.getByTestId(`payment-amount-${mode}`), { target: { value } });
+  const findRoom = () => fireEvent.click(screen.getByRole("button", { name: "Find room" }));
+
+  it("applies only the unpaid 30 after 70 was manually entered on Card", async () => {
+    vi.mocked(call.get).mockResolvedValue({ message: stay });
+    splitDialog();
+    tender("Card", "70");
+    findRoom();
+    await apply();
+    fireEvent.click(payButton());
+    await waitFor(() => expect(call.post).toHaveBeenCalledWith(
+      "ury.ury.doctype.ury_order.ury_order.make_invoice", expect.objectContaining({ payments: [
+        { mode_of_payment: "Card", amount: 70 }, { mode_of_payment: "Package Allowance", amount: 30 },
+      ] }),
+    ));
+  });
+
+  it("rechecks a refused full charge for the lower room split", async () => {
+    vi.mocked(call.get).mockResolvedValueOnce({ message: { ...stay, posting_allowed: false, override_required: true } })
+      .mockResolvedValue({ message: { ...stay, verified_amount: 30 } });
+    splitDialog();
+    findRoom();
+    await screen.findByText("This room can't take charges");
+    tender("Card", "70");
+    tender("Room Charge", "30");
+    await waitFor(() => expect(call.get).toHaveBeenCalledWith(contextMethod,
+      expect.objectContaining({ room_charge_amount: 30 })));
+    await waitFor(() => expect(payButton()).toBeEnabled());
+  });
+
+  it("finds credit for the new tip and the meal", async () => {
+    vi.mocked(call.get).mockResolvedValue({ message: { ...stay, verified_amount: 110, balance_due: 60 } });
+    splitDialog();
+    fireEvent.change(document.getElementById("payment-tip")!, { target: { value: "10" } });
+    tender("Room Charge", "110");
+    findRoom();
+    await waitFor(() => expect(call.get).toHaveBeenCalledWith(contextMethod, {
+      room: "108", invoice: "BILL-1", room_charge_amount: 110, tip: 10,
+    }));
+    expect(payButton()).toBeEnabled();
+  });
+
+  it("quotes the chosen stay after an allowance-enabled surname search", async () => {
+    vi.mocked(call.get).mockResolvedValueOnce({ message: { matches: [
+      { room_number: "108", reservation: "R1", guest_name: "Sam Smith" },
+      { room_number: "108", reservation: "R2", guest_name: "Guest Smith" },
+    ] } }).mockResolvedValue({ message: stay });
+    splitDialog();
+    enterRoom("Smith");
+    findRoom();
+    fireEvent.click(await screen.findByRole("button", { name: /Guest Smith/ }));
+    await apply();
+    expect(call.get).toHaveBeenCalledWith(contextMethod, expect.objectContaining({ room: "108", reservation: "R2" }));
+    expect(roomBox()).toHaveValue("108");
+    tender("Room Charge", "50");
+    expect(payButton()).toBeEnabled();
+  });
+
   function failAllowance(error: { message: string } | { _server_messages: string }) {
     setProfile({ package_allowance_enabled: true });
     vi.mocked(call.get).mockRejectedValue(error);

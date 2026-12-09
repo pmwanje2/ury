@@ -130,6 +130,48 @@ class TestHotelSettlement(unittest.TestCase):
         self.assertEqual(result["covered_amount"], 33000)
         self.assertEqual(result["balance_due"], 0)
 
+    def test_context_retains_verified_room_for_ineligible_quote(self):
+        for quote in ({"meal_plan": "Breakfast", "currency": "USD"}, {"meal_plan": None}):
+            with self.subTest(quote=quote):
+                self.quote.return_value = quote
+                result = self.context()
+                self.assertEqual(result["reservation"], "Stay")
+                self.assertTrue(result["posting_allowed"])
+                self.assertEqual(result["package"]["status"], "unavailable")
+                self.assertEqual((result["covered_amount"], result["balance_due"]), (0, 38000))
+
+    def test_context_verifies_proposed_room_split(self):
+        self.doc.docstatus = 0
+        self.doc.grand_total = 100
+        self.match.side_effect = lambda amount, **kwargs: dict(
+            self.match.return_value, posting_allowed=amount <= 50, override_required=amount > 50)
+        result = self.api.room_context(self.doc.name, "101", room_charge_amount=30)
+        self.assertTrue(result["posting_allowed"])
+        self.assertEqual(result["verified_amount"], 30)
+
+    def test_context_includes_dialog_tip_in_credit_but_not_coverage(self):
+        self.doc.docstatus = 0
+        self.doc.grand_total = 100
+        result = self.api.room_context(self.doc.name, "101", room_charge_amount=110, tip=10)
+        self.match.assert_called_once_with(pos_profile="Till", room="101", amount=110, currency="UGX")
+        self.assertEqual((result["verified_amount"], result["covered_amount"]), (110, 100))
+        self.assertEqual((result["tip_excluded"], result["balance_due"]), (10, 10))
+
+    def test_context_quotes_only_selected_shared_stay(self):
+        self.doc.docstatus = 0
+        candidates = [dict(room_number="101", reservation=stay, guest_name="Smith") for stay in ("Other", "Stay")]
+        self.match.return_value = {"matches": candidates}
+        for query in ("Smith", "101"):
+            result = self.api.room_context(self.doc.name, query)
+            self.assertEqual(result["matches"], candidates)
+            self.assertFalse(result.get("posting_allowed"))
+        self.assertEqual(self.match.call_args_list[0].kwargs["surname"], "Smith")
+        self.split.execute_doc.assert_not_called()
+        result = self.api.room_context(self.doc.name, "101", reservation="Stay")
+        self.assertEqual(result["reservation"], "Stay")
+        self.assertEqual(result["package"]["status"], "available")
+        self.split.execute_doc.assert_called_once()
+
     def test_vat_preview_uses_gross_coverage(self):
         self.doc.docstatus = 0
         quote = self.api.preview(self.doc.name, "101")
