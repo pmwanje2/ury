@@ -107,3 +107,14 @@ it.each(Object.entries({en, fr, es, ar}))('has all guided bill settlement labels
   }
   expect(locale.order.print_bill.trim()).toBeTruthy();
 });
+
+it.each(Object.entries({en, fr, es, ar}))('has matching close recovery labels and placeholders in %s', (_, locale) => {
+  const keys = ["existing_failed_title","existing_queued_title","existing_queued_body","existing_submitted_title","existing_submitted_by","existing_status","existing_status_failed","existing_status_queued","existing_status_submitted","existing_invoices","existing_counted","existing_total","existing_retry_note","retry_consolidation","retrying","refresh_status","retry_failed","retry_needs_manager","discard_and_recount","discard_summary","done","on_account"];
+  const strings = flatten(locale as Tree);
+  const english = flatten(en as Tree);
+  for (const key of keys) {
+    const path = 'pos_closing.' + key;
+    expect(strings[path]?.trim(), path).toBeTruthy();
+    expect(placeholders(strings[path])).toBe(placeholders(english[path]));
+  }
+});

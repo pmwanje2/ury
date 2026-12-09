@@ -1,0 +1,129 @@
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { call, db } from '@ury/core';
+import { initI18n } from '../i18n';
+import { usePOSStore } from '../store/pos-store';
+import { useRootStore } from '../store/root-store';
+import { readOpeningFloat } from '../lib/next-opening-defaults';
+import POSClosingDialog from './POSClosingDialog';
+
+const originalPOS = usePOSStore.getState();
+const originalRoot = useRootStore.getState();
+const opening = { name: 'OPEN-1', pos_profile: 'Till', user: 'cashier', is_own: true,
+  period_start_date: '2026-11-24 08:00:00' };
+const failed = { name: 'CLOSE-1', status: 'Failed', owner: 'cashier', owner_name: 'Grace',
+  creation: '2026-11-24 18:02:45', modified: '2026-11-24 18:03:00', invoices_count: 12,
+  error_message: 'POS-POST-FAILED', grand_total: 98765 as number | null,
+  counted: [{mode_of_payment: 'Cash', closing_amount: 54321}] as {mode_of_payment: string; closing_amount: number}[] | null,
+  can_retry: true, can_reopen: true };
+const queued = {...failed, status: 'Queued', can_retry: false, can_reopen: false};
+const submitted = {...queued, status: 'Submitted'};
+const closed = {pos_opening_entry: opening.name, opening_status: 'Closed', existing_closing: submitted,
+  next_opening_defaults: [{mode_of_payment: 'Cash', opening_amount: 54321}]};
+beforeEach(async () => { await initI18n('en'); });
+afterEach(() => {
+  cleanup(); vi.restoreAllMocks(); sessionStorage.clear(); localStorage.clear();
+  usePOSStore.setState(originalPOS, true); useRootStore.setState(originalRoot, true);
+});
+
+function setup(initial: typeof failed | null, retryResult: typeof closed | Error = closed) {
+  let existing = initial;
+  useRootStore.setState({user: {name: 'cashier', full_name: 'Grace', roles: ['URY Cashier']}});
+  usePOSStore.setState({paymentModes: ['Cash'], posProfile: {name: 'Till', company: 'Hotel', currency: 'UGX',
+    owner: 'cashier', multiple_cashier: 0, over_short_tolerance: 5000} as typeof originalPOS.posProfile});
+  vi.spyOn(db, 'getDoc').mockResolvedValue({balance_details: [{mode_of_payment: 'Cash', opening_amount: 100}]} as never);
+  const get = vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
+    switch (method.split('.').pop()) {
+      case 'list_open_tills': case 'get_open_pos_opening_entries': return {message: [opening]};
+      case 'get_server_time': return {message: '2026-11-24T18:04:00'};
+      case 'get_till_invoices': return {message: []};
+      case 'get_shift_cash_movement_totals': return {message: {by_mode: {}, pending_count: 0}};
+      case 'get_till_close_preview': return {message: {pos_opening_entry: opening.name, existing_closing: existing,
+        open_checks: [], pending_movements: [], over_short_tolerance: 5000}};
+      case 'get_till_close_status': return {message: initial ? closed : {...closed, opening_status: 'Open', existing_closing: failed}};
+      case 'get_checklist': return {message: {log_status: 'Complete', items: []}};
+      case 'list_approvers': return {message: [{user: 'manager', full_name: 'Manager'}]};
+      case 'list_reasons': return {message: []};
+      default: return {message: {}};
+    }
+  });
+  const post = vi.spyOn(call, 'post').mockImplementation(async (method: string) => {
+    switch (method.split('.').pop()) {
+      case 'retry_till_close':
+        if (retryResult instanceof Error) throw retryResult;
+        return {message: retryResult};
+      case 'close_till_with_controls': throw Error('[POS-CLOSE-ALREADY-CLOSED] Already closed');
+      case 'authorise': return {message: {token: 'approved', approver: 'manager'}};
+      case 'reopen_till': existing = null; return {message: {status: 'Cancelled'}};
+      default: return {message: {}};
+    }
+  });
+  const finished = vi.fn();
+  render(<POSClosingDialog open onOpenChange={vi.fn()} onClosingSubmitted={finished} />);
+  return {get, post, finished};
+}
+const panel = () => screen.findByTestId('pos-closing-existing-closing');
+const button = (name: RegExp) => screen.findByRole('button', {name});
+
+it('E1 shows the failed count and error in place of the count form', async () => {
+  setup(failed);
+  expect(await panel()).toHaveTextContent('Grace');
+  expect(screen.getByRole('alert')).toHaveTextContent('POS-POST-FAILED');
+  expect(await panel()).toHaveTextContent(/54,?321/);
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(screen.queryByRole('button', {name: /force close/i})).toBeNull();
+});
+it('E2 respects server masking for both counted payments and total', async () => {
+  setup({...failed, counted: null, grand_total: null});
+  expect(await panel()).not.toHaveTextContent(/54,?321|98,?765|counted|grand total/i);
+});
+it('E3 completes a synchronous retry and saves the next float', async () => {
+  const {post, finished} = setup(failed);
+  fireEvent.click(await button(/retry consolidation/i));
+  await waitFor(() => expect(finished).toHaveBeenCalledOnce());
+  expect(post).toHaveBeenCalledWith('ury.ury_pos.till_controls.retry_till_close', {pos_opening_entry: opening.name});
+  expect(readOpeningFloat('Till')).toEqual(closed.next_opening_defaults);
+});
+it('E4 keeps a queued retry open until refresh observes a closed opening', async () => {
+  const {finished} = setup(failed, {...closed, opening_status: 'Open', existing_closing: queued});
+  fireEvent.click(await button(/retry consolidation/i));
+  await waitFor(async () => expect(await panel()).toHaveAttribute('data-status', 'Queued'));
+  expect(finished).not.toHaveBeenCalled();
+  fireEvent.click(await button(/refresh status/i));
+  await waitFor(() => expect(finished).toHaveBeenCalledOnce());
+});
+it('E5 shows retry errors and keeps the count available for recovery', async () => {
+  setup(failed, Error('Posting unavailable'));
+  fireEvent.click(await button(/retry consolidation/i));
+  expect(await screen.findByText(/posting unavailable/i)).toBeInTheDocument();
+  expect(await panel()).toHaveAttribute('data-status', 'Failed');
+});
+it('E6 withholds retry when the server denies authority', async () => {
+  setup({...failed, can_retry: false});
+  expect(await button(/refresh status/i)).toBeEnabled();
+  expect(screen.queryByRole('button', {name: /retry consolidation/i})).toBeNull();
+});
+it('E7 requests a reason and approval before discarding and reloading the count', async () => {
+  const {post} = setup(failed);
+  fireEvent.click(await button(/discard closing and recount/i));
+  fireEvent.change(await screen.findByLabelText(/^Reason/i), {target: {value: 'Count again'}});
+  for (const digit of '2468') fireEvent.click(await button(new RegExp('^' + digit + '$')));
+  fireEvent.click(await button(/^Approve$/i));
+  expect(await screen.findByRole('spinbutton')).toBeInTheDocument();
+  expect(post).toHaveBeenCalledWith('ury.ury_pos.till_controls.reopen_till',
+    {pos_closing_entry: failed.name, approval_token: 'approved', reason: 'Count again'});
+});
+it('E8 finishes an already submitted closing', async () => {
+  const {finished} = setup(submitted);
+  fireEvent.click(await button(/^Done$/i));
+  await waitFor(() => expect(finished).toHaveBeenCalledOnce());
+});
+it('E9 refreshes into recovery after a duplicate refusal on submit', async () => {
+  const {get} = setup(null);
+  fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '100'}});
+  fireEvent.click(await button(/^Close POS$/i));
+  fireEvent.click(await button(/Yes, Close POS/i));
+  expect(await panel()).toHaveAttribute('data-status', 'Failed');
+  expect(get).toHaveBeenCalledWith('ury.ury_pos.till_controls.get_till_close_status', {pos_opening_entry: opening.name});
+});
