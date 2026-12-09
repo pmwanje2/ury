@@ -237,8 +237,12 @@ class TestSettlementItemTaxes(unittest.TestCase):
 
 	def check_saved_split_tip(self, sign):
 		import sqlite3
+		import sys
 
 		from ury.ury.hooks import ury_pos_tender as tender
+
+		# The site-less split suite imports this module under its own Frappe fixture.
+		self.enterContext(patch.dict(sys.modules))
 		from ury.ury_pos.split_balances import restore_split_balance
 
 		doc = self.bill("Breakfast")

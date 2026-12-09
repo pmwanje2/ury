@@ -324,6 +324,7 @@ def _append_tip_row(doc, account, tip):
 			"charge_type": "Actual",
 			"account_head": account,
 			"description": _("Charged Tip"),
+			"custom_pos_charge_kind": "Charged Tip",
 			"tax_amount": tip,
 			"cost_center": frappe.db.get_value("POS Profile", doc.pos_profile, "cost_center") or doc.get("cost_center"),
 			"included_in_print_rate": 0,
