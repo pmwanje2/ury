@@ -602,6 +602,49 @@ class TestExistingClosingRecovery(LoadedSlice2):
         self.store.openings[self.opening].status = "Closed"
         self.assertNotIn("next_opening_defaults", self.tc.get_till_close_status(self.opening))
 
+    def assert_opening_only_retry_failure(self, method, detail, private_value, code):
+        def has_permission(doctype, action, doc=None):
+            if doctype == "POS Closing Entry" and action == "read":
+                return bool(getattr(doc.flags, "ignore_permissions", False))
+            return True
+
+        self.frappe.has_permission.side_effect = has_permission
+        self.frappe.local = SimpleNamespace(message_log=[])
+        self.frappe.clear_messages = self.frappe.local.message_log.clear
+
+        def fail():
+            self.frappe.local.message_log.append({"message": detail})
+            raise Refused(detail)
+
+        with patch.object(ClosingFakeDoc, method, side_effect=fail) as attempt:
+            with self.assertRaisesRegex(Refused, code) as err:
+                self.retry()
+        attempt.assert_called_once_with()
+        self.assertNotIn(private_value, str(err.exception))
+        self.assertEqual(self.frappe.local.message_log, [])
+        self.frappe.has_permission.assert_any_call("POS Closing Entry", "read", doc=self.closing)
+
+    def test_opening_only_retry_masks_posting_failure(self):
+        self.assert_opening_only_retry_failure("retry", "Expected drawer 993750", "993750", "CLOSE-POSTING-FAILED")
+
+    def test_opening_only_retry_masks_missing_invoice(self):
+        self.assert_opening_only_retry_failure("validate_session_invoices_are_included",
+            "Invoices INV-PRIVATE-001 of this POS session are missing", "INV-PRIVATE-001", "CLOSE-VALIDATION-FAILED")
+        self.assertFalse(self.cs.retry_calls)
+
+    def test_blind_preview_includes_removed_opening_tender_once(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.store.openings[self.opening].balance_details.extend([
+            Row(mode_of_payment="Cash USD", opening_amount=15),
+            Row(mode_of_payment="Cash USD", opening_amount=25),
+        ])
+        preview = self.tc.get_till_close_preview(self.profile, self.opening)
+        self.assertEqual(
+            [(r["mode_of_payment"], r["opening_amount"]) for r in preview["payment_rows"]],
+            [("Cash", 100000), ("Card", 0), ("Cash USD", 40)],
+        )
+        self.assertTrue(all(r["expected_amount"] is None for r in preview["payment_rows"]))
+
     def test_closed_defaults_except_blind(self):
         result = self.retry()
         self.assertEqual(result["next_opening_defaults"], [dict(mode_of_payment="Cash", opening_amount=321)])

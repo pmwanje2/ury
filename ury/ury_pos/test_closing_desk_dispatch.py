@@ -493,6 +493,7 @@ class TestClosingDeskDispatch(unittest.TestCase):
             patch.object(frappe, "bold", side_effect=str),
             patch.object(frappe, "throw", side_effect=frappe.ValidationError("Open shift")),
             patch.object(tc, "_lock_opening_entry_for_close", return_value=opening),
+            patch.object(frappe, "has_permission", return_value=True),
             patch.object(tc, "_require_opening_read"), patch.object(tc, "_require_recovery_operator"),
             patch.object(tc, "_may_retry_till_close", return_value=True),
             patch.object(tc, "_is_blind_masked_for_user", return_value=False),

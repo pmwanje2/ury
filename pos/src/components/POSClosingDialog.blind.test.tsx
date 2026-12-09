@@ -115,6 +115,24 @@ async function renderPaymentModes(withCardSales: boolean) {
 }
 
 describe('blind cash count payment modes', () => {
+  it('lets the cashier count a removed opening tender without revealing its expected amount', async () => {
+    state.paymentModes = ['Cash', 'Card'];
+    setOpeningBalances([
+      { mode_of_payment: 'Cash', opening_amount: 10 },
+      { mode_of_payment: 'Card', opening_amount: 0 },
+      { mode_of_payment: 'Vouchers', opening_amount: 40 },
+    ]);
+    await renderClosing();
+    expect(rowModes()).toEqual(['Cash', 'Card', 'Vouchers']);
+    const voucherRow = container.querySelector('tbody tr:last-child')!;
+    expect(voucherRow.querySelector('td[data-label="Opening"]')?.textContent).toContain('40');
+    const count = voucherRow.querySelector<HTMLInputElement>('input[type="number"]')!;
+    await setInput(count, '42');
+    expect(count.value).toBe('42');
+    expect(container.querySelector('td[data-label="Expected"]')).toBeNull();
+    expect(db.getDoc).not.toHaveBeenCalledWith('POS Opening Entry', 'POS-OPE-1');
+  });
+
   it('uses the server blind preview without reading the raw opening resource', async () => {
     state.profile.custom_blind_cash_count = 0;
     state.paymentModes = [];
