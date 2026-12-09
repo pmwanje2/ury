@@ -1814,7 +1814,12 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 	try:
 		closing._run_consolidation_retry()
 	except frappe.PermissionError:
-		raise
+		if can_read_closing:
+			raise
+		frappe.clear_messages()
+		message = _("You do not have permission to complete this closing.")
+		frappe.flags.error_message = message
+		raise frappe.PermissionError(message) from None
 	except Exception as exc:
 		posting_failure = _posting_failure_message(closing, exc, blind=mask_failure_details, previous_error=previous_error)
 	if posting_failure:
