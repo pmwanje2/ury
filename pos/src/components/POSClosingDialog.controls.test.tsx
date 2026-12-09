@@ -645,7 +645,7 @@ it('discards the previous till counts when the selected till changes during the 
   fireEvent.change(await screen.findByRole('spinbutton'), {target: {value: '150000'}});
   let release!: () => void;
   vi.spyOn(checklistApi, 'getChecklist').mockImplementationOnce(() => new Promise(resolve => {
-    release = () => resolve({logStatus: 'Complete', items: []} as Awaited<ReturnType<typeof checklistApi.getChecklist>>);
+    release = () => resolve({logStatus: 'Complete', items: [], logName: null, blockedBy: null});
   }));
   fireEvent.click(await screen.findByRole('button', {name: /close shift & carry over/i}));
   await waitFor(() => expect(release).toBeTypeOf('function'));

@@ -1597,7 +1597,7 @@ def get_target_close_context(pos_opening_entry: str):
 
 def _existing_submitted_closing(opening_name: str):
 	rows = frappe.get_all("POS Closing Entry", filters={"pos_opening_entry": opening_name, "docstatus": 1},
-		fields=["name", "status"], order_by="creation desc", limit_page_length=1)
+		fields=["name", "status", "docstatus"], order_by="creation desc", limit_page_length=1)
 	return rows[0] if rows else None
 
 
@@ -1693,17 +1693,29 @@ def _existing_closing_payload(closing_name: str, profile, *, user: str, blind: b
 		"grand_total": None if blind else flt(closing.grand_total),
 		"counted": None if blind else [{"mode_of_payment": r.mode_of_payment, "closing_amount": flt(r.closing_amount)}
 			for r in closing.get("payment_reconciliation") or []],
-		"can_retry": failed and _may_retry_till_close(user, profile, closing), "can_reopen": failed,
+		"can_retry": failed and _may_retry_till_close(user, profile, closing) and (
+			cint(closing.docstatus) == 1 or frappe.has_permission("POS Closing Entry", "cancel", doc=closing.name)
+		),
+		"can_reopen": failed and cint(closing.docstatus) == 1,
 	}
 
 
-def _close_status_payload(opening_name: str, profile) -> dict[str, Any]:
+def _close_status_payload(opening_name: str, profile, *, closing_name: str | None = None) -> dict[str, Any]:
 	opening_status = frappe.db.get_value("POS Opening Entry", opening_name, "status")
 	blind = _is_blind_masked_for_user(profile)
-	existing = _existing_submitted_closing(opening_name)
+	if closing_name is None:
+		existing = _existing_submitted_closing(opening_name)
+	else:
+		existing = frappe.db.get_value(
+			"POS Closing Entry",
+			{"name": closing_name, "pos_opening_entry": opening_name, "docstatus": ["in", [1, 2]]},
+			["name", "docstatus"], as_dict=True,
+		)
+		if not existing:
+			frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
 	result = {"pos_opening_entry": opening_name, "opening_status": opening_status,
 		"existing_closing": _existing_closing_payload(existing.name, profile, user=frappe.session.user, blind=blind) if existing else None}
-	if existing and opening_status == "Closed" and not blind:
+	if existing and cint(existing.docstatus) == 1 and opening_status == "Closed" and not blind:
 		result["next_opening_defaults"] = _next_opening_defaults_from_closing(frappe.get_doc("POS Closing Entry", existing.name))
 	return result
 
@@ -1720,14 +1732,14 @@ def _require_recovery_operator(profile):
 
 
 @frappe.whitelist(methods=["GET"])
-def get_till_close_status(pos_opening_entry: str) -> dict[str, Any]:
+def get_till_close_status(pos_opening_entry: str, pos_closing_entry: str | None = None) -> dict[str, Any]:
 	opening = frappe.db.get_value("POS Opening Entry", pos_opening_entry, ["name", "docstatus", "pos_profile"], as_dict=True) if pos_opening_entry else None
 	if not opening or cint(opening.docstatus) != 1:
 		frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
 	_require_opening_read(opening.name)
 	profile = frappe.get_doc("POS Profile", opening.pos_profile)
 	_require_recovery_operator(profile)
-	return _close_status_payload(opening.name, profile)
+	return _close_status_payload(opening.name, profile, closing_name=pos_closing_entry)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1801,7 +1813,7 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 	if posting_failure:
 		frappe.throw(posting_failure)
 	publish_shift_close(profile)
-	return _close_status_payload(opening.name, profile)
+	return _close_status_payload(opening.name, profile, closing_name=closing.name)
 
 
 @frappe.whitelist(methods=["GET"])

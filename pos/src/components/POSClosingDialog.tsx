@@ -1073,12 +1073,14 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     if (posProfile.name) {
       try {
         const { logStatus } = await getChecklist(posProfile.name, 'Closing');
+        if (request !== activeRequest.current) return;
         if (logStatus !== 'Complete') {
           setPreCloseGate(true);
           setShowClosingChecklist(true);
           return;
         }
       } catch (error) {
+        if (request !== activeRequest.current) return;
         console.error('Failed to check closing checklist status:', error);
         setPreCloseGate(true);
         setShowClosingChecklist(true);
@@ -1153,7 +1155,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         setSubmitError(rawMsg);
       }
     } finally {
-      setIsSubmitting(false);
+      if (request === activeRequest.current) setIsSubmitting(false);
     }
   };
 
