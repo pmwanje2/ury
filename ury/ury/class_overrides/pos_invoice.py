@@ -1,5 +1,6 @@
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 from html import escape
+from zoneinfo import ZoneInfo
 
 import frappe
 from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
@@ -145,8 +146,6 @@ class CustomPOSInvoice(POSInvoice):
 			self.ignore_pricing_rule = 1
 		try:
 			res = super().validate()
-			if frappe.get_meta("POS Invoice").has_field("custom_service_date"):
-				self._stamp_service_date()
 			if protected_rows:
 				self._restore_authorized_pricing_rows(protected_rows)
 			return res
@@ -156,6 +155,21 @@ class CustomPOSInvoice(POSInvoice):
 			if temp_offline_spt:
 				self.set_posting_time = 0
 
+	def validate_posting_time(self):
+		if not frappe.get_meta("POS Invoice").has_field("custom_service_date"):
+			return super().validate_posting_time()
+
+		automatic_instant = None
+		preserve_import_time = self.posting_date and (frappe.flags.in_import or self.flags.from_restore)
+		if self.get("set_posting_time") or preserve_import_time:
+			super().validate_posting_time()
+		else:
+			# ERPNext stores site wall time. Keep the aware instant for the outlet cutoff.
+			automatic_instant = datetime.now(ZoneInfo(frappe.utils.get_system_timezone()))
+			self.posting_date = automatic_instant.strftime("%Y-%m-%d")
+			self.posting_time = automatic_instant.strftime("%H:%M:%S.%f")
+		self._stamp_service_date(automatic_instant)
+
 	def _profile_day_cutoff(self):
 		if frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
 			value = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
@@ -164,7 +178,7 @@ class CustomPOSInvoice(POSInvoice):
 				return frappe.utils.get_time(value)
 		return None
 
-	def _stamp_service_date(self):
+	def _stamp_service_date(self, automatic_instant):
 		from ury.ury_pos.dayparts import resolve_outlet_local_datetime
 
 		before = self.get_doc_before_save()
@@ -177,10 +191,8 @@ class CustomPOSInvoice(POSInvoice):
 		capture = getattr(flags, "_ury_offline_posting_dt", None)
 		if not moment and capture and verified_replay(self, capture):
 			moment = capture
-		if not moment and cint(self.get("set_posting_time")):
-			moment = f"{self.posting_date} {self.posting_time or '00:00:00'}"
-		# Without an explicit posting time or capture, the outlet clock reads
-		# an aware UTC instant, preserving both occurrences of a repeated hour.
+		if not moment:
+			moment = automatic_instant or f"{self.posting_date} {self.posting_time or '00:00:00'}"
 		local, _, _ = resolve_outlet_local_datetime(self.get("branch"), at=moment)
 		self.custom_service_date = business_day(local, self._profile_day_cutoff() or time(4))
 

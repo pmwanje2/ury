@@ -15,6 +15,8 @@ class TestShiftWindow(unittest.TestCase):
 	def setUp(self):
 		self.enterContext(patch("ury.ury_pos.dayparts.get_system_timezone", return_value="UTC"))
 		self.invoice = object.__new__(CustomPOSInvoice)
+		self.enterContext(patch.object(frappe, "flags", frappe._dict()))
+		self.invoice.flags = frappe._dict()
 		self.invoice.pos_profile = "Bar"
 		self.invoice.posting_date = "2026-11-24"
 		self.invoice.posting_time = "00:30:00"
@@ -48,7 +50,7 @@ class TestShiftWindow(unittest.TestCase):
 		with (
 			patch("ury.ury.api.kitchen_ticket_history.protect_issued_bindings"),
 			patch.object(CustomPOSInvoice, "_snapshot_authorized_pricing_rows", return_value={}),
-			patch.object(POSInvoice, "validate", side_effect=finalize_posting),
+			patch.object(POSInvoice, "validate", side_effect=finalize_posting or self.invoice.validate_posting_time),
 		):
 			self.invoice.validate()
 		return str(self.invoice.get("custom_service_date"))
@@ -92,30 +94,32 @@ class TestShiftWindow(unittest.TestCase):
 		with (
 			patch("ury.ury_pos.dayparts.get_system_timezone", return_value=site.key),
 			patch("ury.ury_pos.dayparts.get_outlet_timezone", return_value="UTC"),
-			patch("ury.ury_pos.dayparts.datetime", wraps=datetime) as clock,
+			patch.object(frappe.utils, "get_system_timezone", return_value=site.key),
+			patch("ury.ury.class_overrides.pos_invoice.datetime", wraps=datetime) as clock,
 		):
 			for fold, expected in ((0, "2026-10-31"), (1, "2026-11-01")):
-				clock.now.return_value = datetime(2026, 11, 1, 1, 30, tzinfo=site, fold=fold).astimezone(timezone.utc)
+				clock.now.return_value = datetime(2026, 11, 1, 1, 30, tzinfo=site, fold=fold)
 				self.assertEqual(self.validate_service_date(), expected, fold)
+				self.assertEqual(self.invoice.posting_time, "01:30:00.000000")
 
 	def test_service_date_automatic_posting_crossing_cutoff(self):
-		self.invoice.flags = frappe._dict()
 		self.invoice.set_posting_time = 0
-		before_cutoff = datetime(2026, 11, 24, 3, 59, 59, 999999)
+		before_cutoff = datetime(2026, 11, 24, 3, 59, 59, 999999, tzinfo=timezone.utc)
 		after_cutoff = before_cutoff + timedelta(microseconds=1)
 
 		with (
-			patch.object(frappe, "flags", frappe._dict()),
-			patch("erpnext.utilities.transaction_base.now_datetime", return_value=before_cutoff),
-			patch.object(frappe.utils, "now_datetime", return_value=before_cutoff),
+			patch("ury.ury.class_overrides.pos_invoice.datetime", wraps=datetime) as clock,
 			patch.object(frappe.utils, "get_system_timezone", return_value="UTC"),
-			patch("ury.ury_pos.dayparts.datetime", wraps=datetime) as outlet_clock,
 		):
+			clock.now.side_effect = [before_cutoff, after_cutoff]
+
 			def finalize_posting():
 				self.invoice.validate_posting_time()
-				outlet_clock.now.return_value = after_cutoff.replace(tzinfo=timezone.utc)
+				outlet_clock = self.enterContext(patch("ury.ury_pos.dayparts.datetime", wraps=datetime))
+				outlet_clock.now.return_value = after_cutoff
 
 			self.assertEqual(self.validate_service_date(finalize_posting), "2026-11-23")
+			clock.now.assert_called_once_with(ZoneInfo("UTC"))
 		self.assertEqual(self.invoice.posting_date, "2026-11-24")
 		self.assertEqual(self.invoice.posting_time, "03:59:59.999999")
 		self.assertEqual(self.invoice.set_posting_time, 0)
@@ -128,6 +132,7 @@ class TestShiftWindow(unittest.TestCase):
 
 		def finalize_posting():
 			self.invoice.posting_time = "08:30:00"
+			self.invoice.validate_posting_time()
 
 		self.assertEqual(self.validate_service_date(finalize_posting), "2026-11-23")
 		self.assertEqual(self.invoice.posting_time, "08:30:00")
