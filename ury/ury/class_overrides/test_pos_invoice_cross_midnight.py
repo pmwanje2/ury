@@ -42,6 +42,50 @@ class TestShiftWindow(unittest.TestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "POS-SHIFT-" + code):
 			self.invoice.validate_pos_opening_entry()
 
+	def validate_service_date(self):
+		with (
+			patch("ury.ury.api.kitchen_ticket_history.protect_issued_bindings"),
+			patch.object(CustomPOSInvoice, "_snapshot_authorized_pricing_rows", return_value={}),
+			patch.object(POSInvoice, "validate"),
+			patch("ury.ury_pos.dayparts.get_system_timezone", return_value="UTC"),
+		):
+			self.invoice.validate()
+		return str(self.invoice.get("custom_service_date"))
+
+	def test_service_date_uses_start_of_day_cutoff(self):
+		for cutoff, posting_time, day in (
+			(None, "03:30:00", "2026-11-23"),
+			(None, "04:00:00", "2026-11-24"),
+			(None, "07:30:00", "2026-11-24"),
+			("06:00:00", "05:59:59", "2026-11-23"),
+			(timedelta(0), "00:00:00", "2026-11-24"),
+		):
+			self.cutoff.return_value = cutoff
+			self.invoice.posting_time = posting_time
+			self.assertEqual(self.validate_service_date(), day, (cutoff, posting_time))
+
+	def test_offline_replay_uses_capture_time(self):
+		from ury.ury_pos.business_date import mark_verified_replay
+
+		capture = datetime(2026, 11, 24, 3, 30)
+		self.invoice.flags = frappe._dict()
+		mark_verified_replay(self.invoice, capture)
+		self.invoice.ury_offline_captured_at = capture
+		self.invoice.posting_time = "08:30:00"
+		self.assertEqual(self.validate_service_date(), "2026-11-23")
+
+	def test_service_date_independent_of_hotel_bd(self):
+		self.configure_hotel("2026-11-23")
+		self.invoice.custom_business_date = "2026-11-23"
+		self.invoice.posting_time = "07:30:00"
+		self.assertEqual(self.validate_service_date(), "2026-11-24")
+
+	def test_submit_preserves_saved_service_date(self):
+		self.invoice._doc_before_save = frappe._dict(custom_service_date="2026-11-22")
+		self.invoice.docstatus = 1
+		self.invoice.custom_service_date = "2026-11-25"
+		self.assertEqual(self.validate_service_date(), "2026-11-22")
+
 	def test_automatic_cross_midnight(self):
 		self.invoice.set_posting_time = 0
 		self.check_allowed()
