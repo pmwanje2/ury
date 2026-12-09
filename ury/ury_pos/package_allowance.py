@@ -219,7 +219,15 @@ def _line_reasons(doc):
         except ValueError:
             return []
     lines = policy.get("line_reasons") if isinstance(policy, dict) else None
-    return lines if isinstance(lines, list) else []
+    if not isinstance(lines, list):
+        return []
+    # Tips are tax rows. Only merchandise from the priced invoice belongs here.
+    item_names = {row.get("item_code"): row.get("item_name") or row.get("item_code")
+                  for row in doc.get("items") or [] if row.get("item_code")}
+    return [
+        {**line, "item_name": item_names[line["item"]]}
+        for line in lines if isinstance(line, dict) and isinstance(line.get("item"), str) and line["item"] in item_names
+    ]
 
 
 def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=None):

@@ -24,6 +24,7 @@ import { resolvePrintFormat, type POSInvoice, type POSInvoicePayment } from '../
 import { formatPreviewTaxLabel } from '../lib/tax-preview-label';
 import { useOrderPreview } from '../lib/use-order-preview';
 import { getPosFxRates, type PaymentModeConfig, type PosFxRateInfo } from '../lib/payment-api';
+import { BreakfastLines, type BreakfastLine } from './BreakfastLines';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 import { isConfiguredDefaultCustomer, profileLacksDefaultCustomerConfig } from '@ury/core/default-customer';
 
@@ -459,6 +460,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   type AllowanceQuote = RoomMatchCandidate & { room_number: string; reservation: string;
     package: { status: 'available' | 'used' | 'future' | 'room_only' | 'unavailable';
       remaining_today: number; currency: string; valid_until?: string; valid_from?: string };
+    lines?: BreakfastLine[]; tip_excluded?: number;
     verified_amount: number; credit_limit: number; covered_amount: number; balance_due: number };
   const [allowance, setAllowance] = useState<(AllowanceQuote & { key: string }) | null>(null);
   const [allowanceError, setAllowanceError] = useState('');
@@ -1720,6 +1722,9 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
                       date: activeAllowance.package.valid_from || activeAllowance.package.valid_until || '',
                     })}
                   </span>
+                  {activeAllowance.lines && activeAllowance.lines.length > 0 && <BreakfastLines
+                    lines={activeAllowance.lines} currency={activeAllowance.package.currency}
+                    tipExcluded={activeAllowance.tip_excluded} />}
                   {packageStatus === 'available' && activeAllowance.covered_amount > 0 && <>
                     <p className="rounded border border-green-200 bg-green-50 p-3">
                       {t('payment.bb_summary', {
