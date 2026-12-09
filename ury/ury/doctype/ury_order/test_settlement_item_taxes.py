@@ -235,7 +235,7 @@ class TestSettlementItemTaxes(unittest.TestCase):
 			check=True,
 		)
 
-	def check_saved_split_tip(self, sign):
+	def check_saved_split_tip(self, sign, *, legacy_tip=False):
 		import sqlite3
 		import sys
 
@@ -268,6 +268,21 @@ class TestSettlementItemTaxes(unittest.TestCase):
 			],
 		}
 
+		snapshot["header"]["base_grand_total"] = 118 * sign
+		if legacy_tip:
+			snapshot["header"] = dict(grand_total=122 * sign, base_grand_total=122 * sign)
+			snapshot["taxes"].append(
+				dict(
+					account_head=account,
+					charge_type="Actual",
+					tax_amount=4 * sign,
+					tax_amount_after_discount_amount=4 * sign,
+					base_tax_amount_after_discount_amount=4 * sign,
+				)
+			)
+			# The saved distribution differs from the live 1/3 allocation.
+			snapshot["details"].extend(dict(item=i.name, tax=1, rate=0, base_amount=2 * sign) for i in items)
+
 		def calculate():
 			# Native calculation stages allocations against the newly constructed tax object.
 			(tip,) = [tax for tax in doc.taxes if tax.account_head == account]
@@ -294,7 +309,8 @@ class TestSettlementItemTaxes(unittest.TestCase):
 
 		def observe():
 			tips = [tax for tax in doc.taxes if tax.account_head == account]
-			self.assertEqual([tax.custom_pos_charge_kind for tax in tips], ["Charged Tip"])
+			self.assertEqual((len(tips), doc.grand_total, doc.base_grand_total), (1, 122 * sign, 122 * sign))
+			self.assertEqual(tips[0].custom_pos_charge_kind, "Charged Tip")
 			self.assertEqual(tips[0].tax_amount, 4 * sign)
 			self.assertCountEqual(
 				[(r.item_row, r.amount) for r in doc.item_wise_tax_details if r.tax_row == tips[0].name],
@@ -316,7 +332,8 @@ class TestSettlementItemTaxes(unittest.TestCase):
 
 		with patch.object(taxes_and_totals, "bulk_insert", side_effect=insert):
 			taxes_and_totals.process_item_wise_tax_details(doc)
-		(tip,) = [tax for tax in doc.taxes if tax.custom_pos_charge_kind == "Charged Tip"]
+		observe()
+		(tip,) = [tax for tax in doc.taxes if tax.account_head == account]
 		self.assertCountEqual(
 			connection.execute("SELECT item, amount FROM detail WHERE tax = ?", (tip.name,)), expected
 		)
@@ -326,3 +343,9 @@ class TestSettlementItemTaxes(unittest.TestCase):
 
 	def test_saved_split_return_tip_survives_dispatch_and_persistence(self):
 		self.check_saved_split_tip(-1)
+
+	def test_legacy_split_sale_counts_tip_once(self):
+		self.check_saved_split_tip(1, legacy_tip=True)
+
+	def test_legacy_split_return_counts_tip_once(self):
+		self.check_saved_split_tip(-1, legacy_tip=True)
