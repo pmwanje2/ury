@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Button, showToast } from '@ury/ui';
+import { Button, type ButtonProps, showToast } from '@ury/ui';
 import { clearCashierStorage } from '../offline/cashier';
 import { useRootStore } from '../store/root-store';
 import { startIdpLogout } from '../lib/floor-session';
@@ -27,7 +27,10 @@ export function useTillLogout() {
   return { loggingOut, handleLogout };
 }
 
-export default function TillLogout() {
+export default function TillLogout({ variant = 'outline', className }: {
+  variant?: ButtonProps['variant'];
+  className?: string;
+} = {}) {
   const { loggingOut, handleLogout } = useTillLogout();
-  return <Button variant="outline" disabled={loggingOut} onClick={handleLogout}>{t('header.logout')}</Button>;
+  return <Button variant={variant} className={className} disabled={loggingOut} onClick={handleLogout}>{t('header.logout')}</Button>;
 }

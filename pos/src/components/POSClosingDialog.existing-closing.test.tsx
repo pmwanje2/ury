@@ -29,7 +29,7 @@ afterEach(() => {
   usePOSStore.setState(originalPOS, true); useRootStore.setState(originalRoot, true);
 });
 
-function setup(initial: typeof failed | null, retryResult: typeof closed | Error = closed, ordinary = false) {
+function setup(initial: typeof failed | null, retryResult: typeof closed | Error = closed, ordinary = false, otherTills: typeof opening[] = []) {
   let existing = initial;
   let selected = opening;
   let discarded = false;
@@ -40,7 +40,7 @@ function setup(initial: typeof failed | null, retryResult: typeof closed | Error
   vi.spyOn(db, 'getDoc').mockResolvedValue({balance_details: [{mode_of_payment: 'Cash', opening_amount: 100}]} as never);
   const get = vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
     switch (method.split('.').pop()) {
-      case 'list_open_tills': case 'get_open_pos_opening_entries': return {message: [selected]};
+      case 'list_open_tills': case 'get_open_pos_opening_entries': return {message: [selected, ...otherTills]};
       case 'get_server_time': return {message: '2026-11-24T18:04:00'};
       case 'get_till_invoices': return {message: []};
       case 'get_shift_cash_movement_totals': return {message: {by_mode: {}, pending_count: 0}};
@@ -245,4 +245,27 @@ it('reloads the recount form after a named cancellation retry completes', async 
   });
   fireEvent.click(retry);
   expect(await screen.findByRole('spinbutton')).toBeInTheDocument();
+});
+
+it('switches from a failed closing to the count form for another open till', async () => {
+  const second = {...opening, name: 'OPEN-2', user: 'second-cashier', is_own: false};
+  const {get} = setup(failed, closed, false, [second]);
+  const recovery = await panel();
+  const selector = screen.getByRole('combobox', {name: 'Shift to Close'});
+  expect(selector).toBeVisible();
+  expect(selector.compareDocumentPosition(recovery) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(screen.queryByTestId('pos-closing-force-close-toggle')).toBeNull();
+  expect(screen.queryByLabelText('Reason for closing this shift')).toBeNull();
+
+  const original = get.getMockImplementation()!;
+  get.mockImplementation((method, args) => method.endsWith('get_till_close_preview') &&
+    args?.pos_opening_entry === second.name
+    ? Promise.resolve({message: {pos_opening_entry: second.name, existing_closing: null, open_checks: []}})
+    : original(method, args));
+  fireEvent.change(selector, {target: {value: second.name}});
+  expect(await screen.findByRole('spinbutton')).toBeVisible();
+  expect(screen.getByRole('combobox', {name: 'Shift to Close'})).toHaveValue(second.name);
+  expect(screen.queryByTestId('pos-closing-existing-closing')).toBeNull();
+  expect(screen.getByRole('button', {name: 'Close POS'})).toBeEnabled();
 });

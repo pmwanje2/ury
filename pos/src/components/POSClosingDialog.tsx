@@ -1,3 +1,8 @@
+import { AlertTriangle, ShieldAlert } from 'lucide-react';
+import { cn } from '@ury/ui';
+import MessageStrip from './MessageStrip';
+import { validateClosing, CLOSE_OTHER_REASON_ID, OVER_SHORT_REASON_ID, tipCashInputId } from '../lib/pos-closing-validation';
+import { revealField } from '../lib/reveal-field';
 import ExistingClosingPanel from './ExistingClosingPanel';
 import ShiftVoidSummary from './ShiftVoidSummary';
 import { saveOpeningFloat, type OpeningFloat } from '../lib/next-opening-defaults';
@@ -478,6 +483,11 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const [recovery, setRecovery] = useState<{name: string; closing: ExistingTillClosing | null} | null>(null);
   const existingClosing = recovery?.name === openingEntry?.name ? recovery?.closing : null;
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showValidation, setShowValidation] = useState(false);
+  const [revealRequest, setRevealRequest] = useState<{ id: string; seq: number } | null>(null);
+  useEffect(() => {
+    if (revealRequest) revealField(revealRequest.id);
+  }, [revealRequest]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingCashMovements, setPendingCashMovements] = useState(0);
   const [overShortReason, setOverShortReason] = useState('');
@@ -536,6 +546,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       setCloseOtherReason(null);
       setOverShortReason('');
       setShowForceClose(false);
+      setShowValidation(false);
+      setRevealRequest(null);
       setForceCloseReason('');
       setDiscardPendingOnForce(false);
 
@@ -815,6 +827,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
       setPendingCloseApproval(null);
       setBlindVarianceMessage(null);
       setShowForceClose(false);
+      setShowValidation(false);
+      setRevealRequest(null);
       setOverShortReason('');
       setCloseOtherToken(null);
       setCloseOtherReason(null);
@@ -920,48 +934,21 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     );
   }, [requireOverShortReason, blindCashCount, maskAmounts, rows, posProfile?.payment_mode_meta, overShortTolerance, tillCurrency]);
 
-  // Closing may be submitted with blank or zero amount fields. Blank inputs
-  // count as 0; rows that had activity but a zero close only show a warning.
-  const validation = useMemo(() => {
-    if (rows.length === 0) {
-      return { isValid: false, blockingMessage: null as string | null, warningMessage: null as string | null };
-    }
-
-    if (needsOverShortReason && !overShortReason.trim()) {
-      return {
-        isValid: false,
-        blockingMessage: t('pos_closing.over_short_reason_required', {
-          tolerance: formatCurrency(overShortTolerance, posProfile?.currency),
-        }),
-        warningMessage: null as string | null,
-      };
-    }
-
-    if (
-      requireTipDeclaration &&
-      tipRows.length > 0 &&
-      tipRows.some((row) => !touchedTipUsers.has(row.user))
-    ) {
-      return {
-        isValid: false,
-        blockingMessage: t('pos_closing.tip_declaration_required'),
-        warningMessage: null as string | null,
-      };
-    }
-
-    const zeroRowsWithActivity = rows.filter(
-      (row) =>
-        touchedModes.has(row.mode_of_payment) &&
-        row.closing_amount === 0 &&
-        // Blind count never consults sales-derived expected amounts.
-        (row.opening_amount !== 0 || (!blindCashCount && row.expected_amount !== 0))
-    );
-
-    const warningMessage =
-      zeroRowsWithActivity.length > 0 ? t('pos_closing.validation_zero_row_warning') : null;
-
-    return { isValid: true, blockingMessage: null as string | null, warningMessage };
-  }, [rows, touchedModes, blindCashCount, needsOverShortReason, overShortReason, overShortTolerance, posProfile?.currency, requireTipDeclaration, tipRows, touchedTipUsers]);
+  const hasRows = rows.length > 0;
+  const closeUnavailable = isSubmitting || isLoading || !!loadError || !openingEntry || !hasRows;
+  const cashierLabel = openingEntry?.user_name || openingEntry?.user || '';
+  const overShortRequired = !!blindVarianceMessage || needsOverShortReason || cashVarianceInfo.exceeds;
+  const validation = validateClosing({
+    rowsCount: rows.length, soloCloseOther, closeOtherReason, cashierLabel, overShortRequired, overShortReason,
+    overShortToleranceLabel: blindVarianceMessage ? null : formatCurrency(cashVarianceInfo.exceeds ? effectiveTolerance ?? 0 : overShortTolerance, tillCurrency),
+    requireTipDeclaration, tipUsers: tipRows.map(row => row.user), touchedTipUsers,
+    zeroRowsWithActivity: rows.some(row => touchedModes.has(row.mode_of_payment) && row.closing_amount === 0 &&
+      (row.opening_amount !== 0 || (!blindCashCount && row.expected_amount !== 0))),
+    t,
+  });
+  const issues = validation.blockingIssues;
+  const reasonInvalid = showValidation && issues.some(issue => issue.id === 'close_other_reason');
+  const overShortInvalid = showValidation && issues.some(issue => issue.id === 'over_short_reason');
 
   const openCloseApproval = async (
     kind: 'close_other_till' | 'over_short_close' | 'force_close',
@@ -981,22 +968,18 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   };
 
   const handleRequestSubmit = () => {
-    if (!validation.isValid) return;
+    if (closeUnavailable) return;
     setSubmitError(null);
-    if (soloCloseOther && !closeOtherReason?.trim()) return;
+    if (issues[0]) {
+      setShowValidation(true);
+      setRevealRequest({ id: issues[0].fieldId, seq: Date.now() });
+      return;
+    }
     if (isClosingOther && !soloCloseOther && !closeOtherToken) {
       void openCloseApproval('close_other_till');
       return;
     }
     if (cashVarianceInfo.exceeds) {
-      if (!overShortReason.trim()) {
-        setSubmitError(
-          t('pos_closing.over_short_reason_required', {
-            tolerance: formatCurrency(effectiveTolerance ?? 0, tillCurrency),
-          }),
-        );
-        return;
-      }
       void openCloseApproval('over_short_close');
       return;
     }
@@ -1528,7 +1511,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     discardPendingOnForce,
   ]);
 
-  const hasRows = useMemo(() => rows.length > 0, [rows]);
+
 
   if (showClosingChecklist && posProfile?.name) {
     return (
@@ -1580,7 +1563,6 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           data-testid="pos-closing-scroll-body"
           className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pb-4"
         >
-          {open && !existingClosing && openingEntry && <ShiftVoidSummary profile={openingEntry.pos_profile} opening={openingEntry.name} currency={posProfile?.currency} />}
           {isLoading ? (
             <div className="flex items-center justify-center py-12">
               <Spinner message={t('pos_closing.loading')} />
@@ -1589,17 +1571,15 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
             <p className="py-8 text-center text-sm text-red-600">{loadError}</p>
           ) : (
             <>
-              {!existingClosing && soloCloseOther && (
-                <label className="block text-sm">
-                  {t('pos_closing.close_other_reason')}
-                  <Input required className="block w-full rounded border p-2" value={closeOtherReason ?? ''}
-                    onChange={event => setCloseOtherReason(event.target.value)} />
-                </label>
-              )}
-              {(availableOpenTills.length > 1 || isClosingOther) && openingEntry && (
-                <div className="mb-4 rounded-lg border border-border bg-gray-50 p-3 space-y-2">
+              {(availableOpenTills.length > 1 || (!recovery && isClosingOther)) && openingEntry && (
+                <section data-testid="pos-closing-till-context" aria-labelledby="pos-closing-till-context-title"
+                  className={cn('mb-4 space-y-2 rounded-lg border p-3', isClosingOther ? 'border-amber-300 bg-amber-50' : 'border-border bg-gray-50')}>
+                  {!recovery && isClosingOther && <h3 id="pos-closing-till-context-title" className="flex items-center gap-2 font-semibold text-amber-950">
+                    <AlertTriangle aria-hidden className="size-5 shrink-0" />
+                    {t(soloCloseOther ? 'pos_closing.close_other_solo_notice' : 'pos_closing.other_till_notice', { cashier: cashierLabel })}
+                  </h3>}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label htmlFor="pos-closing-till-select" className="text-xs font-semibold text-gray-700">
+                    <label id={!recovery && isClosingOther ? undefined : "pos-closing-till-context-title"} htmlFor="pos-closing-till-select" className="text-xs font-semibold text-gray-700">
                       {t('pos_closing.select_till')}
                     </label>
                     <span className="text-sm font-medium text-gray-900">
@@ -1634,20 +1614,26 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                       ))}
                     </Select>
                   )}
-                  {isClosingOther && !soloCloseOther && (
-                    <p className="text-xs font-medium text-amber-800">
-                      {t('pos_closing.other_till_notice', {
-                        cashier: openingEntry.user_name || openingEntry.user,
-                      })}
-                    </p>
-                  )}
-                </div>
+                  {!recovery && soloCloseOther && <div className="space-y-1">
+                    <label htmlFor={CLOSE_OTHER_REASON_ID} className="text-xs font-medium text-amber-950 after:ms-0.5 after:text-destructive after:content-['*']">
+                      {t('pos_closing.close_other_reason')}
+                    </label>
+                    <Input id={CLOSE_OTHER_REASON_ID} required aria-required="true"
+                      aria-invalid={reasonInvalid ? 'true' : undefined}
+                      aria-describedby={cn('pos-closing-close-other-reason-hint', reasonInvalid && 'pos-closing-close-other-reason-error')}
+                      variant={reasonInvalid ? 'error' : 'default'} className={cn('h-11 bg-white', reasonInvalid && 'border-destructive')}
+                      value={closeOtherReason ?? ''} onChange={event => setCloseOtherReason(event.target.value)}
+                      placeholder={t('pos_closing.close_other_reason_placeholder')} />
+                    {reasonInvalid && <p id="pos-closing-close-other-reason-error" className="text-xs text-destructive">{t('pos_closing.field_required')}</p>}
+                    <p id="pos-closing-close-other-reason-hint" className="text-xs text-amber-950">{t('pos_closing.close_other_reason_hint')}</p>
+                  </div>}
+                </section>
               )}
-
               {existingClosing ? <ExistingClosingPanel closing={existingClosing} currency={tillCurrency}
                 onDiscard={isSubmitting ? undefined : () => setPendingCloseApproval({
                   kind: 'reopen_failed_close', claimReason: '', needsPicker: true,
                 })} /> : recovery ? null : <>
+              {open && openingEntry && <ShiftVoidSummary profile={openingEntry.pos_profile} opening={openingEntry.name} currency={posProfile?.currency} />}
               {!blindCashCount && (
               <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
                 <div className="rounded-lg border border-border p-3">
@@ -1727,9 +1713,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                       {t('pos_closing.tips_section_note')}
                     </p>
                   </div>
-                  <div className="w-full overflow-x-auto">
-                    <table className="w-full border-collapse text-sm">
-                      <thead>
+                  <div className="w-full lg:overflow-x-auto">
+                    <table data-testid="pos-closing-tips-table" className="block w-full border-collapse text-sm lg:table">
+                      <thead className="hidden lg:table-header-group">
                         <tr className="border-b border-border bg-gray-50">
                           <th className="py-2 px-3 text-start font-semibold text-gray-800">
                             {t('pos_closing.tip_server')}
@@ -1743,7 +1729,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                           <th className="py-2 px-3 text-end font-semibold text-gray-800">
                             {t('pos_closing.tip_net_payable')}
                           </th>
-                          <th className="py-2 px-3 text-center font-semibold text-gray-800">
+                          <th className={cn('py-2 px-3 text-center font-semibold text-gray-800', requireTipDeclaration && "after:ms-0.5 after:text-destructive after:content-['*']")}>
                             {t('pos_closing.tip_declared_cash')}
                           </th>
                           <th className="py-2 px-3 text-start font-semibold text-gray-800">
@@ -1751,23 +1737,31 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                           </th>
                         </tr>
                       </thead>
-                      <tbody>
-                        {tipRows.map((row) => (
-                          <tr key={row.user} className="border-b border-border last:border-b-0">
-                            <td className="py-2 px-3 font-medium text-gray-900 whitespace-nowrap">
+                      <tbody className="block space-y-3 lg:table-row-group lg:space-y-0">
+                        {tipRows.map((row, index) => {
+                          const cue = requireTipDeclaration && !touchedTipUsers.has(row.user);
+                          const invalid = showValidation && cue;
+                          return (
+                          <tr key={row.user} className="block rounded-lg border border-border p-3 lg:table-row lg:rounded-none lg:border-0 lg:border-b lg:p-0 lg:last:border-b-0">
+                            <td data-label={t('pos_closing.tip_server')} className="block min-w-0 py-1 before:block before:text-start before:text-xs before:text-gray-600 before:content-[attr(data-label)] lg:table-cell lg:px-3 lg:py-2 lg:before:content-none font-medium">
                               {row.full_name}
                             </td>
-                            <td className="py-2 px-3 text-end text-gray-700 whitespace-nowrap">
+                            <td data-label={t('pos_closing.tip_charged')} className="block min-w-0 py-1 before:block before:text-start before:text-xs before:text-gray-600 before:content-[attr(data-label)] lg:table-cell lg:px-3 lg:py-2 lg:before:content-none ">
                               {formatCurrency(row.charged_tips_collected, row.currency || tillCurrency)}
                             </td>
-                            <td className="py-2 px-3 text-end text-gray-700 whitespace-nowrap">
+                            <td data-label={t('pos_closing.tip_paid_from_till')} className="block min-w-0 py-1 before:block before:text-start before:text-xs before:text-gray-600 before:content-[attr(data-label)] lg:table-cell lg:px-3 lg:py-2 lg:before:content-none ">
                               {formatCurrency(row.tips_paid_from_till, row.currency || tillCurrency)}
                             </td>
-                            <td className="py-2 px-3 text-end font-medium text-gray-900 whitespace-nowrap">
+                            <td data-label={t('pos_closing.tip_net_payable')} className="block min-w-0 py-1 before:block before:text-start before:text-xs before:text-gray-600 before:content-[attr(data-label)] lg:table-cell lg:px-3 lg:py-2 lg:before:content-none font-medium">
                               {formatCurrency(row.net_tips_payable, row.currency || tillCurrency)}
                             </td>
-                            <td className="py-2 px-3">
+                            <td data-label={t('pos_closing.tip_declared_cash')} className="block min-w-0 py-1 before:block before:text-start before:text-xs before:text-gray-600 before:content-[attr(data-label)] lg:table-cell lg:px-3 lg:py-2 lg:before:content-none ">
                               <Input
+                                id={tipCashInputId(index)}
+                                aria-required={requireTipDeclaration ? 'true' : undefined}
+                                aria-invalid={invalid ? 'true' : undefined}
+                                aria-describedby={invalid ? tipCashInputId(index) + '-error' : undefined}
+                                variant={invalid ? 'error' : 'default'}
                                 type="number"
                                 min="0"
                                 step={tipInputStep}
@@ -1781,11 +1775,13 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                                 placeholder={tipInputPlaceholder}
                                 disabled={isSubmitting}
                                 size="sm"
-                                className="w-28 text-center"
+                                className={cn('h-11 w-full text-center lg:h-9 lg:w-28', invalid ? 'border-destructive' : cue && 'border-amber-400')}
                               />
+                              {invalid && <p id={tipCashInputId(index) + '-error'} className="text-xs text-destructive">{t('pos_closing.tip_amount_required')}</p>}
                             </td>
-                            <td className="py-2 px-3">
+                            <td data-label={t('pos_closing.tip_remarks')} className="block min-w-0 py-1 before:block before:text-start before:text-xs before:text-gray-600 before:content-[attr(data-label)] lg:table-cell lg:px-3 lg:py-2 lg:before:content-none ">
                               <Input
+                                id={'pos-closing-tip-remarks-' + index}
                                 type="text"
                                 aria-label={`${t('pos_closing.tip_remarks')} (${row.user})`}
                                 value={row.remarks}
@@ -1793,43 +1789,24 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                                 placeholder={t('pos_closing.tip_remarks_placeholder')}
                                 disabled={isSubmitting}
                                 size="sm"
-                                className="w-36"
+                                className="h-11 w-full lg:h-9 lg:w-36"
                               />
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
                 </div>
               )}
 
-              {hasRows && needsOverShortReason && !cashVarianceInfo.exceeds && (
-                <div className="mt-4 space-y-1.5">
-                  <label htmlFor="pos-closing-over-short-reason" className="text-sm font-medium text-gray-800">
-                    {t('pos_closing.over_short_reason_label')}
-                  </label>
-                  <Input
-                    id="pos-closing-over-short-reason"
-                    type="text"
-                    value={overShortReason}
-                    onChange={(e) => setOverShortReason(e.target.value)}
-                    placeholder={t('pos_closing.over_short_reason_placeholder')}
-                    disabled={isSubmitting}
-                  />
-                </div>
-              )}
               {hasRows && pendingCashMovements > 0 && (
                 <p className="mt-3 text-sm font-medium text-amber-700">
                   {t('pos_closing.pending_cash_movements', { count: pendingCashMovements })}
                 </p>
               )}
-              {hasRows && validation.blockingMessage && (
-                <p className="mt-3 text-sm font-medium text-amber-700">
-                  {validation.blockingMessage}
-                </p>
-              )}
-              {hasRows && !validation.blockingMessage && validation.warningMessage && (
+              {hasRows && validation.warningMessage && (
                 <p className="mt-3 text-sm font-medium text-amber-700">
                   {validation.warningMessage}
                 </p>
@@ -1847,29 +1824,20 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 </p>
               )}
 
-              {hasRows && cashVarianceInfo.exceeds && !blindCashCount && (
-                <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3.5 space-y-2.5">
-                  <p className="text-sm font-medium text-amber-900">
-                    {t('pos_closing.variance_exceeds_tolerance', {
-                      tolerance: formatCurrency(effectiveTolerance ?? 0, posProfile?.currency || undefined),
-                    })}
-                  </p>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="pos-closing-over-short-reason"
-                      className="text-xs font-medium text-amber-950"
-                    >
-                      {t('pos_closing.over_short_reason')}
-                    </label>
-                    <Input
-                      id="pos-closing-over-short-reason"
-                      type="text"
-                      value={overShortReason}
-                      onChange={(e) => setOverShortReason(e.target.value)}
-                      placeholder={t('pos_closing.over_short_reason_placeholder')}
-                      disabled={isSubmitting}
-                    />
-                  </div>
+              {hasRows && overShortRequired && !blindVarianceMessage && (
+                <div className={cn('mt-4 space-y-1.5', cashVarianceInfo.exceeds && 'rounded-lg border border-amber-300 bg-amber-50 p-3.5')}>
+                  {cashVarianceInfo.exceeds && <p className="text-sm font-medium text-amber-900">
+                    {t('pos_closing.variance_exceeds_tolerance', { tolerance: formatCurrency(effectiveTolerance ?? 0, tillCurrency) })}
+                  </p>}
+                  <label htmlFor={OVER_SHORT_REASON_ID} className="text-sm font-medium after:ms-0.5 after:text-destructive after:content-['*']">
+                    {t(cashVarianceInfo.exceeds ? 'pos_closing.over_short_reason' : 'pos_closing.over_short_reason_label')}
+                  </label>
+                  <Input id={OVER_SHORT_REASON_ID} required aria-invalid={overShortInvalid ? 'true' : undefined}
+                    aria-describedby={overShortInvalid ? 'pos-closing-over-short-reason-error' : undefined}
+                    variant={overShortInvalid ? 'error' : 'default'} value={overShortReason}
+                    onChange={event => setOverShortReason(event.target.value)}
+                    placeholder={t('pos_closing.over_short_reason_placeholder')} disabled={isSubmitting} />
+                  {overShortInvalid && <p id="pos-closing-over-short-reason-error" className="text-xs text-destructive">{t('pos_closing.field_required')}</p>}
                 </div>
               )}
 
@@ -1881,19 +1849,24 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                   <p className="text-sm font-medium text-amber-950">{blindVarianceMessage}</p>
                   <div className="space-y-1">
                     <label
-                      htmlFor="pos-closing-over-short-reason"
+                      htmlFor={OVER_SHORT_REASON_ID}
                       className="text-xs font-medium text-amber-950"
                     >
                       {t('pos_closing.over_short_reason')}
                     </label>
                     <Input
-                      id="pos-closing-over-short-reason"
+                      id={OVER_SHORT_REASON_ID}
+                      required
+                      aria-invalid={overShortInvalid ? 'true' : undefined}
+                      aria-describedby={overShortInvalid ? 'pos-closing-over-short-reason-error' : undefined}
+                      variant={overShortInvalid ? 'error' : 'default'}
                       type="text"
                       value={overShortReason}
                       onChange={(e) => setOverShortReason(e.target.value)}
                       placeholder={t('pos_closing.over_short_reason_placeholder')}
                       disabled={isSubmitting}
                     />
+                    {overShortInvalid && <p id="pos-closing-over-short-reason-error" className="text-xs text-destructive">{t('pos_closing.field_required')}</p>}
                   </div>
                   <div className="flex flex-wrap gap-2 justify-end">
                     <Button
@@ -1919,8 +1892,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
               )}
 
               {showForceClose && openingEntry && !isSubCashier && (
-                <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 space-y-3">
-                  <h4 className="text-sm font-semibold text-red-900">
+                <div id="pos-closing-force-close-panel" role="region" aria-labelledby="pos-closing-force-close-title" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 space-y-3">
+                  <h4 id="pos-closing-force-close-title" className="text-sm font-semibold text-red-900">
                     {t('pos_closing.force_close_title')}
                   </h4>
                   {closePreview && closePreview.open_checks_count > 0 && (
@@ -1991,39 +1964,50 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
           )}
         </div>
 
-        {submitError && (
-          <p role="alert" className="shrink-0 px-6 pb-2 text-sm font-medium text-red-600 break-words">{submitError}</p>
-        )}
+        <div className="shrink-0 space-y-2 px-4 sm:px-6 pb-2">
+          {submitError && <MessageStrip testId="pos-closing-submit-error" role="alert" severity="error">{submitError}</MessageStrip>}
+          {!existingClosing && hasRows && issues[0] && <MessageStrip id="pos-closing-issues-strip" testId="pos-closing-issues-strip"
+            severity={showValidation ? 'error' : 'information'} role="status"
+            action={{ label: issues[0].actionLabel, onClick: () => setRevealRequest({ id: issues[0].fieldId, seq: Date.now() }) }}>
+            {issues[0].message}
+            {issues.length > 1 && <span className="block text-xs">{t('pos_closing.more_issues', { count: issues.length - 1 })}</span>}
+          </MessageStrip>}
+        </div>
 
-        <DialogFooter className="shrink-0 border-t border-border bg-card px-4 sm:px-6 py-3 sm:py-4 flex-wrap">
-          <TillLogout />
-          {!recovery && !isSubCashier && openingEntry && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setShowForceClose((prev) => !prev)}
-              disabled={isSubmitting || isLoading}
+        <DialogFooter data-testid="pos-closing-footer" className="shrink-0 border-t border-border bg-card px-4 py-3 sm:px-6 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div data-testid="pos-closing-footer-utilities" className="flex items-center justify-between gap-2 sm:justify-start">
+            {!isSubCashier && openingEntry && !existingClosing && !recovery && <Button
+              type="button" variant="ghost" data-testid="pos-closing-force-close-toggle" aria-expanded={showForceClose}
+              aria-controls="pos-closing-force-close-panel" className="min-h-11 gap-1.5 text-destructive hover:bg-red-50 hover:text-destructive"
+              onClick={() => {
+                setShowForceClose(!showForceClose);
+                if (!showForceClose) setRevealRequest({ id: 'pos-closing-force-reason', seq: Date.now() });
+              }} disabled={isSubmitting || isLoading}>
+              <ShieldAlert aria-hidden className="h-4 w-4" />{t('pos_closing.force_close')}
+            </Button>}
+            <TillLogout variant="ghost" className="min-h-11 text-gray-600" />
+          </div>
+          <div data-testid="pos-closing-footer-actions" className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+            <Button className="min-h-11" variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
+              {t('common.cancel')}
+            </Button>
+            {recovery ? (
+              <Button className="min-h-11" disabled={isLoading || isSubmitting} onClick={
+                () => updateCloseStatus(recovery.name, existingClosing?.can_retry ? existingClosing.name : undefined)
+              }>
+                {t(existingClosing?.status === 'Submitted' ? 'pos_closing.done' :
+                  existingClosing?.can_retry ? (isSubmitting ? 'pos_closing.retrying' : 'pos_closing.retry_consolidation') :
+                  'pos_closing.refresh_status')}
+              </Button>
+            ) : <Button
+              onClick={handleRequestSubmit}
+              className="min-h-11"
+              aria-describedby={issues.length ? 'pos-closing-issues-strip' : undefined}
+              disabled={closeUnavailable}
             >
-              {t('pos_closing.force_close')}
-            </Button>
-          )}
-          <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
-            {t('common.cancel')}
-          </Button>
-          {recovery ? (
-            <Button disabled={isLoading || isSubmitting} onClick={
-              () => updateCloseStatus(recovery.name, existingClosing?.can_retry ? existingClosing.name : undefined)
-            }>
-              {t(existingClosing?.status === 'Submitted' ? 'pos_closing.done' :
-                existingClosing?.can_retry ? (isSubmitting ? 'pos_closing.retrying' : 'pos_closing.retry_consolidation') :
-                'pos_closing.refresh_status')}
-            </Button>
-          ) : <Button
-            onClick={handleRequestSubmit}
-            disabled={isSubmitting || isLoading || !!loadError || !openingEntry || !hasRows || !validation.isValid || (soloCloseOther && !closeOtherReason?.trim())}
-          >
-            {isSubmitting ? t('pos_closing.submitting') : t(carrying ? 'floor.close_carry' : 'pos_closing.submit')}
-          </Button>}
+              {isSubmitting ? t('pos_closing.submitting') : t(carrying ? 'floor.close_carry' : 'pos_closing.submit')}
+            </Button>}
+          </div>
         </DialogFooter>
       </DialogContent>
 

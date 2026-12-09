@@ -118,3 +118,14 @@ it.each(Object.entries({en, fr, es, ar}))('has matching close recovery labels an
     expect(placeholders(strings[path])).toBe(placeholders(english[path]));
   }
 });
+
+it.each([en, fr, es, ar])('localizes close validation and preserves placeholders', catalog => {
+  const keys = ['go_to_field', 'more_issues', 'field_required', 'close_other_solo_notice',
+    'close_other_reason_placeholder', 'close_other_reason_hint', 'close_other_reason_required', 'tip_amount_required'];
+  const strings = flatten(catalog.pos_closing);
+  const english = flatten(en.pos_closing);
+  for (const key of keys) {
+    expect(strings[key]?.trim(), key).toBeTruthy();
+    expect(placeholders(strings[key])).toBe(placeholders(english[key]));
+  }
+});

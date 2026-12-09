@@ -193,7 +193,9 @@ describe('POSClosingDialog Tips Declaration (G38)', () => {
     expect(tipInput).toHaveAttribute('step', '0.001');
 
     // Submit blocked until required tip declaration is touched/entered
-    expect(screen.getByRole('button', { name: 'pos_closing.submit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'pos_closing.submit' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'pos_closing.submit' }));
+    expect(tipInput).toHaveFocus();
     expect(screen.getByText(/pos_closing\.tip_declaration_required/i)).toBeInTheDocument();
 
     fireEvent.change(tipInput, { target: { value: '12.375' } });

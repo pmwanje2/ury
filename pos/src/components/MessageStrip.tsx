@@ -22,12 +22,12 @@ interface MessageStripProps {
 export default function MessageStrip({id, testId, severity, role = 'status', title, children, action}: MessageStripProps) {
   const [Icon, colors] = styles[severity];
   return <div id={id} role={role} data-testid={testId} data-severity={severity}
-    className={`flex items-start gap-3 rounded-md border p-3 ${colors}`}>
+    className={`flex items-start gap-3 rounded-md border break-words p-3 ${colors}`}>
     <Icon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-    <div className="min-w-0 flex-1 break-words">
+    {title || action ? <div className="min-w-0 flex-1 break-words">
       {title && <div className="font-semibold">{title}</div>}
       {children}
-    </div>
+    </div> : children}
     {action && <Button type="button" variant="link" size="sm" className="min-h-11 px-2 font-semibold"
       onClick={action.onClick}>{action.label}</Button>}
   </div>;

@@ -482,6 +482,14 @@
     }
   },
   "pos_closing": {
+    "go_to_field": "Ir al campo",
+    "more_issues": "+{{count}} más",
+    "field_required": "Ingresa un valor",
+    "close_other_solo_notice": "Cierre de la caja de {{cashier}} · Motivo de auditoría obligatorio",
+    "close_other_reason_placeholder": "p. ej.: el cajero se fue sin cerrar; cajón contado con el auditor nocturno",
+    "close_other_reason_hint": "Se guarda en el registro de auditoría con tu nombre y la hora.",
+    "close_other_reason_required": "Ingresa un motivo para cerrar la caja de {{cashier}}.",
+    "tip_amount_required": "Ingresa un monto (0 si no hubo)",
     "existing_failed_title": "Falló la consolidación del cierre",
     "existing_queued_title": "Cierre en cola para consolidación",
     "existing_queued_body": "La consolidación está en curso. Actualice para consultar el estado.",
