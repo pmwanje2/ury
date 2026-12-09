@@ -15,7 +15,7 @@ export interface ClosingValidationInput {
   cashierLabel: string;
   overShortRequired: boolean;
   overShortReason: string;
-  overShortToleranceLabel: string;
+  overShortToleranceLabel: string | null;
   requireTipDeclaration: boolean;
   tipUsers: readonly string[];
   touchedTipUsers: ReadonlySet<string>;
@@ -53,7 +53,9 @@ export function validateClosing(input: ClosingValidationInput): ClosingValidatio
   if (input.overShortRequired && !input.overShortReason.trim()) {
     blockingIssues.push({
       id: 'over_short_reason', fieldId: OVER_SHORT_REASON_ID, section: 'variance',
-      message: t('pos_closing.over_short_reason_required', { tolerance: input.overShortToleranceLabel }),
+      message: input.overShortToleranceLabel === null
+        ? t('pos_closing.over_short_reason_placeholder')
+        : t('pos_closing.over_short_reason_required', { tolerance: input.overShortToleranceLabel }),
       fieldMessage: t('pos_closing.field_required'), actionLabel,
     });
   }
