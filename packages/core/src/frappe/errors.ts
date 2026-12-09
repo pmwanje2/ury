@@ -7,7 +7,11 @@ const cleanHtml = (str: string): string => {
     .trim();
 };
 
-export function parseFrappeServerMessages(e: Record<string, unknown>): string[] {
+/** Format each decoded body before adding its title. An empty result suppresses the title too. */
+export function parseFrappeServerMessages(
+  e: Record<string, unknown>,
+  formatBody: (body: string) => string = body => body,
+): string[] {
   const parsedMessages: string[] = [];
   // Strategy 1: Parse _server_messages (from frappe.msgprint / frappe.throw)
   // Handles double-JSON encoded strings, arrays of JSON strings, or arrays of objects
@@ -31,7 +35,7 @@ export function parseFrappeServerMessages(e: Record<string, unknown>): string[] 
             msgObj = JSON.parse(item);
           } catch {
             const clean = cleanHtml(item);
-            if (clean) parsedMessages.push(clean);
+            if (clean) parsedMessages.push(formatBody(clean));
           }
         } else if (typeof item === 'object') {
           msgObj = item as Record<string, unknown>;
@@ -56,7 +60,8 @@ export function parseFrappeServerMessages(e: Record<string, unknown>): string[] 
           if (mainMsg) {
             const cleaned = cleanHtml(mainMsg);
             if (cleaned) {
-              parsedMessages.push(title ? `${title}: ${cleaned}` : cleaned);
+              const body = formatBody(cleaned);
+              parsedMessages.push(title && body ? `${title}: ${body}` : body);
             }
           }
         }

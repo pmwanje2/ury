@@ -39,8 +39,8 @@ export function paymentError(error: unknown, fallback: string, validationMessage
   if (error && typeof error === 'object') {
     const response = error as Record<string, unknown>;
     if (response._server_messages || response.response) {
-      const messages = parseFrappeServerMessages(response);
-      if (messages.length) return messages.map(cashierMessage).filter(Boolean).join('\n') || validationMessage;
+      const messages = parseFrappeServerMessages(response, cashierMessage);
+      if (messages.length) return messages.filter(Boolean).join('\n') || validationMessage;
     }
 
     // Inspect the exception before the shared parser removes its type or formats exc_type.
