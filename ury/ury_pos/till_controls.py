@@ -13,6 +13,7 @@ Covers matrix rows 23–29 and 32 (tracker G23, G24, G34):
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import datetime
 from decimal import Decimal
@@ -1228,20 +1229,7 @@ def validate_closing_controls(doc, method=None) -> None:
 			)
 		)
 
-	existing_closing = frappe.get_all(
-		"POS Closing Entry",
-		filters={"pos_opening_entry": opening_name, "docstatus": 1},
-		pluck="name",
-		limit_page_length=2,
-	)
-	other_submitted = [name for name in existing_closing if name != doc.get("name")]
-	if other_submitted:
-		frappe.throw(
-			coded_message(
-				"CLOSE-ALREADY-CLOSED",
-				_("This shift ({0}) already has a submitted closing ({1}).").format(opening_name, other_submitted[0]),
-			)
-		)
+	_refuse_if_existing_closing(opening_name, current_name=doc.get("name"))
 
 	flags = getattr(doc, "flags", None)
 	if not getattr(flags, "pos_force_close", False):
@@ -1607,12 +1595,246 @@ def get_target_close_context(pos_opening_entry: str):
 	}
 
 
+def _blocking_closing(opening_name: str, *, for_update=False, current_name=None):
+	# A cancelled document remains active until its asynchronous reversal finishes.
+	# Mutating callers hold the opening lock and must read current closing rows.
+	filters = {"pos_opening_entry": opening_name}
+	if current_name:
+		filters["name"] = ["!=", current_name]
+	for state in ({"docstatus": 2, "status": ["in", ["Queued", "Failed"]]}, {"docstatus": 1}):
+		rows = frappe.db.get_values(
+			"POS Closing Entry", {**filters, **state}, ["name", "status", "docstatus"],
+			as_dict=True, order_by="creation desc", limit=1, for_update=for_update,
+		)
+		if rows:
+			return rows[0]
+	return None
+
+
+def _refuse_if_existing_closing(opening_name: str, *, current_name: str | None = None) -> None:
+	other = _blocking_closing(opening_name, for_update=True, current_name=current_name)
+	if other:
+		frappe.throw(coded_message("CLOSE-ALREADY-CLOSED", _(
+			"This shift ({0}) already has a closing ({1}, status {2}). Open Close POS to retry or review it instead of closing again."
+		).format(opening_name, other.name, other.status or "Submitted")))
+
+
+def _may_retry_till_close(user: str | None, profile, closing) -> bool:
+	if not user or user == "Guest" or not TILL_OPERATOR_ROLES.intersection(frappe.get_roles(user)):
+		return False
+	if (closing.owner or "").casefold() == user.casefold():
+		return True
+	return _may_perform_till_privilege(user, profile, "close_other_till")
+
+
+def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
+	text = (message or "").strip()
+	if text.startswith("["):
+		try:
+			decoded = json.loads(text)
+		except ValueError:
+			pass
+		else:
+			if isinstance(decoded, list):
+				text = "\n".join(str(item.get("message", "") if isinstance(item, dict) else item) for item in decoded)
+	text = frappe.utils.strip_html(text).strip()
+	if not text:
+		return None
+	if not blind:
+		return text[:500]
+	return _("Consolidation failed. A manager can review the details.")
+
+
+def _posting_failure_message(closing, exc: Exception, *, blind: bool, previous_error=None) -> str:
+	frappe.clear_messages()
+	stored_error = frappe.db.get_value(
+		"POS Closing Entry", closing.name, "error_message", for_update=True,
+	) if closing.name else None
+	detail = stored_error if stored_error and stored_error != previous_error else str(exc)
+	text = _blind_safe_close_error(detail, blind=blind)
+	return coded_message("CLOSE-POSTING-FAILED", text or _("Posting failed."))
+
+
+# Only these application-defined codes may be copied into a blind refusal.
+_BLIND_VALIDATION_CODES = frozenset({
+	"TIP-REQUIRED", "CLOSE-LATE-INVOICE", "CLOSE-ORPHAN-INVOICE", "CLOSE-UNREADABLE-INVOICE",
+	"CLOSE-TIP-DECLARATION-REQUIRED", "CLOSE-TIP-DUPLICATE-SERVER", "CLOSE-TIP-NEGATIVE",
+	"CLOSE-ALREADY-CLOSED", "CLOSE-VARIANCE-APPROVAL", "CLOSE-NEGATIVE-AMOUNT",
+	"CLOSE-CHANGE-NO-TILL-MODE", "CLOSE-MOVEMENT-NO-TILL-MODE", "CLOSE-OVER-SHORT-ACCOUNT",
+	"CLOSE-OVER-SHORT-REASON", "CLOSE-PENDING-MOVEMENT", "CLOSE-OTHER-REASON", "CLOSE-INVALID-COUNT",
+	"CASH-PRECISION", "REOPEN-LOCKED",
+})
+
+
+def _blind_validation_failure(exc):
+	frappe.clear_messages()
+	reported_code, delimiter, _detail = str(exc).partition("]")
+	text = _("Closing validation failed. A manager can review the details.")
+	for key in _BLIND_VALIDATION_CODES:
+		if reported_code + delimiter == coded_message(key):
+			return coded_message(key, text)
+	return coded_message("CLOSE-VALIDATION-FAILED", text)
+
+
+def _existing_closing_payload(closing_name: str, profile, *, opening_status: str, user: str, blind: bool) -> dict[str, Any]:
+	closing = frappe.get_doc("POS Closing Entry", closing_name)
+	failed = closing.status == "Failed"
+	blind = blind or not frappe.has_permission("POS Closing Entry", "read", doc=closing)
+	return {
+		"name": closing.name, "status": closing.status or "Submitted", "owner": closing.owner,
+		"owner_name": _user_full_name(closing.owner), "creation": closing.creation, "modified": closing.modified,
+		"error_message": _blind_safe_close_error(closing.error_message, blind=blind) if failed else None,
+		"invoices_count": len(closing.get("pos_invoices") or []) + len(closing.get("sales_invoices") or []),
+		"grand_total": None if blind else flt(closing.grand_total),
+		"counted": None if blind else [{"mode_of_payment": r.mode_of_payment, "closing_amount": flt(r.closing_amount)}
+			for r in closing.get("payment_reconciliation") or []],
+		"can_retry": failed and _may_retry_till_close(user, profile, closing) and (
+			(cint(closing.docstatus) == 1 and opening_status == "Open")
+			or (cint(closing.docstatus) == 2 and frappe.has_permission("POS Closing Entry", "cancel", doc=closing.name))
+		),
+		"can_reopen": failed and cint(closing.docstatus) == 1,
+	}
+
+
+def _close_status_payload(opening_name: str, profile, *, closing_name: str | None = None) -> dict[str, Any]:
+	opening_status = frappe.db.get_value("POS Opening Entry", opening_name, "status")
+	blind = _is_blind_masked_for_user(profile)
+	if closing_name is None:
+		existing = _blocking_closing(opening_name)
+	else:
+		existing = frappe.db.get_value(
+			"POS Closing Entry",
+			{"name": closing_name, "pos_opening_entry": opening_name, "docstatus": ["in", [1, 2]]},
+			["name", "docstatus"], as_dict=True,
+		)
+		if not existing:
+			frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
+	result = {"pos_opening_entry": opening_name, "opening_status": opening_status,
+		"existing_closing": _existing_closing_payload(
+			existing.name, profile, opening_status=opening_status, user=frappe.session.user, blind=blind
+		) if existing else None}
+	if existing and cint(existing.docstatus) == 1 and opening_status == "Closed":
+		counted = result["existing_closing"]["counted"]
+		if counted is not None:
+			result["next_opening_defaults"] = [
+				{"mode_of_payment": row["mode_of_payment"], "opening_amount": row["closing_amount"]}
+				for row in counted if frappe.get_cached_value("Mode of Payment", row["mode_of_payment"], "type") == "Cash"
+			]
+	return result
+
+
+def _require_opening_read(name):
+	if not frappe.has_permission("POS Opening Entry", "read", doc=name):
+		frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
+
+
+def _require_recovery_operator(profile):
+	_check_profile_access(profile)
+	if not TILL_OPERATOR_ROLES.intersection(frappe.get_roles(frappe.session.user)):
+		frappe.throw(_("Not permitted to operate this till."), frappe.PermissionError)
+
+
+@frappe.whitelist(methods=["GET"])
+def get_till_close_status(pos_opening_entry: str, pos_closing_entry: str | None = None) -> dict[str, Any]:
+	opening = frappe.db.get_value("POS Opening Entry", pos_opening_entry, ["name", "docstatus", "pos_profile"], as_dict=True) if pos_opening_entry else None
+	if not opening or cint(opening.docstatus) != 1:
+		frappe.throw(_("Not permitted to access this till."), frappe.PermissionError)
+	_require_opening_read(opening.name)
+	profile = frappe.get_doc("POS Profile", opening.pos_profile)
+	_check_profile_access(profile)
+	return _close_status_payload(opening.name, profile, closing_name=pos_closing_entry)
+
+
+@frappe.whitelist(methods=["POST"])
+def retry_till_close(pos_opening_entry: str, pos_closing_entry: str | None = None) -> dict[str, Any]:
+	return _retry_existing_closing(pos_opening_entry, closing_name=pos_closing_entry)
+
+
+def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
+	from ury.ury_pos.business_date import publish_shift_close
+
+	opening = _lock_opening_entry_for_close(pos_opening_entry, ["name", "pos_profile", "company", "user", "status", "docstatus"]) if pos_opening_entry else None
+	if not opening or cint(opening.docstatus) != 1:
+		frappe.throw(coded_message("CASH-SHIFT", _("Submitted shift not found.")))
+	_require_opening_read(opening.name)
+	profile = frappe.get_doc("POS Profile", opening.pos_profile)
+	_require_recovery_operator(profile)
+	requested_closing = closing_name
+	if closing_name is None:
+		active = _blocking_closing(opening.name, for_update=True)
+		if not active:
+			frappe.throw(coded_message("CLOSE-NOT-FOUND", _("No submitted closing found.")))
+		closing_name = active.name
+	elif not frappe.db.get_value(
+		"POS Closing Entry", {"name": closing_name, "pos_opening_entry": opening.name}, "name", for_update=True,
+	):
+		frappe.throw(coded_message("CLOSE-NOT-FOUND", _("Closing not found on this till.")))
+	closing = frappe.get_doc("POS Closing Entry", closing_name, for_update=True)
+	if closing.pos_opening_entry != opening.name or cint(closing.docstatus) not in (1, 2):
+		frappe.throw(coded_message("CLOSE-NOT-FOUND", _("Closing not found on this till.")))
+	if closing.status == "Queued":
+		frappe.throw(coded_message("CLOSE-QUEUED", _("Consolidation is already queued.")))
+	if closing.status != "Failed" or (cint(closing.docstatus) == 1 and opening.status != "Open"):
+		frappe.throw(coded_message("CLOSE-ALREADY-CLOSED", _("This closing cannot be retried.")))
+	user = frappe.session.user
+	if not _may_retry_till_close(user, profile, closing):
+		frappe.throw(coded_message("AUTH-REQUIRED", _("Only {0} or a manager can retry this closing.").format(closing.owner)), frappe.PermissionError)
+	if cint(closing.docstatus) == 2:
+		closing.check_permission("cancel")
+	if (closing.owner or "").casefold() != user.casefold():
+		override_mod = _load_override_module()
+		if override_mod is None:
+			frappe.throw(coded_message("AUTH-REQUIRED", _("Retry audit service unavailable.")), frappe.PermissionError)
+		override_mod._write_log(requester=user, approver=user, privilege="close_other_till", outcome="Approved",
+			pos_profile=profile.name, company=profile.company, reference_doctype="POS Closing Entry", reference_name=closing.name,
+			reason=_("Retry consolidation of {0}").format(closing.name), claim_json=override_mod._canonical_claim_json({
+				"action": "retry_till_close", "pos_closing_entry": closing.name, "pos_opening_entry": opening.name,
+				"closing_owner": closing.owner, "mode": "retry"}), isolated=True)
+	can_read_closing = frappe.has_permission("POS Closing Entry", "read", doc=closing)
+	mask_failure_details = not can_read_closing or _is_blind_masked_for_user(profile)
+	closing.flags.ury_controlled_close = True
+	closing.flags.ignore_permissions = True
+	validation_failure = None
+	try:
+		if cint(closing.docstatus) == 2:
+			closing.check_pce_is_cancellable()
+		else:
+			closing.validate_session_invoices_are_included()
+	except frappe.PermissionError:
+		raise
+	except Exception as exc:
+		if not mask_failure_details:
+			raise
+		validation_failure = _blind_validation_failure(exc)
+	if validation_failure:
+		frappe.throw(validation_failure)
+
+	previous_error = closing.error_message
+	posting_failure = None
+	try:
+		closing._run_consolidation_retry()
+	except frappe.PermissionError:
+		if can_read_closing:
+			raise
+		frappe.clear_messages()
+		message = _("You do not have permission to complete this closing.")
+		frappe.flags.error_message = message
+		raise frappe.PermissionError(message) from None
+	except Exception as exc:
+		posting_failure = _posting_failure_message(closing, exc, blind=mask_failure_details, previous_error=previous_error)
+	if posting_failure:
+		frappe.throw(posting_failure)
+	publish_shift_close(profile)
+	return _close_status_payload(opening.name, profile, closing_name=requested_closing)
+
+
 @frappe.whitelist(methods=["GET"])
 def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = None) -> dict[str, Any]:
 	"""Return shift close metadata & rows; strictly strips expected cash & sales totals in blind mode."""
 	profile = frappe.get_doc("POS Profile", pos_profile)
 	_check_profile_access(profile)
 	opening = _resolve_open_shift(profile, pos_opening_entry=pos_opening_entry, required=True)
+	_require_opening_read(opening.name)
 	currency = profile.get("currency") or frappe.db.get_value("Company", profile.company, "default_currency")
 	blind = _is_blind_masked_for_user(profile)
 	precision = currency_precision(currency)
@@ -1623,12 +1845,14 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		opening_by_mode[row.mode_of_payment] = flt(opening_by_mode.get(row.mode_of_payment, 0) + flt(row.opening_amount), precision)
 
 	expected_cash = _compute_expected_drawer_cash(profile, opening)
-	open_checks = _open_checks(profile)
+	open_checks = [] if blind else _open_checks(profile)
+	open_count = frappe.db.count("POS Invoice", {"pos_profile": profile.name, "docstatus": 0}) if blind else len(open_checks)
 	state = _carry_shift_state(opening)
 	is_other = (opening.user or "").casefold() != (frappe.session.user or "").casefold()
-	pending_movements = frappe.get_all(
-		"Journal Entry",
-		filters={"custom_pos_opening_entry": opening.name, "docstatus": 0},
+	movement_filters = {"custom_pos_opening_entry": opening.name, "docstatus": 0}
+	pending_count = frappe.db.count("Journal Entry", movement_filters)
+	pending_movements = [] if blind else frappe.get_all(
+		"Journal Entry", filters=movement_filters,
 		fields=["name", "custom_cash_movement_type", "total_debit", "custom_cash_movement_reason"],
 		limit_page_length=50,
 	)
@@ -1638,16 +1862,20 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 
 	till_curr = _till_currency(profile, profile.company)
 	payment_rows = []
-	for p in profile.get("payments") or []:
-		mode = p.mode_of_payment
+	modes = [p.mode_of_payment for p in profile.get("payments") or []]
+	if blind:
+		# Keep profile order, then append tenders held at opening in their original order.
+		modes = list(dict.fromkeys([*modes, *opening_by_mode]))
+	for mode in modes:
 		is_cash = frappe.get_cached_value("Mode of Payment", mode, "type") == "Cash"
-		is_local_cash = is_cash and not _is_fx_mode(mode, till_curr)
+		is_fx = bool(is_cash and _is_fx_mode(mode, till_curr))
 		payment_rows.append(
 			{
 				"mode_of_payment": mode,
 				"is_cash": is_cash,
+				"is_fx": is_fx,
 				"opening_amount": opening_by_mode.get(mode, 0),
-				"expected_amount": None if blind else (expected_cash if is_local_cash else opening_by_mode.get(mode, 0)),
+				"expected_amount": None if blind else (expected_cash if is_cash and not is_fx else opening_by_mode.get(mode, 0)),
 			}
 		)
 
@@ -1661,7 +1889,11 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		)
 		grand_total = flt(sum(flt(i.grand_total) for i in invs), precision)
 
+	existing = _blocking_closing(opening.name)
 	return {
+		"existing_closing": _existing_closing_payload(
+			existing.name, profile, opening_status=opening.status, user=frappe.session.user, blind=blind
+		) if existing else None,
 		"pos_profile": profile.name,
 		"pos_opening_entry": opening.name,
 		"opening_user": opening.user,
@@ -1673,17 +1905,18 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 			"reason_required": is_other,
 		},
 		"business_date_state": state,
-		"needs_carry_approval": bool(open_checks) and (is_other or state not in {"closed", "expired"}),
-		"open_checks_amount": _carry_amount(open_checks),
+		"needs_carry_approval": bool(open_count) and (is_other or state not in {"closed", "expired"}),
+		"open_checks_amount": None if blind else _carry_amount(open_checks),
 		"carry_privilege": _resolve_privilege_code(_load_override_module(), "carry_open_checks", "close_other_till"),
 		"currency": currency,
 		"blind_close": blind,
+		"require_tip_declaration": cint(profile.get("custom_require_tip_declaration")),
 		"over_short_tolerance": flt(profile.get("custom_over_short_tolerance"), precision),
 		"grand_total": grand_total,
 		"no_sale_count": cint(no_sale_count),
-		"open_checks_count": len(open_checks),
+		"open_checks_count": open_count,
 		"open_checks": open_checks,
-		"pending_movements_count": len(pending_movements),
+		"pending_movements_count": pending_count,
 		"pending_movements": pending_movements,
 		"payment_rows": payment_rows,
 	}
@@ -1783,6 +2016,7 @@ def close_till_with_controls(
 		frappe.throw(coded_message("CASH-SHIFT", _("POS shift not found on {0}.").format(profile.name)))
 	if cint(opening.docstatus) != 1 or opening.status != "Open":
 		frappe.throw(coded_message("CLOSE-ALREADY-CLOSED", _("This shift ({0}) is already closed.").format(opening.name)))
+	_refuse_if_existing_closing(opening.name)
 
 	_refuse_if_pending_movements(opening.name)
 
@@ -1804,6 +2038,7 @@ def close_till_with_controls(
 		frappe.throw(coded_message("CLOSE-OTHER-REASON", _("Enter a reason for closing this shift.")))
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
+	closing.flags.ury_controlled_close = True
 	checks = _open_checks(profile)
 	needs_carry_approval = False
 	if checks:
@@ -1819,16 +2054,23 @@ def close_till_with_controls(
 	for tip_row in _parse_tip_declarations(tip_declarations):
 		closing.append("custom_tip_declarations", tip_row)
 	closing.flags.ignore_permissions = True
+	validation_failure = None
 	deadlocked = False
 	try:
 		closing.insert(ignore_permissions=True)
+	except frappe.PermissionError:
+		raise
 	except Exception as exc:
 		if _is_concurrent_row_change_error(exc):
 			deadlocked = True
+		elif _is_blind_masked_for_user(profile):
+			validation_failure = _blind_validation_failure(exc)
 		else:
 			raise
 	if deadlocked:
 		_raise_already_closed_on_deadlock(opening.name)
+	if validation_failure:
+		frappe.throw(validation_failure)
 
 	# Evaluate server-computed cash variances against till tolerance BEFORE consuming any token
 	exceeding, tolerance, _precision = _cash_variances_above_tolerance(closing, profile)
@@ -1927,19 +2169,28 @@ def close_till_with_controls(
 
 	closing.flags.ignore_permissions = True
 	prev_ignore = bool(getattr(frappe.flags, "ignore_permissions", False))
+	posting_failure = None
 	deadlocked = False
 	try:
 		frappe.flags.ignore_permissions = True
 		closing.submit()
+	except frappe.PermissionError:
+		raise
 	except Exception as exc:
 		if _is_concurrent_row_change_error(exc):
 			deadlocked = True
+		elif getattr(closing.flags, "pos_posting_started", False):
+			posting_failure = _posting_failure_message(closing, exc, blind=_is_blind_masked_for_user(profile))
+		elif _is_blind_masked_for_user(profile):
+			posting_failure = _blind_validation_failure(exc)
 		else:
 			raise
 	finally:
 		frappe.flags.ignore_permissions = prev_ignore
 	if deadlocked:
 		_raise_already_closed_on_deadlock(opening.name)
+	if posting_failure:
+		frappe.throw(posting_failure)
 	closing.reload()
 	from ury.ury_pos.business_date import publish_shift_close
 
@@ -1972,6 +2223,20 @@ def reopen_till(
 	if not clean_reason:
 		frappe.throw(coded_message("REOPEN-REASON", _("Enter a reason before reopening a closed till.")))
 
+	opening_name = frappe.db.get_value("POS Closing Entry", pos_closing_entry, "pos_opening_entry")
+	if not opening_name:
+		frappe.throw(coded_message("REOPEN-NOT-FOUND", _("POS Closing Entry not found.")))
+	# Lock the POS Opening Entry row and verify no conflicting open shift exists
+	opening_meta = frappe.db.get_value(
+		"POS Opening Entry",
+		opening_name,
+		["name", "status", "docstatus", "user", "pos_profile"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not opening_meta:
+		frappe.throw(coded_message("CASH-SHIFT", _("Linked POS Opening Entry not found.")))
+
 	closing_meta = frappe.db.get_value(
 		"POS Closing Entry",
 		pos_closing_entry,
@@ -1979,7 +2244,7 @@ def reopen_till(
 		as_dict=True,
 		for_update=True,
 	)
-	if not closing_meta:
+	if not closing_meta or closing_meta.pos_opening_entry != opening_name:
 		frappe.throw(coded_message("REOPEN-NOT-FOUND", _("POS Closing Entry not found.")))
 	if cint(closing_meta.docstatus) != 1:
 		frappe.throw(coded_message("REOPEN-NOT-CLOSED", _("Only a submitted POS Closing Entry can be reopened.")))
@@ -1990,17 +2255,6 @@ def reopen_till(
 
 	profile = frappe.get_doc("POS Profile", closing_meta.pos_profile)
 	_check_profile_access(profile)
-
-	# Lock the POS Opening Entry row and verify no conflicting open shift exists
-	opening_meta = frappe.db.get_value(
-		"POS Opening Entry",
-		closing_meta.pos_opening_entry,
-		["name", "status", "docstatus", "user", "pos_profile"],
-		as_dict=True,
-		for_update=True,
-	)
-	if not opening_meta:
-		frappe.throw(coded_message("CASH-SHIFT", _("Linked POS Opening Entry not found.")))
 
 	other_open = frappe.get_all(
 		"POS Opening Entry",
@@ -2060,7 +2314,8 @@ def reopen_till(
 	)
 	approver = approval.approver if approval else None
 
-	closing_doc = frappe.get_doc("POS Closing Entry", closing_meta.name)
+	closing_doc = frappe.get_doc("POS Closing Entry", closing_meta.name, for_update=True)
+	closing_doc.flags.ury_controlled_close = True
 	closing_doc.flags.reopen_till_approval = {
 		"approver": approver or frappe.session.user,
 		"token_consumed": bool(approval),
@@ -2133,6 +2388,7 @@ def force_close_till(
 		frappe.throw(coded_message("CASH-SHIFT", _("POS shift not found on {0}.").format(profile.name)))
 	if cint(opening.docstatus) != 1 or opening.status != "Open":
 		frappe.throw(coded_message("CLOSE-ALREADY-CLOSED", _("This shift ({0}) is already closed.").format(opening.name)))
+	_refuse_if_existing_closing(opening.name)
 
 	# Fail fast when neither force-close token nor solo privilege exists,
 	# but defer consuming approval_token until variance/over_short_close gates succeed.
@@ -2149,6 +2405,7 @@ def force_close_till(
 		)
 
 	closing = _new_counted_closing(profile, opening, parsed_counts, period_end_date)
+	closing.flags.ury_controlled_close = True
 	checks = _open_checks(profile)
 	_stamp_carry(closing, checks)
 	if checks:

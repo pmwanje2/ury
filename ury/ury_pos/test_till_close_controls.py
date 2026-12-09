@@ -44,6 +44,7 @@ class ClosingStore:
         self.closings: dict[str, FakeDoc] = {}
         self.sales_invoices: dict[str, FakeDoc] = {}
         self.lock_calls: list[tuple[str, str]] = []
+        self.retry_calls: list[str] = []
         self.consolidations: list[dict] = []
         self.closing_hook_mod = None
         self.install_hooks()
@@ -132,6 +133,13 @@ class ClosingStore:
             if doctype == "Journal Entry":
                 self.store.journal_entries.pop(name, None)
 
+        def get_values(doctype, filters, fieldname, *, for_update=False, limit=None, **kwargs):
+            if for_update:
+                self.lock_calls.append((doctype, str(filters)))
+            return get_all(doctype, filters, fields=fieldname)[:limit]
+
+        self.frappe.db.get_values = MagicMock(side_effect=get_values)
+        self.frappe.has_permission = MagicMock(return_value=True)
         self.frappe.db.get_value.side_effect = get_value
         self.frappe.get_all.side_effect = get_all
         self.frappe.get_list.side_effect = get_all
@@ -212,6 +220,25 @@ class ClosingFakeDoc(FakeDoc):
             self._store.je_hook_mod.post_cash_over_short(self, "on_submit")
         self._closing_store.closings[self.name] = self
         return self
+
+    def validate_session_invoices_are_included(self):
+        pass
+
+    def check_pce_is_cancellable(self):
+        pass
+
+    def _run_consolidation_retry(self):
+        return self.retry()
+
+    def retry(self):
+        self._closing_store.retry_calls.append(self.name)
+        if not self.flags.ignore_permissions:
+            raise PermissionDenied("Native retry requires submit permission")
+        if len(self.pos_invoices) >= 10:
+            self.status = "Queued"
+        else:
+            self.status = "Submitted"
+            self._store.openings[self.pos_opening_entry].status = "Closed"
 
     def cancel(self):
         hook = self._closing_store.closing_hook_mod
@@ -363,6 +390,451 @@ class LoadedSlice2(unittest.TestCase):
             },
             store=self.store,
         )
+
+
+class TestExistingClosingRecovery(LoadedSlice2):
+    opening = "OPEN-MAIN-1"
+    profile = "Main Till"
+
+    def setUp(self):
+        super().setUp()
+        self.closing = ClosingFakeDoc(dict(
+            name="CLOSE-1", pos_opening_entry=self.opening, docstatus=1, status="Failed",
+            owner=self.store.current_user, error_message=json.dumps(["POS-POST-FAILED 98765"]),
+            grand_total=98765, pos_invoices=[Row()], sales_invoices=[Row()],
+            payment_reconciliation=[Row(mode_of_payment="Cash", closing_amount=321, expected_amount=98765)],
+        ), self.store, self.cs)
+        self.cs.closings[self.closing.name] = self.closing
+        self.frappe.utils.strip_html = lambda text: text
+        self.frappe.has_permission = MagicMock(return_value=True)
+        self.log = self.enterContext(patch.object(self.tc._load_override_module(), "_write_log", create=True))
+
+    def preview(self):
+        return self.tc.get_till_close_preview(self.profile, self.opening)["existing_closing"]
+
+    def retry(self):
+        return self.tc.retry_till_close(self.opening)
+
+    def test_retry_authority_on_closed_opening_depends_on_closing_docstatus(self):
+        self.store.openings[self.opening].status = "Closed"
+        for docstatus, allowed in ((1, False), (2, True)):
+            with self.subTest(docstatus=docstatus):
+                self.closing.docstatus = docstatus
+                status = self.tc.get_till_close_status(self.opening, pos_closing_entry=self.closing.name)
+                self.assertIs(status["existing_closing"]["can_retry"], allowed)
+
+    def test_failed_preview(self):
+        data = self.preview()
+        self.assertEqual(data["counted"], [dict(mode_of_payment="Cash", closing_amount=321)])
+        self.assertEqual(data["invoices_count"], 2)
+        self.assertEqual(data["grand_total"], 98765)
+        self.assertEqual(data["error_message"], "POS-POST-FAILED 98765")
+        self.assertTrue(data["can_reopen"])
+
+    def test_blind_preview(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        data = self.preview()
+        self.assertIsNone(data["counted"])
+        self.assertIsNone(data["grand_total"])
+        self.assertTrue(data["error_message"])
+        self.assertNotIn("98765", data["error_message"])
+
+    def test_queued_preview(self):
+        self.closing.status = "Queued"
+        data = self.preview()
+        self.assertIsNone(data["error_message"])
+        self.assertFalse(data["can_retry"] or data["can_reopen"])
+
+    def test_authority(self):
+        for user, expected in (("cashier@example.com", True), ("manager@example.com", True),
+                               ("cashier2@example.com", False)):
+            self.store.current_user = user
+            self.assertEqual(self.preview()["can_retry"], expected)
+
+    def assert_duplicate(self, callback):
+        with patch.object(ClosingFakeDoc, "insert") as insert:
+            with self.assertRaisesRegex(Refused, "CLOSE-ALREADY-CLOSED.*CLOSE-1.*Failed"):
+                callback()
+            insert.assert_not_called()
+        self.log.assert_not_called()
+        self.assertFalse(self.override.consumed)
+
+    def close(self, **kwargs):
+        self.tc.close_till_with_controls(self.profile, self.opening, [{"mode_of_payment": "Cash",
+                                         "closing_amount": 150000}], close_other_reason="Handover", **kwargs)
+
+    def test_pin_duplicate(self):
+        self.store.current_user = "cashier2@example.com"
+        self.assert_duplicate(lambda: self.close(close_other_approval_token="pin"))
+
+    def test_solo_duplicate(self):
+        self.store.current_user = "manager@example.com"
+        self.assert_duplicate(self.close)
+
+    def test_force_duplicate(self):
+        self.assert_duplicate(lambda: self.tc.force_close_till(self.profile, self.opening,
+                              [dict(mode_of_payment="Cash", closing_amount=150000)], "Handover", approval_token="pin"))
+
+    def test_desk_duplicate(self):
+        self.assert_duplicate(lambda: self.tc.validate_closing_controls(Row(pos_opening_entry=self.opening)))
+
+    def test_manager_retry(self):
+        self.store.current_user = "manager@example.com"
+        self.assertEqual(self.retry()["opening_status"], "Closed")
+        self.log.assert_called_once()
+        audit = self.log.call_args.kwargs
+        self.assertTrue(audit["isolated"])
+        self.assertEqual(audit["privilege"], "close_other_till")
+        self.assertEqual(json.loads(audit["claim_json"])["closing_owner"], self.closing.owner)
+
+    def test_owner_retry(self):
+        self.assertEqual(self.retry()["existing_closing"]["name"], self.closing.name)
+        self.log.assert_not_called()
+
+    def test_non_owner_retry_refused_for_agent_session(self):
+        for user, agent in (("cashier2@example.com", False), ("manager@example.com", True)):
+            self.store.current_user = user
+            self.override.force_non_interactive = agent
+            with self.assertRaisesRegex(PermissionDenied, "AUTH-REQUIRED"):
+                self.retry()
+        self.assertEqual(self.cs.retry_calls, [])
+        self.log.assert_not_called()
+
+    def test_owner_retry_allowed_for_agent_session_without_privilege(self):
+        self.override.force_non_interactive = True
+        self.assertEqual(self.retry()["opening_status"], "Closed")
+        self.assertEqual(self.cs.retry_calls, [self.closing.name])
+        self.log.assert_not_called()
+
+    def test_preview_and_status_can_retry_true_for_owner_in_agent_session(self):
+        self.override.force_non_interactive = True
+        for user, expected in ((self.closing.owner, True), ("manager@example.com", False)):
+            self.store.current_user = user
+            self.assertIs(self.preview()["can_retry"], expected)
+            status = self.tc.get_till_close_status(self.opening)
+            self.assertIs(status["existing_closing"]["can_retry"], expected)
+
+    def test_revoked_owner_cannot_read_status_or_retry(self):
+        self.override.force_non_interactive = True
+        self.store.user_roles[self.closing.owner] = []
+        for action in (self.retry, lambda: self.tc.get_till_close_status(self.opening)):
+            with self.assertRaisesRegex(PermissionDenied, "Not permitted to operate"):
+                action()
+        self.assertEqual(self.cs.retry_calls, [])
+
+    def assert_blind_failure(self, method, action):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.frappe.local = SimpleNamespace(message_log=[])
+        self.frappe.clear_messages = self.frappe.local.message_log.clear
+
+        def fail(doc):
+            if method == "submit":
+                doc.flags.pos_posting_started = True
+            self.frappe.local.message_log.append({"message": "Expected UGX-98765 ACC-SINV-2026-00034 993750"})
+            raise ValueError("Expected UGX-98765 ACC-SINV-2026-00034 993750")
+
+        with patch.object(ClosingFakeDoc, method, autospec=True, side_effect=fail):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED") as err:
+                action()
+        for secret in ("993750", "UGX-98765", "ACC-SINV-2026-00034"):
+            self.assertNotIn(secret, str(err.exception))
+            self.assertNotIn(secret, str(self.frappe.local.message_log))
+
+    def test_retry_failure_is_blind_safe_for_blind_cashier(self):
+        self.closing.error_message = "POS-POST-FAILED 993750"
+        self.assert_blind_failure("retry", self.retry)
+
+    def test_close_synchronous_failure_is_blind_safe_for_blind_cashier(self):
+        self.cs.closings.clear()
+        self.assert_blind_failure("submit", self.close)
+
+    def test_preview_includes_require_tip_declaration(self):
+        for flag in (1, 0):
+            self.store.profiles[self.profile].custom_require_tip_declaration = flag
+            preview = self.tc.get_till_close_preview(self.profile, self.opening)
+            self.assertIs(type(preview["require_tip_declaration"]), int)
+            self.assertEqual(preview["require_tip_declaration"], flag)
+
+    def test_preview_payment_rows_include_is_fx(self):
+        self.store.profiles[self.profile].payments.append(Row(mode_of_payment="Cash USD"))
+        for mode in ("Cash USD", "Card"):
+            self.store.modes[mode].custom_tender_currency = "USD"
+        preview = self.tc.get_till_close_preview(self.profile, self.opening)
+        flags = {row["mode_of_payment"]: row["is_fx"] for row in preview["payment_rows"]}
+        self.assertIs(flags["Cash USD"], True)
+        self.assertIs(flags["Cash"], False)
+        self.assertIs(flags["Card"], False)
+
+    def test_queued_refusal(self):
+        self.closing.status = "Queued"
+        with self.assertRaisesRegex(Refused, "CLOSE-QUEUED"):
+            self.retry()
+
+    def test_missing_and_closed(self):
+        self.store.openings[self.opening].status = "Closed"
+        with self.assertRaisesRegex(Refused, "CLOSE-ALREADY-CLOSED"):
+            self.retry()
+        self.cs.closings.clear()
+        with self.assertRaisesRegex(Refused, "CLOSE-NOT-FOUND"):
+            self.retry()
+
+    def test_retry_error(self):
+        self.closing.error_message = None
+        with patch.object(ClosingFakeDoc, "retry", side_effect=ValueError("native error")):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED.*native error"):
+                self.retry()
+
+    def test_large_retry_stays_open(self):
+        self.closing.pos_invoices = [Row()] * 10
+        result = self.retry()
+        self.assertEqual(result["opening_status"], "Open")
+        self.assertEqual(result["existing_closing"]["status"], "Queued")
+        self.assertNotIn("next_opening_defaults", result)
+
+    def test_opening_only_reader_receives_status_without_closing_financials(self):
+        self.frappe.has_permission.side_effect = lambda dt, action, doc=None: dt != "POS Closing Entry"
+        for payload in (self.preview(), self.tc.get_till_close_status(self.opening)["existing_closing"]):
+            self.assertEqual(payload["name"], self.closing.name)
+            self.assertEqual(payload["status"], "Failed")
+            self.assertIsNone(payload["grand_total"])
+            self.assertIsNone(payload["counted"])
+            self.assertNotIn("98765", payload["error_message"])
+        self.store.openings[self.opening].status = "Closed"
+        self.assertNotIn("next_opening_defaults", self.tc.get_till_close_status(self.opening))
+
+    def assert_opening_only_retry_failure(self, method, detail, private_value, code):
+        def has_permission(doctype, action, doc=None):
+            if doctype == "POS Closing Entry" and action == "read":
+                return bool(getattr(doc.flags, "ignore_permissions", False))
+            return True
+
+        self.frappe.has_permission.side_effect = has_permission
+        self.frappe.local = SimpleNamespace(message_log=[])
+        self.frappe.clear_messages = self.frappe.local.message_log.clear
+
+        def fail():
+            self.frappe.local.message_log.append({"message": detail})
+            raise Refused(detail)
+
+        with patch.object(ClosingFakeDoc, method, side_effect=fail) as attempt:
+            with self.assertRaisesRegex(Refused, code) as err:
+                self.retry()
+        attempt.assert_called_once_with()
+        self.assertNotIn(private_value, str(err.exception))
+        self.assertEqual(self.frappe.local.message_log, [])
+        self.frappe.has_permission.assert_any_call("POS Closing Entry", "read", doc=self.closing)
+
+    def test_opening_only_retry_masks_posting_failure(self):
+        self.assert_opening_only_retry_failure("retry", "Expected drawer 993750", "993750", "CLOSE-POSTING-FAILED")
+
+    def test_opening_only_retry_masks_missing_invoice(self):
+        self.assert_opening_only_retry_failure("validate_session_invoices_are_included",
+            "Invoices INV-PRIVATE-001 of this POS session are missing", "INV-PRIVATE-001", "CLOSE-VALIDATION-FAILED")
+        self.assertFalse(self.cs.retry_calls)
+
+    def test_blind_preview_includes_removed_opening_tender_once(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.store.openings[self.opening].balance_details.extend([
+            Row(mode_of_payment="Cash USD", opening_amount=15),
+            Row(mode_of_payment="Cash USD", opening_amount=25),
+        ])
+        preview = self.tc.get_till_close_preview(self.profile, self.opening)
+        self.assertEqual(
+            [(r["mode_of_payment"], r["opening_amount"]) for r in preview["payment_rows"]],
+            [("Cash", 100000), ("Card", 0), ("Cash USD", 40)],
+        )
+        self.assertTrue(all(r["expected_amount"] is None for r in preview["payment_rows"]))
+
+    def test_closed_defaults_except_blind(self):
+        result = self.retry()
+        self.assertEqual(result["next_opening_defaults"], [dict(mode_of_payment="Cash", opening_amount=321)])
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.assertNotIn("next_opening_defaults", self.tc.get_till_close_status(self.opening))
+
+    def test_recovery_requires_opening_read(self):
+        self.frappe.has_permission.return_value = False
+        for action in (self.preview, self.retry):
+            with self.subTest(action=action), self.assertRaises(PermissionDenied):
+                action()
+        self.assertFalse(self.cs.retry_calls)
+
+    def test_billing_role_is_insufficient_for_owner_retry(self):
+        self.store.user_roles[self.closing.owner] = ["Billing"]
+        self.store.profiles[self.profile].role_allowed_for_billing = [Row(role="Billing")]
+        with self.assertRaises(PermissionDenied):
+            self.retry()
+
+    def test_duplicate_guard_locks_submitted_rows_after_opening(self):
+        self.assert_duplicate(self.close)
+        self.assertEqual([dt for dt, _ in self.cs.lock_calls][:2], ["POS Opening Entry", "POS Closing Entry"])
+
+    def test_blind_error_hides_identifiers_in_preview_and_status(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.closing.error_message = "UGX-98765 ACC-SINV-2026-00034 993750"
+        for data in (self.preview(), self.tc.get_till_close_status(self.opening)["existing_closing"]):
+            for secret in self.closing.error_message.split():
+                self.assertNotIn(secret, data["error_message"])
+
+    def test_retry_uses_fresh_exception_when_previous_error_is_unchanged(self):
+        with patch.object(ClosingFakeDoc, "retry", side_effect=ValueError("Worker unavailable")):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED.*Worker unavailable"):
+                self.retry()
+
+    def test_before_submit_preserves_domain_code(self):
+        self.cs.closings.clear()
+        with patch.object(ClosingFakeDoc, "submit", side_effect=Refused("[POS-TIP-REQUIRED] Declare tips")):
+            with self.assertRaisesRegex(Refused, r"^\[POS-TIP-REQUIRED\]"):
+                self.close()
+
+    def test_blind_preview_only_returns_counts_for_drafts_and_movements(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.store.journal_entries["JE-private"] = Row(name="JE-private", custom_pos_opening_entry=self.opening,
+            docstatus=0, total_debit=993750, custom_cash_movement_reason="private reason")
+        self.store.pos_invoices["Draft-private"] = Row(name="Draft-private", grand_total=993750,
+            docstatus=0, pos_profile=self.profile)
+        preview = self.tc.get_till_close_preview(self.profile, self.opening)
+        self.assertIsNone(preview["open_checks_amount"])
+        self.assertEqual(preview["open_checks_count"], 1)
+        self.assertEqual(preview["pending_movements_count"], 1)
+        self.assertEqual((preview["open_checks"], preview["pending_movements"]), ([], []))
+
+    def test_blind_insert_validation_clears_native_messages(self):
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        self.cs.closings.clear()
+        message = "[POS-CLOSE-CHANGE-NO-TILL-MODE] Account PRIVATE-ID"
+        self.frappe.local = SimpleNamespace(message_log=[message])
+        self.frappe.clear_messages = self.frappe.local.message_log.clear
+        with patch.object(ClosingFakeDoc, "insert", side_effect=Refused(message)):
+            with self.assertRaisesRegex(Refused, "POS-CLOSE-CHANGE-NO-TILL-MODE") as caught:
+                self.close()
+        self.assertNotIn("PRIVATE-ID", str(caught.exception))
+        self.assertNotIn("PRIVATE-ID", str(self.frappe.local.message_log))
+
+    def test_blind_validation_uses_configured_prefix_and_account_code(self):
+        self.frappe.conf["ury_message_code_prefix"] = "MAX"
+        error = self.tc._blind_validation_failure(Refused("[MAX-CLOSE-OVER-SHORT-ACCOUNT] PRIVATE-ID"))
+        self.assertIn("[MAX-CLOSE-OVER-SHORT-ACCOUNT]", error)
+        self.assertNotIn("PRIVATE-ID", error)
+
+    def test_status_only_write_does_not_replace_retry_exception(self):
+        def queue_then_fail():
+            self.closing.status = "Queued"
+            self.closing.modified = "2026-12-09 16:00:00"
+            raise ValueError("Scheduler unavailable")
+        with patch.object(ClosingFakeDoc, "retry", side_effect=queue_then_fail):
+            with self.assertRaisesRegex(Refused, "CLOSE-POSTING-FAILED.*Scheduler unavailable"):
+                self.retry()
+
+    def test_retry_invoice_validation_preserves_code_before_posting(self):
+        message = "[POS-CLOSE-LATE-INVOICE] Check period"
+        with patch.object(ClosingFakeDoc, "validate_session_invoices_are_included", side_effect=Refused(message)):
+            with self.assertRaisesRegex(Refused, r"^\[POS-CLOSE-LATE-INVOICE\]"):
+                self.retry()
+        self.assertFalse(self.cs.retry_calls)
+
+    def test_named_cancelled_retry_and_refresh_report_queued_status(self):
+        self.closing.docstatus = 2
+        self.closing.check_permission = MagicMock()
+        self.closing.pos_invoices = [Row()] * 10
+        self.store.profiles[self.profile].custom_blind_cash_count = 1
+        response = self.tc.retry_till_close(self.opening, pos_closing_entry=self.closing.name)
+        self.closing.check_permission.assert_called_once_with("cancel")
+        self.assertIsNotNone(response["existing_closing"])
+        refreshed = self.tc.get_till_close_status(self.opening, pos_closing_entry=self.closing.name)
+        for closing in (response["existing_closing"], refreshed["existing_closing"]):
+            self.assertEqual((closing["name"], closing["status"]), (self.closing.name, "Queued"))
+            self.assertIsNone(closing["error_message"])
+            self.assertIsNone(closing["counted"])
+            self.assertIsNone(closing["grand_total"])
+        self.assertEqual(self.tc.get_till_close_status(self.opening)["existing_closing"], refreshed["existing_closing"])
+
+    def test_unfinished_cancellation_blocks_close_before_pin(self):
+        self.closing.docstatus = 2
+        self.store.current_user = "cashier2@example.com"
+        for status in ("Queued", "Failed"):
+            self.closing.status = status
+            with self.subTest(status=status), patch.object(ClosingFakeDoc, "insert") as insert:
+                with self.assertRaisesRegex(Refused, "CLOSE-ALREADY-CLOSED"):
+                    self.close(close_other_approval_token="pin")
+                insert.assert_not_called()
+                self.assertFalse(self.override.consumed)
+                self.log.assert_not_called()
+        self.closing.status = "Cancelled"
+        self.tc._refuse_if_existing_closing(self.opening)
+
+    def test_cancellation_recovery_disappears_only_after_completion(self):
+        self.closing.docstatus = 2
+        for status in ("Queued", "Failed"):
+            self.closing.status = status
+            for data in (self.preview(), self.tc.get_till_close_status(self.opening)["existing_closing"]):
+                with self.subTest(status=status):
+                    self.assertIsNotNone(data)
+                    self.assertEqual(data["status"], status)
+                    self.assertFalse(data["can_reopen"])
+                    self.assertEqual(data["can_retry"], status == "Failed")
+        self.closing.status = "Cancelled"
+        self.assertIsNone(self.preview())
+        self.assertIsNone(self.tc.get_till_close_status(self.opening)["existing_closing"])
+
+    def test_billing_role_can_read_status_after_closing(self):
+        self.store.user_roles[self.closing.owner] = ["Billing"]
+        self.store.profiles[self.profile].role_allowed_for_billing = [Row(role="Billing")]
+        self.assertFalse(self.preview()["can_retry"])
+        self.store.openings[self.opening].status = "Closed"
+        self.assertEqual(self.tc.get_till_close_status(self.opening)["opening_status"], "Closed")
+        with self.assertRaises(PermissionDenied):
+            self.retry()
+
+    def test_named_status_refuses_a_closing_from_another_opening(self):
+        self.closing.pos_opening_entry = "OTHER"
+        with self.assertRaises(PermissionDenied):
+            self.tc.get_till_close_status(self.opening, pos_closing_entry=self.closing.name)
+
+    def test_cancelled_retry_preserves_cancellation_validation(self):
+        self.closing.docstatus = 2
+        self.closing.check_permission = MagicMock()
+        message = "[POS-REOPEN-LOCKED] Already reversed"
+        with patch.object(ClosingFakeDoc, "check_pce_is_cancellable", side_effect=Refused(message)):
+            with self.assertRaisesRegex(Refused, r"^\[POS-REOPEN-LOCKED\]"):
+                self.tc._retry_existing_closing(self.opening, closing_name=self.closing.name)
+        self.assertFalse(self.cs.retry_calls)
+
+    def test_desk_retry_checks_opening_read_before_running(self):
+        native = sys.modules["erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry"]
+        native.POSClosingEntry = FakeDoc
+        self.frappe.utils.getdate = MagicMock()
+        merge_module = ModuleType("erpnext.accounts.doctype.pos_invoice_merge_log")
+        merge_module.pos_invoice_merge_log = MagicMock()
+        with patch.dict(sys.modules, {merge_module.__name__: merge_module}):
+            spec = importlib.util.spec_from_file_location("desk_closing", APP / "ury/class_overrides/pos_closing_entry.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        doc = module.CustomPOSClosingEntry(dict(self.closing))
+        doc.load_from_db = MagicMock()
+        doc.check_permission = MagicMock()
+        doc.validate_session_invoices_are_included = MagicMock()
+        consolidate = self.enterContext(patch.object(module.CustomPOSClosingEntry, "consolidate"))
+        self.frappe.has_permission.return_value = False
+        with self.assertRaises(PermissionDenied):
+            doc.retry()
+        consolidate.assert_not_called()
+
+        # Desk runs its timestamp check before invoking the whitelisted method.
+        def lock_document(document, **kwargs):
+            self.frappe.db.get_value("POS Closing Entry", document.name, "name", for_update=True)
+
+        self.cs.lock_calls.clear()
+        with patch.object(FakeDoc, "load_doc_before_save", lock_document, create=True):
+            doc.load_doc_before_save(raise_exception=True)
+        self.assertEqual(self.cs.lock_calls, [("POS Opening Entry", self.opening), ("POS Closing Entry", doc.name)])
+
+    def test_status_refusal(self):
+        for name, readable, docstatus in (("missing", True, 1), (self.opening, False, 1), (self.opening, True, 0)):
+            self.frappe.has_permission.return_value = readable
+            self.store.openings[self.opening].docstatus = docstatus
+            with self.assertRaises(PermissionDenied) as err:
+                self.tc.get_till_close_status(name)
+            self.assertEqual(str(err.exception), "Not permitted to access this till.")
 
 
 class TestManagerClose(LoadedSlice2):

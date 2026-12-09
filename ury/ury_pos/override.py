@@ -1864,6 +1864,10 @@ def _claim_approval_amount(reference_doctype, reference_name, profile, privilege
     if privilege == "over_short_close":
         amount, _ = _over_short_claim_context(reference_doctype, reference_name, profile, claim)
         return amount
+    if claim.get("action") == "carry_open_checks" and privilege in {"carry_open_checks", "close_other_till"}:
+        # Authorisation populates this from the till, and close recomputes it before consumption.
+        rate = profile_approval_currency(profile, frappe)
+        return company_approval_amount(profile, flt(claim.get("carried_open_checks_amount")), frappe, currency_and_rate=rate)
     amount_field = _INVOICE_APPROVAL_AMOUNT_FIELDS.get(privilege, "amount")
     amount = _parse_optional_number(claim.get(amount_field))
     if privilege == "on_account_over_limit":
@@ -1966,7 +1970,6 @@ def authorise(
 
     _validate_privilege(privilege)
     parsed_claim = _parse_claim(claim)
-    claim_json = _canonical_claim_json(parsed_claim)
     pct = _approval_percent(privilege, parsed_claim)
     pg = cint(parsed_claim.get("privilege_group") or 0)
 
@@ -1989,6 +1992,18 @@ def authorise(
             frappe.PermissionError,
         )
 
+    if parsed_claim.get("action") == "carry_open_checks":
+        from ury.ury_pos.till_controls import _open_checks, _carry_amount
+
+        if (privilege not in {"carry_open_checks", "close_other_till"} or reference_doctype != "POS Opening Entry"
+                or parsed_claim.get("pos_opening_entry") != reference_name
+                or frappe.db.get_value("POS Opening Entry", reference_name, "pos_profile") != profile.name):
+            _refuse("POS-AUTH-CHANGED", "The till for this approval changed.", frappe.PermissionError)
+        checks = _open_checks(profile)
+        parsed_claim.pop("amount", None)
+        parsed_claim["carried_open_checks"] = len(checks)
+        parsed_claim["carried_open_checks_amount"] = _carry_amount(checks)
+    claim_json = _canonical_claim_json(parsed_claim)
     # P1 #7: Enforce server-side reason validation BEFORE verifying PIN or minting tokens.
     reason = _validate_reason(profile.name, privilege, parsed_claim)
 

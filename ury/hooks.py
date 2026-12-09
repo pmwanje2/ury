@@ -251,6 +251,8 @@ permission_query_conditions = {
 # Override standard doctype classes
 
 extend_doctype_class = {
+    "POS Opening Entry": ["ury.ury.class_overrides.pos_closing_entry.BlindEntryReadPermissions"],
+    "POS Closing Entry": ["ury.ury.class_overrides.pos_closing_entry.BlindEntryReadPermissions"],
     "Sales Invoice": ["ury.ury_pos.split_balances.ConsolidatedSplitStock"],
 }
 
@@ -539,6 +541,12 @@ before_tests = "ury.install.before_tests"
 # ------------------------------
 #
 override_whitelisted_methods = {
+	"frappe.client.get": "ury.ury.class_overrides.pos_closing_entry.get_client_document",
+	"erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry.get_invoices":
+		"ury.ury.class_overrides.pos_closing_entry.get_desk_closing_invoices",
+	"frappe.desk.form.save.savedocs": "ury.ury.class_overrides.pos_closing_entry.save_desk_document",
+	"frappe.desk.form.load.get_docinfo": "ury.ury.class_overrides.pos_closing_entry.get_desk_docinfo",
+	"frappe.desk.form.load.getdoc": "ury.ury.class_overrides.pos_closing_entry.get_desk_document",
 	"erpnext.setup.demo.clear_demo_data": "ury.setup.demo.clear_demo_data",
 	"frappe.www.printview.get_html_and_style": "ury.ury.print_format.guards.get_html_and_style",
 	"frappe.utils.print_format.download_pdf": "ury.ury.print_format.guards.download_pdf",
