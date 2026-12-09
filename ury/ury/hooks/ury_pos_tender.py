@@ -26,6 +26,7 @@ from frappe import _
 from frappe.utils import flt
 
 from ury.brand import coded_message
+from ury.ury_pos.item_tax_details import prepare_item_tax_details
 
 OVERTENDER_TO_TIP = "Post to Charged Tip"
 
@@ -138,6 +139,12 @@ def _enforce_tender_sanity_and_halo(doc):
 def before_validate(doc, method=None):
 	"""Runs before the native POS Invoice validate computes paid and change
 	amounts, so the native change can only ever come from cash received."""
+	_apply_tender_rules(doc)
+	# Frappe dispatches Before Validate Server Scripts after the Python hooks.
+	prepare_item_tax_details(doc)
+
+
+def _apply_tender_rules(doc):
 	if doc.get("is_return"):
 		_sync_return_tip(doc)
 		doc.calculate_taxes_and_totals()

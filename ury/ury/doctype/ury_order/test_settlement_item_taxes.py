@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import frappe
 from erpnext.controllers import taxes_and_totals
 
-from ury.ury.doctype.ury_order import ury_order as order
+from ury.ury_pos.item_tax_details import prepare_item_tax_details
 
 
 class Invoice(frappe._dict):
@@ -83,6 +83,8 @@ class TestSettlementItemTaxes(unittest.TestCase):
 		return doc
 
 	def settle(self, doc, target=None):
+		from ury.ury.doctype.ury_order import ury_order as order
+
 		framework = self.enterContext(patch.object(order, "frappe"))
 		framework._dict = frappe._dict
 		framework.ValidationError = ValueError
@@ -129,20 +131,34 @@ class TestSettlementItemTaxes(unittest.TestCase):
 
 	def check_hook_dispatch(self, sign, over=0):
 		from types import SimpleNamespace
+
+		from frappe.model import document
+
+		from ury import hooks
 		from ury.ury.hooks import ury_pos_tender as tender
 
 		doc = self.bill("Breakfast")
 		doc.is_return = sign < 0
 		doc.taxes = [
-			frappe._dict(name=name, base_tax_amount_after_discount_amount=sign * amount,
-						 dont_recompute_tax=name == "Levy")
+			frappe._dict(
+				name=name,
+				base_tax_amount_after_discount_amount=sign * amount,
+				dont_recompute_tax=name == "Levy",
+			)
 			for name, amount in (("VAT", 72), ("Levy", 8), ("Tip", 4))
 		]
 
 		def details(tax):
-			return [frappe._dict(item=item, tax=tax, amount=tax.base_tax_amount_after_discount_amount * share,
-								 rate=18, taxable_amount=100 * share * sign)
-					for item, share in zip(doc["items"], (0.25, 0.75), strict=True)]
+			return [
+				frappe._dict(
+					item=item,
+					tax=tax,
+					amount=tax.base_tax_amount_after_discount_amount * share,
+					rate=18,
+					taxable_amount=100 * share * sign,
+				)
+				for item, share in zip(doc["items"], (0.25, 0.75), strict=True)
+			]
 
 		doc._item_wise_tax_details = details(doc.taxes[1])
 
@@ -152,14 +168,13 @@ class TestSettlementItemTaxes(unittest.TestCase):
 				if not tax.dont_recompute_tax:
 					doc._item_wise_tax_details.extend(details(tax))
 
-		doc.calculate_taxes_and_totals = calculate
+		self.enterContext(patch.object(Invoice, "calculate_taxes_and_totals", side_effect=calculate))
 		calculate()
-		order._prepare_settlement_item_tax_details(doc)
+		prepare_item_tax_details(doc)
 		for method in ("_sync_return_tip", "sync_charged_tip", "_enforce_tender_sanity_and_halo"):
 			self.enterContext(patch.object(tender, method))
 		self.enterContext(patch.object(tender, "_non_cash_overtender", return_value=(over, ["Card"])))
 		self.enterContext(patch.object(tender, "_overtender_rule", return_value=tender.OVERTENDER_TO_TIP))
-		tender.before_validate(doc)
 
 		def assert_allocations():
 			for tax in doc.taxes:
@@ -167,7 +182,24 @@ class TestSettlementItemTaxes(unittest.TestCase):
 				self.assertCountEqual([r.item_row for r in rows], [i.name for i in doc["items"]])
 				self.assertEqual(sum(r.amount for r in rows), tax.base_tax_amount_after_discount_amount)
 
-		assert_allocations()  # Frappe dispatches Before Validate Server Scripts here.
+		doc.doctype = "POS Invoice"
+		doc.run_notifications = Mock()
+		last_hook = hooks.doc_events[doc.doctype]["before_validate"][-1]
+		self.assertEqual(last_hook, tender.before_validate.__module__ + ".before_validate")
+		self.enterContext(
+			patch.object(
+				frappe, "get_doc_hooks", return_value={doc.doctype: {"before_validate": [last_hook]}}
+			)
+		)
+		self.enterContext(patch.object(frappe, "get_attr", return_value=tender.before_validate))
+		self.enterContext(patch.object(frappe, "db", SimpleNamespace(_disable_transaction_control=0)))
+		self.enterContext(patch.object(document, "run_webhooks"))
+		self.enterContext(patch.object(document, "run_automations"))
+		with patch.object(
+			document, "run_server_script_for_doc_event", side_effect=lambda *_: assert_allocations()
+		) as dispatch:
+			document.Document.run_method(doc, "before_validate")
+			dispatch.assert_called_once_with(doc, "before_validate")
 		calculate()
 		with patch.object(taxes_and_totals, "bulk_insert") as insert:
 			taxes_and_totals.process_item_wise_tax_details(doc)
@@ -187,6 +219,11 @@ class TestSettlementItemTaxes(unittest.TestCase):
 		import subprocess
 		import sys
 
-		subprocess.run([sys.executable, "-c",
-						f"import {__name__}; import sys; assert 'ury.ury.doctype.ury_order.ury_order' not in sys.modules"],
-					   check=True)
+		subprocess.run(
+			[
+				sys.executable,
+				"-c",
+				f"import {__name__}; import sys; assert 'ury.ury.doctype.ury_order.ury_order' not in sys.modules",
+			],
+			check=True,
+		)

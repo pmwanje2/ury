@@ -16,6 +16,8 @@ class SplitTaxParity(unittest.TestCase):
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         split_balances = importlib.import_module("ury.ury_pos.split_balances")
+        self.enterContext(patch.object(harness.order, "get_branch_stock_policy",
+                                     return_value=SimpleNamespace(reservation_control_enabled=False)))
         self.h = harness
         self.balance = split_balances
         self.enterContext(patch.object(split_balances, "flt", lambda v, p=None: (

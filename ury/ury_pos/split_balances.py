@@ -1400,6 +1400,11 @@ def restore_split_balance(doc, snapshot):
     if doc.meta.has_field("item_wise_tax_details"):
         doc.set("item_wise_tax_details", [])
         item_order = {key: i for i, key in enumerate(allocated_rows)}
+        # The saved allocation excludes the live tip, which settlement can add or change.
+        tip_details = [
+            row for row in doc.get("_item_wise_tax_details") or ()
+            if live_tip is not None and row.tax is live_tip
+        ]
         doc._item_wise_tax_details = [
             frappe._dict(
                 item=allocated_rows[detail["item"]],
@@ -1411,6 +1416,7 @@ def restore_split_balance(doc, snapshot):
             for detail in sorted(snapshot["details"], key=lambda d: (d["tax"], item_order[d["item"]]))
             if detail["tax"] in tax_rows_by_index
         ]
+        doc._item_wise_tax_details.extend(tip_details)
         doc.update_item_wise_tax_details = True
     # A new tender may add a tip after splitting. The saved bill amount
     # remains fixed while the separate payable row follows that tender.

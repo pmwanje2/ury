@@ -1,4 +1,12 @@
 import unittest
+from unittest.mock import patch
+
+
+def setUpModule():
+    # Keep these site-less message assertions independent of Frappe's translation cache.
+    from ury.ury_pos import package_allowance
+
+    unittest.enterModuleContext(patch.object(package_allowance, "_", lambda message: message))
 
 
 class TestPackageAllowance(unittest.TestCase):
