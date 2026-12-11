@@ -92,6 +92,7 @@ it('treats a logout that resolves false as failed and sets the failed-logout mar
 });
 
 it('clears a stale failed-logout marker when logout succeeds', async () => {
+  Object.defineProperty(window, 'floor_pad', { configurable: true, value: { paired: true, till_open: true, auth_method: 'pin' } });
   boundary.logout.mockResolvedValue(undefined);
   localStorage.setItem('ury_floor_logout_failed', 'waiter@example.test');
   const { floorSignOut } = await floorSession();
@@ -125,6 +126,7 @@ it('is active only when the tablet is paired and its till is open', async () => 
 });
 
 it('disconnects the printer and leaves the floor even when stored markers cannot be removed', async () => {
+  Object.defineProperty(window, 'floor_pad', { configurable: true, value: { paired: true, till_open: true, auth_method: 'pin' } });
   boundary.logout.mockResolvedValue(true);
   const { floorSignOut } = await floorSession();
   const blocked = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
@@ -164,37 +166,34 @@ it('retains confirmation on reload and rejects a copy inherited from the opener'
 });
 
 it.each([
-  ['floor_sso', ''], ['floor_sso', ':443'], ['floor_sso', ':8443'],
-  ['social_unverified', ''], ['pin', ''],
-])('ends %s at the correct provider with HTTPS port %s', async (method, port) => {
-  const endpoint = 'https://id.test' + port + '/logout?client_id=pos';
-  Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
-    auth_method: method, social_provider: 'maximus', idp_logout_url: endpoint, paired: false, till_open: false,
-  } });
-  boundary.logout.mockResolvedValue(true);
-  await (await floorSession()).floorSignOut();
-  expect(boundary.logout).toHaveBeenCalledBefore(replacement);
-  const state = localStorage.getItem('ury_floor_idp_logout_state');
-  if (method === 'pin') {
-    expect(state).toBeNull();
-    expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
-  } else {
-    const marker = JSON.parse(state!);
-    expect(marker.createdAt).toEqual(expect.any(Number));
-    expect(marker.state).toMatch(/^[a-f0-9-]{36}$/i);
-    expect(replacement).toHaveBeenCalledExactlyOnceWith(new URL(endpoint).href + '&state=' + marker.state);
-  }
-});
-
-it.each(['https://192.0.2.999/logout', 'https://id.example:6000/logout',
-    'https://id.example:0/logout', 'https://id.example:6679/logout', 'http://id.example/logout'])(
-  'finishes logout locally with an unusable Maximus endpoint %s', async endpoint => {
-    Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
-      auth_method: 'floor_sso', social_provider: 'maximus', idp_logout_url: endpoint,
-    } });
+  ['floor_sso', 'maximus', '/login?redirect-to=/pos&signed-out=1'],
+  ['social_unverified', 'maximus', '/login?redirect-to=/pos&signed-out=1'],
+  [undefined, undefined, '/login?redirect-to=/pos&signed-out=1'],
+  ['pin', undefined, '/pos'],
+] as const)(
+  'routes %s floorSignOut to %s after server logout without client IdP URL construction',
+  async (method, provider, expectedDestination) => {
+    Object.defineProperty(window, 'floor_pad', {
+      configurable: true,
+      value: {
+        paired: method === 'pin' || method === 'floor_sso',
+        till_open: true,
+        ...(method ? { auth_method: method } : {}),
+        ...(provider ? { social_provider: provider } : {}),
+      },
+    });
     boundary.logout.mockResolvedValue(true);
     await expect((await floorSession()).floorSignOut()).resolves.toBe('signed_out');
-    expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
+    expect(boundary.logout).toHaveBeenCalledBefore(replacement);
+    expect(replacement).toHaveBeenCalledExactlyOnceWith(expectedDestination);
     expect(localStorage.getItem('ury_floor_idp_logout_state')).toBeNull();
   },
 );
+
+it('removes client-side IdP logout URL builder exports from floor-session', async () => {
+  const mod = await floorSession() as Record<string, unknown>;
+  expect(mod.startIdpLogout).toBeUndefined();
+  expect(mod.pendingIdpLogout).toBeUndefined();
+  expect(mod.finishIdpLogoutReturn).toBeUndefined();
+  expect(mod.hasIdpLogoutEndpoint).toBeUndefined();
+});

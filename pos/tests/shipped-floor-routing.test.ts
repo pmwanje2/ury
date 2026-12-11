@@ -28,7 +28,10 @@ describe(`shipped floor navigation in ${entry}`, () => {
     expect(replaceTarget(/window\.location\.replace\(([^)]+)\)[);]*,?[\w$]+\?"signed_out":"logout_failed"/)).toBe('"/pos"');
   });
 
-  it('opens POS home when till logout has no IdP redirect', () => {
-    expect(bundle.match(/\|\|\(window\.location\.href=("[^"]*")\)\}catch\([^)]*\)\{[^}]*?"errors\.failed_logout"/)?.[1]).toBe('"/pos"');
+  it('routes non-PIN logout through the platform /login seam with zero client-side IdP URL builder', () => {
+    expect(bundle).toContain('"/login?redirect-to=/pos&signed-out=1"');
+    expect(bundle).not.toContain('idp_logout_url');
+    expect(bundle).not.toContain('ury_floor_idp_logout_state');
+    expect(bundle).not.toContain('/protocol/openid-connect/logout');
   });
 });
