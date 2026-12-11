@@ -136,3 +136,4 @@ You can't post to guest folios. Ask a cashier with Room Charge access to make th
 The guest has checked out. Return the check to the folio and settle it on another tender.,The guest has checked out. Return the check to the folio and settle it on another tender.,
 "Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.","Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.",
 This check is already consolidated. Finance corrects tips after consolidation in ERP.,This check is already consolidated. Finance corrects tips after consolidation in ERP.,
+Room charge posting is not configured for this company. Set the guest ledger clearing account before posting room charges.,Room charge posting is not configured for this company. Set the guest ledger clearing account before posting room charges.,

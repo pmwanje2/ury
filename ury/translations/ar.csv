@@ -3152,3 +3152,4 @@ You can't post to guest folios. Ask a cashier with Room Charge access to make th
 The guest has checked out. Return the check to the folio and settle it on another tender.,غادر النزيل. أرجِع الفاتورة إلى ملف الحساب وسوِّها بوسيلة دفع أخرى.,
 "Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.",تُعدَّل الإكراميات على فواتير التحميل على الغرفة من «تعديل الدفع / الإكرامية» ليبقى ملف حساب النزيل والدفتر متطابقين.,
 This check is already consolidated. Finance corrects tips after consolidation in ERP.,هذه الفاتورة مدمجة بالفعل. يصحّح قسم المالية الإكراميات بعد الدمج في نظام ERP.,
+Room charge posting is not configured for this company. Set the guest ledger clearing account before posting room charges.,لم يتم إعداد الترحيل على الغرفة لهذه الشركة. حدّد حساب تسوية دفتر النزلاء قبل ترحيل رسوم الغرفة.,

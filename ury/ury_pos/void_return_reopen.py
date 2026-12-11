@@ -1853,6 +1853,7 @@ def _compute_return_plan(
 
     return {
         "currency": currency,
+        "conversion_rate": flt(_field(orig, "conversion_rate", 0)) or None,
         "precision": precision,
         "items": selected_lines,
         "subtotal": float(_q(this_gross, precision)),
@@ -2000,6 +2001,7 @@ def get_returnable_check(invoice_id: str) -> dict[str, Any]:
         "branch": _field(orig, "branch"),
         "customer": _field(orig, "customer"),
         "currency": currency,
+        "conversion_rate": flt(_field(orig, "conversion_rate", 0)) or None,
         "precision": precision,
         "grand_total": float(_field(orig, "rounded_total") or _field(orig, "grand_total") or 0),
         "discount_amount": float(_field(orig, "discount_amount") or 0),
@@ -3159,6 +3161,7 @@ def _preflight_room_charge(
     room_charge_stay: str | None,
     room_charge_approval: str | None,
     room_charge_reason: str | None,
+    consume_token: bool = True,
 ) -> dict[str, Any]:
     """Pre-reversal room-charge verification and Folio write permission check (§5.4, T7, T8, R5)."""
     from ury.ury_pos.room_charge import enforce_room_charge_settlement
@@ -3193,7 +3196,7 @@ def _preflight_room_charge(
             room_charge_stay=eff_stay,
             room_charge_approval=room_charge_approval,
             room_charge_reason=room_charge_reason,
-            consume_token=True,
+            consume_token=consume_token,
             approval_docname=orig.name,
             _frappe=fr,
         )
@@ -3206,6 +3209,13 @@ def _preflight_room_charge(
                 fr.ValidationError,
             )
         raise
+
+    if verified is None:
+        _refuse(
+            "POS-RC-UNCONFIGURED",
+            "Room charge posting is not configured for this company. Set the guest ledger clearing account before posting room charges.",
+            fr.ValidationError,
+        )
 
     verified = verified if isinstance(verified, dict) else {}
     resolved_folio = (
@@ -3364,16 +3374,6 @@ def adjust_closed_check(
         claim["room_number"] = eff_room or ""
         claim["room_charge_stay"] = eff_stay or ""
 
-    approver = require_pos_override(
-        "adjust_closed_check",
-        profile_name,
-        "POS Invoice",
-        orig.name,
-        claim,
-        approval_token=approval_token,
-        amount=company_approval_amount(orig, expected_pay_total, fr),
-    )
-
     orig_table = _field(orig, "restaurant_table")
     before_snapshot = {
         "invoice": orig.name,
@@ -3450,8 +3450,8 @@ def adjust_closed_check(
             pay_payload["reference_date"] = validated_ref["reference_date"]
         rep.append("payments", pay_payload)
 
-    # Step 8: preflight room charge & Folio write permission BEFORE any insert or reversal
-    room_target = None
+    # Step 8a: non-consuming room-charge & Folio write preflight BEFORE consuming any approval token
+    verified_rc: dict[str, Any] | None = None
     if is_rc_target:
         verified_rc = _preflight_room_charge(
             orig,
@@ -3461,7 +3461,34 @@ def adjust_closed_check(
             room_charge_stay=eff_stay,
             room_charge_approval=room_charge_approval,
             room_charge_reason=room_charge_reason,
+            consume_token=False,
         )
+
+    # Step 8b: consume adjust_closed_check approval, then consume room_charge_over_limit token if needed
+    approver = require_pos_override(
+        "adjust_closed_check",
+        profile_name,
+        "POS Invoice",
+        orig.name,
+        claim,
+        approval_token=approval_token,
+        amount=company_approval_amount(orig, expected_pay_total, fr),
+    )
+
+    room_target = None
+    if is_rc_target:
+        if not getattr(getattr(rep, "flags", None), "pos_verified_room_charge", False):
+            verified_rc = _preflight_room_charge(
+                orig,
+                rep,
+                profile_doc,
+                room_number=eff_room,
+                room_charge_stay=eff_stay,
+                room_charge_approval=room_charge_approval,
+                room_charge_reason=room_charge_reason,
+                consume_token=True,
+            )
+        verified_rc = verified_rc or {}
         final_room = (verified_rc.get("room_number") or eff_room or "").strip() or None
         final_stay = (verified_rc.get("reservation") or _field(rep, "custom_room_charge_stay") or eff_stay or "").strip() or None
         if final_room:

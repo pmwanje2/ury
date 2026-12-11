@@ -54,6 +54,7 @@ export interface ReturnableCheckResponse {
   branch: string;
   customer: string;
   currency: string;
+  conversion_rate?: number | null;
   precision: number;
   grand_total: number;
   discount_amount: number;
@@ -77,6 +78,7 @@ export interface ReturnableCheckResponse {
 export interface ReturnPreviewResponse {
   original_invoice: string;
   currency: string;
+  conversion_rate?: number | null;
   precision: number;
   items: Array<{
     item_row_name: string;

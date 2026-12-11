@@ -20,6 +20,7 @@ import {
   type ReturnableCheckResponse,
 } from '../lib/void-return-api';
 import { extractAuthChallenge } from '../lib/privileged-actions-api';
+import { matchesReferencePattern } from '../lib/reference-pattern';
 import { useRoomChargeCheck } from '../lib/use-room-charge-check';
 import { usePOSStore } from '../store/pos-store';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
@@ -28,6 +29,7 @@ export interface ReopenAdjustBillSummary {
   name: string;
   pos_profile: string;
   currency: string;
+  conversion_rate?: number | null;
   grand_total: number;
   rounded_total: number;
   efris_irn?: string | null;
@@ -89,6 +91,7 @@ export default function ReopenAdjustCheckDialog({
   const [referenceNo, setReferenceNo] = useState('');
   const [referenceDate, setReferenceDate] = useState(todayIsoDate);
   const [roomQuery, setRoomQuery] = useState('');
+  const [checkedRoomAmount, setCheckedRoomAmount] = useState<number | null>(null);
   const [roomApproval, setRoomApproval] = useState<RoomOverrideGrant | null>(null);
   const [showRoomOverrideModal, setShowRoomOverrideModal] = useState(false);
   const [confirmCreditAndRebill, setConfirmCreditAndRebill] = useState(false);
@@ -185,10 +188,21 @@ export default function ReopenAdjustCheckDialog({
   });
 
   useEffect(() => {
-    if (roomApproval && roomApproval.amount !== adjustedTotal) {
+    if (
+      selectedModeReq.kind === 'room_charge' &&
+      roomCheck.state.status !== 'idle' &&
+      roomCheck.state.status !== 'checking' &&
+      checkedRoomAmount !== null &&
+      Math.abs(checkedRoomAmount - adjustedTotal) > 0.005
+    ) {
+      setRoomApproval(null);
+      setShowRoomOverrideModal(false);
+      setCheckedRoomAmount(null);
+      roomCheck.reset();
+    } else if (roomApproval && roomApproval.amount !== adjustedTotal) {
       setRoomApproval(null);
     }
-  }, [roomApproval, adjustedTotal]);
+  }, [selectedModeReq.kind, roomCheck.state.status, roomCheck.reset, checkedRoomAmount, roomApproval, adjustedTotal]);
 
   useEffect(() => {
     if (!open) return;
@@ -200,6 +214,7 @@ export default function ReopenAdjustCheckDialog({
     setReferenceNo('');
     setReferenceDate(todayIsoDate());
     setRoomQuery('');
+    setCheckedRoomAmount(null);
     setRoomApproval(null);
     setShowRoomOverrideModal(false);
     roomCheck.reset();
@@ -228,12 +243,23 @@ export default function ReopenAdjustCheckDialog({
           }
         }
         if (initialTender) setSelectedTender(initialTender);
+        const resPrecision =
+          typeof res.precision === 'number'
+            ? res.precision
+            : res.currency
+              ? currencyFractionDigits(res.currency)
+              : effectivePrecision;
+        const hydratedTotal = roundToPrecision(
+          Number(res.grand_total ?? bill.rounded_total ?? bill.grand_total ?? 0),
+          resPrecision,
+        );
         if (typeof res.charged_tip === 'number' && res.charged_tip > 0) {
           setTipInput(String(res.charged_tip));
         }
         const prefillRoom = (res.room_charge?.room_number || res.room_number || '').trim();
         if (res.is_room_charge && prefillRoom) {
           setRoomQuery(prefillRoom);
+          setCheckedRoomAmount(hydratedTotal);
           roomCheck.prefill({
             reservation: (res.room_charge?.stay || '').trim(),
             guest_name: (res.room_charge?.guest_name || res.customer || '').trim(),
@@ -283,6 +309,8 @@ export default function ReopenAdjustCheckDialog({
   const referenceValid =
     selectedModeReq.kind !== 'reference' ||
     (referenceNo.trim().length > 0 &&
+      (!selectedModeReq.reference_pattern ||
+        matchesReferencePattern(referenceNo.trim(), selectedModeReq.reference_pattern)) &&
       (!selectedModeReq.reference_date_required || referenceDate.trim().length > 0));
 
   const roomChargeValid =
@@ -304,6 +332,7 @@ export default function ReopenAdjustCheckDialog({
     setError(null);
     setRoomApproval(null);
     setShowRoomOverrideModal(false);
+    setCheckedRoomAmount(null);
     const entry = adjustModeEntries.find((m) => m.mode === nextMode);
     if (entry?.kind === 'reference' && !referenceDate) {
       setReferenceDate(todayIsoDate());
@@ -312,12 +341,15 @@ export default function ReopenAdjustCheckDialog({
       const prefillRoom = (hydratedCheck?.room_charge?.room_number || hydratedCheck?.room_number || '').trim();
       if (hydratedCheck?.is_room_charge && prefillRoom) {
         setRoomQuery(prefillRoom);
-        roomCheck.prefill({
-          reservation: (hydratedCheck.room_charge?.stay || '').trim(),
-          guest_name: (hydratedCheck.room_charge?.guest_name || hydratedCheck.customer || '').trim(),
-          room: prefillRoom,
-          posting_allowed: true,
-        });
+        if (Math.abs(adjustedTotal - checkTotal) <= 0.005) {
+          setCheckedRoomAmount(checkTotal);
+          roomCheck.prefill({
+            reservation: (hydratedCheck.room_charge?.stay || '').trim(),
+            guest_name: (hydratedCheck.room_charge?.guest_name || hydratedCheck.customer || '').trim(),
+            room: prefillRoom,
+            posting_allowed: true,
+          });
+        }
       }
     }
   }
@@ -372,7 +404,18 @@ export default function ReopenAdjustCheckDialog({
       }
     } catch (err) {
       const msg = parseFrappeError(err, '') || (err instanceof Error ? err.message : '');
-      if (!approvalToken && isAuthRequiredError(msg || err)) {
+      const challenge = extractAuthChallenge(err);
+      const isRoomAuthError =
+        challenge?.privilege === 'room_charge_over_limit' ||
+        /\b(?:KMR-RC-|POS-RC-)/.test(msg) ||
+        (err instanceof Error && /\b(?:KMR-RC-|POS-RC-)/.test(err.message));
+      if (isRoomAuthError) {
+        setRoomApproval(null);
+        setShowRoomOverrideModal(false);
+        setCheckedRoomAmount(null);
+        roomCheck.reset();
+        setError(msg || overrideActionErrorMessage(err) || t('void_return.reopen_failed'));
+      } else if (!approvalToken && isAuthRequiredError(msg || err)) {
         if (mode === 'adjust') {
           const adjustClaim: Record<string, unknown> = {
             original_invoice: bill.name,
@@ -579,6 +622,7 @@ export default function ReopenAdjustCheckDialog({
                           onChange={(e) => {
                             setRoomQuery(e.target.value);
                             setRoomApproval(null);
+                            setCheckedRoomAmount(null);
                             roomCheck.reset();
                           }}
                           disabled={submitting || roomCheck.state.status === 'checking'}
@@ -597,6 +641,7 @@ export default function ReopenAdjustCheckDialog({
                         }
                         onClick={() => {
                           setRoomApproval(null);
+                          setCheckedRoomAmount(adjustedTotal);
                           void roomCheck.check(roomQuery);
                         }}
                       >
@@ -806,40 +851,58 @@ export default function ReopenAdjustCheckDialog({
         </div>
       </div>
 
-      {showRoomOverrideModal && overrideCandidate && (
-        <ManagerApproval
-          open
-          posProfile={effectiveProfile}
-          privilege="room_charge_over_limit"
-          title={t('void_return.room_charge_panel_title')}
-          summaryLines={[
-            `${bill.name} · ${formatMoneyAmount(adjustedTotal, effectiveCurrency, effectivePrecision)}`,
-            t('void_return.room_charge_target', {
-              guest: overrideCandidate.guest_name || overrideCandidate.reservation,
+      {showRoomOverrideModal && overrideCandidate && (() => {
+        const roomClaimCurrency = overrideCandidate.currency || effectiveCurrency;
+        const roomClaimPrecision = roomClaimCurrency
+          ? currencyFractionDigits(roomClaimCurrency)
+          : effectivePrecision;
+        const roomIsFx = Boolean(
+          roomClaimCurrency &&
+            effectiveCurrency &&
+            roomClaimCurrency.toUpperCase() !== effectiveCurrency.toUpperCase(),
+        );
+        const convRate = Number(hydratedCheck?.conversion_rate ?? bill.conversion_rate ?? 0);
+        const roomClaimAmount =
+          overrideCandidate.charge_amount !== undefined && overrideCandidate.charge_amount !== null
+            ? roundToPrecision(Number(overrideCandidate.charge_amount), roomClaimPrecision)
+            : roomIsFx && convRate > 0
+              ? roundToPrecision(adjustedTotal * convRate, roomClaimPrecision)
+              : roundToPrecision(adjustedTotal, roomClaimPrecision);
+        return (
+          <ManagerApproval
+            open
+            posProfile={effectiveProfile}
+            privilege="room_charge_over_limit"
+            title={t('void_return.room_charge_panel_title')}
+            summaryLines={[
+              `${bill.name} · ${formatMoneyAmount(adjustedTotal, effectiveCurrency, effectivePrecision)}`,
+              t('void_return.room_charge_target', {
+                guest: overrideCandidate.guest_name || overrideCandidate.reservation,
+                room: overrideCandidate.room,
+              }),
+            ]}
+            reference={{ doctype: 'POS Invoice', name: bill.name }}
+            claim={{
+              reservation: overrideCandidate.reservation,
               room: overrideCandidate.room,
-            }),
-          ]}
-          reference={{ doctype: 'POS Invoice', name: bill.name }}
-          claim={{
-            reservation: overrideCandidate.reservation,
-            room: overrideCandidate.room,
-            amount: overrideCandidate.charge_amount ?? adjustedTotal,
-            currency: overrideCandidate.currency || effectiveCurrency,
-          }}
-          amount={overrideCandidate.charge_amount ?? adjustedTotal}
-          requireReason
-          onApproved={(res) => {
-            setRoomApproval({
-              token: res.token || '',
-              approverName: res.approverName || res.approver || '',
-              reason: res.reason || '',
-              amount: adjustedTotal,
-            });
-            setShowRoomOverrideModal(false);
-          }}
-          onCancel={() => setShowRoomOverrideModal(false)}
-        />
-      )}
+              amount: roomClaimAmount,
+              currency: roomClaimCurrency,
+            }}
+            amount={roomClaimAmount}
+            requireReason
+            onApproved={(res) => {
+              setRoomApproval({
+                token: res.token || '',
+                approverName: res.approverName || res.approver || '',
+                reason: res.reason || '',
+                amount: adjustedTotal,
+              });
+              setShowRoomOverrideModal(false);
+            }}
+            onCancel={() => setShowRoomOverrideModal(false)}
+          />
+        );
+      })()}
 
       {pendingApproval && (
         <ManagerApproval
