@@ -6,7 +6,10 @@ for (const role of ['URY Captain', 'URY Cashier']) {
   test(`${role} preserves foreign storage after logout refusal and retry`, async ({ page }) => {
     const root = new URL('../../ury/public/urypos/', import.meta.url);
     const html = (await readFile(new URL('index.html', root), 'utf8'))
-      .replace(/{{ brand_json [^}]+}}/, 'null').replace('{{ csrf_token }}', 'fixture-token');
+      .replace(/{{ brand_json [^}]+}}/, 'null')
+      .replace('{{ csrf_token }}', 'fixture-token')
+      .replace(/{{ central_login [^}]+}}/, 'false')
+      .replace(/{{ authenticated [^}]+}}/, 'true');
     let attempts = 0;
     await page.route('https://till.example.test/**', async route => {
       const path = new URL(route.request().url()).pathname;
