@@ -3153,3 +3153,8 @@ The guest has checked out. Return the check to the folio and settle it on anothe
 "Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.",تُعدَّل الإكراميات على فواتير التحميل على الغرفة من «تعديل الدفع / الإكرامية» ليبقى ملف حساب النزيل والدفتر متطابقين.,
 This check is already consolidated. Finance corrects tips after consolidation in ERP.,هذه الفاتورة مدمجة بالفعل. يصحّح قسم المالية الإكراميات بعد الدمج في نظام ERP.,
 Room charge posting is not configured for this company. Set the guest ledger clearing account before posting room charges.,لم يتم إعداد الترحيل على الغرفة لهذه الشركة. حدّد حساب تسوية دفتر النزلاء قبل ترحيل رسوم الغرفة.,
+At least one active manager must enroll a Floor PIN for this outlet before pairing a tablet.,يجب أن يسجّل مدير نشط واحد على الأقل رمز PIN للصالة لهذا الفرع قبل إقران جهاز لوحي.,
+Sign in again with MAX\MUS to confirm your identity on this tablet.,سجّل الدخول مرة أخرى عبر MAX\MUS لتأكيد هويتك على هذا الجهاز اللوحي.,
+Your MAX\MUS sign-in is too old for this floor tablet. Sign in again.,جلسة تسجيل الدخول عبر MAX\MUS قديمة جدًا لهذا الجهاز اللوحي. سجّل الدخول مرة أخرى.,
+System Manager and Administrator accounts cannot sign in on a paired floor tablet. Use an unpaired workstation.,لا يمكن لحسابات مدير النظام والمسؤول تسجيل الدخول على جهاز لوحي مقترن للصالة. استخدم محطة عمل غير مقترنة.,
+Floor tablet sessions cannot access Desk. Sign in on an unpaired workstation.,لا يمكن لجلسات الجهاز اللوحي للصالة الوصول إلى لوحة الإدارة. سجّل الدخول على محطة عمل غير مقترنة.,

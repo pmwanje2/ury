@@ -10,7 +10,7 @@ from frappe.utils.telemetry import capture
 
 from ury.brand import get_brand, get_brand_context, get_theme_context, json_for_script
 from ury.login_policy import central_authorize_url, central_login_policy
-from ury.ury_pos.floor_pin import PAIRED_SSO_REFUSAL, _device, get_floor_pad
+from ury.ury_pos.floor_pin import CENTRAL_MESSAGE, CENTRAL_PROVIDER, PAIRED_SSO_REFUSAL, _device, get_floor_pad
 
 no_cache = 1
 
@@ -22,11 +22,16 @@ def _receipt_copy_session(csrf_token):
 @rate_limit(limit=20, seconds=60)
 def start_floor_sso(provider: str):
 	"""Mint fresh OAuth state even when the sign-in screen has been idle for hours."""
-	if _device() is not None:
+	central = central_login_policy() is True
+	paired = _device() is not None
+	if central and provider != CENTRAL_PROVIDER:
+		raise frappe.PermissionError(f"URY_FLOOR_PIN_CENTRAL: {_(CENTRAL_MESSAGE)}")
+	if paired and not central:
 		raise frappe.PermissionError("URY_FLOOR_SSO_PAIRED_FORBIDDEN: " + _(PAIRED_SSO_REFUSAL))
-	url = central_authorize_url(provider, "/pos?sso_login=1")
+	url = central_authorize_url(provider, "/pos?sso_login=1", paired=paired)
 	state = parse_qs(urlsplit(url).query)["state"][0]
-	frappe.cache.set_value(f"ury_floor_sso_state:{state}", {"provider": provider}, expires_in_sec=600)
+	meta = {"provider": provider, "paired": True} if paired else {"provider": provider}
+	frappe.cache.set_value(f"ury_floor_sso_state:{state}", meta, expires_in_sec=600)
 	return {"auth_url": url, "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
 
 
