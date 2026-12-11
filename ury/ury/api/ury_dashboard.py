@@ -771,16 +771,44 @@ def get_needs_attention(branch=None):
 			},
 		})
 
-	open_filters = {"status": "Open", "docstatus": 1, "posting_date": ["<", today()]}
-	stale_sessions = frappe.get_all(
+	from ury.ury_pos.outlet_context import _opening_entry_has_business_date, shift_state
+
+	open_filters = {"status": "Open", "docstatus": 1}
+	opening_fields = ["name", "pos_profile", "user", "period_start_date", "posting_date"]
+	if _opening_entry_has_business_date():
+		opening_fields.append("custom_business_date")
+	open_sessions = frappe.get_all(
 		"POS Opening Entry",
 		filters=scope.scoped_filters("POS Opening Entry", open_filters),
-		fields=["name"],
+		fields=opening_fields,
 	)
+	stale_sessions = []
+	stale_dates = []
+	for row in open_sessions:
+		opening = dict(row)
+		if not opening.get("period_start_date") and opening.get("posting_date"):
+			opening["period_start_date"] = f"{opening['posting_date']} 00:00:00"
+		pos_profile = opening.get("pos_profile")
+		if not pos_profile:
+			continue
+		state = shift_state(pos_profile, opening.get("user"), opening=opening)
+		if state.get("business_date_state") in ("closed", "expired"):
+			stale_sessions.append(row)
+			bdate = state.get("active_business_date") or opening.get("custom_business_date") or opening.get("posting_date")
+			if bdate:
+				bdate_str = str(bdate)[:10]
+				if bdate_str not in stale_dates:
+					stale_dates.append(bdate_str)
 	if stale_sessions:
+		dates_label = ", ".join(sorted(stale_dates))
+		message = (
+			_("{0} POS session(s) left open from business date {1}").format(len(stale_sessions), dates_label)
+			if dates_label
+			else _("{0} POS session(s) left open from a previous day").format(len(stale_sessions))
+		)
 		items.append({
 			"type": "unclosed_pos_session",
-			"message": _("{0} POS session(s) left open from a previous day").format(len(stale_sessions)),
+			"message": message,
 			"severity": "high",
 			"reference": {
 				"doctype": "POS Opening Entry",

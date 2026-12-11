@@ -687,6 +687,31 @@ def shift_state(pos_profile, user=None, *, opening=None):
     }
 
 
+def main_cashier_shift_open(branch: str | None, owner: str | None, *, pos_profile: str | None = None) -> bool:
+    """True when `owner` holds an open shift whose business date is neither closed nor expired."""
+    if not owner or (not branch and not pos_profile):
+        return False
+    filters: dict[str, Any] = {"user": owner, "docstatus": 1, "status": "Open"}
+    if branch:
+        filters["branch"] = branch
+    else:
+        filters["pos_profile"] = pos_profile
+    fields = ["name", "pos_profile", "user", "period_start_date", "posting_date"]
+    if _opening_entry_has_business_date():
+        fields.append("custom_business_date")
+    openings = frappe.get_all("POS Opening Entry", fields=fields, filters=filters)
+    for opening in openings:
+        opening_profile = (
+            opening.get("pos_profile") if isinstance(opening, dict) else getattr(opening, "pos_profile", None)
+        )
+        if not opening_profile:
+            continue
+        state = shift_state(opening_profile, owner, opening=opening)
+        if state.get("business_date_state") not in ("closed", "expired"):
+            return True
+    return False
+
+
 @frappe.whitelist(methods=["POST"])
 def set_active_outlet(pos_profile: str) -> dict[str, Any]:
     """Switch active POS Profile in session-scoped cache (zero User Permission mutation)."""

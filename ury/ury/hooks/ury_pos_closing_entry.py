@@ -514,13 +514,15 @@ def populate_pos_transactions(doc, method):
     if not doc.pos_profile or not doc.period_start_date or not doc.period_end_date:
         return
 
+    from frappe.utils import getdate
+
     invoices = frappe.get_all(
         "POS Invoice",
         filters={
             "docstatus": 1,
             "pos_profile": doc.pos_profile,
             "owner": doc.user,
-            "posting_date": ["between", [doc.period_start_date, doc.period_end_date]],
+            "posting_date": ["between", [getdate(doc.period_start_date), getdate(doc.period_end_date)]],
         },
         fields=["name", "owner", "posting_date", "posting_time", "customer", "grand_total", "net_total", "total_qty", "consolidated_invoice"],
     )

@@ -43,7 +43,6 @@ def set_current_time(doc,method):
 
 def main_pos_open_check(doc,method):
     owner = None
-    current_date = today()
     multiple_cashier = frappe.db.get_value("POS Profile",doc.pos_profile,"custom_enable_multiple_cashier")
     if multiple_cashier:
         get_cashier = frappe.get_doc("POS Profile", doc.pos_profile)
@@ -52,15 +51,9 @@ def main_pos_open_check(doc,method):
                 owner = user_details.user
 
         if frappe.session.user != owner:
-            pos_opening_list = frappe.get_all(
-                "POS Opening Entry",
-                fields=["name", "docstatus", "status", "posting_date"],
-                filters={"branch": doc.branch,"user":owner,"posting_date":current_date},
-            )
-            flag = 1
-            for pos_opening in pos_opening_list:
-                if pos_opening.status == "Open" and pos_opening.docstatus == 1:
-                    flag = 0
+            from ury.ury_pos.outlet_context import main_cashier_shift_open
+
+            flag = 0 if main_cashier_shift_open(doc.branch, owner) else 1
             if flag == 1:
                 frappe.throw(("Main Cashier POS must be open"), title=("Main Cashier POS Required"))
                 

@@ -2319,18 +2319,12 @@ def _get_main_cashier_status(pos_profile_name: str) -> dict:
         main_cashier_configured = bool(main_cashier)
         main_cashier_open = False
         if main_cashier:
-            today = frappe.utils.today()
-            main_cashier_open = bool(
-                frappe.db.exists(
-                    "POS Opening Entry",
-                    {
-                        "user": main_cashier,
-                        "pos_profile": pos_profile_name,
-                        "posting_date": today,
-                        "status": "Open",
-                        "docstatus": 1,
-                    },
-                )
+            from ury.ury_pos.outlet_context import main_cashier_shift_open
+
+            main_cashier_open = main_cashier_shift_open(
+                getattr(pos_profile_doc, "branch", None),
+                main_cashier,
+                pos_profile=pos_profile_name,
             )
 
         return {
@@ -2882,15 +2876,33 @@ def _checklist_blocker(rows, checklist_type, branch, period_date, user_roles):
 
 def _checklist_period_date(branch):
     """Date the grillax validations compare Quality Reviews against: the open
-    shift's posting date when one exists, else today."""
+    shift's business date (or posting date when absent) when one exists, else today."""
+    has_business_date = False
+    get_meta = getattr(frappe, "get_meta", None)
+    if callable(get_meta):
+        try:
+            meta = get_meta("POS Opening Entry")
+            has_business_date = bool(meta and meta.has_field("custom_business_date"))
+        except Exception:
+            has_business_date = False
+    fields = ["posting_date"]
+    if has_business_date:
+        fields.append("custom_business_date")
     open_shift = frappe.get_all(
         "POS Opening Entry",
-        fields=["posting_date"],
+        fields=fields,
         filters={"branch": branch, "docstatus": 1, "status": "Open"},
         limit=1,
     )
     if open_shift:
-        return open_shift[0].posting_date
+        opening = open_shift[0]
+        business_date = (
+            (opening.get("custom_business_date") if hasattr(opening, "get") else getattr(opening, "custom_business_date", None))
+            if has_business_date
+            else None
+        )
+        posting_date = opening.get("posting_date") if hasattr(opening, "get") else getattr(opening, "posting_date", None)
+        return business_date or posting_date
     return frappe.utils.getdate()
 
 

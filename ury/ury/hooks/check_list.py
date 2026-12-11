@@ -9,10 +9,21 @@ def checklist():
     employee = frappe.session.user
     date = ""
     branchName = getBranch()
+    has_business_date = False
+    get_meta = getattr(frappe, "get_meta", None)
+    if callable(get_meta):
+        try:
+            meta = get_meta("POS Opening Entry")
+            has_business_date = bool(meta and meta.has_field("custom_business_date"))
+        except Exception:
+            has_business_date = False
+    fields = ["posting_date"]
+    if has_business_date:
+        fields.append("custom_business_date")
     pos_opening_list = frappe.get_all(
         "POS Opening Entry",
         filters={"branch": branchName, "docstatus": 1, "status": "Open"},
-        fields={"posting_date"},
+        fields=fields,
     )
 
     # if pos is not open
@@ -22,7 +33,14 @@ def checklist():
         }
 
     pos_open = 1
-    pos_posting_date = pos_opening_list[0].posting_date
+    opening = pos_opening_list[0]
+    business_date = (
+        (opening.get("custom_business_date") if hasattr(opening, "get") else getattr(opening, "custom_business_date", None))
+        if has_business_date
+        else None
+    )
+    posting_date = opening.get("posting_date") if hasattr(opening, "get") else getattr(opening, "posting_date", None)
+    pos_posting_date = business_date or posting_date
     user = frappe.get_doc("User", employee)
     user_roles = user.roles
 

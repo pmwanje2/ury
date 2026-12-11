@@ -10,7 +10,15 @@ from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
 from frappe import _
 from frappe.utils import cint, flt
 
-from ury.ury_pos.business_date import business_day, done_audit, hotel_business_date, profile_property, shift_window, verified_replay
+from ury.ury_pos.business_date import (
+	business_day,
+	done_audit,
+	hotel_business_date,
+	profile_day_cutoff,
+	profile_property,
+	shift_window,
+	verified_replay,
+)
 
 try:
 	from erpnext.accounts.doctype.pos_invoice.pos_invoice import ProductBundleStockValidationError
@@ -171,12 +179,7 @@ class CustomPOSInvoice(POSInvoice):
 		self._stamp_service_date(automatic_instant)
 
 	def _profile_day_cutoff(self):
-		if frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
-			value = frappe.get_cached_value("POS Profile", self.pos_profile, "custom_business_day_start")
-			# MariaDB represents an explicit midnight cutoff as timedelta(0).
-			if value not in (None, ""):
-				return frappe.utils.get_time(value)
-		return None
+		return profile_day_cutoff(self.pos_profile)
 
 	def _stamp_service_date(self, automatic_instant):
 		from ury.ury_pos.dayparts import resolve_outlet_local_datetime

@@ -551,6 +551,23 @@ class InteropHarness:
             return None
 
         def _get_all(dt, filters=None, fields=None, pluck=None, order_by=None, **kw):
+            if dt == "POS Opening Entry":
+                f = filters if isinstance(filters, dict) else {}
+                prof = f.get("pos_profile")
+                if prof in h.open_shifts and f.get("status") == "Open" and f.get("docstatus") == 1:
+                    today = str(fw.utils.nowdate())
+                    row = Row(
+                        name=h.open_shifts[prof],
+                        pos_profile=prof,
+                        user=fw.session.user,
+                        period_start_date=f"{today} 00:00:00",
+                        posting_date=today,
+                        custom_business_date=None,
+                        status="Open",
+                        docstatus=1,
+                    )
+                    return [row.get(pluck)] if pluck else [row]
+                return []
             if dt == "Product Bundle Item":
                 parent = (filters or {}).get("parent") if isinstance(filters, dict) else None
                 rows = list(h.bundles.get(parent, []))

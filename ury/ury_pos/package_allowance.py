@@ -65,11 +65,11 @@ def configured_mode(profile):
 
 def _allowance_quote(doc, reservation=None):
     import frappe
-    from ury.ury_pos.business_date import property_business_date
+    from ury.ury_pos.business_date import property_business_date, service_day
     from ury.ury_pos.room_charge import _resolve_verifier
 
     day = property_business_date(doc.pos_profile)
-    if not day or str(day) != str(doc.posting_date):
+    if not day or str(day) != service_day(doc):
         if reservation:
             return reservation, {"status": "unavailable"}
         frappe.throw(_("The check must use the current hotel business date for Package Allowance."))
@@ -282,7 +282,9 @@ def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=N
         remaining = quote.get("remaining_allowance") or 0
         status = quote.get("status")
         if status not in ("available", "used", "future", "room_only", "unavailable"):
-            if quote.get("valid_from") and str(quote["valid_from"]) > str(doc.posting_date):
+            from ury.ury_pos.business_date import service_day
+
+            if quote.get("valid_from") and str(quote["valid_from"]) > service_day(doc):
                 status = "future"
             elif not quote.get("meal_plan"):
                 status = "room_only"
