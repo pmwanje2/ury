@@ -1319,15 +1319,31 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
                 posting_time="08:00:00",
                 custom_business_date="2026-12-10",
             )
-            with self.assertRaisesRegex(
-                self.h.frappe.ValidationError,
-                r"Open shift POS-OPE-24H has passed its posting window.*POS-REOPEN-SHIFT-CLOSED",
-            ):
+            with self.assertRaises(self.h.frappe.ValidationError) as ctx:
                 self.mod.adjust_closed_check(
                     inv24.name,
                     [{"mode_of_payment": "Card", "amount": 50000.0}],
                     reason="REOPEN-TENDER",
                 )
+            msg = str(ctx.exception)
+            self.assertIn("Open shift POS-OPE-24H has passed its posting window (2026-12-11 07:00:00).", msg)
+            self.assertIn("POS-REOPEN-SHIFT-CLOSED", msg)
+            self.assertNotIn(".000001", msg)
+
+    def test_dashboard_stale_session_message_translated_in_all_locales(self):
+        """P3-2: new dashboard business-date alert string must be translated in en, ar, es, fr."""
+        import csv
+        from pathlib import Path
+
+        source = "{0} POS session(s) left open from business date {1}"
+        translations_dir = Path(__file__).resolve().parents[1] / "translations"
+        for lang in ("en", "ar", "es", "fr"):
+            with (translations_dir / f"{lang}.csv").open(encoding="utf-8", newline="") as fh:
+                rows = {row[0]: row[1] for row in csv.reader(fh) if len(row) >= 2}
+            self.assertIn(source, rows, f"missing translation in {lang}.csv")
+            self.assertTrue(rows[source].strip(), f"empty translation in {lang}.csv")
+            if lang != "en":
+                self.assertNotEqual(rows[source].strip(), source, f"untranslated in {lang}.csv")
 
     def test_cutoff_legacy_check_without_business_date_allowed_I(self):
         """Case I: cutoff 04:00 without hotel allows checks lacking custom_business_date inside shift window."""

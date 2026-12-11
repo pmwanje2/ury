@@ -40,6 +40,8 @@ class Record(dict):
     __setattr__ = dict.__setitem__
 
     def set(self, field, value):
+        if isinstance(value, list):
+            value = [Record(r) if isinstance(r, dict) and not isinstance(r, Record) else r for r in value]
         self[field] = value
 
 

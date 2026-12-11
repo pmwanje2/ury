@@ -81,6 +81,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.ury.report.unrouted_menu_items.test_unrouted_menu_items',
       'ury.ury_pos.test_opening_kitchen_routing',
       'ury.ury_pos.test_reopen_adjust_check',
+      'ury.ury_pos.test_r4_interop_modifiers_void_return_reopen',
       'ury.ury.hooks.test_ury_pos_opening_entry',
       'ury.ury_pos.test_checklist_period',
     ].map(module => `PYTHONPATH=.. python3 -m unittest ${module}`).join('\n') + '\n',

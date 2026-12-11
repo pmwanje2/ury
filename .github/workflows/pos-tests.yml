@@ -94,5 +94,6 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury.report.unrouted_menu_items.test_unrouted_menu_items
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_opening_kitchen_routing
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_reopen_adjust_check
+          PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_r4_interop_modifiers_void_return_reopen
           PYTHONPATH=.. python3 -m unittest ury.ury.hooks.test_ury_pos_opening_entry
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_checklist_period
