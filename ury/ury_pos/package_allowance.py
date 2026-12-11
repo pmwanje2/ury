@@ -393,7 +393,7 @@ def validate(doc):
             requested=requested, remaining=remaining,
             covered=flt(doc.get("custom_package_allowance_applied"), digits),
             total=flt(doc.get("rounded_total") or doc.grand_total, digits),
-            paid=flt(sum(flt(row.get("amount")) for row in doc.payments), digits),
+            paid=flt(sum(flt(row.amount) for row in doc.payments), digits),
             allowance_ref=doc.get("custom_package_allowance_ref"),
         )
     except ValueError as exc:

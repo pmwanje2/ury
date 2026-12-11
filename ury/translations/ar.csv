@@ -3145,3 +3145,4 @@ Check {0} was settled in an earlier shift. Only checks from the open shift {1} c
 Check {0} belongs to business date {1}. The open shift {2} is on business date {3}.,الفاتورة {0} تخص يوم العمل {1}. الوردية المفتوحة {2} على يوم العمل {3}.,
 Business date {0} is closed. Correct this check with a return on the current business date.,يوم العمل {0} مغلق. صحّح هذه الفاتورة بمرتجع في يوم العمل الحالي.,
 Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.,تجاوزت الوردية المفتوحة {0} نافذة الترحيل ({1}). أغلق الوردية وافتح وردية جديدة.,
+{0} POS session(s) left open from business date {1},{0} جلسة نقطة بيع تركت مفتوحة من يوم العمل {1},

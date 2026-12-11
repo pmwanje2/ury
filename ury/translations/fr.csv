@@ -57,3 +57,4 @@ Check {0} was settled in an earlier shift. Only checks from the open shift {1} c
 Check {0} belongs to business date {1}. The open shift {2} is on business date {3}.,L'addition {0} appartient à la date d'exploitation {1}. Le service ouvert {2} est sur la date d'exploitation {3}.,
 Business date {0} is closed. Correct this check with a return on the current business date.,La date d'exploitation {0} est clôturée. Corrigez cette addition par un retour à la date d'exploitation actuelle.,
 Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.,Le service ouvert {0} a dépassé sa fenêtre de saisie ({1}). Clôturez le service et ouvrez-en un nouveau.,
+{0} POS session(s) left open from business date {1},{0} session(s) PDV laissée(s) ouverte(s) de la date d'exploitation {1},

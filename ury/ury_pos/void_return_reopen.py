@@ -2777,12 +2777,18 @@ def _assert_check_in_open_business_day(orig, *, codes=REOPEN_CODES) -> dict[str,
         )
     if window["deadline"] and _now_dt() >= window["deadline"]:
         # (f) 24 h cap or business-day end passed
+        deadline = window["deadline"]
+        deadline_label = (
+            deadline.strftime("%Y-%m-%d %H:%M:%S")
+            if hasattr(deadline, "strftime")
+            else str(deadline).split(".", 1)[0]
+        )
         _refuse(
             codes.shift_closed,
             "Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.",
             fr.ValidationError,
             _field(owning, "name"),
-            window["deadline"],
+            deadline_label,
         )
     return {"opening": owning, "day": day, "window": window}
 
