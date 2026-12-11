@@ -65,12 +65,26 @@ export function getFloorPad(): FloorPadContext {
 }
 
 const IDP_LOGOUT_STATE = 'ury_floor_idp_logout_state';
+const IDP_LOGOUT_ATTEMPTED = 'ury_floor_idp_logout_attempted';
+export const IDP_LOGOUT_FAILED = 'URY_FLOOR_IDP_LOGOUT_FAILED';
 
 const IDP_LOGOUT_MAX_AGE = 28_800;
 
 function clearPendingIdpLogout() {
   if (cookieValue(IDP_LOGOUT_STATE)) writePosCookie(IDP_LOGOUT_STATE, '; Max-Age=0');
   try { localStorage.removeItem(IDP_LOGOUT_STATE); } catch { /* Cookie-only marker. */ }
+}
+
+function readAttemptedIdpLogout(): string | null {
+  try { return sessionStorage.getItem(IDP_LOGOUT_ATTEMPTED); } catch { return null; }
+}
+
+function markIdpLogoutAttempted(state: string): void {
+  try { sessionStorage.setItem(IDP_LOGOUT_ATTEMPTED, state); } catch { /* Best-effort notice. */ }
+}
+
+function clearIdpLogoutAttempted(): void {
+  try { sessionStorage.removeItem(IDP_LOGOUT_ATTEMPTED); } catch { /* Best-effort cleanup. */ }
 }
 
 export function pendingIdpLogout(): { state: string; expiresAt: number } | null {
@@ -89,14 +103,36 @@ export function pendingIdpLogout(): { state: string; expiresAt: number } | null 
   return null;
 }
 
-export function finishIdpLogoutReturn() {
+export function finishIdpLogoutReturn(): 'none' | 'completed' | 'failed' {
   const pending = pendingIdpLogout();
-  if (!pending) return;
-  const url = new URL(window.location.href);
-  if (url.pathname !== FLOOR_HOME || url.searchParams.get('state') !== pending.state) return;
-  clearPendingIdpLogout();
-  url.searchParams.delete('state');
-  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  const attempted = readAttemptedIdpLogout();
+  if (!pending && !attempted) return 'none';
+  let url: URL;
+  try {
+    url = new URL(window.location.href);
+  } catch {
+    clearIdpLogoutAttempted();
+    return attempted ? 'failed' : 'none';
+  }
+  const returnedState = url.pathname === FLOOR_HOME ? url.searchParams.get('state') : null;
+  if (pending && returnedState === pending.state) {
+    clearPendingIdpLogout();
+    clearIdpLogoutAttempted();
+    url.searchParams.delete('state');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    return 'completed';
+  }
+  if (attempted) {
+    clearIdpLogoutAttempted();
+    if (returnedState === attempted) {
+      clearPendingIdpLogout();
+      url.searchParams.delete('state');
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+      return 'completed';
+    }
+    return 'failed';
+  }
+  return 'none';
 }
 
 // Fetch port blocking: https://fetch.spec.whatwg.org/#port-blocking
@@ -126,6 +162,28 @@ function bootSession() {
   return (window as Window & { frappe?: { boot?: { receipt_copy_session?: string } } }).frappe?.boot?.receipt_copy_session;
 }
 
+export function hasIdpLogoutEndpoint(): boolean {
+  const endpoint = getFloorPad().idp_logout_url;
+  return Boolean(endpoint && idpLogoutTarget(endpoint, 'probe'));
+}
+
+export function startDeviceIdpLogout(): boolean {
+  const endpoint = getFloorPad().idp_logout_url;
+  clearPendingIdpLogout();
+  if (!endpoint) return false;
+  const state = uuid();
+  const target = idpLogoutTarget(endpoint, state);
+  if (!target) return false;
+  markIdpLogoutAttempted(state);
+  try {
+    window.location.replace(target);
+  } catch {
+    clearIdpLogoutAttempted();
+    return false;
+  }
+  return true;
+}
+
 export async function startFloorSso(provider: string, recoveryOwner?: string) {
   const expectedOwner = recoveryOwner ?? await queuedOrderOwner();
   await withOutboxLogin(expectedOwner, async owner => {
@@ -133,12 +191,19 @@ export async function startFloorSso(provider: string, recoveryOwner?: string) {
       const pending = pendingIdpLogout();
       const endpoint = getFloorPad().idp_logout_url;
       if (pending && endpoint) {
+        // One-shot semantics: clear before navigating so a failed IdP redirect never loops.
+        clearPendingIdpLogout();
         const target = idpLogoutTarget(endpoint, pending.state);
         if (target) {
-          window.location.replace(target);
+          markIdpLogoutAttempted(pending.state);
+          try {
+            window.location.replace(target);
+          } catch {
+            clearIdpLogoutAttempted();
+            throw new Error(IDP_LOGOUT_FAILED);
+          }
           return;
         }
-        clearPendingIdpLogout();
       }
     }
     const { result, generation } = await requestFloorLogin(() => call.post<{
@@ -364,8 +429,8 @@ export async function confirmVerifiedLogin(user: string, recovery: boolean, gene
 
 export function isStaySignedIn(user: FloorUser, profile: unknown): boolean {
   const pad = getFloorPad();
-  if (confirmedByPin(user.name) || pad.auth_method === 'pin' ||
-      (pad.paired && pad.auth_method === 'social_unverified')) return false;
+  if (confirmedByPin(user.name) || pad.auth_method === 'pin' || pad.auth_method === 'floor_sso' ||
+      (pad.paired && (pad.central_login || pad.auth_method === 'social_unverified'))) return false;
   const stayRoles = profile && typeof profile === 'object'
     ? ((profile as StayRoleProfile).custom_floor_stay_signed_in_roles ?? [])
     : [];
@@ -374,7 +439,9 @@ export function isStaySignedIn(user: FloorUser, profile: unknown): boolean {
 
 export function useFloorIdle(user: FloorUser | null, profile: StayRoleProfile | null): void {
   useEffect(() => {
-    if (!user || !profile || !isFloorPadActive() || isStaySignedIn(user, profile)) return;
+    const pad = getFloorPad();
+    const pairedPhase2 = pad.paired === true && (pad.central_login === true || pad.auth_method === 'floor_sso');
+    if (!user || !profile || (!pairedPhase2 && !isFloorPadActive()) || isStaySignedIn(user, profile)) return;
 
     const seconds = profile.floor_idle_signout_seconds ?? 0;
     if (seconds <= 0) return;
@@ -462,13 +529,21 @@ export async function logoutWithFloorMarker(stillRequested?: () => boolean, admi
   // Desk logins can replace the cookie without advancing the POS generation.
   const owner = confirmedTabUser() ?? admittedFloorRequestUser() ?? admittedUser;
   if (!owner || owner === 'Guest' || (admittedUser && admittedUser !== owner) || getSessionUser() !== owner) {
+    if (privateRetry !== null) {
+      try { sessionStorage.removeItem(FLOOR_LOGOUT_FAILED_MARKER); } catch { /* Best-effort cleanup. */ }
+    }
     return lockLogoutTab();
   }
   if (retry || privateRetry !== null) {
     let failedOwner: string | null | undefined;
     try { failedOwner = localStorage.getItem(FLOOR_LOGOUT_FAILED_MARKER); } catch { /* Try IndexedDB. */ }
     if (!failedOwner) failedOwner = await readLogoutOwner().catch(() => undefined);
-    if (failedOwner !== owner) return lockLogoutTab();
+    if (failedOwner !== owner) {
+      if (privateRetry !== null) {
+        try { sessionStorage.removeItem(FLOOR_LOGOUT_FAILED_MARKER); } catch { /* Best-effort cleanup. */ }
+      }
+      return lockLogoutTab();
+    }
   }
 
   // Activity may cancel an idle logout while its generation is being read.
@@ -503,7 +578,17 @@ export async function logoutWithFloorMarker(stillRequested?: () => boolean, admi
   try {
     signedOut = await logout(owner);
   } catch (error) {
-    if (error instanceof Error && error.message === 'URY_FLOOR_SESSION_MISMATCH') return lockLogoutTab();
+    if (error instanceof Error && error.message === 'URY_FLOOR_SESSION_MISMATCH') {
+      // The server session no longer belongs to owner; clear optimistically written
+      // failure markers for this attempt unless a newer generation superseded them.
+      try { sessionStorage.removeItem(FLOOR_LOGOUT_FAILED_MARKER); } catch { /* Best-effort cleanup. */ }
+      const currentAfter = await currentFloorGeneration().catch(() => undefined);
+      if (!generation || currentAfter === generation) {
+        try { await writeLogoutMarker(null); } catch { /* Keep locking locally. */ }
+        try { clearLogoutMirrors(); } catch { /* Keep locking locally. */ }
+      }
+      return lockLogoutTab();
+    }
     signedOut = false;
   }
   if (signedOut === false) {

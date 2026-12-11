@@ -1396,7 +1396,13 @@
     "sso_failed": "Could not start sign-in. Reload and try again.",
     "device_not_paired": "Sign in with username to pair this tablet.",
     "login_failed": "Username sign-in failed. Check your credentials.",
-    "try_again": "Could not check the PIN. Try again."
+    "try_again": "Could not check the PIN. Try again.",
+    "manager_sso": "Manager sign-in ({{name}})",
+    "central_till_closed_help": "Sign in with MAX\\MUS to open the shift, then try your PIN again.",
+    "central_device_not_paired": "Sign in with MAX\\MUS to pair this tablet.",
+    "finish_logout_notice": "MAX\\MUS sign-out did not finish on this device. Finish signing out before the next person signs in.",
+    "idp_logout_failed": "Could not finish signing out of MAX\\MUS on this device. Try signing out again, or sign in with MAX\\MUS to continue.",
+    "sign_out_idp": "Sign out of {{name}} on this device"
   },
   "pair_tablet": {
     "warning": "Pairing disables Sign in with Maximus on this browser. Use a shared POS device. A manager must authorize unpairing.",
