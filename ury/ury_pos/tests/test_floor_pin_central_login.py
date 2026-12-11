@@ -304,6 +304,7 @@ class TestCentralLogin(FloorPinTestCase):
 			{"auth_time": math.nan},
 			{"auth_time": math.inf},
 			{"auth_time": -math.inf},
+			{"auth_time": 10**400},
 			{"auth_time": self.now + 61},
 		]
 		for claims in invalid_cases:
@@ -377,5 +378,11 @@ class TestCentralLogin(FloorPinTestCase):
 
 	def test_other_provider_cannot_create_session_even_without_pairing(self):
 		self.frappe.request.cookies.clear()
+		self.frappe.flags.floor_social_method = "floor_sso"
+		self.frappe.flags.floor_social_provider = "maximus"
+		self.frappe.flags.floor_sso_state = "stale-state"
 		with self.assertRaisesRegex(Unauthenticated, "URY_FLOOR_PIN_CENTRAL"):
 			self.floor.validate_floor_sso_login(self.user, "google", {})
+		self.assertIsNone(self.frappe.flags.floor_social_method)
+		self.assertIsNone(self.frappe.flags.floor_social_provider)
+		self.assertIsNone(self.frappe.flags.floor_sso_state)

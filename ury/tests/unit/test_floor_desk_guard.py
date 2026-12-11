@@ -98,12 +98,20 @@ class TestFloorDeskGuard(unittest.TestCase):
 			"/api/method/frappe.auth.get_logged_user",
 			"/api/method/logout",
 			"/api/resource/POS%20Profile/Main%20POS",
+			"/api/method/frappe.desk.doctype.notification_log.notification_log.mark_as_read",
 		]
 		for auth_method in ("pin", "floor_sso"):
 			for path in allowed_paths:
 				with self.subTest(auth_method=auth_method, path=path):
 					self._call(path, auth_method=auth_method)
 					self.assertNotIn("X-URY-Floor-Error", self.frappe.local.response_headers)
+			with self.subTest(auth_method=auth_method, cmd="mark_as_read"):
+				self._call(
+					"/",
+					auth_method=auth_method,
+					form_dict={"cmd": "frappe.desk.doctype.notification_log.notification_log.mark_as_read"},
+				)
+				self.assertNotIn("X-URY-Floor-Error", self.frappe.local.response_headers)
 
 	def test_allows_desk_routes_and_apis_for_unpaired_and_guest_sessions(self):
 		desk_paths = [
