@@ -466,7 +466,9 @@
     "retry": "Retry",
     "local_password": "Or sign in with local password",
     "sso_failed": "Could not start sign-in. Reload and try again.",
-    "sign_out_idp": "Sign out of {{name}} on this device"
+    "sign_out_idp": "Sign out of {{name}} on this device",
+    "idp_logout_failed": "Could not finish signing out on this device. Please try again.",
+    "logout_failed": "Could not sign out. Please try again."
   }
 }
 

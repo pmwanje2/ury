@@ -20,6 +20,73 @@ def central_login_policy():
 
 
 DEFAULT_FLOOR_SSO_MAX_AGE = 300
+GUEST_IDP_POST_LOGOUT_PATHS = frozenset({"/pos", "/login"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _valid_post_logout_redirect_uri(uri, expected_path):
+    """Validate Frappe's resolved site redirect URI before handing it to Keycloak."""
+    if (
+        not isinstance(uri, str)
+        or not uri
+        or "\\" in uri
+        or "#" in uri
+        or "?" in uri
+        or any(c.isspace() or not c.isprintable() for c in uri)
+    ):
+        return False
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None or not parts.hostname:
+        return False
+    if parts.scheme == "https":
+        pass
+    elif parts.scheme == "http" and parts.hostname in _LOOPBACK_HOSTS:
+        pass
+    else:
+        return False
+    return parts.path == expected_path and not parts.query and not parts.fragment
+
+
+def build_guest_idp_logout_url(post_logout_path):
+    """Build a validated Keycloak end-session URL for Guest walk-away device sign-out."""
+    if not isinstance(post_logout_path, str) or post_logout_path not in GUEST_IDP_POST_LOGOUT_PATHS:
+        return None
+    if central_login_policy() is not True:
+        return None
+
+    from ury.ury_pos.floor_pin import CENTRAL_PROVIDER, floor_oauth_client_id, https_provider_url
+
+    row = frappe.db.get_value(
+        "Social Login Key",
+        {"name": CENTRAL_PROVIDER, "enable_social_login": 1},
+        ["base_url", "client_id"],
+    )
+    if not row or len(row) != 2:
+        return None
+    base_url, row_client_id = row
+    base_parts = https_provider_url(base_url, allow_query=False)
+    client_id = floor_oauth_client_id(CENTRAL_PROVIDER, row_client_id)
+    if not base_parts or not client_id:
+        return None
+
+    post_logout_redirect_uri = frappe.utils.get_url(post_logout_path)
+    if not _valid_post_logout_redirect_uri(post_logout_redirect_uri, post_logout_path):
+        return None
+
+    base_path = base_parts.path.rstrip("/")
+    query = urlencode(
+        {
+            "client_id": client_id,
+            "post_logout_redirect_uri": post_logout_redirect_uri,
+        }
+    )
+    return base_parts._replace(
+        path=f"{base_path}/protocol/openid-connect/logout",
+        query=query,
+    ).geturl()
 
 
 def floor_sso_max_age(max_age=None):

@@ -2,8 +2,6 @@ import {
   call,
   centralLoginPolicy,
   loginReturnTarget,
-  navigateToLogoutSeam,
-  PLATFORM_LOGOUT_PATH,
   resolveBrand,
 } from '@ury/core';
 import React, { useState, FormEvent } from 'react';
@@ -34,11 +32,8 @@ const LoginScreen: React.FC = () => {
   const { loginWithCredentials } = useRootStore();
 
   const boot = readServeBoot();
-  const hasPolicyField = Boolean(
-    boot && ('central_login' in boot || 'disable_user_pass_login' in boot),
-  );
   const policy = centralLoginPolicy(boot);
-  const policyError = hasPolicyField && policy === null;
+  const policyError = policy === null;
   const centralLogin = policy === true;
   const maximusAvailable =
     Array.isArray(boot?.social_logins) &&
@@ -91,9 +86,28 @@ const LoginScreen: React.FC = () => {
     }
   };
 
-  const handleDeviceSignOut = () => {
-    if (isSubmitting) return;
-    navigateToLogoutSeam(PLATFORM_LOGOUT_PATH);
+  const handleDeviceSignOut = async () => {
+    if (isSubmitting || !maximusAvailable) return;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    try {
+      const res = await call.post<{ message?: { logout_url?: string | null } }>(
+        'ury.www.serve.start_device_idp_logout',
+      );
+      const logoutUrl = res?.message?.logout_url;
+      if (
+        typeof logoutUrl !== 'string' ||
+        !logoutUrl ||
+        /\s/.test(logoutUrl) ||
+        new URL(logoutUrl).protocol !== 'https:'
+      ) {
+        throw new Error(t('login.idp_logout_failed'));
+      }
+      window.location.assign(logoutUrl);
+    } catch {
+      setErrorMessage(t('login.idp_logout_failed'));
+      setIsSubmitting(false);
+    }
   };
 
   if (policyError) {

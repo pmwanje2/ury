@@ -466,6 +466,8 @@
     "retry": "Reintentar",
     "local_password": "O inicia sesión con la contraseña local",
     "sso_failed": "No se pudo iniciar sesión. Recarga la página y vuelve a intentarlo.",
-    "sign_out_idp": "Cerrar sesión de {{name}} en este dispositivo"
+    "sign_out_idp": "Cerrar sesión de {{name}} en este dispositivo",
+    "idp_logout_failed": "No se pudo completar el cierre de sesión en este dispositivo. Vuelve a intentarlo.",
+    "logout_failed": "No se pudo cerrar sesión. Vuelve a intentarlo."
   }
 }

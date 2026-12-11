@@ -173,15 +173,18 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
     }
   };
 
-  const signOutOfIdp = () => {
+  const signOutOfIdp = async () => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError('');
-    const started = startDeviceIdpLogout();
-    if (!started) setError(t('floor_pin.idp_logout_failed'));
-    busyRef.current = false;
-    setBusy(false);
+    try {
+      const started = await startDeviceIdpLogout();
+      if (!started) setError(t('floor_pin.idp_logout_failed'));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   const retryPin = () => {

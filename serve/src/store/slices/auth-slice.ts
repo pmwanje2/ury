@@ -18,7 +18,7 @@ export interface AuthActions {
   setUser: (user: User | null) => void
   clearAuth: () => void
   loginWithCredentials: (username: string, password: string) => Promise<void>
-  logoutUser: () => Promise<void>
+  logoutUser: () => Promise<boolean>
 }
 
 export type AuthSlice = AuthState & AuthActions
@@ -82,11 +82,13 @@ export const createAuthSlice: StateCreator<
   logoutUser: async () => {
     try {
       const result = await logout()
-      if (result === false) return
+      if (result === false) return false
       sessionStorage.removeItem('posProfile')
       get().clearAuth()
+      return true
     } catch (e) {
       console.error('Error during logout:', e)
+      return false
     }
   },
 

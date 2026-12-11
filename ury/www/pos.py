@@ -9,7 +9,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils.telemetry import capture
 
 from ury.brand import get_brand, get_brand_context, get_theme_context, json_for_script
-from ury.login_policy import central_authorize_url, central_login_policy
+from ury.login_policy import build_guest_idp_logout_url, central_authorize_url, central_login_policy
 from ury.ury_pos.floor_pin import CENTRAL_MESSAGE, CENTRAL_PROVIDER, PAIRED_SSO_REFUSAL, _device, get_floor_pad
 
 no_cache = 1
@@ -33,6 +33,13 @@ def start_floor_sso(provider: str):
 	meta = {"provider": provider, "paired": True} if paired else {"provider": provider}
 	frappe.cache.set_value(f"ury_floor_sso_state:{state}", meta, expires_in_sec=600)
 	return {"auth_url": url, "previous_session": _receipt_copy_session(frappe.sessions.get_csrf_token())}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=20, seconds=60)
+def start_device_idp_logout():
+	"""Build a validated Keycloak end-session URL for Guest walk-away recovery on /pos."""
+	return {"logout_url": build_guest_idp_logout_url("/pos")}
 
 
 @frappe.whitelist(methods=["GET"])

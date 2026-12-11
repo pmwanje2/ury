@@ -77,9 +77,23 @@ function bootSession() {
   return (window as Window & { frappe?: { boot?: { receipt_copy_session?: string } } }).frappe?.boot?.receipt_copy_session;
 }
 
-export function startDeviceIdpLogout(): boolean {
+function isValidHttpsLogoutUrl(url: unknown): url is string {
+  if (typeof url !== 'string' || !url || /\s/.test(url)) return false;
   try {
-    window.location.replace(POS_LOGOUT_SEAM);
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export async function startDeviceIdpLogout(): Promise<boolean> {
+  try {
+    const res = await call.post<{ message?: { logout_url?: string | null } }>(
+      'ury.www.pos.start_device_idp_logout',
+    );
+    const logoutUrl = res?.message?.logout_url;
+    if (!isValidHttpsLogoutUrl(logoutUrl)) return false;
+    window.location.assign(logoutUrl);
     return true;
   } catch {
     return false;

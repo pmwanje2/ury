@@ -442,7 +442,9 @@
     "retry": "Réessayer",
     "local_password": "Ou se connecter avec le mot de passe local",
     "sso_failed": "Impossible de lancer la connexion. Rechargez la page et réessayez.",
-    "sign_out_idp": "Déconnecter {{name}} sur cet appareil"
+    "sign_out_idp": "Déconnecter {{name}} sur cet appareil",
+    "idp_logout_failed": "Impossible de terminer la déconnexion sur cet appareil. Veuillez réessayer.",
+    "logout_failed": "Impossible de vous déconnecter. Veuillez réessayer."
   }
 }
 
