@@ -39,6 +39,9 @@ _REPAIR_LOCK_TTL = 60
 _FLOOR_SESSION_METHODS = frozenset({"pin", "floor_sso"})
 _FLOOR_FORBIDDEN_FIRST_SEGMENTS = frozenset({"app", "desk", "apps", "setup-wizard"})
 _FLOOR_FORBIDDEN_METHOD_PREFIXES = ("frappe.desk.", "frappe.apps.")
+_FLOOR_ALLOWED_DESK_METHODS = frozenset({
+    "frappe.desk.doctype.notification_log.notification_log.mark_as_read",
+})
 _FLOOR_DESK_FORBIDDEN_MESSAGE = (
     "Floor tablet sessions cannot access Desk. Sign in on an unpaired workstation."
 )
@@ -181,6 +184,8 @@ def _is_desk_request(path, cmd=None):
         return True
     for method in _extract_api_methods(norm, cmd):
         lowered = method.lower()
+        if lowered in _FLOOR_ALLOWED_DESK_METHODS:
+            continue
         if any(lowered.startswith(prefix) for prefix in _FLOOR_FORBIDDEN_METHOD_PREFIXES):
             return True
     return False

@@ -290,7 +290,10 @@ def _validate_floor_sso_auth_time(claims, *, max_age, now=None):
 	raw = claims.get("auth_time")
 	if isinstance(raw, bool) or not isinstance(raw, (int, float)):
 		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
-	auth_time = float(raw)
+	try:
+		auth_time = float(raw)
+	except OverflowError:
+		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
 	if not math.isfinite(auth_time) or auth_time <= 0:
 		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
 	current = time.time() if now is None else float(now)
@@ -353,6 +356,9 @@ def check_social_callback_context():
 
 def validate_floor_sso_login(user=None, provider=None, claims=None):
 	"""Runs after native OAuth validation, before Frappe creates the login session."""
+	frappe.flags.floor_social_provider = None
+	frappe.flags.floor_social_method = None
+	frappe.flags.floor_sso_state = None
 	central = _central_login_enabled()
 	device = _device()
 	if central and provider != CENTRAL_PROVIDER:
@@ -364,9 +370,6 @@ def validate_floor_sso_login(user=None, provider=None, claims=None):
 	meta = frappe.cache.get_value(key, use_local_cache=False) if state else None
 	paired_meta = bool(meta and meta.get("paired"))
 	paired = device is not None or paired_meta
-	frappe.flags.floor_social_provider = None
-	frappe.flags.floor_social_method = None
-	frappe.flags.floor_sso_state = None
 	verified_state = None
 	if meta is not None:
 		# Only the winner of the Redis deletion can certify this login attempt.
