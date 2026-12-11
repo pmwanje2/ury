@@ -50,23 +50,25 @@ describe('URY-4: Serve auth-slice logout routes through L0 /login RP-logout seam
     store.getState().setUser({ name: 'captain@example.test', roles: ['URY Captain'] });
     sessionStorage.setItem('posProfile', '{"name":"POS-1"}');
 
-    await store.getState().logoutUser();
+    const ok = await store.getState().logoutUser();
 
+    expect(ok).toBe(true);
     expect(authLogout).toHaveBeenCalledOnce();
     expect(sessionStorage.getItem('posProfile')).toBeNull();
     expect(store.getState().user).toBeNull();
     expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
   });
 
-  it('preserves user state and does not navigate when server logout fails', async () => {
+  it('preserves user state, returns false, and does not navigate when server logout fails', async () => {
     const { replace } = stubWindowLocation('/ury/serve');
     const authLogout = vi.spyOn(auth, 'logout').mockRejectedValueOnce(new Error('Logout failed'));
     const store = createStore();
     store.getState().setUser({ name: 'captain@example.test', roles: ['URY Captain'] });
     sessionStorage.setItem('posProfile', '{"name":"POS-1"}');
 
-    await store.getState().logoutUser();
+    const ok = await store.getState().logoutUser();
 
+    expect(ok).toBe(false);
     expect(authLogout).toHaveBeenCalledOnce();
     expect(store.getState().user).toEqual({ name: 'captain@example.test', roles: ['URY Captain'] });
     expect(sessionStorage.getItem('posProfile')).toBe('{"name":"POS-1"}');

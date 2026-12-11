@@ -214,6 +214,8 @@ describe('paired floor tablet sign-in', () => {
       expect(() => sdkFloorRequestUser(endpoint, { expected_user: 'manager' })).toThrow();
       expect(sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso')).toBeUndefined();
       expect(() => sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso_extra')).toThrow();
+      expect(sdkFloorRequestUser('/api/method/ury.www.pos.start_device_idp_logout')).toBeUndefined();
+      expect(() => sdkFloorRequestUser('/api/method/ury.www.pos.start_device_idp_logout_extra')).toThrow();
     } finally { disposeFloorRequests(); }
   });
 

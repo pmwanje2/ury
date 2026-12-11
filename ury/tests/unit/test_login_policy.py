@@ -153,6 +153,143 @@ class TestLoginPolicyAndFloorSsoStart(unittest.TestCase):
 	def test_floor_pin_has_no_idp_logout_url_builder(self):
 		self.assertFalse(hasattr(self.floor_pin, "_idp_logout_url"))
 
+	def test_build_guest_idp_logout_url_validates_allowlist_policy_and_provider(self):
+		self.assertTrue(hasattr(self.login_policy, "build_guest_idp_logout_url"))
+		builder = self.login_policy.build_guest_idp_logout_url
+
+		self.frappe.get_system_settings.return_value = 1
+		self.frappe.db.get_value.return_value = ("https://auth.example.test/realms/maximus/", "pos-client")
+		self.frappe.utils.get_url.side_effect = lambda path="": f"https://tenant.example.test{path}"
+
+		for post_logout_path in ("/pos", "/login"):
+			with self.subTest(post_logout_path=post_logout_path):
+				self.frappe.db.get_value.reset_mock()
+				url = builder(post_logout_path)
+				self.assertIsNotNone(url)
+				parts = urlsplit(url)
+				self.assertEqual(parts.scheme, "https")
+				self.assertEqual(parts.netloc, "auth.example.test")
+				self.assertEqual(parts.path, "/realms/maximus/protocol/openid-connect/logout")
+				query = parse_qs(parts.query)
+				self.assertEqual(query, {
+					"client_id": ["pos-client"],
+					"post_logout_redirect_uri": [f"https://tenant.example.test{post_logout_path}"],
+				})
+				self.frappe.db.get_value.assert_called_once_with(
+					"Social Login Key",
+					{"name": "maximus", "enable_social_login": 1},
+					["base_url", "client_id"],
+				)
+
+		# Site conf maximus_login client_id overrides row client_id (same as floor_oauth_client_id).
+		self.frappe.conf["maximus_login"] = {"client_id": "site-client"}
+		try:
+			overridden = builder("/pos")
+			self.assertEqual(parse_qs(urlsplit(overridden).query)["client_id"], ["site-client"])
+		finally:
+			self.frappe.conf.pop("maximus_login", None)
+
+		# Non-allowlisted paths (including /ury/serve) fail closed before touching DB.
+		for bad_path in ("/ury/serve", "/hotel", "/app", "/pos?next=1", "https://evil.test/pos", "//evil.test/pos", "", None, 123):
+			with self.subTest(bad_path=bad_path):
+				self.frappe.db.get_value.reset_mock()
+				self.assertIsNone(builder(bad_path))
+				self.frappe.db.get_value.assert_not_called()
+
+		# Central login off (0) or indeterminate (None) fails closed.
+		for setting in (0, None):
+			with self.subTest(setting=setting):
+				self.frappe.get_system_settings.return_value = setting
+				self.assertIsNone(builder("/pos"))
+		self.frappe.get_system_settings.return_value = 1
+
+		# Missing Social Login Key, non-HTTPS/invalid base_url, or empty client_id fails closed.
+		for row in (
+			None,
+			("http://auth.example.test/realms/maximus", "pos-client"),
+			("javascript:alert(1)", "pos-client"),
+			("https://auth.example.test/realms/maximus?extra=1", "pos-client"),
+			("https://user:pass@auth.example.test/realms/maximus", "pos-client"),
+			("", "pos-client"),
+			(None, "pos-client"),
+			("https://auth.example.test/realms/maximus", ""),
+			("https://auth.example.test/realms/maximus", "   "),
+			("https://auth.example.test/realms/maximus", None),
+		):
+			with self.subTest(row=row):
+				self.frappe.db.get_value.return_value = row
+				self.assertIsNone(builder("/pos"))
+		self.frappe.db.get_value.return_value = ("https://auth.example.test/realms/maximus", "pos-client")
+
+		# Unsafe or mismatched post_logout_redirect_uri origin fails closed.
+		for bad_origin in (
+			"http://tenant.example.test/pos",
+			"javascript:alert(1)",
+			"https://tenant.example.test/other",
+			"https://tenant.example.test/pos?evil=1",
+			"https://tenant.example.test/pos#frag",
+			"https://user:pass@tenant.example.test/pos",
+			"",
+			None,
+		):
+			with self.subTest(bad_origin=bad_origin):
+				self.frappe.utils.get_url.side_effect = lambda _p="", val=bad_origin: val
+				self.assertIsNone(builder("/pos"))
+
+		# Loopback HTTP site origin remains valid for local dev, while non-loopback HTTP is rejected.
+		self.frappe.utils.get_url.side_effect = lambda path="": f"http://localhost:8000{path}"
+		local_url = builder("/pos")
+		self.assertIsNotNone(local_url)
+		self.assertEqual(
+			parse_qs(urlsplit(local_url).query)["post_logout_redirect_uri"],
+			["http://localhost:8000/pos"],
+		)
+
+	def test_pos_and_serve_start_device_idp_logout_endpoints(self):
+		self.assertTrue(hasattr(self.pos, "start_device_idp_logout"))
+		self.assertTrue(hasattr(self.serve, "start_device_idp_logout"))
+
+		self.frappe.get_system_settings.return_value = 1
+		self.frappe.db.get_value.return_value = ("https://auth.example.test/realms/maximus/", "pos-client")
+		self.frappe.utils.get_url.side_effect = lambda path="": f"https://tenant.example.test{path}"
+
+		for name, mod, expected_path in (
+			("pos", self.pos, "/pos"),
+			("serve", self.serve, "/login"),
+		):
+			with self.subTest(surface=name):
+				fn = mod.start_device_idp_logout
+				src = inspect.getsource(fn)
+				self.assertIn('@frappe.whitelist(allow_guest=True, methods=["POST"])', src)
+				self.assertIn("@rate_limit(limit=20, seconds=60)", src)
+				unwrapped = inspect.unwrap(fn)
+				# Must NEVER accept a caller-supplied redirect path.
+				self.assertEqual(len(inspect.signature(unwrapped).parameters), 0)
+
+				res = unwrapped()
+				self.assertIsInstance(res, dict)
+				logout_url = res.get("logout_url")
+				self.assertIsNotNone(logout_url)
+				parts = urlsplit(logout_url)
+				self.assertEqual(parts.scheme, "https")
+				self.assertEqual(parts.path, "/realms/maximus/protocol/openid-connect/logout")
+				self.assertEqual(parse_qs(parts.query), {
+					"client_id": ["pos-client"],
+					"post_logout_redirect_uri": [f"https://tenant.example.test{expected_path}"],
+				})
+
+		# Fail closed with {"logout_url": None} when unconfigured or central login off/unknown.
+		for setting, row in (
+			(1, None),
+			(0, ("https://auth.example.test/realms/maximus", "pos-client")),
+			(None, ("https://auth.example.test/realms/maximus", "pos-client")),
+		):
+			with self.subTest(setting=setting, row=row):
+				self.frappe.get_system_settings.return_value = setting
+				self.frappe.db.get_value.return_value = row
+				self.assertEqual(inspect.unwrap(self.pos.start_device_idp_logout)(), {"logout_url": None})
+				self.assertEqual(inspect.unwrap(self.serve.start_device_idp_logout)(), {"logout_url": None})
+
 	def test_serve_start_central_sso_allows_serve_destinations_and_sends_prompt_login(self):
 		self.assertTrue(hasattr(self.serve, "start_central_sso"))
 		self.assertIn("@rate_limit(limit=20, seconds=60)", inspect.getsource(self.serve.start_central_sso))

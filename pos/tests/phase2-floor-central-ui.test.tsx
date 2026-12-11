@@ -642,43 +642,61 @@ describe('URY-4: Unified /login RP-logout seam and walk-away recovery (P1-2, P1-
     ['paired closed central', true, false],
     ['paired open central', true, true],
   ] as const)(
-    'routes the walk-away "Sign out of MAX\\MUS on this device" action to /login?redirect-to=/pos&signed-out=1 in %s mode',
+    'posts ury.www.pos.start_device_idp_logout and navigates to the validated https:// IdP logout URL in %s mode',
     async (_label, paired, tillOpen) => {
+      const idpLogoutUrl =
+        'https://auth.example.test/realms/maximus/protocol/openid-connect/logout?client_id=pos-client&post_logout_redirect_uri=https%3A%2F%2Fpos.example.test%2Fpos';
       setPad({
         central_login: true,
         paired,
         till_open: tillOpen,
         social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
       });
+      coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: idpLogoutUrl } });
 
       const view = render(<FloorPinPad guestSignIn />);
       const deviceSignOut = screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' });
       expect(deviceSignOut).toBeEnabled();
       fireEvent.click(deviceSignOut);
-      await waitFor(() =>
-        expect(replaceMock).toHaveBeenCalledExactlyOnceWith('/login?redirect-to=/pos&signed-out=1'),
-      );
+      await waitFor(() => {
+        expect(coreMocks.callPost).toHaveBeenCalledExactlyOnceWith('ury.www.pos.start_device_idp_logout');
+        expect(assignMock).toHaveBeenCalledExactlyOnceWith(idpLogoutUrl);
+      });
+      expect(replaceMock).not.toHaveBeenCalled();
       expect(localStorage.getItem(LOGOUT_KEY)).toBeNull();
       view.unmount();
     },
   );
 
-  it('shows clear error when walk-away device sign-out navigation throws and keeps Sign in enabled', async () => {
-    setPad({
-      central_login: true,
-      paired: false,
-      till_open: false,
-      social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
-    });
-    replaceMock.mockImplementationOnce(() => { throw new Error('Navigation blocked'); });
+  it.each([
+    ['POST fails', () => coreMocks.callPost.mockRejectedValueOnce(new Error('Provider error'))],
+    ['logout_url is null', () => coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: null } })],
+    ['logout_url is non-https', () => coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: 'http://auth.example.test/logout' } })],
+    ['navigation throws', () => {
+      coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: 'https://auth.example.test/realms/maximus/protocol/openid-connect/logout?client_id=pos' } });
+      assignMock.mockImplementationOnce(() => { throw new Error('Navigation blocked'); });
+    }],
+  ] as const)(
+    'shows clear inline error without bouncing when walk-away device sign-out hits %s and keeps Sign in enabled',
+    async (_label, arrange) => {
+      setPad({
+        central_login: true,
+        paired: false,
+        till_open: false,
+        social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
+      });
+      arrange();
 
-    const view = render(<FloorPinPad guestSignIn />);
-    fireEvent.click(screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' }));
-    await waitFor(() => {
-      expect(view.container).toHaveTextContent(/could not finish signing out of MAX\\MUS/i);
-    });
-    expect(screen.getByRole('button', { name: 'Sign in with MAX\\MUS' })).toBeEnabled();
-  });
+      const view = render(<FloorPinPad guestSignIn />);
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' }));
+      await waitFor(() => {
+        expect(view.container).toHaveTextContent(/could not finish signing out of MAX\\MUS/i);
+      });
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Sign in with MAX\\MUS' })).toBeEnabled();
+      view.unmount();
+    },
+  );
 
   it.each([
     ['offline', true, [{ name: 'maximus', provider_name: 'MAX\\MUS' }]],

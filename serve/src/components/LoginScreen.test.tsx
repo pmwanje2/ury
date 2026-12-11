@@ -63,6 +63,7 @@ function stubLocation(pathname = '/ury/serve', search = '', hash = '') {
 describe('LoginScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('frappe', { boot: { central_login: false } });
   });
 
   afterEach(() => {
@@ -196,12 +197,7 @@ describe('URY-4: /ury/serve MAX\\MUS sign-in (P2-6, S01)', () => {
       expect(container.querySelectorAll('input, form')).toHaveLength(0);
       const ssoButton = screen.getByRole('button', { name: 'login.provider:MAX\\MUS' });
       expect(ssoButton).toBeEnabled();
-
-      // Walk-away recovery link routes through the platform /login RP-logout seam.
-      const deviceSignOut = screen.getByRole('button', { name: 'login.sign_out_idp:MAX\\MUS' });
-      expect(deviceSignOut).toBeEnabled();
-      fireEvent.click(deviceSignOut);
-      expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+      expect(screen.getByRole('button', { name: 'login.sign_out_idp:MAX\\MUS' })).toBeEnabled();
 
       fireEvent.click(ssoButton);
       await waitFor(() => {
@@ -212,6 +208,65 @@ describe('URY-4: /ury/serve MAX\\MUS sign-in (P2-6, S01)', () => {
           'https://auth.example.test/authorize?prompt=login&state=serve-1',
         );
       });
+      expect(replace).not.toHaveBeenCalled();
+    },
+  );
+
+  it('posts ury.www.serve.start_device_idp_logout and navigates to the validated https:// IdP logout URL on walk-away recovery', async () => {
+    const idpLogoutUrl =
+      'https://auth.example.test/realms/maximus/protocol/openid-connect/logout?client_id=pos-client&post_logout_redirect_uri=https%3A%2F%2Fserve.example.test%2Flogin';
+    const { assign, replace } = stubLocation('/ury/serve');
+    vi.stubGlobal('frappe', {
+      boot: {
+        central_login: true,
+        disable_user_pass_login: 1,
+        social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
+      },
+    });
+    mockCallPost.mockResolvedValueOnce({ message: { logout_url: idpLogoutUrl } });
+
+    render(<LoginScreen />);
+    const deviceSignOut = screen.getByRole('button', { name: 'login.sign_out_idp:MAX\\MUS' });
+    fireEvent.click(deviceSignOut);
+
+    await waitFor(() => {
+      expect(mockCallPost).toHaveBeenCalledExactlyOnceWith('ury.www.serve.start_device_idp_logout');
+      expect(assign).toHaveBeenCalledExactlyOnceWith(idpLogoutUrl);
+    });
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['POST fails', () => mockCallPost.mockRejectedValueOnce(new Error('Provider error'))],
+    ['logout_url is null', () => mockCallPost.mockResolvedValueOnce({ message: { logout_url: null } })],
+    ['logout_url is empty', () => mockCallPost.mockResolvedValueOnce({ message: { logout_url: '' } })],
+    ['logout_url is non-https', () => mockCallPost.mockResolvedValueOnce({ message: { logout_url: 'http://auth.example.test/logout' } })],
+    ['logout_url is relative', () => mockCallPost.mockResolvedValueOnce({ message: { logout_url: '/login' } })],
+  ] as const)(
+    'shows localized error alert without navigating when start_device_idp_logout hits %s',
+    async (_label, arrange) => {
+      const { assign, replace } = stubLocation('/ury/serve');
+      vi.stubGlobal('frappe', {
+        boot: {
+          central_login: true,
+          disable_user_pass_login: 1,
+          social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
+        },
+      });
+      arrange();
+
+      render(<LoginScreen />);
+      const ssoButton = screen.getByRole('button', { name: 'login.provider:MAX\\MUS' });
+      const deviceSignOut = screen.getByRole('button', { name: 'login.sign_out_idp:MAX\\MUS' });
+      fireEvent.click(deviceSignOut);
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent('login.idp_logout_failed');
+        expect(ssoButton).toBeEnabled();
+        expect(deviceSignOut).toBeEnabled();
+      });
+      expect(assign).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
     },
   );
 
@@ -298,23 +353,24 @@ describe('URY-4: /ury/serve MAX\\MUS sign-in (P2-6, S01)', () => {
     });
   });
 
-  it('fails closed with Retry and zero password inputs when server policy lookup failed (central_login=null)', () => {
-    const { reload } = stubLocation('/ury/serve');
-    vi.stubGlobal('frappe', {
-      boot: {
-        central_login: null,
-        disable_user_pass_login: null,
-        social_logins: [],
-      },
-    });
+  it.each([
+    ['central_login=null', { boot: { central_login: null, disable_user_pass_login: null, social_logins: [] } }],
+    ['empty boot omitting policy keys', { boot: {} }],
+    ['missing frappe global', undefined],
+  ] as const)(
+    'fails closed with Retry and zero password inputs when %s',
+    (_label, frappeGlobal) => {
+      const { reload } = stubLocation('/ury/serve');
+      vi.stubGlobal('frappe', frappeGlobal);
 
-    const { container } = render(<LoginScreen />);
-    expect(container.querySelectorAll('input, form')).toHaveLength(0);
-    expect(screen.getByRole('status')).toHaveTextContent('login.policy_unavailable');
-    const retryBtn = screen.getByRole('button', { name: 'login.retry' });
-    fireEvent.click(retryBtn);
-    expect(reload).toHaveBeenCalledOnce();
-  });
+      const { container } = render(<LoginScreen />);
+      expect(container.querySelectorAll('input, form')).toHaveLength(0);
+      expect(screen.getByRole('status')).toHaveTextContent('login.policy_unavailable');
+      const retryBtn = screen.getByRole('button', { name: 'login.retry' });
+      fireEvent.click(retryBtn);
+      expect(reload).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     ['en', en],
@@ -333,6 +389,8 @@ describe('URY-4: /ury/serve MAX\\MUS sign-in (P2-6, S01)', () => {
         'local_password',
         'sso_failed',
         'sign_out_idp',
+        'idp_logout_failed',
+        'logout_failed',
       ] as const;
       const placeholders = (text: string) => (text.match(/\{\{\w+\}\}/g) ?? []).sort().join(',');
       const enLogin = en.login as Record<string, string>;

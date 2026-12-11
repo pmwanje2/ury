@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DINE_IN, TAKEAWAY } from '../data/order-types'
 import { TAKEAWAY_DRAFT_KEY, useServeStore } from '../store/serve-store'
+import { useRootStore } from '../store/root-store'
+import { initI18n } from '../i18n'
 
 const navigate = vi.fn()
 const refetch = vi.fn()
@@ -826,5 +828,55 @@ describe('TablesPage actions menu', () => {
     await user.click(logoutBtn)
     expect(screen.getByText('Are you sure you want to logout?')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Confirm' }))
+  })
+
+  it('keeps the logout confirm dialog open and shows an error toast when logoutUser returns false', async () => {
+    await initI18n('en')
+    stubContext()
+    getRooms.mockResolvedValue([])
+    const user = userEvent.setup()
+    const originalLogoutUser = useRootStore.getState().logoutUser
+    const logoutUser = vi.fn().mockResolvedValue(false)
+    useRootStore.setState({ logoutUser })
+
+    try {
+      render(<TablesPage />)
+      await user.click(screen.getByRole('button', { name: 'Logout' }))
+      expect(screen.getByText('Are you sure you want to logout?')).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Confirm' }))
+
+      await waitFor(() => {
+        expect(logoutUser).toHaveBeenCalledOnce()
+        expect(showToastError).toHaveBeenCalledExactlyOnceWith('Could not sign out. Please try again.')
+      })
+      expect(screen.getByText('Are you sure you want to logout?')).toBeInTheDocument()
+    } finally {
+      useRootStore.setState({ logoutUser: originalLogoutUser })
+    }
+  })
+
+  it('closes the logout confirm dialog without an error toast when logoutUser returns true', async () => {
+    await initI18n('en')
+    stubContext()
+    getRooms.mockResolvedValue([])
+    const user = userEvent.setup()
+    const originalLogoutUser = useRootStore.getState().logoutUser
+    const logoutUser = vi.fn().mockResolvedValue(true)
+    useRootStore.setState({ logoutUser })
+
+    try {
+      render(<TablesPage />)
+      await user.click(screen.getByRole('button', { name: 'Logout' }))
+      await user.click(screen.getByRole('button', { name: 'Confirm' }))
+
+      await waitFor(() => {
+        expect(logoutUser).toHaveBeenCalledOnce()
+        expect(screen.queryByText('Are you sure you want to logout?')).not.toBeInTheDocument()
+      })
+      expect(showToastError).not.toHaveBeenCalled()
+    } finally {
+      useRootStore.setState({ logoutUser: originalLogoutUser })
+    }
   })
 })
