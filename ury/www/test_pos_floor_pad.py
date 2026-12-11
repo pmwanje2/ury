@@ -290,12 +290,22 @@ class TestPairedCentralSso(unittest.TestCase):
                     frappe.get_doc({"doctype": "POS Opening Entry", "name": "U2 Test Opening",
                                     "status": "Open", "docstatus": 1, "pos_profile": profile.name}).db_insert()
                 self.assertEqual(floor_pin._till_open(profile), till_open)
-                self.assertTrue(floor_pin.get_floor_pad()["central_login"])
+                pad = floor_pin.get_floor_pad()
+                self.assertTrue(pad["central_login"])
+                self.assertTrue(pad["paired"])
+                self.assertTrue(pad["floor_pin_login"])
+                self.assertEqual(pad["till_open"], till_open)
                 result = start_floor_sso("maximus")
                 auth = urlsplit(result["auth_url"])
                 self.assertEqual(auth.hostname, "id.test")
-                state = parse_qs(auth.query)["state"][0]
-                self.assertEqual(frappe.cache.get_value(f"ury_floor_sso_state:{state}"), {"provider": "maximus"})
+                query = parse_qs(auth.query)
+                self.assertEqual(query.get("prompt"), ["login"])
+                self.assertEqual(query.get("max_age"), ["300"])
+                state = query["state"][0]
+                self.assertEqual(
+                    frappe.cache.get_value(f"ury_floor_sso_state:{state}"),
+                    {"provider": "maximus", "paired": True},
+                )
 
 
 if __name__ == "__main__":

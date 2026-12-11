@@ -374,3 +374,31 @@ class TestFloorSessionHTTP(FrappeTestCase):
 
 		with patch.object(frappe.app, "_site", frappe.local.site), patch.object(frappe.app, "_sites_path", frappe.local.sites_path):
 			Context().run(exercise)
+
+	def test_floor_session_cannot_reach_desk_routes_or_apis(self):
+		from types import SimpleNamespace
+		from ury.ury.controllers.setup_redirect import guard_floor_request_user
+
+		orig_request = getattr(frappe.local, "request", None)
+		orig_headers = dict(getattr(frappe.local, "response_headers", {}) or {})
+		orig_response = dict(getattr(frappe.local, "response", {}) or {})
+		orig_user = frappe.session.user
+		orig_data = dict(frappe.session.data)
+		try:
+			frappe.session.user = "Administrator"
+			for method in ("pin", "floor_sso"):
+				frappe.session.data["floor_auth_method"] = method
+				for path in ("/app", "/desk", "/api/method/frappe.desk.form.load.getdoc"):
+					with self.subTest(method=method, path=path):
+						frappe.local.request = SimpleNamespace(path=path, headers={}, args={})
+						frappe.local.response_headers = {}
+						frappe.local.response = {}
+						with self.assertRaisesRegex(frappe.PermissionError, "URY_FLOOR_DESK_FORBIDDEN"):
+							guard_floor_request_user()
+		finally:
+			frappe.local.request = orig_request
+			frappe.local.response_headers = orig_headers
+			frappe.local.response = orig_response
+			frappe.session.user = orig_user
+			frappe.session.data.clear()
+			frappe.session.data.update(orig_data)
