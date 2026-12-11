@@ -185,12 +185,6 @@ export const Header: React.FC = () => {
     setLogoutState('pending');
     try {
       if (await logout() === false) throw new Error('Logout refused');
-      const path = window.location.pathname || '';
-      const matched = ['/pos', '/ury', '/mosaic', '/urypos', '/order'].find(
-        (prefix) => path === prefix || path.startsWith(prefix + '/')
-      );
-      const redirectTarget = matched || (path.startsWith('/') ? path : '/ury');
-      window.location.href = `/login?redirect-to=${encodeURIComponent(redirectTarget)}`;
     } catch {
       pendingLogout.current = false;
       setLogoutState('failed');

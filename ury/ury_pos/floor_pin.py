@@ -464,19 +464,6 @@ def floor_oauth_client_id(provider, row_client_id):
 	return client_id if isinstance(client_id, str) and client_id.strip() else None
 
 
-def _idp_logout_url():
-	key = frappe.db.get_value("Social Login Key", {"name": CENTRAL_PROVIDER, "enable_social_login": 1},
-		["base_url", "client_id"])
-	if not key:
-		return None
-	base_url, client_id = key
-	client_id = floor_oauth_client_id(CENTRAL_PROVIDER, client_id)
-	if not client_id or not https_provider_url(base_url, allow_query=False):
-		return None
-	query = urlencode({"client_id": client_id, "post_logout_redirect_uri": frappe.utils.get_url("/pos")})
-	return f"{base_url.rstrip('/')}/protocol/openid-connect/logout?{query}"
-
-
 def get_floor_pad():
 	"""Page context for /pos with optional keypad bounds."""
 	central = _central_login_enabled()
@@ -486,7 +473,6 @@ def get_floor_pad():
 	# _device only returns a pairing for a currently enabled profile.
 	context["floor_pin_login"] = bool(device)
 	context["has_paired_cookie"] = bool(request and request.cookies.get(DEVICE_COOKIE))
-	context["idp_logout_url"] = _idp_logout_url()
 	if central:
 		context["central_login"] = True
 	context["social_logins"] = [] if (device is not None and not central) else _social_logins(central)

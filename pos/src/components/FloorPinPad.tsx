@@ -1,6 +1,6 @@
 import { GuestUnpairDeviceButton } from './UnpairDeviceButton';
 import { floorPinRefusal } from '../lib/floor-pin-errors';
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { auth, call, parseFrappeError } from '@ury/core';
 import { Button, Input } from '@ury/ui';
 import { t } from '../i18n';
@@ -8,11 +8,7 @@ import { FLOOR_TAB_LOCKED, revokeTabConfirmation } from '../lib/floor-tab';
 import { withOutboxLogin } from '../offline/outbox';
 import {
   confirmVerifiedLogin,
-  finishIdpLogoutReturn,
   getFloorPad,
-  hasIdpLogoutEndpoint,
-  IDP_LOGOUT_FAILED,
-  pendingIdpLogout,
   requestFloorLogin,
   startDeviceIdpLogout,
   startFloorSso,
@@ -46,27 +42,6 @@ export function LoginPolicyRetry() {
 
 export default function FloorPinPad({ offline = false, usernameOnly = false, recoveryOwner, guestSignIn = false }: { guestSignIn?: boolean; offline?: boolean; usernameOnly?: boolean; recoveryOwner?: string }) {
   const { central_login, policy_error, min_length: minLength = 4, max_length: maxLength = 4, social_logins = [], paired, till_open } = getFloorPad();
-  const [logoutState, setLogoutState] = useState(pendingIdpLogout);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    const refresh = () => {
-      clearTimeout(timer);
-      const outcome = finishIdpLogoutReturn();
-      if (outcome === 'failed') setError(t('floor_pin.idp_logout_failed'));
-      else if (outcome === 'completed') setError('');
-      const pending = pendingIdpLogout();
-      setLogoutState(pending);
-      if (pending) timer = setTimeout(refresh, Math.max(0, pending.expiresAt - Date.now()));
-    };
-    refresh();
-    window.addEventListener('storage', refresh);
-    window.addEventListener('pageshow', refresh);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('storage', refresh);
-      window.removeEventListener('pageshow', refresh);
-    };
-  }, []);
   const fixedLength = minLength === maxLength;
   const [pin, setPin] = useState('');
   const pinRef = useRef('');
@@ -191,28 +166,25 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
     try {
       await startFloorSso(provider, recoveryOwner);
     } catch (reason) {
-      if (reason instanceof Error && reason.message === IDP_LOGOUT_FAILED) {
-        setError(t('floor_pin.idp_logout_failed'));
-      } else {
-        setError(central_login ? t('floor_pin.sso_failed') : parseFrappeError(reason, t('floor_pin.sso_failed')));
-      }
+      setError(central_login ? t('floor_pin.sso_failed') : parseFrappeError(reason, t('floor_pin.sso_failed')));
     } finally {
-      setLogoutState(pendingIdpLogout());
       busyRef.current = false;
       setBusy(false);
     }
   };
 
-  const signOutOfIdp = () => {
+  const signOutOfIdp = async () => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError('');
-    const started = startDeviceIdpLogout();
-    setLogoutState(pendingIdpLogout());
-    if (!started) setError(t('floor_pin.idp_logout_failed'));
-    busyRef.current = false;
-    setBusy(false);
+    try {
+      const started = await startDeviceIdpLogout();
+      if (!started) setError(t('floor_pin.idp_logout_failed'));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   const retryPin = () => {
@@ -224,8 +196,8 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
 
   if (central_login) {
     const available = Array.isArray(social_logins) && social_logins.some(provider => provider?.name === 'maximus');
-    const canSignOutOfIdp = available && !offline && !logoutState && hasIdpLogoutEndpoint();
-    const centralActionLabel = t(logoutState ? 'floor_pin.finish_logout' : 'floor_pin.provider', { name: 'MAX\\MUS' });
+    const canSignOutOfIdp = available && !offline;
+    const centralActionLabel = t('floor_pin.provider', { name: 'MAX\\MUS' });
 
     if (paired && till_open && !passwordOnly) {
       return (
@@ -274,18 +246,17 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
                 </Button>
               )}
               {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-              {logoutState && <p role="status" className="text-sm text-amber-800">{t('floor_pin.finish_logout_notice')}</p>}
               {!available && !offline && <p role="status" className="text-sm text-gray-600">{t('floor_pin.provider_unavailable')}</p>}
               {!offline && (
                 <div className="flex flex-col items-center gap-2 pt-2">
                   <Button
                     type="button"
-                    variant={logoutState ? 'outline' : 'link'}
+                    variant="link"
                     size="sm"
                     disabled={busy || !available}
                     onClick={() => signInWithProvider('maximus')}
                   >
-                    {t(logoutState ? 'floor_pin.finish_logout' : 'floor_pin.manager_sso', { name: 'MAX\\MUS' })}
+                    {t('floor_pin.manager_sso', { name: 'MAX\\MUS' })}
                   </Button>
                   {canSignOutOfIdp && (
                     <Button type="button" variant="link" size="sm" className="text-xs text-gray-500" disabled={busy} onClick={signOutOfIdp}>
@@ -312,7 +283,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
             <p role="status">
               {!available
                 ? t('floor_pin.provider_unavailable')
-                : error || t(logoutState ? 'floor_pin.finish_logout_notice' : recoveryOwner ? 'floor_pin.owner_required' : 'floor_pin.central_till_closed_help')}
+                : error || t(recoveryOwner ? 'floor_pin.owner_required' : 'floor_pin.central_till_closed_help')}
             </p>
             <Button type="button" size="lg" className="min-h-12 w-full" disabled={busy || !available}
               onClick={() => signInWithProvider('maximus')}>
@@ -338,7 +309,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
           <p role="status">
             {!available
               ? t('floor_pin.provider_unavailable')
-              : error || t(logoutState ? 'floor_pin.finish_logout_notice' : recoveryOwner ? 'floor_pin.owner_required' : 'floor_pin.central_prompt')}
+              : error || t(recoveryOwner ? 'floor_pin.owner_required' : 'floor_pin.central_prompt')}
           </p>
           <Button type="button" size="lg" className="min-h-12 w-full" disabled={busy || !available}
             onClick={() => signInWithProvider('maximus')}>
@@ -362,7 +333,7 @@ export default function FloorPinPad({ offline = false, usernameOnly = false, rec
   const providers = !paired && !offline && social_logins.map(provider => (
     <Button key={provider.name} type="button" className="w-full" disabled={busy}
       onClick={() => signInWithProvider(provider.name)}>
-      {t(provider.name === 'maximus' && logoutState ? 'floor_pin.finish_logout' : 'floor_pin.provider', { name: provider.provider_name })}
+      {t('floor_pin.provider', { name: provider.provider_name })}
     </Button>
   ));
   return (

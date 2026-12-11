@@ -1,5 +1,6 @@
 import { centralLoginPolicy } from '../../../packages/core/src/login-policy';
 import { logout } from '../../../packages/core/src/logout.js';
+import { navigateToLogoutSeam } from '../../../packages/core/src/logout-seam';
 import { defineStore } from "pinia";
 import { useTableStore } from "./Table.js";
 import { useMenuStore } from "./Menu.js";
@@ -236,7 +237,7 @@ export const useAuthStore = defineStore("auth", {
       if (this.loggingOut) return;
       this.loggingOut = true;
       try {
-        await logout();
+        await logout({ navigate: false });
       } catch {
         this.loggingOut = false;
         this.alert.createAlert("Message", "Failed to logout. Please try again.", "OK");
@@ -244,8 +245,7 @@ export const useAuthStore = defineStore("auth", {
       }
       this.userAuth = false;
       disconnectQzPrinter();
-      await router.push("/login");
-      window.location.reload();
+      navigateToLogoutSeam();
     },
   },
 });

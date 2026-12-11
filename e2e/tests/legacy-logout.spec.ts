@@ -6,14 +6,22 @@ for (const role of ['URY Captain', 'URY Cashier']) {
   test(`${role} preserves foreign storage after logout refusal and retry`, async ({ page }) => {
     const root = new URL('../../ury/public/urypos/', import.meta.url);
     const html = (await readFile(new URL('index.html', root), 'utf8'))
-      .replace(/{{ brand_json [^}]+}}/, 'null').replace('{{ csrf_token }}', 'fixture-token');
+      .replace(/{{ brand_json [^}]+}}/, 'null')
+      .replace('{{ csrf_token }}', 'fixture-token')
+      .replace(/{{ central_login [^}]+}}/, 'false')
+      .replace(/{{ authenticated [^}]+}}/, 'true');
     let attempts = 0;
     await page.route('https://till.example.test/**', async route => {
       const path = new URL(route.request().url()).pathname;
       if (path.startsWith('/assets/ury/urypos/')) {
         return route.fulfill({ path: fileURLToPath(new URL(path.slice('/assets/ury/urypos/'.length), root)) });
       }
-      if (route.request().isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: html });
+      if (route.request().isNavigationRequest()) {
+        if (path === '/login') {
+          return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body>Login</body></html>' });
+        }
+        return route.fulfill({ contentType: 'text/html', body: html });
+      }
       if (path.endsWith('/logout')) {
         expect(route.request().method()).toBe('POST');
         expect(route.request().headers()['x-frappe-csrf-token']).toBe('fixture-token');
@@ -40,7 +48,8 @@ for (const role of ['URY Captain', 'URY Cashier']) {
     expect(await keys()).toEqual(['true', 'keep']);
     await page.getByRole('button', { name: 'OK', exact: true }).click();
     await logout.click();
-    await expect(page).toHaveURL(/\/urypos\/login$/);
+    await expect(page).toHaveURL(/\/login$/);
+    expect(new URL(page.url()).pathname).toBe('/login');
     expect(attempts).toBe(2);
     expect(await keys()).toEqual([null, 'keep']);
   });

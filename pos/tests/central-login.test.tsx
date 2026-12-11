@@ -37,7 +37,7 @@ it.each(['signed out', 'logout failed', 'passwordOnly', 'cancelled', 'boot flag'
     window.floor_pad = {
       central_login: mode !== 'boot flag', paired: false,
       social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
-      till_open: true, idp_logout_url: null, auth_method: 'pin',
+      till_open: true, auth_method: 'pin',
     };
     vi.stubGlobal('frappe', { boot: { central_login: mode === 'boot flag' } });
     if (mode === 'logout failed') {
@@ -49,7 +49,8 @@ it.each(['signed out', 'logout failed', 'passwordOnly', 'cancelled', 'boot flag'
       ? <FloorPinPad usernameOnly />
       : <AuthGuard><main>Workspace</main></AuthGuard>);
     const signIn = await screen.findByRole('button', { name: 'Sign in with MAX\\MUS' });
-    expect(screen.getAllByRole('button')).toEqual([signIn]);
+    const deviceSignOut = screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' });
+    expect(screen.getAllByRole('button')).toEqual([signIn, deviceSignOut]);
     expect(container.querySelectorAll('input, form')).toHaveLength(0);
     expect(container.querySelectorAll('p')).toHaveLength(1);
     expect(container).not.toHaveTextContent(/ask a POS manager|unpair this device|try PIN again/i);
@@ -63,7 +64,7 @@ it.each(['paired open', 'cold boot'])(
     window.floor_pad = {
       central_login: true, paired: true, till_open: true,
       social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
-      idp_logout_url: null, auth_method: 'pin',
+      auth_method: 'pin',
     };
     vi.stubGlobal('frappe', { boot: { central_login: true } });
     if (mode === 'cold boot') state.user = { name: 'last-cashier', roles: [] };
@@ -82,7 +83,6 @@ it('shows till-closed MAX\\MUS sign-in with Try PIN again and zero password inpu
   window.floor_pad = {
     central_login: true, paired: true, till_open: false,
     social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
-    idp_logout_url: null,
   };
   vi.stubGlobal('frappe', { boot: { central_login: true } });
   const { container } = render(<AuthGuard><main>Workspace</main></AuthGuard>);
@@ -99,7 +99,7 @@ it.each(['paired logout failed', 'paired passwordOnly'])(
     window.floor_pad = {
       central_login: true, paired: true, till_open: true,
       social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
-      idp_logout_url: null, auth_method: 'pin',
+      auth_method: 'pin',
     };
     vi.stubGlobal('frappe', { boot: { central_login: true } });
     if (mode === 'paired logout failed') {
@@ -119,7 +119,7 @@ it.each(['paired logout failed', 'paired passwordOnly'])(
 
 it.each([{ social_logins: [] }, { social_logins: [{ name: 'other', provider_name: 'Other' }] }, {}])(
   'disables central sign-in when the provider is unavailable (%j)', async ({ social_logins }) => {
-    window.floor_pad = { central_login: true, social_logins, paired: false, till_open: false, idp_logout_url: null };
+    window.floor_pad = { central_login: true, social_logins, paired: false, till_open: false };
     const { container } = render(<FloorPinPad />);
     const button = screen.getByRole('button', { name: 'Sign in with MAX\\MUS' });
     expect(button).toBeDisabled();

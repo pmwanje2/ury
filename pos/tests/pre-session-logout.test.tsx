@@ -103,7 +103,7 @@ function button(label: string): HTMLButtonElement {
 async function logout() {
   await act(async () => button('Logout').click());
   expect(request).toHaveBeenCalledTimes(1);
-  expect(location.href).toBe('/pos');
+  expect(location.replace).toHaveBeenCalledWith('/login?redirect-to=/pos&signed-out=1');
 }
 
 describe('pre-session logout', () => {
@@ -172,7 +172,7 @@ describe('pre-session logout', () => {
     await act(async () => button('Logout').click());
     expect(request).toHaveBeenCalledTimes(2);
     expect(hasFloorLogoutFailureMarker()).toBe(false);
-    expect(location.href).toBe('/pos');
+    expect(location.replace).toHaveBeenCalledWith('/login?redirect-to=/pos&signed-out=1');
   });
 
   it('ignores double clicks and keeps storage until logout is confirmed', async () => {
@@ -190,7 +190,7 @@ describe('pre-session logout', () => {
     expect(hasFloorLogoutFailureMarker()).toBe(true);
     await act(async () => complete(new Response()));
     expect(hasFloorLogoutFailureMarker()).toBe(false);
-    expect(location.href).toBe('/pos');
+    expect(location.replace).toHaveBeenCalledWith('/login?redirect-to=/pos&signed-out=1');
   });
 
   it('preserves checked items and remarks when logout fails', async () => {

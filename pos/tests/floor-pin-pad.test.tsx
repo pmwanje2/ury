@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../src/i18n';
-import { pendingIdpLogout, startFloorSso, beginFloorLogin, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
+import { startFloorSso, beginFloorLogin, hasFloorSessionMarker, setFloorSessionMarker } from '../src/lib/floor-session';
 import { showToast } from '@ury/ui';
 import FloorPinPad from '../src/components/FloorPinPad';
 import AuthGuard from '../src/components/AuthGuard';
@@ -133,96 +133,22 @@ afterEach(async () => {
 });
 
 describe('paired floor tablet sign-in', () => {
-  it.each(['pending', 'different', 'matching'])('handles a %s MAX\\MUS logout return', async kind => {
+  it('starts MAX\\MUS sign-in directly without client-side IdP logout loops even if a legacy logout marker exists', async () => {
     const key = 'ury_floor_idp_logout_state';
-    const marker = JSON.stringify({ state: 'nonce', createdAt: Date.now() });
-    localStorage.setItem(key, marker);
-    const endpoint = 'https://id.test/logout?client_id=pos';
-    const pad = { paired: false, till_open: false, idp_logout_url: endpoint,
-      social_logins: [{ name: 'maximus', provider_name: 'Staff ID' }] };
+    localStorage.setItem(key, JSON.stringify({ state: 'legacy-nonce', createdAt: Date.now() }));
+    const pad = {
+      paired: false,
+      till_open: false,
+      social_logins: [{ name: 'maximus', provider_name: 'Staff ID' }],
+    };
     setFloorPad(pad);
-    history.replaceState(null, '', '/pos?keep=1' + (kind === 'pending' ? '' : '&state=' + (kind === 'matching' ? 'nonce' : 'other')));
+    const authUrl = 'https://id.test/auth?state=fresh';
+    boundary.callPost.mockResolvedValueOnce({ message: { auth_url: authUrl, previous_session: 'current' } });
     await render();
-    if (kind === 'matching') {
-      expect(localStorage.getItem(key)).toBeNull();
-      expect(location.search).toBe('?keep=1');
-      expect(digit('Sign in with Staff ID')).toBeTruthy();
-    } else {
-      await act(async () => digit('Finish signing out of Staff ID').click());
-      expect(boundary.callPost).not.toHaveBeenCalled();
-      expect(replace).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=nonce');
-      expect(localStorage.getItem(key)).toBeNull();
-    }
-  });
-
-  it.each(['expired', 'malformed'])('discards a %s logout marker', kind => {
-    const key = 'ury_floor_idp_logout_state';
-    const pad = { paired: false, till_open: false, idp_logout_url: 'https://id.test/logout' };
-    setFloorPad(pad);
-    localStorage.setItem(key, kind === 'expired'
-      ? JSON.stringify({ state: 'nonce', createdAt: Date.now() - 28_800_000 }) : 'legacy');
-    expect(pendingIdpLogout()).toBeNull();
-    expect(localStorage.getItem(key)).toBeNull();
-  });
-
-  it('expires the finish-logout button on an idle pad at the original deadline', async () => {
-    vi.useFakeTimers();
-    try {
-      const key = 'ury_floor_idp_logout_state';
-      const pad = { paired: false, till_open: false, idp_logout_url: 'https://id.test/logout',
-        social_logins: [{ name: 'maximus', provider_name: 'Staff ID' }] };
-      setFloorPad(pad);
-      localStorage.setItem(key, JSON.stringify({ state: 'idle', createdAt: Date.now() - 28_799_000 }));
-      await render();
-      await act(async () => vi.advanceTimersByTime(999));
-      expect(digit('Finish signing out of Staff ID')).toBeTruthy();
-      await act(async () => vi.advanceTimersByTime(1));
-      expect(digit('Sign in with Staff ID')).toBeTruthy();
-      expect(localStorage.getItem(key)).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it.each([null, 'https://192.0.2.999/logout', 'https://id.example:6000/logout',
-    'https://id.example:0/logout', 'https://id.example:6679/logout', 'http://id.example/logout'])('resumes sign-in with unusable endpoint %s', async endpoint => {
-    const pad = { paired: false, till_open: false, idp_logout_url: endpoint };
-    setFloorPad(pad);
-    const key = 'ury_floor_idp_logout_state';
-    localStorage.setItem(key, JSON.stringify({ state: 'nonce', createdAt: Date.now() }));
-    const auth = 'https://id.test/auth?state=fresh';
-    boundary.callPost.mockResolvedValue({ message: { auth_url: auth, previous_session: 'current' } });
-    await startFloorSso('maximus');
-    expect(localStorage.getItem(key)).toBeNull();
-    expect(replace).toHaveBeenCalledWith(auth);
-  });
-
-  it.each(['', ':443', ':8443'])('retries logout on an allowed HTTPS authority id.example%s', async port => {
-    const endpoint = 'https://id.example' + port + '/logout';
-    const pad = { paired: false, till_open: false, idp_logout_url: endpoint };
-    setFloorPad(pad);
-    const key = 'ury_floor_idp_logout_state';
-    const marker = JSON.stringify({ state: 'nonce', createdAt: Date.now() });
-    localStorage.setItem(key, marker);
-    await startFloorSso('maximus');
-    expect(replace).toHaveBeenCalledExactlyOnceWith(new URL(endpoint).href + '?state=nonce');
-    expect(localStorage.getItem(key)).toBeNull();
-    expect(boundary.callPost).not.toHaveBeenCalled();
-  });
-
-  it('restores the sign-in button after a cleared logout marker and a failed sign-in', async () => {
-    const key = 'ury_floor_idp_logout_state';
-    localStorage.setItem(key, JSON.stringify({ state: 'nonce', createdAt: Date.now() }));
-    const pad = { paired: false, till_open: false, idp_logout_url: 'https://192.0.2.999/logout',
-      social_logins: [{ name: 'maximus', provider_name: 'Staff ID' }] };
-    setFloorPad(pad);
-    boundary.callPost.mockRejectedValueOnce(new Error('Sign-in unavailable'));
-    await render();
-    await act(async () => digit('Finish signing out of Staff ID').click());
-    expect(localStorage.getItem(key)).toBeNull();
-    expect(container.textContent).toContain('Sign-in unavailable');
-    expect(digit('Sign in with Staff ID').disabled).toBe(false);
-    expect(replace).not.toHaveBeenCalled();
+    expect(digit('Sign in with Staff ID')).toBeTruthy();
+    await act(async () => digit('Sign in with Staff ID').click());
+    expect(boundary.callPost).toHaveBeenCalledWith('ury.www.pos.start_floor_sso', { provider: 'maximus' });
+    expect(replace).toHaveBeenCalledExactlyOnceWith(authUrl);
   });
 
   it.each([null, 'owner@example.test'])('offers workstation SSO above the password form and binds the queued owner (%s)', async owner => {
@@ -288,6 +214,8 @@ describe('paired floor tablet sign-in', () => {
       expect(() => sdkFloorRequestUser(endpoint, { expected_user: 'manager' })).toThrow();
       expect(sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso')).toBeUndefined();
       expect(() => sdkFloorRequestUser('/api/method/ury.www.pos.start_floor_sso_extra')).toThrow();
+      expect(sdkFloorRequestUser('/api/method/ury.www.pos.start_device_idp_logout')).toBeUndefined();
+      expect(() => sdkFloorRequestUser('/api/method/ury.www.pos.start_device_idp_logout_extra')).toThrow();
     } finally { disposeFloorRequests(); }
   });
 

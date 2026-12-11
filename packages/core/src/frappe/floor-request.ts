@@ -32,6 +32,7 @@ export function sdkFloorRequestUser(path: string | undefined, data?: { expected_
     path === '/api/method/login' || path === '/api/method/ury.ury_pos.floor_pin.sign_in'
     || (path === '/api/method/ury.ury_pos.floor_pin.unpair_device' && data?.expected_user === 'Guest')
     || path === '/api/method/ury.www.pos.start_floor_sso'
+    || path === '/api/method/ury.www.pos.start_device_idp_logout'
     || path === '/api/method/frappe.auth.get_logged_user'
   )) return; // The locked sign-in form must be able to establish and verify a replacement session.
   return floorRequestUser();

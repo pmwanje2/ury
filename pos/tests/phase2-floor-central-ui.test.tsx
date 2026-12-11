@@ -11,13 +11,11 @@ import ar from '../src/i18n/locales/ar.json';
 import {
   beginFloorLogin,
   confirmVerifiedLogin,
-  finishIdpLogoutReturn,
   floorSignOut,
   hasFloorLogoutFailureMarker,
   hasFloorSessionMarker,
   isStaySignedIn,
   logoutWithFloorMarker,
-  pendingIdpLogout,
   setFloorSessionMarker,
   startFloorSso,
   useFloorIdle,
@@ -101,7 +99,7 @@ let assignMock: ReturnType<typeof vi.fn>;
 function setPad(pad: Partial<FloorPadContext> & { paired: boolean; till_open: boolean }) {
   Object.defineProperty(window, 'floor_pad', {
     configurable: true,
-    value: { idp_logout_url: null, ...pad },
+    value: { ...pad },
   });
 }
 
@@ -499,7 +497,7 @@ describe('URY-2: useFloorIdle on paired devices under Phase 2 (P1-3)', () => {
       for (let i = 0; i < 30; i++) await vi.advanceTimersByTimeAsync(0);
     });
     expect(coreMocks.logout).toHaveBeenCalledOnce();
-    expect(replaceMock).toHaveBeenCalledWith('/pos');
+    expect(replaceMock).toHaveBeenCalledWith('/login?redirect-to=/pos&signed-out=1');
   });
 
   it('does NOT arm idle lock for an unpaired central cashier workstation with a stay-signed-in role', async () => {
@@ -614,156 +612,109 @@ describe('URY-2: useFloorIdle on paired devices under Phase 2 (P1-3)', () => {
       for (let i = 0; i < 30; i++) await vi.advanceTimersByTimeAsync(0);
     });
     expect(coreMocks.logout).toHaveBeenCalledOnce();
-    expect(replaceMock).toHaveBeenCalledWith('/pos');
+    expect(replaceMock).toHaveBeenCalledWith('/login?redirect-to=/pos&signed-out=1');
   });
 });
 
-describe('URY-2: One-shot pendingIdpLogout and central recovery affordance (P1-6, P3-1)', () => {
+describe('URY-4: Unified /login RP-logout seam and walk-away recovery (P1-2, P1-6, P3-2)', () => {
   const LOGOUT_KEY = 'ury_floor_idp_logout_state';
-  const ENDPOINT = 'https://auth.example.test/realms/maximus/protocol/openid-connect/logout?client_id=tenant-web';
 
-  it('clears pendingIdpLogout BEFORE navigating to Keycloak so a failed redirect does not loop', async () => {
+  it('ignores any legacy pendingIdpLogout marker and proceeds directly to start_floor_sso (no P1-6 loop)', async () => {
     setPad({
       central_login: true,
       paired: false,
       till_open: false,
-      idp_logout_url: ENDPOINT,
       social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
     });
-    localStorage.setItem(LOGOUT_KEY, JSON.stringify({ state: 'nonce-1', createdAt: Date.now() }));
-
-    let markerDuringReplace: string | null = 'not-checked';
-    replaceMock.mockImplementationOnce(() => {
-      markerDuringReplace = localStorage.getItem(LOGOUT_KEY);
-    });
-
-    await startFloorSso('maximus');
-    expect(replaceMock).toHaveBeenCalledExactlyOnceWith(`${ENDPOINT}&state=nonce-1`);
-    expect(markerDuringReplace).toBeNull();
-    expect(pendingIdpLogout()).toBeNull();
-    expect(coreMocks.callPost).not.toHaveBeenCalled();
-
-    // Subsequent sign-in attempt goes straight to SSO instead of looping on logout.
+    localStorage.setItem(LOGOUT_KEY, JSON.stringify({ state: 'legacy-nonce', createdAt: Date.now() }));
     coreMocks.callPost.mockResolvedValueOnce({
       message: { auth_url: 'https://auth.example.test/authorize?state=fresh', previous_session: 'current' },
     });
+
     await startFloorSso('maximus');
     expect(coreMocks.callPost).toHaveBeenCalledWith('ury.www.pos.start_floor_sso', { provider: 'maximus' });
     expect(assignMock).toHaveBeenCalledWith('https://auth.example.test/authorize?state=fresh');
-  });
-
-  it('shows ONE clear cause-and-next-step error and exits the loop when Keycloak returns without ?state= (Invalid redirect uri)', async () => {
-    setPad({
-      central_login: true,
-      paired: false,
-      till_open: false,
-      idp_logout_url: ENDPOINT,
-      social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
-    });
-    localStorage.setItem(LOGOUT_KEY, JSON.stringify({ state: 'nonce-loop', createdAt: Date.now() }));
-
-    // 1. User returns to /pos with pending marker -> central mode shows Finish signing out + notice.
-    const firstVisit = render(<FloorPinPad guestSignIn />);
-    expect(screen.getByRole('button', { name: 'Finish signing out of MAX\\MUS' })).toBeEnabled();
-    expect(firstVisit.container).toHaveTextContent(/sign-out did not finish/i);
-
-    // 2. User taps Finish signing out -> marker cleared before navigating to Keycloak.
-    fireEvent.click(screen.getByRole('button', { name: 'Finish signing out of MAX\\MUS' }));
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith(`${ENDPOINT}&state=nonce-loop`));
-    expect(localStorage.getItem(LOGOUT_KEY)).toBeNull();
-    firstVisit.unmount();
-
-    // 3. Keycloak returned "Invalid redirect uri" and user navigates back to /pos without ?state=.
-    const returnVisit = render(<FloorPinPad guestSignIn />);
-    expect(returnVisit.container).toHaveTextContent(/could not finish signing out of MAX\\MUS/i);
-    // Button is now Sign in with MAX\MUS (no loop!), and explicit device sign-out link remains reachable.
-    const signInBtn = screen.getByRole('button', { name: 'Sign in with MAX\\MUS' });
-    expect(screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' })).toBeEnabled();
-
-    // 4. Clicking Sign in proceeds directly to SSO (no loop).
-    coreMocks.callPost.mockResolvedValueOnce({
-      message: { auth_url: 'https://auth.example.test/authorize?state=ok', previous_session: 'current' },
-    });
-    fireEvent.click(signInBtn);
-    await waitFor(() => expect(assignMock).toHaveBeenCalledWith('https://auth.example.test/authorize?state=ok'));
-    returnVisit.unmount();
-
-    // 5. Next reload does not keep showing the one-shot error forever.
-    const cleanVisit = render(<FloorPinPad guestSignIn />);
-    expect(cleanVisit.container).not.toHaveTextContent(/could not finish signing out of MAX\\MUS/i);
-  });
-
-  it('clears the attempted logout cleanly with no error when Keycloak returns with matching ?state=', async () => {
-    setPad({
-      central_login: true,
-      paired: false,
-      till_open: false,
-      idp_logout_url: ENDPOINT,
-      social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
-    });
-    localStorage.setItem(LOGOUT_KEY, JSON.stringify({ state: 'nonce-ok', createdAt: Date.now() }));
-    await startFloorSso('maximus');
-    expect(localStorage.getItem(LOGOUT_KEY)).toBeNull();
-
-    history.replaceState(null, '', '/pos?state=nonce-ok&keep=1');
-    const view = render(<FloorPinPad guestSignIn />);
-    expect(location.search).toBe('?keep=1');
-    expect(view.container).not.toHaveTextContent(/could not finish signing out/i);
-    expect(screen.getByRole('button', { name: 'Sign in with MAX\\MUS' })).toBeEnabled();
-    expect(finishIdpLogoutReturn()).toBe('none');
-  });
-
-  it('shows clear error and clears marker when window.location.replace throws during pending logout', async () => {
-    setPad({
-      central_login: true,
-      paired: false,
-      till_open: false,
-      idp_logout_url: ENDPOINT,
-      social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
-    });
-    localStorage.setItem(LOGOUT_KEY, JSON.stringify({ state: 'nonce-throw', createdAt: Date.now() }));
-    replaceMock.mockImplementationOnce(() => { throw new Error('Navigation blocked'); });
-
-    const view = render(<FloorPinPad guestSignIn />);
-    fireEvent.click(screen.getByRole('button', { name: 'Finish signing out of MAX\\MUS' }));
-    await waitFor(() => {
-      expect(view.container).toHaveTextContent(/could not finish signing out of MAX\\MUS/i);
-    });
-    expect(localStorage.getItem(LOGOUT_KEY)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Sign in with MAX\\MUS' })).toBeEnabled();
+    expect(replaceMock).not.toHaveBeenCalled();
   });
 
   it.each([
     ['unpaired central', false, false],
     ['paired closed central', true, false],
     ['paired open central', true, true],
-  ] as const)('exposes Finish signing out and Sign out of MAX\\MUS on this device in %s mode', async (_label, paired, tillOpen) => {
-    setPad({
-      central_login: true,
-      paired,
-      till_open: tillOpen,
-      idp_logout_url: ENDPOINT,
-      social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
-    });
+  ] as const)(
+    'posts ury.www.pos.start_device_idp_logout and navigates to the validated https:// IdP logout URL in %s mode',
+    async (_label, paired, tillOpen) => {
+      const idpLogoutUrl =
+        'https://auth.example.test/realms/maximus/protocol/openid-connect/logout?client_id=pos-client&post_logout_redirect_uri=https%3A%2F%2Fpos.example.test%2Fpos';
+      setPad({
+        central_login: true,
+        paired,
+        till_open: tillOpen,
+        social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
+      });
+      coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: idpLogoutUrl } });
 
-    // Without pending marker: "Sign out of MAX\MUS on this device" is reachable and performs one-shot logout.
-    const view = render(<FloorPinPad guestSignIn />);
-    const deviceSignOut = screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' });
-    expect(deviceSignOut).toBeEnabled();
-    fireEvent.click(deviceSignOut);
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledOnce());
-    const targetUrl = new URL(replaceMock.mock.calls[0][0] as string);
-    expect(targetUrl.origin + targetUrl.pathname).toBe('https://auth.example.test/realms/maximus/protocol/openid-connect/logout');
-    expect(targetUrl.searchParams.get('state')).toMatch(/^[a-f0-9-]{36}$/i);
-    expect(localStorage.getItem(LOGOUT_KEY)).toBeNull();
-    view.unmount();
+      const view = render(<FloorPinPad guestSignIn />);
+      const deviceSignOut = screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' });
+      expect(deviceSignOut).toBeEnabled();
+      fireEvent.click(deviceSignOut);
+      await waitFor(() => {
+        expect(coreMocks.callPost).toHaveBeenCalledExactlyOnceWith('ury.www.pos.start_device_idp_logout');
+        expect(assignMock).toHaveBeenCalledExactlyOnceWith(idpLogoutUrl);
+      });
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(localStorage.getItem(LOGOUT_KEY)).toBeNull();
+      view.unmount();
+    },
+  );
 
-    // With pending marker: "Finish signing out of MAX\MUS" is shown in central mode too.
-    sessionStorage.clear();
-    localStorage.setItem(LOGOUT_KEY, JSON.stringify({ state: 'nonce-central', createdAt: Date.now() }));
-    render(<FloorPinPad guestSignIn />);
-    expect(screen.getByRole('button', { name: 'Finish signing out of MAX\\MUS' })).toBeEnabled();
-  });
+  it.each([
+    ['POST fails', () => coreMocks.callPost.mockRejectedValueOnce(new Error('Provider error'))],
+    ['logout_url is null', () => coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: null } })],
+    ['logout_url is non-https', () => coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: 'http://auth.example.test/logout' } })],
+    ['navigation throws', () => {
+      coreMocks.callPost.mockResolvedValueOnce({ message: { logout_url: 'https://auth.example.test/realms/maximus/protocol/openid-connect/logout?client_id=pos' } });
+      assignMock.mockImplementationOnce(() => { throw new Error('Navigation blocked'); });
+    }],
+  ] as const)(
+    'shows clear inline error without bouncing when walk-away device sign-out hits %s and keeps Sign in enabled',
+    async (_label, arrange) => {
+      setPad({
+        central_login: true,
+        paired: false,
+        till_open: false,
+        social_logins: [{ name: 'maximus', provider_name: 'MAX\\MUS' }],
+      });
+      arrange();
+
+      const view = render(<FloorPinPad guestSignIn />);
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out of MAX\\MUS on this device' }));
+      await waitFor(() => {
+        expect(view.container).toHaveTextContent(/could not finish signing out of MAX\\MUS/i);
+      });
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Sign in with MAX\\MUS' })).toBeEnabled();
+      view.unmount();
+    },
+  );
+
+  it.each([
+    ['offline', true, [{ name: 'maximus', provider_name: 'MAX\\MUS' }]],
+    ['provider unavailable', false, []],
+  ] as const)(
+    'hides "Sign out of MAX\\MUS on this device" when %s',
+    (_label, offline, socialLogins) => {
+      setPad({
+        central_login: true,
+        paired: false,
+        till_open: false,
+        social_logins: [...socialLogins],
+      });
+
+      render(<FloorPinPad guestSignIn offline={offline} />);
+      expect(screen.queryByRole('button', { name: 'Sign out of MAX\\MUS on this device' })).toBeNull();
+    },
+  );
 });
 
 describe('URY-2: i18n parity for new floor_pin keys across all POS locales', () => {

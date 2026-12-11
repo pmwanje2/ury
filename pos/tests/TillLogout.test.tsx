@@ -14,50 +14,42 @@ afterEach(() => {
 });
 
 it.each([
-  ['social_unverified', 'maximus'], ['social_unverified', 'google'],
-  ['pin', undefined], [undefined, undefined],
-  ['cookie', 'maximus'],
-])('signs the till out for method %s and provider %s', async (method, provider) => {
-  const endpoint = 'https://id.test/logout?client_id=pos';
-  const location = { href: '/starting', replace: vi.fn() };
-  const cookie = vi.spyOn(document, 'cookie', 'set');
-  if (method === 'cookie') vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('quota'); });
-  const floorPad = { auth_method: method === 'cookie' ? 'social_unverified' : method,
-    social_provider: provider, idp_logout_url: endpoint };
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', new Proxy(window, { get(target, key) {
-    if (key === 'location') return location;
-    if (key === 'floor_pad') return floorPad;
-    return Reflect.get(target, key, target);
-  } }));
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<TillLogout />));
-    const started = Date.now();
-    await act(async () => container.querySelector('button')!.click());
-    expect(clearCashierStorage).toHaveBeenCalledWith(true, 'cashier');
-    const raw = localStorage.getItem('ury_floor_idp_logout_state');
-    if (provider === 'maximus') {
-      const url = new URL(location.replace.mock.calls[0][0]);
-      const state = url.searchParams.get('state');
-      expect(state).toMatch(/^[a-f0-9-]{36}$/i);
-      expect(url.href).toBe(endpoint + '&state=' + state);
-      if (method === 'cookie') {
-        expect(cookie).toHaveBeenCalledWith(expect.stringMatching(/Max-Age=28800;/i));
-      } else {
-        const marker = JSON.parse(raw!);
-        expect(marker.state).toBe(state);
-        expect(marker.createdAt).toBeGreaterThanOrEqual(started);
-        expect(marker.createdAt).toBeLessThanOrEqual(Date.now());
-      }
-    } else {
-      expect(location.href).toBe('/pos');
-      expect(location.replace).not.toHaveBeenCalled();
-      expect(raw).toBeNull();
+  ['social_unverified', 'maximus', '/login?redirect-to=/pos&signed-out=1'],
+  ['floor_sso', 'maximus', '/login?redirect-to=/pos&signed-out=1'],
+  ['social_unverified', 'google', '/login?redirect-to=/pos&signed-out=1'],
+  [undefined, undefined, '/login?redirect-to=/pos&signed-out=1'],
+  ['pin', undefined, '/pos'],
+] as const)(
+  'routes till logout for auth_method=%s provider=%s to %s without direct IdP URL or logout markers',
+  async (method, provider, expectedDestination) => {
+    const location = { href: '/starting', replace: vi.fn() };
+    const cookie = vi.spyOn(document, 'cookie', 'set');
+    const floorPad = {
+      paired: method === 'pin' || method === 'floor_sso',
+      till_open: true,
+      ...(method ? { auth_method: method } : {}),
+      ...(provider ? { social_provider: provider } : {}),
+    };
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', new Proxy(window, {
+      get(target, key) {
+        if (key === 'location') return location;
+        if (key === 'floor_pad') return floorPad;
+        return Reflect.get(target, key, target);
+      },
+    }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<TillLogout />));
+      await act(async () => container.querySelector('button')!.click());
+      expect(clearCashierStorage).toHaveBeenCalledWith(true, 'cashier');
+      expect(location.replace).toHaveBeenCalledExactlyOnceWith(expectedDestination);
+      expect(location.href).toBe('/starting');
+      expect(localStorage.getItem('ury_floor_idp_logout_state')).toBeNull();
       expect(cookie).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
     }
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
+  },
+);

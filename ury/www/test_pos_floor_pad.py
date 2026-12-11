@@ -72,7 +72,7 @@ class TestPosFloorPad(unittest.TestCase):
                 self.assertEqual(fw.db.get_value.call_args.args[:2], ("Social Login Key",
                     {"name": provider, "enable_social_login": 1}))
 
-    def test_configured_client_is_shared_by_frappe_authorization_and_logout(self):
+    def test_configured_client_is_used_by_frappe_authorization_and_floor_pin_omits_idp_logout_url(self):
         import inspect
         from urllib.parse import parse_qs, urlsplit
         from frappe.utils import oauth
@@ -82,8 +82,7 @@ class TestPosFloorPad(unittest.TestCase):
         fw = MagicMock()
         fw.sessions.get_csrf_token.return_value = "csrf"
         fw.conf = {"maximus_login": {"client_id": "site-client", "client_secret": "fixture"}}
-        fw.db.get_value.side_effect = lambda dt, filters, fields: (
-            ("https://id.test", "row-client") if fields[0] == "base_url" else ("Custom", "row-client"))
+        fw.db.get_value.side_effect = lambda dt, filters, fields: ("Custom", "row-client")
         providers = {"maximus": {"flow_params": {"name": "maximus", "authorize_url": "https://id.test/auth"}}}
         with (
             patch("ury.login_policy.frappe", fw), patch.object(oauth, "frappe", fw), patch.object(pos, "frappe", fw),
@@ -93,9 +92,8 @@ class TestPosFloorPad(unittest.TestCase):
             patch.object(oauth, "create_oauth_state", return_value="nonce"),
         ):
             auth = inspect.unwrap(pos.start_floor_sso)("maximus")["auth_url"]
-            logout = floor_pin._idp_logout_url()
-            for url in (auth, logout):
-                self.assertEqual(parse_qs(urlsplit(url).query)["client_id"], ["site-client"])
+            self.assertEqual(parse_qs(urlsplit(auth).query)["client_id"], ["site-client"])
+            self.assertFalse(hasattr(floor_pin, "_idp_logout_url"))
 
     def test_paired_start_refuses_before_minting_provider_state(self):
         import inspect

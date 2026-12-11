@@ -434,7 +434,17 @@
     "logging_in": "Connexion en cours...",
     "sign_in": "Connexion",
     "signing_in": "Connexion en cours...",
-    "error_empty": "Veuillez saisir votre identifiant et votre mot de passe."
+    "error_empty": "Veuillez saisir votre identifiant et votre mot de passe.",
+    "provider": "Se connecter avec {{name}}",
+    "central_prompt": "Utilisez votre compte professionnel pour continuer.",
+    "provider_unavailable": "La connexion avec MAX\\MUS est indisponible.",
+    "policy_unavailable": "Les paramètres de connexion sont indisponibles.",
+    "retry": "Réessayer",
+    "local_password": "Ou se connecter avec le mot de passe local",
+    "sso_failed": "Impossible de lancer la connexion. Rechargez la page et réessayez.",
+    "sign_out_idp": "Déconnecter {{name}} sur cet appareil",
+    "idp_logout_failed": "Impossible de terminer la déconnexion sur cet appareil. Veuillez réessayer.",
+    "logout_failed": "Impossible de vous déconnecter. Veuillez réessayer."
   }
 }
 

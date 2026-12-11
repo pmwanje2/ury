@@ -1,5 +1,9 @@
 export { createFrappeClient, call, db, auth } from './frappe/client';
 export { getLoggedUser, readLoggedUser, isLinkDown, getUserRoles, logout, login } from './frappe/auth';
+export type { LogoutOptions } from './frappe/auth';
+export { centralLoginPolicy } from './login-policy';
+export { loginReturnTarget } from './login-return';
+export { PLATFORM_LOGOUT_PATH, POS_LOGOUT_SEAM_PATH, platformLogoutUrl, navigateToLogoutSeam } from './logout-seam';
 export { AI_SETTINGS_READER_ROLES, canReadAiSettings, isUserRestrictedFromTableOrders, shouldMaskAmounts, canCaptainTransfer, derivePOSCapabilities } from './frappe/roles';
 export { parseFrappeError, parseFrappeServerMessages } from './frappe/errors';
 export { watchIdle } from './idle';

@@ -11,6 +11,7 @@ import {
   UserPickerDialog,
 } from '@ury/ui'
 import { useRootStore } from '../store/root-store'
+import { t } from '../i18n'
 import { useCaptainContext } from '../hooks/useCaptainContext'
 import { useServeStore } from '../store/serve-store'
 import {
@@ -683,8 +684,12 @@ export default function TablesPage() {
         onConfirm={async () => {
           setIsLoggingOut(true)
           try {
-            await logoutUser()
-            setLogoutConfirmOpen(false)
+            const ok = await logoutUser()
+            if (ok) {
+              setLogoutConfirmOpen(false)
+            } else {
+              showToast.error(t('login.logout_failed'))
+            }
           } finally {
             setIsLoggingOut(false)
           }

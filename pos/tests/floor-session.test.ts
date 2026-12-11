@@ -15,12 +15,14 @@ vi.mock('../src/offline/outbox', async (original) => ({
 const boundary = vi.hoisted(() => ({
   logout: vi.fn(),
   disconnectQzPrinter: vi.fn(),
+  callPost: vi.fn(),
 }));
 
 vi.mock('@ury/core', () => ({
   getSessionUser: () => 'waiter@example.test',
   logout: boundary.logout,
   disconnectQzPrinter: boundary.disconnectQzPrinter,
+  call: { post: boundary.callPost },
   watchIdle: () => () => {},
 }));
 
@@ -28,6 +30,7 @@ type FloorSession = {
   floorSignOut: () => Promise<string>;
   isStaySignedIn: (user: { roles: string[] }, profile: unknown) => boolean;
   isFloorPadActive: () => boolean;
+  startDeviceIdpLogout: () => Promise<boolean>;
 };
 
 async function floorSession(): Promise<FloorSession> {
@@ -38,20 +41,23 @@ async function floorSession(): Promise<FloorSession> {
 }
 
 let replacement: ReturnType<typeof vi.fn>;
+let assignment: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.stubGlobal('navigator', { onLine: true, locks: testLocks() });
   vi.clearAllMocks();
+  boundary.callPost.mockReset();
   localStorage.clear();
   sessionStorage.clear();
   setFloorSessionMarker('waiter@example.test', false);
   localStorage.setItem('ury_language', 'fr');
   sessionStorage.setItem('posProfile', '{"name":"POS-1"}');
   replacement = vi.fn();
+  assignment = vi.fn();
   const browserWindow = window;
   vi.stubGlobal('window', new Proxy(browserWindow, {
     get(target, key) {
-      if (key === 'location') return { replace: replacement };
+      if (key === 'location') return { replace: replacement, assign: assignment };
       return Reflect.get(target, key, target);
     },
   }));
@@ -92,6 +98,7 @@ it('treats a logout that resolves false as failed and sets the failed-logout mar
 });
 
 it('clears a stale failed-logout marker when logout succeeds', async () => {
+  Object.defineProperty(window, 'floor_pad', { configurable: true, value: { paired: true, till_open: true, auth_method: 'pin' } });
   boundary.logout.mockResolvedValue(undefined);
   localStorage.setItem('ury_floor_logout_failed', 'waiter@example.test');
   const { floorSignOut } = await floorSession();
@@ -125,6 +132,7 @@ it('is active only when the tablet is paired and its till is open', async () => 
 });
 
 it('disconnects the printer and leaves the floor even when stored markers cannot be removed', async () => {
+  Object.defineProperty(window, 'floor_pad', { configurable: true, value: { paired: true, till_open: true, auth_method: 'pin' } });
   boundary.logout.mockResolvedValue(true);
   const { floorSignOut } = await floorSession();
   const blocked = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
@@ -164,37 +172,64 @@ it('retains confirmation on reload and rejects a copy inherited from the opener'
 });
 
 it.each([
-  ['floor_sso', ''], ['floor_sso', ':443'], ['floor_sso', ':8443'],
-  ['social_unverified', ''], ['pin', ''],
-])('ends %s at the correct provider with HTTPS port %s', async (method, port) => {
-  const endpoint = 'https://id.test' + port + '/logout?client_id=pos';
-  Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
-    auth_method: method, social_provider: 'maximus', idp_logout_url: endpoint, paired: false, till_open: false,
-  } });
-  boundary.logout.mockResolvedValue(true);
-  await (await floorSession()).floorSignOut();
-  expect(boundary.logout).toHaveBeenCalledBefore(replacement);
-  const state = localStorage.getItem('ury_floor_idp_logout_state');
-  if (method === 'pin') {
-    expect(state).toBeNull();
-    expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
-  } else {
-    const marker = JSON.parse(state!);
-    expect(marker.createdAt).toEqual(expect.any(Number));
-    expect(marker.state).toMatch(/^[a-f0-9-]{36}$/i);
-    expect(replacement).toHaveBeenCalledExactlyOnceWith(new URL(endpoint).href + '&state=' + marker.state);
-  }
-});
-
-it.each(['https://192.0.2.999/logout', 'https://id.example:6000/logout',
-    'https://id.example:0/logout', 'https://id.example:6679/logout', 'http://id.example/logout'])(
-  'finishes logout locally with an unusable Maximus endpoint %s', async endpoint => {
-    Object.defineProperty(window, 'floor_pad', { configurable: true, value: {
-      auth_method: 'floor_sso', social_provider: 'maximus', idp_logout_url: endpoint,
-    } });
+  ['floor_sso', 'maximus', '/login?redirect-to=/pos&signed-out=1'],
+  ['social_unverified', 'maximus', '/login?redirect-to=/pos&signed-out=1'],
+  [undefined, undefined, '/login?redirect-to=/pos&signed-out=1'],
+  ['pin', undefined, '/pos'],
+] as const)(
+  'routes %s floorSignOut to %s after server logout without client IdP URL construction',
+  async (method, provider, expectedDestination) => {
+    Object.defineProperty(window, 'floor_pad', {
+      configurable: true,
+      value: {
+        paired: method === 'pin' || method === 'floor_sso',
+        till_open: true,
+        ...(method ? { auth_method: method } : {}),
+        ...(provider ? { social_provider: provider } : {}),
+      },
+    });
     boundary.logout.mockResolvedValue(true);
     await expect((await floorSession()).floorSignOut()).resolves.toBe('signed_out');
-    expect(replacement).toHaveBeenCalledExactlyOnceWith('/pos');
+    expect(boundary.logout).toHaveBeenCalledBefore(replacement);
+    expect(replacement).toHaveBeenCalledExactlyOnceWith(expectedDestination);
     expect(localStorage.getItem('ury_floor_idp_logout_state')).toBeNull();
+  },
+);
+
+it('removes client-side IdP logout URL builder exports from floor-session', async () => {
+  const mod = await floorSession() as Record<string, unknown>;
+  expect(mod.startIdpLogout).toBeUndefined();
+  expect(mod.pendingIdpLogout).toBeUndefined();
+  expect(mod.finishIdpLogoutReturn).toBeUndefined();
+  expect(mod.hasIdpLogoutEndpoint).toBeUndefined();
+});
+
+it('posts ury.www.pos.start_device_idp_logout and assigns the validated https:// IdP logout URL', async () => {
+  const idpLogoutUrl = 'https://auth.example.test/realms/maximus/protocol/openid-connect/logout?client_id=pos&post_logout_redirect_uri=https%3A%2F%2Fpos.example.test%2Fpos';
+  boundary.callPost.mockResolvedValueOnce({ message: { logout_url: idpLogoutUrl } });
+  const { startDeviceIdpLogout } = await floorSession();
+
+  await expect(startDeviceIdpLogout()).resolves.toBe(true);
+  expect(boundary.callPost).toHaveBeenCalledExactlyOnceWith('ury.www.pos.start_device_idp_logout');
+  expect(assignment).toHaveBeenCalledExactlyOnceWith(idpLogoutUrl);
+  expect(replacement).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['POST error', () => boundary.callPost.mockRejectedValueOnce(new Error('Network down'))],
+  ['null logout_url', () => boundary.callPost.mockResolvedValueOnce({ message: { logout_url: null } })],
+  ['empty logout_url', () => boundary.callPost.mockResolvedValueOnce({ message: { logout_url: '' } })],
+  ['http logout_url', () => boundary.callPost.mockResolvedValueOnce({ message: { logout_url: 'http://auth.example.test/logout' } })],
+  ['relative path', () => boundary.callPost.mockResolvedValueOnce({ message: { logout_url: '/login?redirect-to=/pos&signed-out=1' } })],
+  ['javascript scheme', () => boundary.callPost.mockResolvedValueOnce({ message: { logout_url: 'javascript:alert(1)' } })],
+] as const)(
+  'fails closed without bouncing to /pos or /login when startDeviceIdpLogout gets %s',
+  async (_label, arrange) => {
+    arrange();
+    const { startDeviceIdpLogout } = await floorSession();
+
+    await expect(startDeviceIdpLogout()).resolves.toBe(false);
+    expect(assignment).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
   },
 );

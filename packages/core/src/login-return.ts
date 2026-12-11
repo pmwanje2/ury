@@ -1,5 +1,5 @@
 /** A return destination must be an absolute path inside this app, outside its login route. */
-export function loginReturnTarget(base: '/mosaic' | '/urypos', destination: unknown): string {
+export function loginReturnTarget(base: '/mosaic' | '/urypos' | '/ury/serve', destination: unknown): string {
   if (typeof destination !== 'string' || /[\u0000-\u001f\u007f]/.test(destination)) return base;
   const path = destination.split(/[?#]/, 1)[0];
   if (path !== base && !path.startsWith(base + '/')) return base;
