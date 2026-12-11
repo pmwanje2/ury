@@ -87,8 +87,7 @@ const Header = () => {
 
   const handleLogout = async () => {
     try {
-      await logout();
-      window.location.href = '/login?redirect-to=%2Fpos';
+      if (await logout() === false) throw new Error('Logout refused');
     } catch (error) {
       showToast.error(t('errors.failed_logout'));
     }

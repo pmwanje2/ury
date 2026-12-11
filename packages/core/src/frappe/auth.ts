@@ -2,6 +2,7 @@ import { postLogout } from './floor-request';
 import { gatewayStatusOf } from '../gateway-status';
 import { db, auth, NETWORK_FAILURE_MARK } from './client';
 import { clearAppStorage, purgeOfflineSession } from '../storage';
+import { navigateToLogoutSeam } from '../logout-seam';
 
 type LoggedUserResponse = string | null;
 
@@ -87,12 +88,20 @@ export const login = async (username: string, password: string): Promise<void> =
   await auth.loginWithUsernamePassword({ username, password });
 };
 
-export const logout = async (floorUser?: string) => {
+export interface LogoutOptions {
+  navigate?: boolean;
+  redirectTo?: string;
+}
+
+export const logout = async (floorUser?: string, options?: LogoutOptions) => {
   try {
     const result = floorUser ? await postLogout(floorUser) : await auth.logout();
     // The POS worker must stop serving the old user's cached reads before navigation.
     clearAppStorage();
     await purgeOfflineSession();
+    if (options?.navigate ?? !floorUser) {
+      navigateToLogoutSeam(options?.redirectTo);
+    }
     return result;
   }catch(e){
     if (floorUser && e instanceof Error && e.message === 'URY_FLOOR_SESSION_MISMATCH') throw e;

@@ -81,12 +81,12 @@ export const createAuthSlice: StateCreator<
 
   logoutUser: async () => {
     try {
-      await logout()
-    } catch (e) {
-      console.error('Error during logout:', e)
-    } finally {
+      const result = await logout()
+      if (result === false) return
       sessionStorage.removeItem('posProfile')
       get().clearAuth()
+    } catch (e) {
+      console.error('Error during logout:', e)
     }
   },
 

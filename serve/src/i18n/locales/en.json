@@ -458,7 +458,15 @@
     "logging_in": "Logging in...",
     "sign_in": "Login",
     "signing_in": "Logging in...",
-    "error_empty": "Please enter both username and password."
+    "error_empty": "Please enter both username and password.",
+    "provider": "Sign in with {{name}}",
+    "central_prompt": "Use your staff account to continue.",
+    "provider_unavailable": "MAX\\MUS sign-in is currently unavailable.",
+    "policy_unavailable": "Sign-in settings could not be loaded.",
+    "retry": "Retry",
+    "local_password": "Or sign in with local password",
+    "sso_failed": "Could not start sign-in. Reload and try again.",
+    "sign_out_idp": "Sign out of {{name}} on this device"
   }
 }
 

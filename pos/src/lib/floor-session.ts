@@ -13,6 +13,7 @@ const LEGACY_FLOOR_SESSION_MARKER = 'userAuth';
 // Origin-wide because all tabs share the server session cookie.
 const FLOOR_LOGOUT_FAILED_MARKER = 'ury_floor_logout_failed';
 const FLOOR_HOME = '/pos';
+export const POS_LOGOUT_SEAM = '/login?redirect-to=/pos&signed-out=1';
 // Cleared on sign-out: the previous user's cached profile and lookups.
 const SESSION_KEYS = ['posProfile', 'payment_modes', 'menuCategories', 'customerGroups', 'territories'];
 
@@ -21,7 +22,6 @@ export interface FloorPadContext {
   has_paired_cookie?: boolean;
   central_login?: boolean;
   policy_error?: boolean;
-  idp_logout_url: string | null;
   social_logins?: Array<{ name: string; provider_name: string }>;
   social_provider?: string | null;
   auth_method?: 'pin' | 'floor_sso' | 'social_unverified';
@@ -60,100 +60,15 @@ export function getFloorPad(): FloorPadContext {
     has_paired_cookie: pad?.has_paired_cookie ?? pad?.paired ?? false,
     policy_error: !!pad?.policy_error || policy === null ||
       typeof pad?.paired !== 'boolean' || typeof pad?.till_open !== 'boolean',
-    idp_logout_url: pad?.idp_logout_url ?? null,
   };
 }
 
-const IDP_LOGOUT_STATE = 'ury_floor_idp_logout_state';
-const IDP_LOGOUT_ATTEMPTED = 'ury_floor_idp_logout_attempted';
-export const IDP_LOGOUT_FAILED = 'URY_FLOOR_IDP_LOGOUT_FAILED';
-
-const IDP_LOGOUT_MAX_AGE = 28_800;
-
-function clearPendingIdpLogout() {
-  if (cookieValue(IDP_LOGOUT_STATE)) writePosCookie(IDP_LOGOUT_STATE, '; Max-Age=0');
-  try { localStorage.removeItem(IDP_LOGOUT_STATE); } catch { /* Cookie-only marker. */ }
+export function isPinFloorSession(): boolean {
+  return getFloorPad().auth_method === 'pin';
 }
 
-function readAttemptedIdpLogout(): string | null {
-  try { return sessionStorage.getItem(IDP_LOGOUT_ATTEMPTED); } catch { return null; }
-}
-
-function markIdpLogoutAttempted(state: string): void {
-  try { sessionStorage.setItem(IDP_LOGOUT_ATTEMPTED, state); } catch { /* Best-effort notice. */ }
-}
-
-function clearIdpLogoutAttempted(): void {
-  try { sessionStorage.removeItem(IDP_LOGOUT_ATTEMPTED); } catch { /* Best-effort cleanup. */ }
-}
-
-export function pendingIdpLogout(): { state: string; expiresAt: number } | null {
-  const cookie = cookieValue(IDP_LOGOUT_STATE);
-  try {
-    const raw = cookie ? decodeURIComponent(cookie) : localStorage.getItem(IDP_LOGOUT_STATE);
-    if (raw === null) return null;
-    const marker = JSON.parse(raw);
-    const age = Date.now() - marker.createdAt;
-    if (getFloorPad().idp_logout_url && typeof marker.state === 'string' && marker.state &&
-        Number.isFinite(marker.createdAt) && age >= 0 && age < IDP_LOGOUT_MAX_AGE * 1000) {
-      return { state: marker.state, expiresAt: marker.createdAt + IDP_LOGOUT_MAX_AGE * 1000 };
-    }
-  } catch { /* Ignore legacy, unreadable or malformed markers. */ }
-  clearPendingIdpLogout();
-  return null;
-}
-
-export function finishIdpLogoutReturn(): 'none' | 'completed' | 'failed' {
-  const pending = pendingIdpLogout();
-  const attempted = readAttemptedIdpLogout();
-  if (!pending && !attempted) return 'none';
-  let url: URL;
-  try {
-    url = new URL(window.location.href);
-  } catch {
-    clearIdpLogoutAttempted();
-    return attempted ? 'failed' : 'none';
-  }
-  const returnedState = url.pathname === FLOOR_HOME ? url.searchParams.get('state') : null;
-  if (pending && returnedState === pending.state) {
-    clearPendingIdpLogout();
-    clearIdpLogoutAttempted();
-    url.searchParams.delete('state');
-    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
-    return 'completed';
-  }
-  if (attempted) {
-    clearIdpLogoutAttempted();
-    if (returnedState === attempted) {
-      clearPendingIdpLogout();
-      url.searchParams.delete('state');
-      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
-      return 'completed';
-    }
-    return 'failed';
-  }
-  return 'none';
-}
-
-// Fetch port blocking: https://fetch.spec.whatwg.org/#port-blocking
-const FETCH_BAD_PORTS = new Set([
-  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
-  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
-  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
-  636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
-  6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
-]);
-
-function idpLogoutTarget(endpoint: string, state: string): string | null {
-  try {
-    const url = new URL(endpoint);
-    if (url.protocol !== 'https:' || (url.port !== '' && FETCH_BAD_PORTS.has(Number(url.port))) ||
-        url.username || url.password || /[\\#\s]/.test(endpoint)) return null;
-    url.searchParams.set('state', state);
-    return url.href;
-  } catch {
-    return null;
-  }
+export function posLogoutDestination(): string {
+  return isPinFloorSession() ? FLOOR_HOME : POS_LOGOUT_SEAM;
 }
 
 const SSO_PENDING = 'ury_floor_sso_pending';
@@ -162,50 +77,18 @@ function bootSession() {
   return (window as Window & { frappe?: { boot?: { receipt_copy_session?: string } } }).frappe?.boot?.receipt_copy_session;
 }
 
-export function hasIdpLogoutEndpoint(): boolean {
-  const endpoint = getFloorPad().idp_logout_url;
-  return Boolean(endpoint && idpLogoutTarget(endpoint, 'probe'));
-}
-
 export function startDeviceIdpLogout(): boolean {
-  const endpoint = getFloorPad().idp_logout_url;
-  clearPendingIdpLogout();
-  if (!endpoint) return false;
-  const state = uuid();
-  const target = idpLogoutTarget(endpoint, state);
-  if (!target) return false;
-  markIdpLogoutAttempted(state);
   try {
-    window.location.replace(target);
+    window.location.replace(POS_LOGOUT_SEAM);
+    return true;
   } catch {
-    clearIdpLogoutAttempted();
     return false;
   }
-  return true;
 }
 
 export async function startFloorSso(provider: string, recoveryOwner?: string) {
   const expectedOwner = recoveryOwner ?? await queuedOrderOwner();
   await withOutboxLogin(expectedOwner, async owner => {
-    if (provider === 'maximus') {
-      const pending = pendingIdpLogout();
-      const endpoint = getFloorPad().idp_logout_url;
-      if (pending && endpoint) {
-        // One-shot semantics: clear before navigating so a failed IdP redirect never loops.
-        clearPendingIdpLogout();
-        const target = idpLogoutTarget(endpoint, pending.state);
-        if (target) {
-          markIdpLogoutAttempted(pending.state);
-          try {
-            window.location.replace(target);
-          } catch {
-            clearIdpLogoutAttempted();
-            throw new Error(IDP_LOGOUT_FAILED);
-          }
-          return;
-        }
-      }
-    }
     const { result, generation } = await requestFloorLogin(() => call.post<{
       message: { auth_url: string; previous_session: string };
     }>('ury.www.pos.start_floor_sso', { provider }));
@@ -614,23 +497,10 @@ async function endFloorSession(retryingFailedLogout: boolean, stillRequested?: (
   }
   try { localStorage.removeItem(LEGACY_FLOOR_SESSION_MARKER); } catch { /* Storage may be disabled. */ }
   disconnectQzPrinter();
-  if (signedOut && startIdpLogout()) return 'signed_out';
+  if (signedOut && !isPinFloorSession()) {
+    window.location.replace(POS_LOGOUT_SEAM);
+    return 'signed_out';
+  }
   if (!retrying || signedOut) window.location.replace(FLOOR_HOME);
   return signedOut ? 'signed_out' : 'logout_failed';
-}
-
-export function startIdpLogout(): boolean {
-  const { auth_method, social_provider, idp_logout_url } = getFloorPad();
-  if (social_provider !== 'maximus' || !idp_logout_url || (auth_method !== 'floor_sso' && auth_method !== 'social_unverified')) return false;
-  const state = uuid();
-  const target = idpLogoutTarget(idp_logout_url, state);
-  if (!target) return false;
-  const marker = JSON.stringify({ state, createdAt: Date.now() });
-  try {
-    localStorage.setItem(IDP_LOGOUT_STATE, marker);
-  } catch {
-    writePosCookie(IDP_LOGOUT_STATE, encodeURIComponent(marker) + '; Max-Age=' + IDP_LOGOUT_MAX_AGE);
-  }
-  window.location.replace(target);
-  return true;
 }

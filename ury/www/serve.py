@@ -2,10 +2,37 @@ import json
 
 import frappe
 import frappe.sessions
+from frappe.rate_limiter import rate_limit
 
 from ury.brand import get_brand_context, json_for_script
+from ury.login_policy import central_authorize_url, central_login_policy, validate_app_redirect
+from ury.ury_pos.floor_pin import CENTRAL_PROVIDER, PAIRED_SSO_REFUSAL, _device, _social_logins
 
 no_cache = 1
+
+
+def _serve_redirect(target):
+	return validate_app_redirect(target, "/ury/serve", "Invalid Serve return destination.")
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=20, seconds=60)
+def start_central_sso(redirect_to=None):
+	"""Mint fresh MAX\\MUS OAuth authorization for /ury/serve (central or mixed mode)."""
+	central = central_login_policy()
+	if central is None:
+		raise frappe.PermissionError(frappe._("Central sign-in is unavailable."))
+	paired = _device() is not None
+	if paired and not central:
+		raise frappe.PermissionError("URY_FLOOR_SSO_PAIRED_FORBIDDEN: " + frappe._(PAIRED_SSO_REFUSAL))
+	return {
+		"auth_url": central_authorize_url(
+			CENTRAL_PROVIDER,
+			_serve_redirect(redirect_to),
+			paired=bool(central and paired),
+		)
+	}
+
 
 def get_context(context):
 	"""Boot context for the staff Serve PWA (/ury/serve/*).
@@ -30,6 +57,18 @@ def get_context(context):
 	else:
 		enabled = True
 	boot["server_script_enabled"] = enabled
+
+	central = central_login_policy()
+	boot["central_login"] = central
+	boot["disable_user_pass_login"] = central
+	if central is None:
+		boot["social_logins"] = []
+	else:
+		try:
+			paired = _device() is not None
+		except Exception:
+			paired = True
+		boot["social_logins"] = [] if (paired and not central) else _social_logins(central=True)
 
 	boot["ury_brand"] = context["brand"]
 	boot_json = json.dumps(json_for_script(boot))

@@ -1,6 +1,7 @@
 """Public staff sign-in policy for server-rendered app shells."""
 
-from urllib.parse import parse_qsl, urlencode
+import re
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import frappe
 from frappe import _
@@ -60,3 +61,22 @@ def central_authorize_url(provider, redirect_to, *, paired=False, max_age=None):
             params = [(k, v) for k, v in params if k != "max_age"]
             params.append(("max_age", str(resolved_max_age)))
     return parts._replace(query=urlencode(params)).geturl()
+
+
+def validate_app_redirect(target, prefix, error_message):
+    """Validate an app-local post-login return destination (e.g. /mosaic or /ury/serve)."""
+    if target is None:
+        return prefix
+    escaped = re.escape(prefix)
+    if not isinstance(target, str) or not re.match(rf"^{escaped}(?:[/?#]|$)", target):
+        raise frappe.ValidationError(_(error_message))
+
+    decoded = unquote(target)
+    # Reject ambiguous separators and traversal before the browser normalizes the URL.
+    if (
+        re.search(r"//|\\|[\x00-\x1f\x7f]|(?:https?|javascript):", decoded, re.I)
+        or re.search(r"%(?:2f|5c|25)|%(?![0-9a-f]{2})", target, re.I)
+        or any(segment in (".", "..") for segment in urlsplit(decoded).path.split("/"))
+    ):
+        raise frappe.ValidationError(_(error_message))
+    return target
