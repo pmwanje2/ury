@@ -143,6 +143,7 @@ def enforce_room_charge_settlement(
     room_charge_approval: str | None = None,
     room_charge_reason: str | None = None,
     consume_token: bool = True,
+    approval_docname: str | None = None,
     _frappe=None,
 ) -> dict | None:
     """Enforce room-charge eligibility and manager override at settlement/submit.
@@ -159,7 +160,7 @@ def enforce_room_charge_settlement(
     if rc_amt <= 0:
         return None
 
-    raw_method = _field(profile, "custom_room_lookup_method")
+    raw_method = _field(profile, "custom_room_lookup_method") or _field(profile, "room_lookup_method")
     method_path = raw_method.strip() if isinstance(raw_method, str) else ""
     if not method_path:
         f.throw(
@@ -218,6 +219,7 @@ def enforce_room_charge_settlement(
 
     resolved_stay = (result.get("reservation") or stay_in or "").strip()
     resolved_room = (result.get("room_number") or room_in or "").strip()
+    resolved_folio = (result.get("folio") or "").strip()
     claim_currency = (result.get("currency") or req_currency or "").strip()
     claim_prec = currency_precision(claim_currency)
 
@@ -244,7 +246,9 @@ def enforce_room_charge_settlement(
         if resolved_stay:
             invoice.custom_room_charge_stay = resolved_stay
         invoice.flags.pos_verified_room_charge = True
-        return {
+        if resolved_folio:
+            invoice.flags.pos_verified_room_charge_folio = resolved_folio
+        payload = {
             "reservation": resolved_stay,
             "room_number": resolved_room,
             "amount": _resolved_claim_amount(),
@@ -252,9 +256,18 @@ def enforce_room_charge_settlement(
             "override_approver": None,
             "override_reason": None,
         }
+        if resolved_folio:
+            payload["folio"] = resolved_folio
+        return payload
 
     reason_code = (result.get("reason_code") or "POS-RC-REFUSED").strip()
-    reason_text = (result.get("reason") or _("Room charge is not permitted for this stay.")).strip()
+    reason_text = (result.get("reason") or "").strip()
+    if not reason_text:
+        status_low = str(result.get("status") or "").strip().lower()
+        if status_low in ("checked out", "checked_out", "departed"):
+            reason_text = _("Guest has checked out.")
+        else:
+            reason_text = _("Room charge is not permitted for this stay.")
 
     # Non-overridable states (checked out, house account, wrong property, missing FX,
     # ambiguous shared room) are hard-refused even if an approval token is supplied.
@@ -278,7 +291,9 @@ def enforce_room_charge_settlement(
     if not consume_token:
         if resolved_stay:
             invoice.custom_room_charge_stay = resolved_stay
-        return {
+        if resolved_folio:
+            invoice.flags.pos_verified_room_charge_folio = resolved_folio
+        payload = {
             "reservation": resolved_stay,
             "room_number": resolved_room,
             "amount": rounded_rc_amt,
@@ -286,6 +301,9 @@ def enforce_room_charge_settlement(
             "override_approver": None,
             "override_reason": None,
         }
+        if resolved_folio:
+            payload["folio"] = resolved_folio
+        return payload
 
     from ury.ury_pos import override
     # The verifier's currency is part of the claim. The token engine checks
@@ -297,11 +315,12 @@ def enforce_room_charge_settlement(
         "currency": claim_currency,
         "reason": (room_charge_reason or "").strip(),
     }
+    docname = approval_docname if approval_docname is not None else invoice.name
     consumed = override.consume(
         room_charge_approval,
         "room_charge_over_limit",
         profile.name,
-        invoice.name,
+        docname,
         claim,
     )
     approver = consumed.get("approver") if isinstance(consumed, dict) else getattr(consumed, "approver", None)
@@ -316,8 +335,10 @@ def enforce_room_charge_settlement(
     invoice.custom_override_reason = str(approved_reason)[:200]
     invoice.flags.pos_verified_room_charge_override = True
     invoice.flags.pos_verified_room_charge = True
+    if resolved_folio:
+        invoice.flags.pos_verified_room_charge_folio = resolved_folio
 
-    return {
+    payload = {
         "reservation": resolved_stay,
         "room_number": resolved_room,
         "amount": rounded_rc_amt,
@@ -325,3 +346,6 @@ def enforce_room_charge_settlement(
         "override_approver": approver,
         "override_reason": str(approved_reason)[:200],
     }
+    if resolved_folio:
+        payload["folio"] = resolved_folio
+    return payload

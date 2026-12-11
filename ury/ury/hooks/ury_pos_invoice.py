@@ -916,12 +916,13 @@ LIVE_PHONE_PAID_STATUSES = ["Paid", "Partially Paid", "Partially Refunded"]
 
 
 def _is_phone_payment_row(row):
-    if row.get("type") == "Phone":
-        return True
-    mode = row.get("mode_of_payment")
-    if not mode:
-        return False
-    return frappe.db.get_value("Mode of Payment", mode, "type") == "Phone"
+    from ury.ury_pos.tender_policy import is_phone_payment_mode
+
+    return is_phone_payment_mode(
+        row.get("mode_of_payment"),
+        row_type=row.get("type"),
+        _frappe=frappe,
+    )
 
 
 def _active_received_db_rows(doc, existing_rows):

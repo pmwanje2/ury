@@ -51,6 +51,8 @@ export type Bill = {
   return_against?: string | null;
   custom_reopened_from?: string | null;
   room_number?: string | null;
+  custom_room_charge_stay?: string | null;
+  is_room_charge?: boolean;
   efris_irn?: string | null;
   efris_status?: string | null;
   grand_total: number;

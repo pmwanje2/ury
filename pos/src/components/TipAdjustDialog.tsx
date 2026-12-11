@@ -10,7 +10,7 @@ import {
   Textarea,
   showToast,
 } from '@ury/ui';
-import { formatCurrency } from '@ury/core';
+import { formatCurrency, parseFrappeError } from '@ury/core';
 import { t } from '../i18n';
 import {
   isAuthRequiredError,
@@ -24,6 +24,7 @@ import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 export interface TipAdjustDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onOpenAdjust?: () => void;
   posProfile: string;
   invoiceName: string;
   currentTip?: number;
@@ -36,6 +37,7 @@ export interface TipAdjustDialogProps {
 export default function TipAdjustDialog({
   open,
   onOpenChange,
+  onOpenAdjust,
   posProfile,
   invoiceName,
   currentTip = 0,
@@ -50,6 +52,7 @@ export default function TipAdjustDialog({
   const [reasonNote, setReasonNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showOpenAdjust, setShowOpenAdjust] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<{
     claim: Record<string, unknown>;
     amount?: number;
@@ -59,12 +62,14 @@ export default function TipAdjustDialog({
     if (!open) {
       setPendingApproval(null);
       setError(null);
+      setShowOpenAdjust(false);
       return;
     }
     setTipInput(String(currentTip ?? 0));
     setSelectedReason('');
     setReasonNote('');
     setError(null);
+    setShowOpenAdjust(false);
     let active = true;
     listReasons('tip_adjust')
       .then((rows) => {
@@ -89,6 +94,7 @@ export default function TipAdjustDialog({
     }
     setSubmitting(true);
     setError(null);
+    setShowOpenAdjust(false);
     const effectiveReason = selectedReason || approval?.reason || '';
     const effectiveNote = reasonNote.trim() || approval?.note || '';
 
@@ -118,6 +124,12 @@ export default function TipAdjustDialog({
             delta: parsedTip - currentTip,
           },
         });
+        return;
+      }
+      const rawErr = parseFrappeError(err, '') || (err instanceof Error ? err.message : String(err ?? ''));
+      if (rawErr.includes('TIP-ROOM-CHARGE-USE-ADJUST')) {
+        setError(t('void_return.tip_room_charge_use_adjust'));
+        setShowOpenAdjust(Boolean(onOpenAdjust));
         return;
       }
       setError(overrideActionErrorMessage(err));
@@ -203,9 +215,23 @@ export default function TipAdjustDialog({
             )}
 
             {error && (
-              <p role="alert" className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700">
-                {error}
-              </p>
+              <div role="alert" className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700 space-y-2">
+                <p>{error}</p>
+                {showOpenAdjust && onOpenAdjust && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-10 bg-white"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onOpenAdjust();
+                    }}
+                  >
+                    {t('void_return.open_adjust')}
+                  </Button>
+                )}
+              </div>
             )}
           </div>
 

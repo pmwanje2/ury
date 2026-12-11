@@ -1645,7 +1645,20 @@
     "badge_fiscalised": "Fiscalisée",
     "consolidated_locked_hint": "Les additions consolidées ne peuvent pas être retournées ou rouvertes en caisse.",
     "decrease_return_qty": "Diminuer la quantité retournée pour {{item}}",
-    "increase_return_qty": "Augmenter la quantité retournée pour {{item}}"
+    "increase_return_qty": "Augmenter la quantité retournée pour {{item}}",
+    "adjust_mode_reopen_only_hint": "Utilisez « Rouvrir l'addition » pour régler avec {{mode}}.",
+    "switch_to_reopen": "Passer à « Rouvrir l'addition »",
+    "reference_number_label": "Numéro de référence",
+    "reference_date_label": "Date de référence",
+    "room_charge_panel_title": "Imputer à la chambre",
+    "room_or_surname_label": "Chambre ou nom du client",
+    "check_room": "Vérifier la chambre",
+    "room_charge_target": "Imputer à {{guest}} · Chambre {{room}}",
+    "choose_sharer": "Choisissez le client qui signe",
+    "room_charge_needs_check": "Vérifiez la chambre avant de valider.",
+    "split_tender_use_reopen": "Les paiements fractionnés nécessitent « Rouvrir l'addition ».",
+    "tip_room_charge_use_adjust": "Les pourboires des additions imputées à la chambre se modifient dans « Ajuster paiement / pourboire ».",
+    "open_adjust": "Ouvrir « Ajuster paiement / pourboire »"
   },
   "floor": {
     "closed": "Date d’exploitation clôturée par l’audit de nuit",

@@ -1839,7 +1839,20 @@
     "badge_fiscalised": "Fiscalised",
     "consolidated_locked_hint": "Consolidated checks cannot be returned or reopened at the till. Issue a credit note from accounting.",
     "decrease_return_qty": "Decrease return quantity for {{item}}",
-    "increase_return_qty": "Increase return quantity for {{item}}"
+    "increase_return_qty": "Increase return quantity for {{item}}",
+    "adjust_mode_reopen_only_hint": "Use Reopen check to settle with {{mode}}.",
+    "switch_to_reopen": "Switch to Reopen check",
+    "reference_number_label": "Reference number",
+    "reference_date_label": "Reference date",
+    "room_charge_panel_title": "Charge to room",
+    "room_or_surname_label": "Room or guest surname",
+    "check_room": "Check room",
+    "room_charge_target": "Charge to {{guest}} · Room {{room}}",
+    "choose_sharer": "Choose the guest who signs",
+    "room_charge_needs_check": "Check the room before you submit.",
+    "split_tender_use_reopen": "Split payments need Reopen check.",
+    "tip_room_charge_use_adjust": "Tips on Room Charge checks are changed in Adjust tender / tip.",
+    "open_adjust": "Open Adjust tender / tip"
   },
   "floor": {
     "closed": "Business date closed by Night Audit",

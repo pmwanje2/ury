@@ -162,7 +162,7 @@ class ContractOverrideStub(ModuleType):
             claim_values=json.dumps(claim, sort_keys=True),
             outcome="Consumed",
         ))
-        return SimpleNamespace(approver=entry["approver"], requester=entry["requester"])
+        return SimpleNamespace(approver=entry["approver"], requester=entry["requester"], claim=claim)
 
     def require(self, privilege, pos_profile, reference_name, claim, *, token=None, percent=None, amount=None, privilege_group=0):
         if token:
@@ -219,7 +219,29 @@ class ReopenHarness:
             "Cash": Doc(name="Cash", type="Cash"),
             "Card": Doc(name="Card", type="Bank"),
             "Mobile Money": Doc(name="Mobile Money", type="Phone"),
+            "Room Charge": Doc(name="Room Charge", type="General"),
         }
+        self.companies = {
+            "Hotel Co": Doc(
+                name="Hotel Co",
+                default_currency="UGX",
+                custom_guest_ledger_clearing="Guest Ledger Clearing - HC",
+            ),
+        }
+        self.mop_accounts = {
+            ("Room Charge", "Hotel Co"): Doc(
+                default_account="Guest Ledger Clearing - HC",
+                custom_fx_vault_account=None,
+            ),
+        }
+        self.rooms = {}
+        self.reservations = {}
+        self.room_verifiers = {}
+        self.folio_doctype_exists = True
+        self.folio_write_allowed = True
+        self.folio_doc_write_denied = set()
+        self.op_log = []
+        self.on_insert_invoice = None
         self.tables = {
             "T1": Doc(name="T1", occupied=0),
             "T2": Doc(name="T2", occupied=1),
@@ -264,6 +286,11 @@ class ReopenHarness:
             ("Property", "business_date"),
             ("Property", "company"),
             ("Night Audit Run", "finished_at"),
+            ("Company", "custom_guest_ledger_clearing"),
+            ("POS Invoice", "custom_room_charge_stay"),
+            ("POS Invoice", "custom_override_approver"),
+            ("POS Invoice", "custom_override_reason"),
+            ("URY Table", "custom_kamra_room"),
         }
         self.frappe = self._build_frappe()
         self.override = ContractOverrideStub(self)
@@ -315,6 +342,8 @@ class ReopenHarness:
         status="Paid",
         docstatus=1,
         grand_total=None,
+        room_number=None,
+        custom_room_charge_stay=None,
     ):
         if grand_total is not None:
             grand = float(grand_total)
@@ -370,6 +399,10 @@ class ReopenHarness:
         )
         if custom_business_date is not None:
             inv.custom_business_date = custom_business_date
+        if room_number is not None:
+            inv.room_number = room_number
+        if custom_room_charge_stay is not None:
+            inv.custom_room_charge_stay = custom_room_charge_stay
         inv.add_comment = lambda ctype, text: self.comments.append({"invoice": inv.name, "type": ctype, "text": text})
         self.invoices[name] = inv
         return inv
@@ -390,7 +423,23 @@ class ReopenHarness:
 
         fw.throw = _throw
         fw.get_roles = lambda user=None: list(h.user_roles.get(user or fw.session.user, []))
-        fw.has_permission = lambda *a, **kw: True
+
+        def _has_permission(dt, perm="read", doc=None, user=None):
+            if dt == "Folio" and perm == "write":
+                if not h.folio_write_allowed:
+                    return False
+                if doc is not None and str(doc) in h.folio_doc_write_denied:
+                    return False
+            return True
+
+        fw.has_permission = _has_permission
+
+        def _get_attr(method_path):
+            if method_path in h.room_verifiers:
+                return h.room_verifiers[method_path]
+            raise ImportError(f"Unknown method: {method_path}")
+
+        fw.get_attr = _get_attr
 
         def _get_meta(dt):
             m = MagicMock()
@@ -413,6 +462,10 @@ class ReopenHarness:
                     return bool(h.properties)
                 if filt == "Night Audit Run":
                     return True
+                if filt == "Folio":
+                    return bool(h.folio_doctype_exists)
+                if filt == "Reservation":
+                    return bool(h.reservations)
                 return _table_exists(filt)
             if dt == "POS Invoice":
                 return filt if isinstance(filt, str) and filt in h.invoices else None
@@ -454,9 +507,33 @@ class ReopenHarness:
                     ):
                         return row
                 return None
+            if dt == "Company" and isinstance(filters, str):
+                c = h.companies.get(filters)
+                if not c:
+                    return None
+                if isinstance(fieldname, list):
+                    return {f: c.get(f) for f in fieldname} if as_dict else tuple(c.get(f) for f in fieldname)
+                return c.get(fieldname) if isinstance(fieldname, str) else c
             if dt == "Mode of Payment" and isinstance(filters, str):
                 m = h.mops.get(filters)
-                return m.get(fieldname) if m and isinstance(fieldname, str) else None
+                if not m:
+                    return None
+                if isinstance(fieldname, list):
+                    return {f: m.get(f) for f in fieldname} if as_dict else tuple(m.get(f) for f in fieldname)
+                return m.get(fieldname) if isinstance(fieldname, str) else m
+            if dt == "Mode of Payment Account" and isinstance(filters, dict):
+                acct = h.mop_accounts.get((filters.get("parent"), filters.get("company")))
+                if not acct:
+                    return None
+                if isinstance(fieldname, list):
+                    return {f: acct.get(f) for f in fieldname} if as_dict else tuple(acct.get(f) for f in fieldname)
+                return acct.get(fieldname) if isinstance(fieldname, str) else acct
+            if dt == "Room" and isinstance(filters, str):
+                r = h.rooms.get(filters)
+                return r.get(fieldname) if r and isinstance(fieldname, str) else r
+            if dt == "Reservation" and isinstance(filters, str):
+                res = h.reservations.get(filters)
+                return res.get(fieldname) if res and isinstance(fieldname, str) else res
             if dt == "URY Table" and isinstance(filters, str):
                 t = h.tables.get(filters)
                 return t.get(fieldname) if t and isinstance(fieldname, str) else None
@@ -537,7 +614,10 @@ class ReopenHarness:
             d.setdefault("payments", [])
 
             def _insert(ignore_permissions=False):
-                prefix = "POS-REV-" if int(d.get("is_return") or 0) == 1 else "POS-REP-"
+                if callable(h.on_insert_invoice):
+                    h.on_insert_invoice(d)
+                kind = "rev" if int(d.get("is_return") or 0) == 1 else "rep"
+                prefix = "POS-REV-" if kind == "rev" else "POS-REP-"
                 d.name = d.get("name") or f"{prefix}{len(h.invoices) + 1}"
                 d._is_new = False
                 gross = sum(float(r.qty) * float(r.rate) for r in d.items)
@@ -551,11 +631,14 @@ class ReopenHarness:
                 d.paid_amount = sum(float(p.amount) for p in d.payments)
                 d.add_comment = lambda ctype, text: h.comments.append({"invoice": d.name, "type": ctype, "text": text})
                 h.invoices[d.name] = d
+                h.op_log.append(("insert", kind, d.name))
                 return d
 
             def _submit():
+                kind = "rev" if int(d.get("is_return") or 0) == 1 else "rep"
                 d.docstatus = 1
-                d.status = "Return" if int(d.get("is_return") or 0) == 1 else "Paid"
+                d.status = "Return" if kind == "rev" else "Paid"
+                h.op_log.append(("submit", kind, d.name))
                 return d
 
             d.insert = _insert
@@ -588,8 +671,10 @@ class ReopenHarness:
         )
         fw.get_cached_value = _get_value
         fw.get_doc = _get_doc
+        fw.get_cached_doc = _get_doc
         fw.new_doc = lambda dt: _wrap_inv(Doc(doctype=dt))
         fw.get_all = _get_all
+        fw.get_precision = lambda *a, **kw: 0
         fw.local = SimpleNamespace()
         install_transaction_callbacks(fw)
         return fw
@@ -641,6 +726,12 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
 
         utils.get_datetime = _get_datetime
         utils.get_time = _get_time
+        utils.today = lambda: self.clock.now.strftime("%Y-%m-%d")
+        utils.getdate = lambda val=None: (
+            val.date() if isinstance(val, datetime) else val if isinstance(val, date)
+            else date.fromisoformat(str(val or self.clock.now.strftime("%Y-%m-%d"))[:10])
+        )
+        utils.add_days = lambda val, days: utils.getdate(val) + timedelta(days=int(days))
         self.h.frappe.utils = utils
         pos_api = ModuleType("ury.ury_pos.api")
         pos_api.getBranch = lambda: self.h.user_branch.get(self.h.frappe.session.user, "Branch A")
@@ -651,7 +742,17 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
             "ury.ury_pos.override": self.h.override,
             "ury.ury_pos.api": pos_api,
         }))
-        sys.modules.pop("ury.ury_pos.business_date", None)
+        for mod_name in (
+            "ury.brand",
+            "ury.ury_pos.business_date",
+            "ury.ury_pos.fx",
+            "ury.ury_pos.room_charge",
+            "ury.ury_pos.package_allowance",
+            "ury.ury_pos.tender_policy",
+            "ury.ury_pos.void_return_reopen",
+        ):
+            sys.modules.pop(mod_name, None)
+        _load_module("ury.brand", "ury/brand.py")
         self.business_date = _load_module("ury.ury_pos.business_date", "ury/ury_pos/business_date.py")
         self.mod = _load_module("ury.ury_pos.void_return_reopen", "ury/ury_pos/void_return_reopen.py")
 
@@ -1462,6 +1563,660 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         binding = self.mod._assert_check_in_open_business_day(inv)
         self.assertEqual(binding["opening"].name, "POS-OPE-LATE")
         self.assertEqual(binding["day"], "2026-12-10")
+
+    # ------------------------------------------------------------------
+    # U-TENDER-RC-1: Inline Room Charge & Reference Adjust, Pre-Reversal
+    # Validation, reopen_only Routing, Room-Service Table & Stay Fixes
+    # ------------------------------------------------------------------
+
+    def _enable_room_charge(self, method_path="pms_bridge.verify_room_charge", verifier=None):
+        prof = self.h.profiles["Till A"]
+        if not any(p.mode_of_payment == "Room Charge" for p in prof.payments):
+            prof.payments.append(Doc(mode_of_payment="Room Charge", default=0))
+        prof.custom_room_lookup_method = method_path
+        if verifier is not None:
+            self.h.room_verifiers[method_path] = verifier
+
+    def _inserted_returns(self):
+        return [d for d in self.h.invoices.values() if int(d.get("is_return") or 0) == 1]
+
+    def test_adjust_room_charge_unavailable_refuses_before_any_insert(self):
+        """R3: room charge lookup failure / checked-out guest refuses with zero inserted returns and zero submits."""
+        self.h.frappe.session.user = "manager2@example.test"
+
+        # Case A: Cash -> Room Charge when room verifier fails (unavailable / checked out)
+        self._enable_room_charge(
+            verifier=lambda **kw: {
+                "ok": False,
+                "posting_allowed": False,
+                "override_required": False,
+                "reason_code": "POS-RC-UNAVAILABLE",
+                "reason": "Room 107 is not checked in.",
+            }
+        )
+        cash_inv = self.h.add_closed_check("POS-RC-UNAVAIL-1")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RC-UNAVAILABLE"):
+            self.mod.adjust_closed_check(
+                cash_inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                room_number="107",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # Case B: Room Charge -> Room Charge when guest has checked out -> exact §5.4 message, zero writes
+        self._enable_room_charge(
+            verifier=lambda **kw: {
+                "ok": False,
+                "posting_allowed": False,
+                "override_required": False,
+                "status": "Checked Out",
+                "reason_code": "KMR-RC-007",
+                "reason": "Guest has checked out.",
+            }
+        )
+        rc_inv = self.h.add_closed_check(
+            "POS-RC-CHECKEDOUT-1",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            room_number="107",
+            custom_room_charge_stay="RES-107",
+        )
+        with self.assertRaisesRegex(
+            self.h.frappe.ValidationError,
+            r"The guest has checked out\. Return the check to the folio and settle it on another tender\..*POS-RC-UNAVAILABLE",
+        ):
+            self.mod.adjust_closed_check(
+                rc_inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 52000.0}],
+                reason="REOPEN-TENDER",
+                tip_amount=2000.0,
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+    def test_room_charge_token_binds_to_original_check(self):
+        """T7: over-limit room_charge_over_limit token must bind to orig.name; wrong docname refused before write."""
+        self.h.frappe.session.user = "cashier@example.test"
+        self._enable_room_charge(
+            verifier=lambda **kw: {
+                "ok": True,
+                "posting_allowed": False,
+                "override_required": True,
+                "reservation": "RES-107",
+                "room_number": "107",
+                "currency": "UGX",
+                "charge_amount": 50000.0,
+                "reason_code": "KMR-RC-005",
+                "reason": "Charge exceeds room credit limit.",
+            }
+        )
+        inv = self.h.add_closed_check("POS-RC-TOK-1")
+
+        adjust_claim = {
+            "original_invoice": inv.name,
+            "payments": [{"amount": 50000.0, "mode_of_payment": "Room Charge"}],
+            "tip_amount": 0.0,
+            "credit_and_rebill": 0,
+            "reason": "REOPEN-TENDER",
+            "note": "",
+            "room_number": "107",
+            "room_charge_stay": "RES-107",
+        }
+        rc_claim = {
+            "reservation": "RES-107",
+            "room": "107",
+            "amount": 50000.0,
+            "currency": "UGX",
+            "reason": "VIP guest",
+        }
+
+        # 1) Without room_charge_approval -> POS-AUTH-REQUIRED before any write
+        adj_tok_1 = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, adjust_claim
+        )
+        with self.assertRaisesRegex(self.h.frappe.PermissionError, "POS-AUTH-REQUIRED"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                approval_token=adj_tok_1,
+                room_number="107",
+                room_charge_stay="RES-107",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # 2) Token bound to another invoice -> POS-AUTH-CHANGED before any write
+        adj_tok_2 = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, adjust_claim
+        )
+        wrong_rc_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "room_charge_over_limit", "POS-OTHER-999", rc_claim
+        )
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-AUTH-CHANGED"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                approval_token=adj_tok_2,
+                room_number="107",
+                room_charge_stay="RES-107",
+                room_charge_approval=wrong_rc_tok,
+                room_charge_reason="VIP guest",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # 3) Token bound to orig.name -> succeeds and records stay + override metadata + flags
+        adj_tok_3 = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, adjust_claim
+        )
+        good_rc_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "room_charge_over_limit", inv.name, rc_claim
+        )
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+            approval_token=adj_tok_3,
+            room_number="107",
+            room_charge_stay="RES-107",
+            room_charge_approval=good_rc_tok,
+            room_charge_reason="VIP guest",
+        )
+        rep = self.h.invoices[res["replacement_invoice"]]
+        self.assertEqual(rep.room_number, "107")
+        self.assertEqual(rep.custom_room_charge_stay, "RES-107")
+        self.assertEqual(rep.custom_override_approver, "manager@example.test")
+        self.assertEqual(rep.custom_override_reason, "VIP guest")
+        self.assertTrue(getattr(rep.flags, "pos_verified_room_charge", False))
+        self.assertTrue(getattr(rep.flags, "pos_verified_room_charge_override", False))
+        self.assertEqual(res["after"]["room_target"], {"room_number": "107", "stay": "RES-107"})
+
+    def test_room_to_room_tip_preserves_stay(self):
+        """T8: Room Charge -> Room Charge tip adjust preserves orig.custom_room_charge_stay on shared rooms."""
+        self.h.frappe.session.user = "manager2@example.test"
+        seen_kwargs = []
+
+        def _verify(**kw):
+            seen_kwargs.append(dict(kw))
+            return {
+                "ok": True,
+                "posting_allowed": True,
+                "reservation": kw.get("reservation") or "RES-108-B",
+                "room_number": "108",
+                "currency": "UGX",
+            }
+
+        self._enable_room_charge(verifier=_verify)
+        inv = self.h.add_closed_check(
+            "POS-RC-TIP-1",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            room_number="108",
+            custom_room_charge_stay="RES-108-B",
+        )
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Room Charge", "amount": 52000.0}],
+            reason="REOPEN-TENDER",
+            tip_amount=2000.0,
+        )
+        rep = self.h.invoices[res["replacement_invoice"]]
+        self.assertEqual(rep.room_number, "108")
+        self.assertEqual(rep.custom_room_charge_stay, "RES-108-B")
+        self.assertEqual(rep.custom_charged_tip, 2000.0)
+        self.assertEqual(seen_kwargs[0].get("reservation"), "RES-108-B")
+        self.assertEqual(res["after"]["room_target"], {"room_number": "108", "stay": "RES-108-B"})
+
+    def test_room_service_table_dropped_off_room_charge(self):
+        """T9: room-service table is dropped when moving off Room Charge or to a different room; dining tables stay."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.rooms["RM-107"] = Doc(name="RM-107", room_number="107")
+        self.h.tables["RS-107"] = Doc(name="RS-107", occupied=0, custom_kamra_room="RM-107")
+        self.h.tables["T1"].custom_kamra_room = None
+        self._enable_room_charge(
+            verifier=lambda **kw: {
+                "ok": True,
+                "posting_allowed": True,
+                "reservation": kw.get("reservation") or "RES-109",
+                "room_number": kw.get("room") or "109",
+                "currency": "UGX",
+            }
+        )
+
+        # Case A: Room-service check moved from Room Charge to Cash -> table dropped, original_table kept in audit
+        inv_cash = self.h.add_closed_check(
+            "POS-RS-CASH-1",
+            table="RS-107",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            room_number="107",
+            custom_room_charge_stay="RES-107",
+        )
+        res_cash = self.mod.adjust_closed_check(
+            inv_cash.name,
+            [{"mode_of_payment": "Cash", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rep_cash = self.h.invoices[res_cash["replacement_invoice"]]
+        self.assertIsNone(rep_cash.restaurant_table)
+        self.assertEqual(res_cash["before"]["original_table"], "RS-107")
+        self.assertEqual(res_cash["after"]["original_table"], "RS-107")
+
+        # Case B: Room-service check moved to Room Charge for a DIFFERENT room (109) -> table dropped
+        inv_other_rm = self.h.add_closed_check(
+            "POS-RS-OTHER-1",
+            table="RS-107",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            room_number="107",
+            custom_room_charge_stay="RES-107",
+        )
+        res_other = self.mod.adjust_closed_check(
+            inv_other_rm.name,
+            [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+            room_number="109",
+            room_charge_stay="RES-109",
+        )
+        self.assertIsNone(self.h.invoices[res_other["replacement_invoice"]].restaurant_table)
+
+        # Case C: Ordinary dining table T1 moved from Room Charge to Cash -> table preserved
+        inv_dining = self.h.add_closed_check(
+            "POS-DINE-CASH-1",
+            table="T1",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            room_number="107",
+            custom_room_charge_stay="RES-107",
+        )
+        res_dining = self.mod.adjust_closed_check(
+            inv_dining.name,
+            [{"mode_of_payment": "Cash", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        self.assertEqual(self.h.invoices[res_dining["replacement_invoice"]].restaurant_table, "T1")
+
+    def test_room_service_table_kept_same_room(self):
+        """T9: room-service table stays attached when replacement remains Room Charge for the same room."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.rooms["RM-107"] = Doc(name="RM-107", room_number="107")
+        self.h.tables["RS-107"] = Doc(name="RS-107", occupied=0, custom_kamra_room="RM-107")
+        self._enable_room_charge(
+            verifier=lambda **kw: {
+                "ok": True,
+                "posting_allowed": True,
+                "reservation": "RES-107",
+                "room_number": "107",
+                "currency": "UGX",
+            }
+        )
+        inv = self.h.add_closed_check(
+            "POS-RS-KEEP-1",
+            table="RS-107",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            room_number="107",
+            custom_room_charge_stay="RES-107",
+        )
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Room Charge", "amount": 52000.0}],
+            reason="REOPEN-TENDER",
+            tip_amount=2000.0,
+            room_number="107",
+            room_charge_stay="RES-107",
+        )
+        rep = self.h.invoices[res["replacement_invoice"]]
+        self.assertEqual(rep.restaurant_table, "RS-107")
+        self.assertEqual(rep.custom_room_charge_stay, "RES-107")
+
+    def test_reopen_only_modes_refused_before_write(self):
+        """R2: Package Allowance, Phone/STK, FX tender, and split (>1 row) refuse with POS-ADJUST-USE-REOPEN before write."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.mops["Package Allowance"] = Doc(name="Package Allowance", type="General")
+        self.h.mops["USD Cash"] = Doc(name="USD Cash", type="Cash", custom_tender_currency="USD")
+        self.h.profiles["Till A"].payments.extend([
+            Doc(mode_of_payment="Package Allowance", default=0),
+            Doc(mode_of_payment="USD Cash", default=0),
+        ])
+        cases = [
+            ("package_allowance", [{"mode_of_payment": "Package Allowance", "amount": 50000.0}]),
+            ("phone_stk", [{"mode_of_payment": "Mobile Money", "amount": 50000.0}]),
+            ("fx_tender", [{"mode_of_payment": "USD Cash", "amount": 50000.0}]),
+            ("split_tender", [{"mode_of_payment": "Cash", "amount": 25000.0}, {"mode_of_payment": "Card", "amount": 25000.0}]),
+        ]
+        for label, payments in cases:
+            with self.subTest(case=label):
+                inv = self.h.add_closed_check(f"POS-RO-ONLY-{label}")
+                self.h.op_log.clear()
+                with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-ADJUST-USE-REOPEN"):
+                    self.mod.adjust_closed_check(inv.name, payments, reason="REOPEN-TENDER")
+                self.assertEqual(self._inserted_returns(), [])
+                self.assertEqual(self.h.op_log, [])
+
+    def test_reference_required_checked_before_reversal(self):
+        """R2/R3: reference-required modes validate reference_no/pattern/reference_date before any reversal."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.mops["Card"] = Doc(
+            name="Card",
+            type="Bank",
+            custom_reference_mode="Required",
+            custom_reference_label="Card Auth Code",
+            custom_reference_pattern=r"^[A-Z0-9]{4,12}$",
+            custom_reference_date_required=1,
+        )
+        inv = self.h.add_closed_check("POS-REF-1")
+
+        # 1) Missing reference number -> PAY-REF-REQUIRED before any write
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "PAY-REF-REQUIRED"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Card", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # 2) Pattern mismatch -> PAY-REF-INVALID before any write
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "PAY-REF-INVALID"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Card", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                reference_no="bad!",
+                reference_date="2026-11-24",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # 3) Missing reference_date when required -> PAY-REF-REQUIRED before any write
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "PAY-REF-REQUIRED"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Card", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                reference_no="AUTH1234",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # 4) Valid reference_no + reference_date -> succeeds and persists on replacement payment row
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Card", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+            reference_no="AUTH1234",
+            reference_date="2026-11-24",
+        )
+        rep = self.h.invoices[res["replacement_invoice"]]
+        self.assertEqual(rep.payments[0].reference_no, "AUTH1234")
+        self.assertEqual(rep.payments[0].reference_date, "2026-11-24")
+
+    def test_folio_access_refused_before_reversal(self):
+        """R3/R5: missing Folio write permission (doctype-level or doc-level) refuses with POS-ADJUST-FOLIO-ACCESS before reversal."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self._enable_room_charge(
+            verifier=lambda **kw: {
+                "ok": True,
+                "posting_allowed": True,
+                "reservation": "RES-107",
+                "room_number": "107",
+                "folio": "FOLIO-107",
+                "currency": "UGX",
+            }
+        )
+        inv = self.h.add_closed_check("POS-FOLIO-PERM-1")
+
+        # 1) DocType-level Folio write denied
+        self.h.folio_write_allowed = False
+        with self.assertRaisesRegex(self.h.frappe.PermissionError, "POS-ADJUST-FOLIO-ACCESS"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                room_number="107",
+                room_charge_stay="RES-107",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # 2) DocType-level allowed, but specific Folio doc write denied
+        self.h.folio_write_allowed = True
+        self.h.folio_doc_write_denied.add("FOLIO-107")
+        with self.assertRaisesRegex(self.h.frappe.PermissionError, "POS-ADJUST-FOLIO-ACCESS"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                room_number="107",
+                room_charge_stay="RES-107",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+    def test_r1_p2_1_no_token_burn_on_folio_permission_or_room_preflight_refusal(self):
+        """R1 P2-1: neither adjust_closed_check nor room_charge_over_limit token is consumed when preflight/folio permission refuses."""
+        self.h.frappe.session.user = "cashier@example.test"
+        state = {"available": False}
+
+        def _verifier(**kw):
+            if not state["available"]:
+                return {
+                    "ok": False,
+                    "posting_allowed": False,
+                    "override_required": False,
+                    "reason_code": "POS-RC-UNAVAILABLE",
+                    "reason": "Room 107 is not checked in.",
+                }
+            return {
+                "ok": True,
+                "posting_allowed": False,
+                "override_required": True,
+                "reservation": "RES-107",
+                "room_number": "107",
+                "folio": "FOLIO-107",
+                "currency": "UGX",
+                "charge_amount": 50000.0,
+                "reason_code": "KMR-RC-005",
+                "reason": "Charge exceeds room credit limit.",
+            }
+
+        self._enable_room_charge(verifier=_verifier)
+        inv = self.h.add_closed_check("POS-NOBURN-1")
+        adjust_claim = {
+            "original_invoice": inv.name,
+            "payments": [{"amount": 50000.0, "mode_of_payment": "Room Charge"}],
+            "tip_amount": 0.0,
+            "credit_and_rebill": 0,
+            "reason": "REOPEN-TENDER",
+            "note": "",
+            "room_number": "107",
+            "room_charge_stay": "RES-107",
+        }
+        rc_claim = {
+            "reservation": "RES-107",
+            "room": "107",
+            "amount": 50000.0,
+            "currency": "UGX",
+            "reason": "VIP guest",
+        }
+        adj_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, adjust_claim
+        )
+        rc_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "room_charge_over_limit", inv.name, rc_claim
+        )
+
+        # A) Room preflight unavailable must NOT burn adj_tok or rc_tok
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RC-UNAVAILABLE"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                approval_token=adj_tok,
+                room_number="107",
+                room_charge_stay="RES-107",
+                room_charge_approval=rc_tok,
+                room_charge_reason="VIP guest",
+            )
+
+        # B) Doc-level Folio write refusal must NOT burn adj_tok or rc_tok
+        state["available"] = True
+        self.h.folio_write_allowed = True
+        self.h.folio_doc_write_denied.add("FOLIO-107")
+        with self.assertRaisesRegex(self.h.frappe.PermissionError, "POS-ADJUST-FOLIO-ACCESS"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                approval_token=adj_tok,
+                room_number="107",
+                room_charge_stay="RES-107",
+                room_charge_approval=rc_tok,
+                room_charge_reason="VIP guest",
+            )
+
+        # C) Once Folio write permission is granted, the exact same unconsumed tokens succeed
+        self.h.folio_doc_write_denied.discard("FOLIO-107")
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+            approval_token=adj_tok,
+            room_number="107",
+            room_charge_stay="RES-107",
+            room_charge_approval=rc_tok,
+            room_charge_reason="VIP guest",
+        )
+        self.assertEqual(res["action"], "adjust_closed_check")
+        self.assertEqual(res["after"]["room_target"], {"room_number": "107", "stay": "RES-107"})
+
+    def test_r1_p2_2_room_charge_without_guest_ledger_clearing_fails_closed(self):
+        """R1 P2-2: mode classified as room_charge without Company.custom_guest_ledger_clearing fails closed (POS-RC-UNCONFIGURED)."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.mops["Room Charge"] = Doc(name="Room Charge", type="General", custom_is_room_charge=1, accounts=[])
+        self.h.profiles["Till A"].payments.append(Doc(mode_of_payment="Room Charge", default=0))
+        for company_doc in self.h.companies.values():
+            company_doc.custom_guest_ledger_clearing = None
+        inv = self.h.add_closed_check("POS-RC-UNCFG-1")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RC-UNCONFIGURED"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                room_number="107",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+    def test_replacement_draft_inserted_before_reversal_submit(self):
+        """R3: rep.insert runs BEFORE rev.submit, which runs BEFORE rep.submit; draft insert failure leaves zero returns."""
+        self.h.frappe.session.user = "manager2@example.test"
+        inv = self.h.add_closed_check("POS-ORDER-1")
+        self.h.op_log.clear()
+
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Card", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rep_name = res["replacement_invoice"]
+        rev_name = res["reversal_return"]
+        idx_rep_insert = self.h.op_log.index(("insert", "rep", rep_name))
+        idx_rev_submit = self.h.op_log.index(("submit", "rev", rev_name))
+        idx_rep_submit = self.h.op_log.index(("submit", "rep", rep_name))
+        self.assertLess(idx_rep_insert, idx_rev_submit)
+        self.assertLess(idx_rev_submit, idx_rep_submit)
+
+        # If rep.insert fails (Before Validate fence such as HSP-RC-STAY / HSP-RQ-001), zero reversal is created
+        inv2 = self.h.add_closed_check("POS-ORDER-FAIL-2")
+        self.h.op_log.clear()
+
+        def _fence_fail(d):
+            if int(d.get("is_return") or 0) == 0:
+                self.h.frappe.throw("HSP-RC-STAY: Shared room stay missing.", self.h.frappe.ValidationError)
+
+        self.h.on_insert_invoice = _fence_fail
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "HSP-RC-STAY"):
+            self.mod.adjust_closed_check(
+                inv2.name,
+                [{"mode_of_payment": "Card", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+            )
+        self.assertEqual(self.h.op_log, [])
+        self.assertFalse(any(d.get("return_against") == inv2.name for d in self.h.invoices.values()))
+
+    def test_get_returnable_check_classifies_adjust_modes(self):
+        """§5.3: get_returnable_check returns adjust_modes, room_charge (with stay/guest), and room_lookup_method."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.mops["Card"] = Doc(
+            name="Card",
+            type="Bank",
+            custom_reference_mode="Required",
+            custom_reference_label="Auth Code",
+            custom_reference_date_required=1,
+        )
+        self.h.mops["USD Cash"] = Doc(name="USD Cash", type="Cash", custom_tender_currency="USD")
+        self.h.mops["Package Allowance"] = Doc(name="Package Allowance", type="General")
+        self.h.profiles["Till A"].payments = [
+            Doc(mode_of_payment="Cash", default=1),
+            Doc(mode_of_payment="Card", default=0),
+            Doc(mode_of_payment="Room Charge", default=0),
+            Doc(mode_of_payment="Mobile Money", default=0),
+            Doc(mode_of_payment="USD Cash", default=0),
+            Doc(mode_of_payment="Package Allowance", default=0),
+        ]
+        self.h.profiles["Till A"].custom_room_lookup_method = "hospitality_kamra.room_charge_lookup"
+        self.h.reservations["RES-107"] = Doc(name="RES-107", guest_name="Alice Guest")
+
+        rc_inv = self.h.add_closed_check(
+            "POS-RET-CLASS-1",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            room_number="107",
+            custom_room_charge_stay="RES-107",
+        )
+        info = self.mod.get_returnable_check(rc_inv.name)
+        self.assertEqual(info["room_lookup_method"], "hospitality_kamra.room_charge_lookup")
+        self.assertEqual(info["room_charge"], {"room_number": "107", "stay": "RES-107", "guest_name": "Alice Guest"})
+        by_mode = {row["mode"]: row for row in info["adjust_modes"]}
+        self.assertEqual(by_mode["Cash"]["kind"], "cash")
+        self.assertIsNone(by_mode["Cash"]["reason"])
+        self.assertEqual(by_mode["Card"]["kind"], "reference")
+        self.assertIsNone(by_mode["Card"]["reason"])
+        self.assertEqual(by_mode["Room Charge"]["kind"], "room_charge")
+        self.assertIsNone(by_mode["Room Charge"]["reason"])
+        self.assertEqual(by_mode["Mobile Money"]["kind"], "reopen_only")
+        self.assertEqual(by_mode["Mobile Money"]["reason"], "phone_payment")
+        self.assertEqual(by_mode["USD Cash"]["kind"], "reopen_only")
+        self.assertEqual(by_mode["USD Cash"]["reason"], "fx_tender")
+        self.assertEqual(by_mode["USD Cash"]["currency"], "USD")
+        self.assertEqual(by_mode["Package Allowance"]["kind"], "reopen_only")
+        self.assertEqual(by_mode["Package Allowance"]["reason"], "package_allowance")
+
+        # Cash check returns room_charge: None
+        cash_inv = self.h.add_closed_check("POS-RET-CASH-2")
+        cash_info = self.mod.get_returnable_check(cash_inv.name)
+        self.assertIsNone(cash_info["room_charge"])
+
+    def test_u_tender_rc_1_backend_translations_present_in_all_locales(self):
+        """§10.2: all 6 new U-TENDER-RC-1 backend strings exist and are translated in en, ar, es, fr."""
+        import csv
+
+        sources = [
+            "{0} can't be used in Adjust tender / tip. Use Reopen check to settle with {0}.",
+            "Split payments can't be used in Adjust tender / tip. Use Reopen check.",
+            "You can't post to guest folios. Ask a cashier with Room Charge access to make this change.",
+            "The guest has checked out. Return the check to the folio and settle it on another tender.",
+            "Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.",
+            "This check is already consolidated. Finance corrects tips after consolidation in ERP.",
+        ]
+        translations_dir = Path(__file__).resolve().parents[1] / "translations"
+        for lang in ("en", "ar", "es", "fr"):
+            with (translations_dir / f"{lang}.csv").open(encoding="utf-8", newline="") as fh:
+                rows = {row[0]: row[1] for row in csv.reader(fh) if len(row) >= 2}
+            for src in sources:
+                self.assertIn(src, rows, f"missing translation in {lang}.csv: {src}")
+                self.assertTrue(rows[src].strip(), f"empty translation in {lang}.csv: {src}")
+                if lang != "en":
+                    self.assertNotEqual(rows[src].strip(), src, f"untranslated in {lang}.csv: {src}")
 
 
 if __name__ == "__main__":

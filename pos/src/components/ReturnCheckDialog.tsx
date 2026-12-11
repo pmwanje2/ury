@@ -333,6 +333,9 @@ export default function ReturnCheckDialog({
                         {t('void_return.room_charge_folio_only', {
                           room: checkData.room_number || '—',
                         })}
+                        {checkData.room_charge?.stay && checkData.room_charge.guest_name
+                          ? ` · ${checkData.room_charge.guest_name}`
+                          : ''}
                       </span>
                     </div>
                   )}

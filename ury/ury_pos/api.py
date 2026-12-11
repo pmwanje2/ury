@@ -3722,12 +3722,16 @@ def search_settled_bills(branch: str | None = None, pos_profile: str | None = No
 
 
 def _closed_check_data(doc, *, detail=True, audit_counts=None, events=None):
+    from ury.ury_pos.void_return_reopen import _is_room_charge_invoice
+
     data = {key: doc.get(key) for key in ('name', 'posting_date', 'posting_time', 'branch', 'restaurant_table',
             'pos_profile', 'customer', 'cashier', 'waiter', 'currency', 'grand_total', 'net_total', 'rounded_total',
             'order_type', 'custom_business_date', 'custom_charged_tip', 'custom_is_complimentary',
             'custom_comp_type', 'custom_comp_reason', 'custom_comp_approver', 'discount_amount', 'additional_discount_percentage', 'paid_amount', 'change_amount', 'room_number',
+            'custom_room_charge_stay',
             'docstatus', 'cancel_reason', 'custom_return_approver', 'modified', 'is_return', 'return_against', 'custom_reopened_from', 'efris_irn', 'efris_status',
             'total_taxes_and_charges', 'outstanding_amount', 'status', 'consolidated_invoice')}
+    data['is_room_charge'] = _is_room_charge_invoice(doc)
     for child, fields in [('items', ('name', 'item_code', 'item_name', 'qty', 'rate', 'amount', 'custom_is_complimentary', 'discount_percentage')), ('taxes', ('description', 'tax_amount')),
                           ('payments', ('mode_of_payment', 'amount', 'reference_no', 'reference_date',
                                         'custom_tender_currency', 'custom_tender_amount',

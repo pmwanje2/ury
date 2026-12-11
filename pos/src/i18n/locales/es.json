@@ -1614,7 +1614,20 @@
     "badge_fiscalised": "Fiscalizada",
     "consolidated_locked_hint": "Las cuentas consolidadas no se pueden devolver ni reabrir en caja.",
     "decrease_return_qty": "Disminuir cantidad a devolver de {{item}}",
-    "increase_return_qty": "Aumentar cantidad a devolver de {{item}}"
+    "increase_return_qty": "Aumentar cantidad a devolver de {{item}}",
+    "adjust_mode_reopen_only_hint": "Use «Reabrir cuenta» para liquidar con {{mode}}.",
+    "switch_to_reopen": "Cambiar a «Reabrir cuenta»",
+    "reference_number_label": "Número de referencia",
+    "reference_date_label": "Fecha de referencia",
+    "room_charge_panel_title": "Cargar a la habitación",
+    "room_or_surname_label": "Habitación o apellido del huésped",
+    "check_room": "Verificar habitación",
+    "room_charge_target": "Cargar a {{guest}} · Habitación {{room}}",
+    "choose_sharer": "Elija el huésped que firma",
+    "room_charge_needs_check": "Verifique la habitación antes de enviar.",
+    "split_tender_use_reopen": "Los pagos divididos requieren «Reabrir cuenta».",
+    "tip_room_charge_use_adjust": "Las propinas de cuentas cargadas a la habitación se cambian en «Ajustar pago / propina».",
+    "open_adjust": "Abrir «Ajustar pago / propina»"
   },
   "floor": {
     "closed": "Fecha de negocio cerrada por la auditoría nocturna",
