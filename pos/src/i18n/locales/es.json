@@ -250,7 +250,8 @@
     "my_approval_pin": "Mi PIN de aprobación",
     "tax_exempt": "Exento de impuestos",
     "business_date_badge": "Fecha comercial: {{date}}",
-    "shift_report": "Informe de turno X / Z"
+    "shift_report": "Informe de turno X / Z",
+    "staff_pins_disabled_hint": "Activa Inicio de sesión en tableta en Ajustes."
   },
   "menu": {
     "search_result": "{{count}} resultado para «{{query}}»",
@@ -1200,15 +1201,15 @@
     "label_required": "Introduce un nombre para la tableta.",
     "label_too_long": "El nombre de la tableta debe tener 80 caracteres como máximo.",
     "label_invalid": "Usa un nombre de tableta de hasta 80 caracteres y sin el carácter |.",
-    "profile_not_pairable": "Este nombre de perfil POS no se puede usar para una tableta de sala.",
+    "profile_not_pairable": "Este nombre de punto de venta no se puede usar para una tableta de sala.",
     "submit": "Vincular tableta",
     "failed": "No se pudo vincular esta tableta. Comprueba que el acceso con PIN esté activado.",
-    "login_disabled": "El acceso con PIN de sala está desactivado en este perfil POS. Actívalo primero en el perfil POS."
+    "login_disabled": "El inicio de sesión en tableta está desactivado para este punto de venta. Activa primero Inicio de sesión en tableta en Ajustes."
   },
   "staff_pins": {
     "admin_signin": "Los administradores del sistema usan el inicio de sesión completo.",
     "admin_sso": "Los administradores del sistema inician sesión con {{name}}.",
-    "policy_conflict": "Antes de emitir el PIN, unifica la longitud del PIN de sala en los perfiles de punto de venta que puede usar este empleado.",
+    "policy_conflict": "Antes de emitir el PIN, unifica la longitud del PIN de sala en los puntos de venta que puede usar este empleado.",
     "title": "PIN del personal",
     "description": "Asigna un PIN de sala a un miembro del personal autorizado.",
     "shown_once": "Este PIN solo se muestra una vez. Entrégalo al empleado en privado.",
@@ -1225,7 +1226,7 @@
     "no_staff": "No hay personal autorizado.",
     "load_failed": "No se pudo cargar el personal.",
     "issue_failed": "No se pudo asignar un PIN. Comprueba que esta persona pueda usar un PIN de sala.",
-    "login_disabled": "Ningún perfil POS tiene activado el acceso con PIN de sala. Actívalo primero en el perfil POS.",
+    "login_disabled": "El inicio de sesión en tableta está desactivado para este punto de venta. Activa primero Inicio de sesión en tableta en Ajustes.",
     "target_ineligible": "Este empleado no puede recibir un PIN de sala. Revisa su rol, sucursal y estado de cuenta."
   },
   "unsent_items": {
@@ -1721,5 +1722,29 @@
     "waitlist_table_overlap": "Una reserva coincide con parte de la estancia prevista del grupo. Selecciona otra mesa.",
     "waitlist_table_dirty": "Marca esta mesa como limpia antes de sentar al grupo.",
     "clean_failed": "No se pudo marcar la mesa como limpia."
+  },
+  "tablet_signin": {
+    "title": "Inicio de sesión en tableta",
+    "description": "Elige cómo inician sesión los camareros en las tabletas vinculadas y cuándo se bloquean las tabletas compartidas.",
+    "pin_login_label": "Los camareros inician sesión con un PIN en tabletas vinculadas",
+    "idle_label": "Bloquear tras inactividad",
+    "idle_off": "Desactivado",
+    "idle_30s": "30 s",
+    "idle_60s": "60 s",
+    "idle_2m": "2 min",
+    "idle_5m": "5 min",
+    "idle_custom_seconds": "{{seconds}} s (personalizado)",
+    "signout_after_send_label": "Cerrar sesión después de enviar un pedido",
+    "owner_only": "Solo el propietario puede cambiar esto. Pídeselo o pregunta en el chat de MAX\\MUS.",
+    "saved": "Guardado",
+    "saving": "Guardando...",
+    "save_failed": "No se pudieron guardar los ajustes de inicio de sesión en tableta. Inténtalo de nuevo.",
+    "unpair_all": "Desvincular todas las tabletas",
+    "unpair_all_hint": "Cierra sesión en todas las tabletas vinculadas a este punto de venta para volver a vincularlas. El acceso con PIN para camareros sigue activado.",
+    "unpair_all_confirm_title": "¿Desvincular todas las tabletas?",
+    "unpair_all_confirm_description": "Todas las tabletas de sala vinculadas a este punto de venta se desvincularán y tendrán que vincularse de nuevo. El acceso con PIN para camareros sigue activado.",
+    "unpair_all_confirm_action": "Desvincular todas las tabletas",
+    "unpair_all_done": "Se han desvinculado todas las tabletas. El acceso con PIN para camareros sigue activado.",
+    "unpair_all_failed": "No se pudieron desvincular todas las tabletas. Inténtalo de nuevo."
   }
 }

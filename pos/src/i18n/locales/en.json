@@ -303,7 +303,8 @@
     "my_approval_pin": "My approval PIN",
     "tax_exempt": "Tax Exempt",
     "business_date_badge": "Business Date: {{date}}",
-    "shift_report": "Shift X / Z Report"
+    "shift_report": "Shift X / Z Report",
+    "staff_pins_disabled_hint": "Turn on Tablet sign-in in Settings."
   },
   "menu": {
     "search_result": "{{count}} result for \"{{query}}\"",
@@ -1412,10 +1413,10 @@
     "label_required": "Enter a tablet label.",
     "label_too_long": "Tablet labels must be 80 characters or fewer.",
     "label_invalid": "Use a tablet label of up to 80 characters without the | character.",
-    "profile_not_pairable": "This POS Profile name cannot be used for a floor tablet.",
+    "profile_not_pairable": "This outlet name cannot be used for a floor tablet.",
     "submit": "Pair tablet",
     "failed": "This tablet could not be paired. Check that floor PIN sign-in is enabled.",
-    "login_disabled": "Floor PIN sign-in is off for this POS Profile. Turn it on in the POS Profile first."
+    "login_disabled": "Tablet sign-in is off for this outlet. Turn on Tablet sign-in in Settings first."
   },
   "staff_pins": {
     "admin_signin": "System Managers use full sign-in.",
@@ -1435,9 +1436,9 @@
     "give_pin": "Give PIN",
     "no_staff": "No eligible staff found.",
     "load_failed": "Staff could not be loaded.",
-    "policy_conflict": "Align the floor PIN length settings across this staff member’s eligible POS profiles before issuing a PIN.",
+    "policy_conflict": "Align the floor PIN length settings across this staff member’s eligible outlets before issuing a PIN.",
     "issue_failed": "A PIN could not be issued. Check that this person is eligible for floor PIN sign-in.",
-    "login_disabled": "No POS Profile has floor PIN sign-in turned on. Turn it on in the POS Profile first.",
+    "login_disabled": "Tablet sign-in is off for this outlet. Turn on Tablet sign-in in Settings first.",
     "target_ineligible": "This staff member cannot get a floor PIN. Check their role, branch and account status."
   },
   "unsent_items": {
@@ -1946,5 +1947,29 @@
     "waitlist_table_overlap": "This table has a reservation during the party’s expected stay. Select another table.",
     "waitlist_table_dirty": "Mark this table clean before seating.",
     "clean_failed": "Could not mark the table clean."
+  },
+  "tablet_signin": {
+    "title": "Tablet sign-in",
+    "description": "Choose how waiters sign in on paired tablets and when shared tablets lock.",
+    "pin_login_label": "Waiters sign in with a PIN on paired tablets",
+    "idle_label": "Lock after inactivity",
+    "idle_off": "Off",
+    "idle_30s": "30 s",
+    "idle_60s": "60 s",
+    "idle_2m": "2 min",
+    "idle_5m": "5 min",
+    "idle_custom_seconds": "{{seconds}} s (custom)",
+    "signout_after_send_label": "Sign out after sending an order",
+    "owner_only": "Only the owner can change this. Ask them, or ask MAX\\MUS chat.",
+    "saved": "Saved",
+    "saving": "Saving...",
+    "save_failed": "Could not save tablet sign-in settings. Try again.",
+    "unpair_all": "Unpair all tablets",
+    "unpair_all_hint": "Signs out every paired tablet for this outlet so it must be paired again. Waiter PIN sign-in stays on.",
+    "unpair_all_confirm_title": "Unpair all tablets?",
+    "unpair_all_confirm_description": "Every paired floor tablet for this outlet will be unpaired and will need to be paired again. Waiter PIN sign-in stays on.",
+    "unpair_all_confirm_action": "Unpair all tablets",
+    "unpair_all_done": "All paired tablets have been unpaired. Waiter PIN sign-in stays on.",
+    "unpair_all_failed": "Could not unpair all tablets. Try again."
   }
 }

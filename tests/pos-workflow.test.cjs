@@ -47,6 +47,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.ury.doctype.ury_order.test_cancel_order_reason',
       'ury.ury_pos.test_floor_pin',
       'ury.ury_pos.tests.test_floor_pin_central_login',
+      'ury.ury_pos.tests.test_pos_profile_floor_config',
       'ury.tests.unit.test_login_policy',
       'ury.tests.unit.test_floor_desk_guard',
       'ury.ury.doctype.ury_order.test_price_determination',

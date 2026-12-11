@@ -3,6 +3,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Header from "./Header";
+import { ApprovalPinProvider } from "./ApprovalPinProvider";
 import { BrowserRouter } from "react-router-dom";
 
 const { mockIsPrintStatusDisabled } = vi.hoisted(() => ({
@@ -297,6 +298,45 @@ describe("Header", () => {
 
     expect(screen.getAllByRole("button", { name: /Test User/i })).toHaveLength(1);
     expect(screen.getAllByTestId("printer-status-button")).toHaveLength(1);
+  });
+
+  it("disables Staff PINs in the avatar menu when floor PIN sign-in is off and enables it when on", async () => {
+    const getSpy = vi.spyOn(call, "get").mockImplementation(async (method: string) => {
+      if (method === "frappe.client.has_permission") return { message: { has_permission: true } };
+      return { message: [] };
+    });
+    try {
+      mockPosProfile.value = { name: "Main Grill POS", floor_pin_login: false };
+      const { rerender } = render(
+        <BrowserRouter>
+          <ApprovalPinProvider>
+            <Header />
+          </ApprovalPinProvider>
+        </BrowserRouter>,
+      );
+
+      await userEvent.click(screen.getByRole("button", { name: /Test User/i }));
+      const disabledBtn = await screen.findByRole("button", { name: "header.staff_pins" });
+      expect(disabledBtn).toBeDisabled();
+      expect(screen.getByText("header.staff_pins_disabled_hint")).toBeVisible();
+      await userEvent.click(disabledBtn);
+      expect(getSpy).not.toHaveBeenCalledWith("ury.ury_pos.floor_pin.pin_staff", expect.anything());
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      mockPosProfile.value = { name: "Main Grill POS", floor_pin_login: true };
+      rerender(
+        <BrowserRouter>
+          <ApprovalPinProvider>
+            <Header />
+          </ApprovalPinProvider>
+        </BrowserRouter>,
+      );
+      const enabledBtn = screen.getByRole("button", { name: "header.staff_pins" });
+      expect(enabledBtn).toBeEnabled();
+      expect(screen.queryByText("header.staff_pins_disabled_hint")).toBeNull();
+    } finally {
+      getSpy.mockRestore();
+    }
   });
 
   it("renders G44 business date badge and Shift X/Z Report action when installed, hides when absent", async () => {
