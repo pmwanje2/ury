@@ -20,7 +20,7 @@ import importlib.util
 import json
 import sys
 import unittest
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -224,7 +224,14 @@ class ReopenHarness:
             "T1": Doc(name="T1", occupied=0),
             "T2": Doc(name="T2", occupied=1),
         }
+        self.branches = {
+            "Branch A": Doc(name="Branch A", custom_property=None),
+            "Branch B": Doc(name="Branch B", custom_property=None),
+        }
+        self.properties = {}
+        self.night_audits = []
         self.open_shifts = {"Till A": "POS-OPEN-1"}
+        self.opening_entries = []
         self.privilege_rules = [
             Doc(company="Hotel Co", pos_profile="", privilege=p, role="URY Manager", may_perform=1, may_authorise=1, requires_reason=1)
             for p in ("reopen_check", "adjust_closed_check", "return")
@@ -249,15 +256,52 @@ class ReopenHarness:
             ("POS Invoice", "efris_status"),
             ("POS Invoice", "custom_charged_tip"),
             ("POS Invoice", "custom_tip_server"),
+            ("POS Invoice", "custom_business_date"),
+            ("POS Opening Entry", "custom_business_date"),
+            ("POS Opening Entry", "custom_business_date_rolled_from"),
+            ("POS Profile", "custom_business_day_start"),
+            ("Branch", "custom_property"),
+            ("Property", "business_date"),
+            ("Property", "company"),
+            ("Night Audit Run", "finished_at"),
         }
         self.frappe = self._build_frappe()
         self.override = ContractOverrideStub(self)
+
+    def set_open_shifts(self, entries):
+        self.opening_entries = []
+        self.open_shifts.clear()
+        for raw in entries:
+            entry = Doc(raw) if isinstance(raw, dict) else raw
+            entry.setdefault("user", "cashier@example.test")
+            self.opening_entries.append(entry)
+            if entry.get("status", "Open") == "Open" and int(entry.get("docstatus", 1)) == 1:
+                self.open_shifts[entry["pos_profile"]] = entry["name"]
+
+    def configure_hotel(self, business_date, *, prop_name="Hotel A", branch="Branch A", cutoff=None):
+        self.branches[branch].custom_property = prop_name
+        self.properties[prop_name] = Doc(name=prop_name, business_date=business_date, company="Hotel Co")
+        self.profiles["Till A"].custom_business_day_start = cutoff
+
+    def configure_cutoff(self, cutoff, *, profile="Till A", branch="Branch A"):
+        self.branches[branch].custom_property = None
+        self.properties.clear()
+        self.night_audits.clear()
+        self.profiles[profile].custom_business_day_start = cutoff
+
+    def configure_unconfigured(self, *, profile="Till A", branch="Branch A"):
+        self.branches[branch].custom_property = None
+        self.properties.clear()
+        self.night_audits.clear()
+        self.profiles[profile].custom_business_day_start = None
 
     def add_closed_check(
         self,
         name="POS-INV-1",
         *,
         posting_date="2026-11-24",
+        posting_time="10:00:00",
+        custom_business_date=None,
         branch="Branch A",
         table="T1",
         waiter="cashier@example.test",
@@ -270,12 +314,19 @@ class ReopenHarness:
         consolidated_invoice=None,
         status="Paid",
         docstatus=1,
+        grand_total=None,
     ):
-        items = [
-            Doc(name="ROW-1", item_code="STEAK", item_name="Steak", qty=1.0, rate=35000.0, amount=35000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0),
-            Doc(name="ROW-2", item_code="BEER", item_name="Beer", qty=1.0, rate=15000.0, amount=15000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0),
-        ]
-        grand = 50000.0
+        if grand_total is not None:
+            grand = float(grand_total)
+            items = [
+                Doc(name="ROW-1", item_code="STEAK", item_name="Steak", qty=1.0, rate=grand, amount=grand, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0),
+            ]
+        else:
+            items = [
+                Doc(name="ROW-1", item_code="STEAK", item_name="Steak", qty=1.0, rate=35000.0, amount=35000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0),
+                Doc(name="ROW-2", item_code="BEER", item_name="Beer", qty=1.0, rate=15000.0, amount=15000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0),
+            ]
+            grand = 50000.0
         pay_docs = [Doc(p) for p in (payments or [{"mode_of_payment": "Cash", "amount": grand + float(tip_amount)}])]
         inv = Doc(
             doctype="POS Invoice",
@@ -289,7 +340,7 @@ class ReopenHarness:
             order_type="Dine In",
             selling_price_list="Standard Selling",
             posting_date=posting_date,
-            posting_time="10:00:00",
+            posting_time=posting_time,
             waiter=waiter,
             cashier=cashier,
             owner=owner,
@@ -317,6 +368,8 @@ class ReopenHarness:
             taxes=[],
             payments=pay_docs,
         )
+        if custom_business_date is not None:
+            inv.custom_business_date = custom_business_date
         inv.add_comment = lambda ctype, text: self.comments.append({"invoice": inv.name, "type": ctype, "text": text})
         self.invoices[name] = inv
         return inv
@@ -356,6 +409,10 @@ class ReopenHarness:
 
         def _exists(dt, filt=None):
             if dt == "DocType":
+                if filt == "Property":
+                    return bool(h.properties)
+                if filt == "Night Audit Run":
+                    return True
                 return _table_exists(filt)
             if dt == "POS Invoice":
                 return filt if isinstance(filt, str) and filt in h.invoices else None
@@ -363,6 +420,11 @@ class ReopenHarness:
                 return filt if isinstance(filt, str) and filt in h.profiles else None
             if dt == "POS Opening Entry":
                 if isinstance(filt, dict):
+                    if h.opening_entries:
+                        for entry in h.opening_entries:
+                            if all(entry.get(k) == v for k, v in filt.items()):
+                                return entry.name
+                        return None
                     prof = filt.get("pos_profile")
                     if prof in h.open_shifts and filt.get("status") == "Open" and filt.get("docstatus") == 1:
                         return h.open_shifts[prof]
@@ -375,6 +437,23 @@ class ReopenHarness:
             if dt == "POS Profile" and isinstance(filters, str):
                 p = h.profiles.get(filters)
                 return p.get(fieldname) if p and isinstance(fieldname, str) else p
+            if dt == "Branch" and isinstance(filters, str):
+                b = h.branches.get(filters)
+                return b.get(fieldname) if b and isinstance(fieldname, str) else b
+            if dt == "Property" and isinstance(filters, str):
+                prop = h.properties.get(filters)
+                return prop.get(fieldname) if prop and isinstance(fieldname, str) else prop
+            if dt == "Night Audit Run" and isinstance(filters, dict):
+                statuses = filters.get("status")
+                allowed = statuses[1] if isinstance(statuses, (list, tuple)) and len(statuses) == 2 else [statuses]
+                for row in h.night_audits:
+                    if (
+                        row.get("property") == filters.get("property")
+                        and str(row.get("business_date")) == str(filters.get("business_date"))
+                        and row.get("status") in allowed
+                    ):
+                        return row
+                return None
             if dt == "Mode of Payment" and isinstance(filters, str):
                 m = h.mops.get(filters)
                 return m.get(fieldname) if m and isinstance(fieldname, str) else None
@@ -389,7 +468,7 @@ class ReopenHarness:
             if dt == "URY Table" and name in h.tables:
                 h.tables[name][field] = value
 
-        def _get_all(dt, filters=None, fields=None, pluck=None, **kw):
+        def _get_all(dt, filters=None, fields=None, pluck=None, order_by=None, **kw):
             if dt == "POS Invoice":
                 out = []
                 for inv in h.invoices.values():
@@ -397,6 +476,36 @@ class ReopenHarness:
                         continue
                     out.append(inv.get(pluck) if pluck else inv)
                 return out
+            if dt == "POS Opening Entry":
+                if h.opening_entries:
+                    source = list(h.opening_entries)
+                else:
+                    source = [
+                        Doc(
+                            name=name,
+                            pos_profile=prof,
+                            user="cashier@example.test",
+                            period_start_date="2026-11-24 07:00:00",
+                            posting_date="2026-11-24",
+                            custom_business_date="2026-11-24",
+                            docstatus=1,
+                            status="Open",
+                        )
+                        for prof, name in h.open_shifts.items()
+                    ]
+                out = [
+                    entry for entry in source
+                    if not isinstance(filters, dict) or all(entry.get(k) == v for k, v in filters.items())
+                ]
+                if order_by and "period_start_date" in order_by:
+                    out.sort(key=lambda e: str(e.get("period_start_date") or ""), reverse="desc" in order_by.lower())
+                return [entry.get(pluck) if pluck else entry for entry in out]
+            if dt == "Property":
+                out = [
+                    prop for prop in h.properties.values()
+                    if not isinstance(filters, dict) or all(prop.get(k) == v for k, v in filters.items())
+                ]
+                return [prop.get(pluck) if pluck else prop for prop in out]
             if dt == "POS Reason":
                 return [r for r in h.reasons if int(r.get("disabled") or 0) == 0]
             return []
@@ -477,6 +586,7 @@ class ReopenHarness:
             set_value=_set_value,
             sql=_sql,
         )
+        fw.get_cached_value = _get_value
         fw.get_doc = _get_doc
         fw.new_doc = lambda dt: _wrap_inv(Doc(doctype=dt))
         fw.get_all = _get_all
@@ -496,12 +606,42 @@ def _load_module(mod_name: str, rel_path: str):
 class TestReopenAndAdjustClosedCheck(unittest.TestCase):
     def setUp(self):
         self.h = ReopenHarness()
+        self.clock = SimpleNamespace(now=datetime(2026, 11, 24, 14, 0, 0))
         utils = ModuleType("frappe.utils")
         utils.cint = lambda v: int(v or 0)
         utils.flt = lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)
-        utils.now_datetime = lambda: datetime(2026, 11, 24, 14, 0, 0)
-        utils.nowdate = lambda: "2026-11-24"
-        utils.nowtime = lambda: "14:00:00"
+        utils.now_datetime = lambda: self.clock.now
+        utils.nowdate = lambda: self.clock.now.strftime("%Y-%m-%d")
+        utils.nowtime = lambda: self.clock.now.strftime("%H:%M:%S")
+
+        def _get_datetime(val):
+            if isinstance(val, datetime):
+                return val
+            if isinstance(val, date):
+                return datetime(val.year, val.month, val.day)
+            text = str(val).strip()
+            if " " in text:
+                d_part, t_part = text.split(" ", 1)
+                h_part = t_part.split(":", 1)[0]
+                if len(h_part) == 1:
+                    t_part = f"0{t_part}"
+                text = f"{d_part} {t_part}"
+            return datetime.fromisoformat(text)
+
+        def _get_time(val):
+            if isinstance(val, time):
+                return val
+            if isinstance(val, timedelta):
+                total = int(val.total_seconds()) % (24 * 3600)
+                return time(total // 3600, (total % 3600) // 60, total % 60)
+            parts = [int(p) for p in str(val).split(":")]
+            while len(parts) < 3:
+                parts.append(0)
+            return time(parts[0], parts[1], parts[2])
+
+        utils.get_datetime = _get_datetime
+        utils.get_time = _get_time
+        self.h.frappe.utils = utils
         pos_api = ModuleType("ury.ury_pos.api")
         pos_api.getBranch = lambda: self.h.user_branch.get(self.h.frappe.session.user, "Branch A")
 
@@ -511,7 +651,12 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
             "ury.ury_pos.override": self.h.override,
             "ury.ury_pos.api": pos_api,
         }))
+        sys.modules.pop("ury.ury_pos.business_date", None)
+        self.business_date = _load_module("ury.ury_pos.business_date", "ury/ury_pos/business_date.py")
         self.mod = _load_module("ury.ury_pos.void_return_reopen", "ury/ury_pos/void_return_reopen.py")
+
+    def set_now(self, dt: datetime):
+        self.clock.now = dt
 
     def test_adjust_closed_check_changes_tender_and_tip_only_with_before_after_audit(self):
         """Simphony Opt 67: wrong Cash tender adjusted to Card + 5,000 tip; items immutable; full audit trail."""
@@ -604,12 +749,39 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.assertIsNone(reopened2.restaurant_table)
 
     def test_reopen_and_adjust_enforce_same_day_open_shift_unconsolidated_unreturned_and_outlet_limits(self):
+        """Deliberate U-MIDNIGHT-1 fixture update (§4.8): runs in a configured hotel shift context
+        so prior-day refusal exercises the closed-business-date check while same-day limits stay pinned."""
         self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-11-24")
 
-        # Previous business day -> REFUSED
-        prev = self.h.add_closed_check("POS-OLD-DAY", posting_date="2026-11-23")
+        # Previous business day (open shift still pinned to 2026-11-23 while hotel date is 2026-11-24) -> REFUSED
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPEN-OLD",
+                pos_profile="Till A",
+                period_start_date="2026-11-23 07:00:00",
+                posting_date="2026-11-23",
+                custom_business_date="2026-11-23",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        prev = self.h.add_closed_check("POS-OLD-DAY", posting_date="2026-11-23", custom_business_date="2026-11-23")
         with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-REOPEN-PREVIOUS-DAY"):
             self.mod.reopen_closed_check(prev.name, reason="REOPEN-SPLIT")
+
+        # Restore current-day open shift for the remaining limits
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPEN-1",
+                pos_profile="Till A",
+                period_start_date="2026-11-24 07:00:00",
+                posting_date="2026-11-24",
+                custom_business_date="2026-11-24",
+                docstatus=1,
+                status="Open",
+            )
+        ])
 
         # Consolidated -> REFUSED
         cons = self.h.add_closed_check("POS-CONS", status="Consolidated", consolidated_invoice="SINV-1")
@@ -618,10 +790,20 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
 
         # Shift closed (no open POS Opening Entry) -> REFUSED
         inv_sh = self.h.add_closed_check("POS-SHIFT-CLOSED")
-        self.h.open_shifts.clear()
+        self.h.set_open_shifts([])
         with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-REOPEN-SHIFT-CLOSED"):
             self.mod.reopen_closed_check(inv_sh.name, reason="REOPEN-SPLIT")
-        self.h.open_shifts["Till A"] = "POS-OPEN-1"
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPEN-1",
+                pos_profile="Till A",
+                period_start_date="2026-11-24 07:00:00",
+                posting_date="2026-11-24",
+                custom_business_date="2026-11-24",
+                docstatus=1,
+                status="Open",
+            )
+        ])
 
         # Already returned -> REFUSED
         inv_ret = self.h.add_closed_check("POS-HAS-RET")
@@ -880,6 +1062,390 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
             idx = priv_src.index(f'"{fname}"')
             block = priv_src[idx:idx + 350]
             self.assertIn('"length":', block, f"{fname} in privileged_fields.py must declare bounded length")
+
+    # ------------------------------------------------------------------
+    # U-MIDNIGHT-1: Business-day parity across midnight (Cases A–L, §4.5)
+    # ------------------------------------------------------------------
+
+    def test_cross_midnight_same_shift_allowed_A_B_C(self):
+        """Cases A, B, and C (THI00138 replay): open 12-10 hotel shift at 12-11 00:06 allows reopen & adjust."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-12-10")
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-2026-00020",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 07:00:00",
+                posting_date="2026-12-10",
+                custom_business_date="2026-12-10",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 11, 0, 6, 0))
+
+        # Case A: pre-midnight check in open shift
+        inv_a = self.h.add_closed_check(
+            "POS-CASE-A",
+            posting_date="2026-12-10",
+            posting_time="08:12:00",
+            custom_business_date="2026-12-10",
+        )
+        res_a = self.mod.reopen_closed_check(inv_a.name, reason="REOPEN-SPLIT")
+        self.assertEqual(self.h.invoices[res_a["reopened_invoice"]].custom_reopened_from, inv_a.name)
+
+        # Case B: post-midnight check in same open shift
+        inv_b = self.h.add_closed_check(
+            "POS-CASE-B",
+            posting_date="2026-12-11",
+            posting_time="00:03:00",
+            custom_business_date="2026-12-10",
+        )
+        res_b = self.mod.adjust_closed_check(
+            inv_b.name,
+            [{"mode_of_payment": "Card", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        self.assertEqual(self.h.invoices[res_b["replacement_invoice"]].custom_reopened_from, inv_b.name)
+
+        # Case C: exact THI00138 incident replay (UGX 38,000, 2026-12-10 08:12:08, POS-OPE-2026-00020)
+        thi = self.h.add_closed_check(
+            "THI00138",
+            posting_date="2026-12-10",
+            posting_time="08:12:08",
+            custom_business_date="2026-12-10",
+            grand_total=38000.0,
+        )
+        res_c = self.mod.adjust_closed_check(
+            thi.name,
+            [{"mode_of_payment": "Card", "amount": 38000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev_c = self.h.invoices[res_c["reversal_return"]]
+        rep_c = self.h.invoices[res_c["replacement_invoice"]]
+        # Calendar posting_date stays the VAT tax point (2026-12-11), never rewritten (R1)
+        self.assertEqual(rev_c.posting_date, "2026-12-11")
+        self.assertEqual(rep_c.posting_date, "2026-12-11")
+        self.assertEqual(rep_c.custom_reopened_from, "THI00138")
+
+    def test_misstamped_check_refused_D(self):
+        """Case D: check stamped 2026-12-09 in an open 2026-12-10 shift is refused with the business-date message."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-12-10")
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-2026-00020",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 07:00:00",
+                posting_date="2026-12-10",
+                custom_business_date="2026-12-10",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 10, 10, 0, 0))
+        inv = self.h.add_closed_check(
+            "POS-CASE-D",
+            posting_date="2026-12-10",
+            posting_time="08:00:00",
+            custom_business_date="2026-12-09",
+        )
+        with self.assertRaisesRegex(
+            self.h.frappe.ValidationError,
+            r"Check POS-CASE-D belongs to business date 2026-12-09\. The open shift POS-OPE-2026-00020 is on business date 2026-12-10\..*POS-REOPEN-PREVIOUS-DAY",
+        ):
+            self.mod.reopen_closed_check(inv.name, reason="REOPEN-SPLIT")
+
+    def test_earlier_shift_refused_E(self):
+        """Case E: check settled before the currently open shift started is refused even without a closing-entry link."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-12-10")
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-LATER",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 15:00:00",
+                posting_date="2026-12-10",
+                custom_business_date="2026-12-10",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 10, 16, 0, 0))
+        inv = self.h.add_closed_check(
+            "POS-CASE-E",
+            posting_date="2026-12-10",
+            posting_time="09:00:00",
+            custom_business_date="2026-12-10",
+        )
+        with self.assertRaisesRegex(
+            self.h.frappe.ValidationError,
+            r"earlier shift.*POS-OPE-LATER.*POS-REOPEN-SHIFT-CLOSED",
+        ):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Card", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+            )
+        # Legacy wrapper _assert_shift_still_open remains importable and enforces the same rule
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, r"earlier shift.*POS-REOPEN-SHIFT-CLOSED"):
+            self.mod._assert_shift_still_open(inv)
+
+    def test_rolled_shift_refused_F(self):
+        """Case F: a shift rolled from 12-10 to 12-11 refuses a check stamped 12-10 with POS-REOPEN-PREVIOUS-DAY."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-12-11")
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-ROLLED",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 07:00:00",
+                posting_date="2026-12-10",
+                custom_business_date="2026-12-11",
+                custom_business_date_rolled_from="2026-12-10",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 11, 7, 0, 0))
+
+        for name, pdate, ptime in (
+            ("POS-CASE-F-PRE", "2026-12-10", "08:15:00"),
+            ("POS-CASE-F-POST", "2026-12-11", "00:05:00"),
+        ):
+            with self.subTest(check=name):
+                inv = self.h.add_closed_check(
+                    name,
+                    posting_date=pdate,
+                    posting_time=ptime,
+                    custom_business_date="2026-12-10",
+                )
+                with self.assertRaisesRegex(
+                    self.h.frappe.ValidationError,
+                    rf"Check {name} belongs to business date 2026-12-10\. The open shift POS-OPE-ROLLED is on business date 2026-12-11\..*POS-REOPEN-PREVIOUS-DAY",
+                ):
+                    self.mod.reopen_closed_check(inv.name, reason="REOPEN-SPLIT")
+
+    def test_closed_business_date_refused_G(self):
+        """Case G: night audit advanced hotel date to 12-11 while 12-10 shift is still open -> refused with closed-date message."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-12-11")
+        self.h.night_audits = [
+            Doc(
+                name="NAR-2026-12-10",
+                property="Hotel A",
+                business_date="2026-12-10",
+                status="Completed",
+                creation=datetime(2026, 12, 11, 1, 0, 0),
+                finished_at=datetime(2026, 12, 11, 1, 5, 0),
+            )
+        ]
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-2026-00020",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 07:00:00",
+                posting_date="2026-12-10",
+                custom_business_date="2026-12-10",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 11, 2, 0, 0))
+
+        for name, pdate, ptime in (
+            ("POS-CASE-G-PRE", "2026-12-10", "08:12:00"),
+            ("POS-CASE-G-POST", "2026-12-11", "00:30:00"),
+        ):
+            with self.subTest(check=name):
+                inv = self.h.add_closed_check(
+                    name,
+                    posting_date=pdate,
+                    posting_time=ptime,
+                    custom_business_date="2026-12-10",
+                )
+                with self.assertRaisesRegex(
+                    self.h.frappe.ValidationError,
+                    r"Business date 2026-12-10 is closed\. Correct this check with a return on the current business date\..*POS-REOPEN-PREVIOUS-DAY",
+                ):
+                    self.mod.adjust_closed_check(
+                        inv.name,
+                        [{"mode_of_payment": "Card", "amount": 50000.0}],
+                        reason="REOPEN-TENDER",
+                    )
+
+    def test_posting_window_refused_H(self):
+        """Case H: open shift past its posting window (cutoff day-end or 24h cap) is refused with POS-REOPEN-SHIFT-CLOSED."""
+        self.h.frappe.session.user = "manager2@example.test"
+
+        with self.subTest("cutoff_site_past_window"):
+            self.h.configure_cutoff("04:00:00")
+            self.h.set_open_shifts([
+                Doc(
+                    name="POS-OPE-CUTOFF",
+                    pos_profile="Till A",
+                    period_start_date="2026-12-10 07:00:00",
+                    posting_date="2026-12-10",
+                    custom_business_date=None,
+                    docstatus=1,
+                    status="Open",
+                )
+            ])
+            self.set_now(datetime(2026, 12, 11, 7, 1, 0))
+            inv = self.h.add_closed_check("POS-CASE-H-CUT", posting_date="2026-12-10", posting_time="08:00:00")
+            with self.assertRaisesRegex(
+                self.h.frappe.ValidationError,
+                r"Open shift POS-OPE-CUTOFF has passed its posting window.*POS-REOPEN-SHIFT-CLOSED",
+            ):
+                self.mod.reopen_closed_check(inv.name, reason="REOPEN-SPLIT")
+
+        with self.subTest("hotel_site_past_24h_cap"):
+            self.h.configure_hotel("2026-12-10")
+            self.h.set_open_shifts([
+                Doc(
+                    name="POS-OPE-24H",
+                    pos_profile="Till A",
+                    period_start_date="2026-12-10 07:00:00",
+                    posting_date="2026-12-10",
+                    custom_business_date="2026-12-10",
+                    docstatus=1,
+                    status="Open",
+                )
+            ])
+            self.set_now(datetime(2026, 12, 11, 7, 1, 0))
+            inv24 = self.h.add_closed_check(
+                "POS-CASE-H-24H",
+                posting_date="2026-12-10",
+                posting_time="08:00:00",
+                custom_business_date="2026-12-10",
+            )
+            with self.assertRaisesRegex(
+                self.h.frappe.ValidationError,
+                r"Open shift POS-OPE-24H has passed its posting window.*POS-REOPEN-SHIFT-CLOSED",
+            ):
+                self.mod.adjust_closed_check(
+                    inv24.name,
+                    [{"mode_of_payment": "Card", "amount": 50000.0}],
+                    reason="REOPEN-TENDER",
+                )
+
+    def test_cutoff_legacy_check_without_business_date_allowed_I(self):
+        """Case I: cutoff 04:00 without hotel allows checks lacking custom_business_date inside shift window."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_cutoff("04:00:00")
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-NIGHT",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 18:00:00",
+                posting_date="2026-12-10",
+                custom_business_date=None,
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 11, 1, 30, 0))
+
+        inv_post = self.h.add_closed_check("POS-CASE-I-POST", posting_date="2026-12-11", posting_time="01:00:00")
+        res_post = self.mod.reopen_closed_check(inv_post.name, reason="REOPEN-SPLIT")
+        self.assertEqual(self.h.invoices[res_post["reopened_invoice"]].custom_reopened_from, inv_post.name)
+
+        inv_pre = self.h.add_closed_check("POS-CASE-I-PRE", posting_date="2026-12-10", posting_time="23:30:00")
+        res_pre = self.mod.adjust_closed_check(
+            inv_pre.name,
+            [{"mode_of_payment": "Card", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        self.assertEqual(self.h.invoices[res_pre["replacement_invoice"]].custom_reopened_from, inv_pre.name)
+
+    def test_unconfigured_site_keeps_calendar_rule_J(self):
+        """Case J (no-regression guard, passes at RED by design): unconfigured site keeps legacy calendar rule."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_unconfigured()
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-UNCFG",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 18:00:00",
+                posting_date="2026-12-10",
+                custom_business_date=None,
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 11, 0, 10, 0))
+        inv = self.h.add_closed_check("POS-CASE-J", posting_date="2026-12-10", posting_time="23:50:00")
+        with self.assertRaisesRegex(
+            self.h.frappe.ValidationError,
+            r"Only checks from the current business day can be reopened or adjusted\..*POS-REOPEN-PREVIOUS-DAY",
+        ):
+            self.mod.reopen_closed_check(inv.name, reason="REOPEN-SPLIT")
+
+    def test_consolidated_refused_before_business_day_K(self):
+        """Case K: consolidated checks refuse with POS-REOPEN-CONSOLIDATED before shift/business-day checks."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-12-11")
+        self.h.set_open_shifts([])
+        self.set_now(datetime(2026, 12, 11, 2, 0, 0))
+
+        cons_status = self.h.add_closed_check(
+            "POS-CASE-K-1",
+            posting_date="2026-12-10",
+            status="Consolidated",
+            consolidated_invoice="SINV-100",
+        )
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-REOPEN-CONSOLIDATED"):
+            self.mod.reopen_closed_check(cons_status.name, reason="REOPEN-SPLIT")
+
+        cons_merge = self.h.add_closed_check("POS-CASE-K-2", posting_date="2026-12-10", status="Paid")
+        self.h.merge_logs.append({"name": "PIML-1", "docstatus": 1, "invoices": [cons_merge.name]})
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-REOPEN-CONSOLIDATED"):
+            self.mod.adjust_closed_check(
+                cons_merge.name,
+                [{"mode_of_payment": "Card", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+            )
+
+    def test_multi_cashier_selects_later_owning_shift_L(self):
+        """Case L: when two shifts are open (multi-cashier), the check binds to the greatest period_start_date <= posted."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_hotel("2026-12-10")
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-EARLY",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 07:00:00",
+                posting_date="2026-12-10",
+                custom_business_date="2026-12-09",
+                docstatus=1,
+                status="Open",
+            ),
+            Doc(
+                name="POS-OPE-LATE",
+                pos_profile="Till A",
+                period_start_date="2026-12-10 15:00:00",
+                posting_date="2026-12-10",
+                custom_business_date="2026-12-10",
+                docstatus=1,
+                status="Open",
+            ),
+        ])
+        self.set_now(datetime(2026, 12, 11, 0, 6, 0))
+        inv = self.h.add_closed_check(
+            "POS-CASE-L",
+            posting_date="2026-12-10",
+            posting_time="16:30:00",
+            custom_business_date="2026-12-10",
+        )
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Card", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        self.assertEqual(self.h.invoices[res["replacement_invoice"]].custom_reopened_from, inv.name)
+        binding = self.mod._assert_check_in_open_business_day(inv)
+        self.assertEqual(binding["opening"].name, "POS-OPE-LATE")
+        self.assertEqual(binding["day"], "2026-12-10")
 
 
 if __name__ == "__main__":

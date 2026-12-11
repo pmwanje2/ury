@@ -512,6 +512,168 @@ class TestGetNeedsAttention(DashboardQueryTestCase):
         self.assertTrue(in_window(recent_draft_creation))
 
 
+class TestStaleSessionAlert(TestCase):
+    """U-MIDNIGHT-1: stale POS session alert uses shift_state business_date_state
+    ('closed'/'expired') instead of posting_date < today(), and names the business date."""
+
+    def test_stale_session_uses_business_state(self):
+        from datetime import datetime
+        from ury.ury.api.ury_dashboard import _business_day_bounds
+
+        clock = {"now": datetime(2026, 12, 11, 0, 6, 0)}
+        hotel = {"property": "Hotel A", "business_date": "2026-12-10"}
+        profile_cutoff = {"value": None}
+        openings = [
+            frappe._dict(
+                name="POS-OPE-2026-00020",
+                pos_profile="West Till",
+                user="cashier@example.test",
+                posting_date="2026-12-10",
+                period_start_date="2026-12-10 07:00:00",
+                custom_business_date="2026-12-10",
+                status="Open",
+                docstatus=1,
+            )
+        ]
+
+        scope = MagicMock()
+        scope.branch = "West"
+        scope.cache_scope = "test-stale"
+        scope.row_sql.return_value = ""
+        scope.scoped_filters.side_effect = lambda dt, base, **kw: [dict(base)]
+
+        cache = MagicMock()
+        cache.get_value.return_value = None
+
+        def _matches_filter_dict(row, flt):
+            for key, cond in flt.items():
+                val = row.get(key)
+                if isinstance(cond, (list, tuple)) and len(cond) == 2:
+                    op, target = cond
+                    if op == "<" and not (str(val) < str(target)):
+                        return False
+                elif str(val) != str(cond):
+                    return False
+            return True
+
+        def _fake_get_all(dt, filters=None, fields=None, **kw):
+            if dt != "POS Opening Entry":
+                return []
+            filter_sets = filters if isinstance(filters, list) else [filters or {}]
+            matched = [
+                row for row in openings
+                if any(_matches_filter_dict(row, flt) for flt in filter_sets)
+            ]
+            if fields:
+                return [frappe._dict({f: row.get(f) for f in fields}) for row in matched]
+            return matched
+
+        def _fake_db_exists(dt, name=None):
+            if dt == "DocType":
+                return name == "Property" and bool(hotel["property"])
+            return False
+
+        def _fake_db_get_value(dt, filters=None, fieldname=None, **kw):
+            if dt == "URY Report Settings":
+                return 4
+            if dt == "POS Profile" and filters == "West Till":
+                if fieldname == "branch":
+                    return "West"
+                if fieldname == "custom_business_day_start":
+                    return profile_cutoff["value"]
+            if dt == "Branch" and filters == "West" and fieldname == "custom_property":
+                return hotel["property"]
+            if dt == "Property" and filters == hotel["property"] and fieldname == "business_date":
+                return hotel["business_date"]
+            return None
+
+        meta_fields = {
+            ("POS Opening Entry", "custom_business_date"),
+            ("POS Profile", "custom_business_day_start"),
+            ("Branch", "custom_property"),
+            ("Property", "business_date"),
+        }
+        fake_meta = lambda dt: MagicMock(has_field=lambda fn: (dt, fn) in meta_fields)
+        fake_db = MagicMock()
+        fake_db.sql.return_value = []
+        fake_db.exists.side_effect = _fake_db_exists
+        fake_db.get_value.side_effect = _fake_db_get_value
+        fake_db.count.return_value = 0
+
+        with (
+            patch("ury.ury.api.ury_dashboard.dashboard_scope", return_value=scope),
+            patch("ury.ury.api.ury_dashboard.frappe.cache", return_value=cache),
+            patch.object(frappe, "db", new=fake_db),
+            patch.object(frappe, "get_meta", side_effect=fake_meta),
+            patch("ury.ury.api.ury_dashboard.frappe.get_all", side_effect=_fake_get_all),
+            patch("ury.ury.api.ury_dashboard.today", side_effect=lambda: clock["now"].date().isoformat()),
+            patch("ury.ury.api.ury_dashboard.get_datetime", side_effect=lambda v=None: get_datetime(v) if v else clock["now"]),
+            patch("frappe.utils.now_datetime", side_effect=lambda: clock["now"]),
+            patch("frappe.translate.get_all_translations", return_value={}),
+        ):
+            # 1. Cross-midnight active hotel shift (12-10 open at 12-11 00:06, hotel date still 12-10) -> NOT stale
+            alerts_open = get_needs_attention("West")
+            self.assertEqual([a for a in alerts_open if a["type"] == "unclosed_pos_session"], [])
+
+            # 2. Night audit closed 12-10 (hotel date now 12-11) -> stale ('closed'), message names 2026-12-10
+            clock["now"] = datetime(2026, 12, 11, 2, 0, 0)
+            hotel["business_date"] = "2026-12-11"
+            alerts_closed = get_needs_attention("West")
+            stale_closed = [a for a in alerts_closed if a["type"] == "unclosed_pos_session"]
+            self.assertEqual(len(stale_closed), 1)
+            self.assertEqual(stale_closed[0]["severity"], "high")
+            self.assertEqual(stale_closed[0]["reference"]["names"], ["POS-OPE-2026-00020"])
+            self.assertIn("2026-12-10", stale_closed[0]["message"])
+
+            # 3. Shift opened after midnight (posting_date == today == 12-11) on closed business_date 12-10 -> STILL caught!
+            openings[:] = [
+                frappe._dict(
+                    name="POS-OPE-AFTER-MID",
+                    pos_profile="West Till",
+                    user="cashier@example.test",
+                    posting_date="2026-12-11",
+                    period_start_date="2026-12-11 00:10:00",
+                    custom_business_date="2026-12-10",
+                    status="Open",
+                    docstatus=1,
+                )
+            ]
+            alerts_same_cal = get_needs_attention("West")
+            stale_same_cal = [a for a in alerts_same_cal if a["type"] == "unclosed_pos_session"]
+            self.assertEqual(len(stale_same_cal), 1)
+            self.assertEqual(stale_same_cal[0]["reference"]["names"], ["POS-OPE-AFTER-MID"])
+            self.assertIn("2026-12-10", stale_same_cal[0]["message"])
+
+            # 4. Cutoff site (04:00, no hotel): active at 02:00, expired at 04:05 -> message names 2026-12-10
+            hotel["property"] = None
+            hotel["business_date"] = None
+            profile_cutoff["value"] = "04:00:00"
+            openings[:] = [
+                frappe._dict(
+                    name="POS-OPE-CUTOFF",
+                    pos_profile="West Till",
+                    user="cashier@example.test",
+                    posting_date="2026-12-10",
+                    period_start_date="2026-12-10 18:00:00",
+                    custom_business_date=None,
+                    status="Open",
+                    docstatus=1,
+                )
+            ]
+            clock["now"] = datetime(2026, 12, 11, 2, 0, 0)
+            self.assertEqual([a for a in get_needs_attention("West") if a["type"] == "unclosed_pos_session"], [])
+
+            clock["now"] = datetime(2026, 12, 11, 4, 5, 0)
+            stale_expired = [a for a in get_needs_attention("West") if a["type"] == "unclosed_pos_session"]
+            self.assertEqual(len(stale_expired), 1)
+            self.assertEqual(stale_expired[0]["reference"]["names"], ["POS-OPE-CUTOFF"])
+            self.assertIn("2026-12-10", stale_expired[0]["message"])
+
+            # 5. _business_day_bounds preserved unchanged
+            start, end = _business_day_bounds("West", now=datetime(2026, 12, 11, 2, 0, 0))
+            self.assertEqual((start, end), (datetime(2026, 12, 10, 4, 0, 0), datetime(2026, 12, 11, 4, 0, 0)))
+
+
 class TestGetShiftMetrics(DashboardQueryTestCase):
 
     @patch("ury.ury.api.ury_dashboard.frappe.cache")

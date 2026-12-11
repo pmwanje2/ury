@@ -200,3 +200,43 @@ class TestWastageClosingCheck(unittest.TestCase):
 
 		fake_frappe.throw.assert_called_once()
 		self.assertIn("Wastage: No recording for today", fake_frappe.throw.call_args[0][0])
+
+
+class TestClosingEntryDateBounds(unittest.TestCase):
+	"""U-MIDNIGHT-1 (T22): populate_pos_transactions must pass explicit date bounds to the
+	posting_date Date-field filter while keeping the Python timestamp filter afterwards."""
+
+	def test_closing_entry_filter_passes_dates(self):
+		from datetime import date, datetime
+
+		doc = _FakeClosingEntry(
+			{
+				"name": "POS-CLO-MID-1",
+				"user": "cashier@ury.test",
+				"pos_profile": "Profile-1",
+				"period_start_date": "2026-12-10 07:00:00",
+				"period_end_date": "2026-12-11 00:30:00",
+				"pos_invoices": [],
+			}
+		)
+		returned = [
+			_invoice("INV-BEFORE", owner="cashier@ury.test", posting_date="2026-12-10", posting_time="06:30:00"),
+			_invoice("INV-PRE-MID", owner="cashier@ury.test", posting_date="2026-12-10", posting_time="23:30:00"),
+			_invoice("INV-POST-MID", owner="cashier@ury.test", posting_date="2026-12-11", posting_time="00:15:00"),
+			_invoice("INV-AFTER", owner="cashier@ury.test", posting_date="2026-12-11", posting_time="01:00:00"),
+		]
+		with patch(f"{MODULE}.frappe.get_all", return_value=returned) as get_all:
+			populate_pos_transactions(doc, "validate")
+
+		_, kwargs = get_all.call_args
+		operator, bounds = kwargs["filters"]["posting_date"]
+		self.assertEqual(operator, "between")
+		self.assertEqual(len(bounds), 2)
+		for bound in bounds:
+			self.assertIsInstance(bound, date)
+			self.assertNotIsInstance(bound, datetime)
+		self.assertEqual(bounds, [date(2026, 12, 10), date(2026, 12, 11)])
+		self.assertEqual(
+			[row["pos_invoice"] for row in doc.pos_invoices],
+			["INV-PRE-MID", "INV-POST-MID"],
+		)

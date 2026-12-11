@@ -76,11 +76,14 @@ class TestHotelSettlement(unittest.TestCase):
         }[dt]
         self.enterContext(patch.dict(sys.modules, {
             "frappe": self.f, "frappe.utils": Record(flt=lambda n, p=None: float(n or 0) if p is None else round(float(n or 0), p)),
-            "ury.ury_pos.business_date": Record(property_business_date=self.date),
             "ury.ury_pos.api": Record(_authorize_pos_profile_access=Mock()),
             "ury.ury_pos.room_charge": Record(_resolve_verifier=self.lookup,
                                                profile_room_charge_modes=lambda p: ["Room Charge"]),
         }))
+        import importlib
+        sys.modules.pop("ury.ury_pos.business_date", None)
+        business_date = importlib.import_module("ury.ury_pos.business_date")
+        self.enterContext(patch.object(business_date, "property_business_date", self.date))
 
     def context(self):
         self.doc.docstatus = 0
@@ -388,3 +391,52 @@ class TestHotelSettlement(unittest.TestCase):
                 self.doc.payments = [Record(mode_of_payment="Room Charge", amount=38000),
                                      Record(mode_of_payment=mode, amount=excess + 2000)]
                 self.api.validate(self.doc)
+
+    def test_allowance_gate_uses_service_day_after_midnight(self):
+        """Post-midnight checks (posting_date 12-11, custom_service_date 12-10) must match hotel business date 12-10."""
+        self.date.return_value = "2026-12-10"
+
+        with self.subTest("validate_post_midnight_custom_service_date"):
+            self.doc.docstatus = 1
+            self.doc.posting_date = "2026-12-11"
+            self.doc.custom_service_date = "2026-12-10"
+            self.api.validate(self.doc)
+            self.quote.assert_called_with(
+                reservation="Stay",
+                business_date="2026-12-10",
+                company=self.doc.company,
+                outlet=self.doc.pos_profile,
+            )
+
+        with self.subTest("room_context_post_midnight_active_and_future_valid_from"):
+            self.doc.docstatus = 0
+            self.doc.posting_date = "2026-12-11"
+            self.doc.custom_service_date = "2026-12-10"
+            self.quote.return_value = {
+                "meal_plan": "Breakfast",
+                "currency": "UGX",
+                "remaining_allowance": 32203,
+                "valid_from": "2026-12-10",
+            }
+            active = self.api.room_context(self.doc.name, "101")
+            self.assertEqual(active["package"]["status"], "available")
+            self.assertEqual(active["covered_amount"], 38000)
+
+            # Package valid starting tomorrow's business date (12-11) is still "future" during 12-10 service day.
+            self.quote.return_value = {
+                "meal_plan": "Breakfast",
+                "currency": "UGX",
+                "remaining_allowance": 32203,
+                "valid_from": "2026-12-11",
+            }
+            future = self.api.room_context(self.doc.name, "101")
+            self.assertEqual(future["package"]["status"], "future")
+            self.assertEqual(future["covered_amount"], 0)
+
+        with self.subTest("fallback_to_service_date_when_custom_service_date_absent"):
+            self.doc.docstatus = 1
+            self.doc.pop("custom_service_date", None)
+            self.doc.service_date = "2026-12-10"
+            self.doc.posting_date = "2026-12-11"
+            self.quote.return_value = {"meal_plan": "Breakfast", "currency": "UGX", "remaining_allowance": 32203}
+            self.api.validate(self.doc)
