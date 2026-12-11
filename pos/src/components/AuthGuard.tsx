@@ -266,7 +266,8 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
   ));
 
   const showFloorPad = floorPadActive && (!user || user.provisional || coldBoot || logoutFailed);
-  useFloorIdle(gate === 'revoked' || showFloorPad || logoutFailed || recovery ? null : user, posProfile);
+  const idleUser = gate === 'revoked' || showFloorPad || coldBoot || logoutFailed || recovery || (pad.central_login && user?.provisional) ? null : user;
+  useFloorIdle(idleUser, posProfile);
 
   useEffect(() => {
     const onLogoutMarker = (event: StorageEvent) => {
@@ -312,7 +313,7 @@ const AuthGuard: React.FC<Props> = ({ children }) => {
 
   if (logoutFailed || recovery) return <FloorPinPad usernameOnly offline={user?.provisional} />;
 
-  if (pad.central_login && (!user || user.provisional)) return <FloorPinPad guestSignIn={!user} />;
+  if (pad.central_login && (!user || user.provisional)) return <FloorPinPad guestSignIn={!user} offline={user?.provisional} />;
 
   if (authError || configError) {
     return (

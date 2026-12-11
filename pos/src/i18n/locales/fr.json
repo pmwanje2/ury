@@ -1198,7 +1198,13 @@
     "sso_failed": "Impossible de lancer la connexion. Rechargez la page et réessayez.",
     "device_not_paired": "Connectez-vous avec un identifiant pour appairer cette tablette.",
     "login_failed": "Échec de la connexion. Vérifiez vos identifiants.",
-    "try_again": "Impossible de vérifier le PIN. Réessayez."
+    "try_again": "Impossible de vérifier le PIN. Réessayez.",
+    "manager_sso": "Connexion responsable ({{name}})",
+    "central_till_closed_help": "Connectez-vous avec MAX\\MUS pour ouvrir la caisse, puis réessayez votre PIN.",
+    "central_device_not_paired": "Connectez-vous avec MAX\\MUS pour appairer cette tablette.",
+    "finish_logout_notice": "La déconnexion de MAX\\MUS ne s’est pas terminée sur cet appareil. Terminez la déconnexion avant la connexion suivante.",
+    "idp_logout_failed": "Impossible de terminer la déconnexion de MAX\\MUS sur cet appareil. Réessayez de vous déconnecter ou connectez-vous avec MAX\\MUS pour continuer.",
+    "sign_out_idp": "Déconnecter {{name}} sur cet appareil"
   },
   "pair_tablet": {
     "warning": "L’association désactive la connexion Maximus sur ce navigateur. Utilisez un appareil de caisse partagé. Un responsable doit autoriser la dissociation.",

@@ -1184,7 +1184,13 @@
     "sso_failed": "No se pudo iniciar sesión. Recarga la página y vuelve a intentarlo.",
     "device_not_paired": "Inicia sesión con usuario para vincular esta tableta.",
     "login_failed": "No se pudo iniciar sesión. Revisa tus credenciales.",
-    "try_again": "No se pudo comprobar el PIN. Inténtalo de nuevo."
+    "try_again": "No se pudo comprobar el PIN. Inténtalo de nuevo.",
+    "manager_sso": "Acceso de encargado ({{name}})",
+    "central_till_closed_help": "Inicia sesión con MAX\\MUS para abrir el turno y vuelve a intentar con tu PIN.",
+    "central_device_not_paired": "Inicia sesión con MAX\\MUS para vincular esta tableta.",
+    "finish_logout_notice": "El cierre de sesión de MAX\\MUS no se completó en este dispositivo. Completa el cierre de sesión antes de que inicie otra persona.",
+    "idp_logout_failed": "No se pudo completar el cierre de sesión de MAX\\MUS en este dispositivo. Intenta cerrar sesión de nuevo o inicia sesión con MAX\\MUS para continuar.",
+    "sign_out_idp": "Cerrar sesión de {{name}} en este dispositivo"
   },
   "pair_tablet": {
     "warning": "La vinculación desactiva el acceso con Maximus en este navegador. Usa un dispositivo de caja compartido. Un responsable debe autorizar la desvinculación.",
