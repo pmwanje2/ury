@@ -1528,6 +1528,44 @@ def _assigned_billing_operator(profile, user):
     return not billing_roles or bool(billing_roles.intersection(frappe.get_roles(user)))
 
 
+def _bool_permission(result) -> bool:
+    return isinstance(result, (bool, int)) and bool(result)
+
+
+def _can_write_pos_profile(profile) -> bool:
+    checker = getattr(frappe, "has_permission", None)
+    if not callable(checker):
+        return False
+    try:
+        return _bool_permission(checker("POS Profile", "write", profile))
+    except Exception:
+        return False
+
+
+def _can_configure_floor_login(profile, *, can_write_profile: bool) -> bool:
+    if not can_write_profile:
+        return False
+    checker = getattr(profile, "has_permlevel_access_to", None)
+    if not callable(checker):
+        return False
+    try:
+        return _bool_permission(checker("custom_floor_pin_login", permission_type="write"))
+    except Exception:
+        return False
+
+
+def _can_unpair_all_tablets(profile, *, can_write_profile: bool) -> bool:
+    if not can_write_profile:
+        return False
+    checker = getattr(profile, "has_permlevel_access_to", None)
+    if callable(checker):
+        try:
+            return _bool_permission(checker("custom_floor_device_epoch", permission_type="write"))
+        except Exception:
+            return False
+    return True
+
+
 @frappe.whitelist()
 def getPosProfileFull(pos_profile):
     """Return the subset of POS Profile fields the POS frontend needs beyond
@@ -1561,9 +1599,23 @@ def getPosProfileFull(pos_profile):
 
         floor_pin_login = floor_pin_available(profile)
 
+    can_write_pos_profile = _can_write_pos_profile(profile)
+    can_configure_floor_login = _can_configure_floor_login(
+        profile, can_write_profile=can_write_pos_profile
+    )
+    can_unpair_all_tablets = _can_unpair_all_tablets(
+        profile, can_write_profile=can_write_pos_profile
+    )
+
     return {
         "name": profile.name,
         "floor_pin_login": floor_pin_login,
+        "floor_idle_signout_seconds": max(0, _safe_int_value(profile.get("custom_floor_idle_signout_seconds"), 0)),
+        "floor_signout_after_send": bool(_safe_int_value(profile.get("custom_floor_signout_after_send"), 0)),
+        "floor_device_epoch": max(0, _safe_int_value(profile.get("custom_floor_device_epoch"), 0)),
+        "can_configure_floor_login": can_configure_floor_login,
+        "can_write_pos_profile": can_write_pos_profile,
+        "can_unpair_all_tablets": can_unpair_all_tablets,
         **profile_fields(resolve_thermal_print_config(pos_profile=profile)),
         **covers_config(profile),
         "owner": profile.owner,

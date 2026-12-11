@@ -185,6 +185,12 @@ export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   custom_workstation_layout?: string | null;
   custom_void_reasons?: string | null;
   floor_pin_login?: boolean;
+  floor_idle_signout_seconds?: number;
+  floor_signout_after_send?: boolean | number;
+  floor_device_epoch?: number;
+  can_configure_floor_login?: boolean;
+  can_write_pos_profile?: boolean;
+  can_unpair_all_tablets?: boolean;
   /** Roles exempt from floor-tablet sign-out (POS Profile.custom_floor_stay_signed_in_roles). */
   custom_floor_stay_signed_in_roles?: Array<{ role: string }>;
   offline_tender_limit?: number;
@@ -260,6 +266,10 @@ export interface PosProfileCombined extends PosProfileFull {
   cash_drawer_id?: string;
   floor_idle_signout_seconds?: number;
   floor_signout_after_send?: number;
+  floor_device_epoch?: number;
+  can_configure_floor_login?: boolean;
+  can_write_pos_profile?: boolean;
+  can_unpair_all_tablets?: boolean;
   room_lookup_method?: string;
   package_allowance_enabled?: boolean;
   package_allowance_mode?: string | null;
@@ -394,8 +404,15 @@ function combinePosProfiles(
     paid_in_approval_threshold: limitedProfile.paid_in_approval_threshold,
     paid_in_enabled: limitedProfile.paid_in_enabled,
     cash_drawer_id: limitedProfile.cash_drawer_id,
-    floor_idle_signout_seconds: limitedProfile.floor_idle_signout_seconds ?? 0,
-    floor_signout_after_send: limitedProfile.floor_signout_after_send ?? 0,
+    floor_idle_signout_seconds:
+      limitedProfile.floor_idle_signout_seconds ?? fullProfile.floor_idle_signout_seconds ?? 0,
+    floor_signout_after_send: Number(
+      Boolean(limitedProfile.floor_signout_after_send ?? fullProfile.floor_signout_after_send ?? 0),
+    ),
+    floor_device_epoch: Number(fullProfile.floor_device_epoch ?? 0),
+    can_configure_floor_login: fullProfile.can_configure_floor_login === true,
+    can_write_pos_profile: fullProfile.can_write_pos_profile === true,
+    can_unpair_all_tablets: fullProfile.can_unpair_all_tablets === true,
     package_allowance_mode: limitedProfile.package_allowance_mode,
     package_allowance_enabled: Boolean(limitedProfile.package_allowance_enabled),
     room_lookup_method: limitedProfile.room_lookup_method ?? '',

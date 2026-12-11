@@ -74,7 +74,9 @@ const Header = () => {
   const { openDialog, canManagePins } = useApprovalPin();
   const [showShiftReport, setShowShiftReport] = useState(false);
   const floorPad = getFloorPad();
-  const pairingAvailable = canManagePins && posProfile?.floor_pin_login === true && !floorPad.central_login;
+  const floorPinEnabled = posProfile?.floor_pin_login === true;
+  const pairingAvailable = canManagePins && floorPinEnabled;
+  const staffPinsAvailable = canManagePins && floorPinEnabled;
   const posProfileName = posProfile?.name;
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
   const {data} = useBusinessDateRefresh(posProfileName, posProfile?.branch, true, applyShiftSnapshot);
@@ -428,14 +430,27 @@ const Header = () => {
                     </Button>
                   )}
                   {canManagePins && (
-                    <Button
-                      variant="ghost"
-                      className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
-                      onClick={() => { setShowUserMenu(false); setShowStaffPins(true); }}
-                    >
-                      <User className="w-4 h-4 me-3" />
-                      {t('header.staff_pins')}
-                    </Button>
+                    <div>
+                      <Button
+                        variant="ghost"
+                        className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
+                        disabled={!floorPinEnabled}
+                        title={!floorPinEnabled ? t('staff_pins.login_disabled') : undefined}
+                        onClick={() => {
+                          if (!floorPinEnabled) return;
+                          setShowUserMenu(false);
+                          setShowStaffPins(true);
+                        }}
+                      >
+                        <User className="w-4 h-4 me-3" />
+                        {t('header.staff_pins')}
+                      </Button>
+                      {!floorPinEnabled && (
+                        <p className="px-4 pb-1 text-xs text-muted-foreground">
+                          {t('header.staff_pins_disabled_hint')}
+                        </p>
+                      )}
+                    </div>
                   )}
                   <Button
                     variant="ghost"
@@ -466,7 +481,7 @@ const Header = () => {
     )}
     {canManagePins && posProfileName && (
       <>
-        {showStaffPins && <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open onOpenChange={setShowStaffPins} />}
+        {showStaffPins && staffPinsAvailable && <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open onOpenChange={setShowStaffPins} />}
         <PairTabletDialog pairingAvailable={pairingAvailable} open={showPairTablet} onOpenChange={setShowPairTablet} posProfile={posProfileName} />
       </>
     )}
