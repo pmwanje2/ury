@@ -137,3 +137,8 @@ The guest has checked out. Return the check to the folio and settle it on anothe
 "Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.","Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.",
 This check is already consolidated. Finance corrects tips after consolidation in ERP.,This check is already consolidated. Finance corrects tips after consolidation in ERP.,
 Room charge posting is not configured for this company. Set the guest ledger clearing account before posting room charges.,Room charge posting is not configured for this company. Set the guest ledger clearing account before posting room charges.,
+At least one active manager must enroll a Floor PIN for this outlet before pairing a tablet.,At least one active manager must enroll a Floor PIN for this outlet before pairing a tablet.,
+Sign in again with MAX\MUS to confirm your identity on this tablet.,Sign in again with MAX\MUS to confirm your identity on this tablet.,
+Your MAX\MUS sign-in is too old for this floor tablet. Sign in again.,Your MAX\MUS sign-in is too old for this floor tablet. Sign in again.,
+System Manager and Administrator accounts cannot sign in on a paired floor tablet. Use an unpaired workstation.,System Manager and Administrator accounts cannot sign in on a paired floor tablet. Use an unpaired workstation.,
+Floor tablet sessions cannot access Desk. Sign in on an unpaired workstation.,Floor tablet sessions cannot access Desk. Sign in on an unpaired workstation.,

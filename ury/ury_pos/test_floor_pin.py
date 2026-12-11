@@ -5,6 +5,7 @@ input, configuration and target-user state refusals are ValidationError; and PIN
 refusals are AuthenticationError (the class native LoginManager raises for a failed login).
 """
 
+import csv
 import hashlib
 import hmac
 import importlib.util
@@ -127,7 +128,35 @@ class FloorPinTestCase(unittest.TestCase):
 
 	def pair(self):
 		api = self.api()
-		api.pair_device("Floor POS", "Floor tablet A")
+		manager = "manager@example.test"
+		prev_roles_list = list(self.profile.custom_floor_pin_roles)
+		prev_applicable = list(self.profile.get("applicable_for_users") or [])
+		prev_get_all = (self.frappe.get_all.return_value, self.frappe.get_all.side_effect)
+		prev_get_roles = (self.frappe.get_roles.return_value, self.frappe.get_roles.side_effect)
+		prev_has_perm = (self.frappe.has_permission.return_value, self.frappe.has_permission.side_effect)
+		prev_get_val = (self.frappe.db.get_value.return_value, self.frappe.db.get_value.side_effect)
+		prev_exists = (self.frappe.db.exists.return_value, self.frappe.db.exists.side_effect)
+		try:
+			if not any(r.role == "URY Manager" for r in self.profile.custom_floor_pin_roles):
+				self.profile.custom_floor_pin_roles = [*prev_roles_list, Doc(role="URY Manager")]
+			if prev_applicable and not any(r.user == manager for r in prev_applicable):
+				self.profile.applicable_for_users = [*prev_applicable, Doc(user=manager)]
+			self.frappe.get_all.side_effect = lambda dt, **kw: [manager] if dt == "User" else [Doc(name=self.profile.name)]
+			self.frappe.get_roles.side_effect = lambda u=None: ["URY Manager"] if u == manager else ["URY Captain"]
+			self.frappe.has_permission.side_effect = lambda *args, user=None: user in (None, manager)
+			self.frappe.db.get_value.side_effect = lambda dt, flt, field=None, **kw: 1 if dt == "User" and field == "enabled" else None
+			self.frappe.db.exists.side_effect = None
+			self.frappe.db.exists.return_value = True
+			api.pair_device(self.profile.name, "Floor tablet A")
+		finally:
+			self.profile.custom_floor_pin_roles = prev_roles_list
+			self.profile.applicable_for_users = prev_applicable
+			self.frappe.get_all.return_value, self.frappe.get_all.side_effect = prev_get_all
+			self.frappe.get_roles.return_value, self.frappe.get_roles.side_effect = prev_get_roles
+			self.frappe.has_permission.return_value, self.frappe.has_permission.side_effect = prev_has_perm
+			self.frappe.db.get_value.reset_mock()
+			self.frappe.db.get_value.return_value, self.frappe.db.get_value.side_effect = prev_get_val
+			self.frappe.db.exists.return_value, self.frappe.db.exists.side_effect = prev_exists
 		args, _ = self.frappe.local.cookie_manager.set_cookie.call_args
 		self.frappe.request.cookies["ury_floor_device"] = args[1]
 		return api
@@ -255,8 +284,99 @@ class TestFloorPin(FloorPinTestCase):
 		self.assertEqual(signature, hmac.new(key, payload.encode(), hashlib.sha256).hexdigest())
 		self.assertEqual(payload.split("|")[:2], ["v1", "Floor POS"])
 		self.assertEqual(len(payload.split("|")[2]), 16)
-		self.frappe.has_permission.assert_called_with("POS Profile", "write", self.profile)
+		self.frappe.has_permission.assert_any_call("POS Profile", "write", self.profile)
 		self.assertIn("manager@example.test", str(self.profile.add_comment.call_args))
+
+	def test_pair_device_refuses_without_eligible_manager_pin_holder(self):
+		api = self.api()
+		manager = "manager@example.test"
+		waiter = "waiter@example.test"
+
+		# 1. No user holds a Floor PIN.
+		self.profile.custom_floor_pin_roles = [Doc(role="URY Captain"), Doc(role="URY Manager")]
+		self.frappe.get_all.side_effect = lambda dt, **kw: [] if dt == "User" else [Doc(name=self.profile.name)]
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+
+		# 2. Only waiters hold Floor PINs (0 managers).
+		self.frappe.get_all.side_effect = lambda dt, **kw: [waiter] if dt == "User" else [Doc(name=self.profile.name)]
+		self.frappe.get_roles.side_effect = lambda u=None: ["URY Captain"]
+		self.frappe.has_permission.side_effect = lambda *args, user=None: user is None
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+
+		# 3. Manager holds a PIN, but URY Manager is not in custom_floor_pin_roles.
+		self.profile.custom_floor_pin_roles = [Doc(role="URY Captain")]
+		self.frappe.get_all.side_effect = lambda dt, **kw: [manager] if dt == "User" else [Doc(name=self.profile.name)]
+		self.frappe.get_roles.side_effect = lambda u=None: ["URY Manager"]
+		self.frappe.has_permission.side_effect = lambda *args, user=None: user in (None, manager)
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+
+		# 4. Manager holds a PIN and role is configured, but lacks POS Profile write permission.
+		self.profile.custom_floor_pin_roles = [Doc(role="URY Captain"), Doc(role="URY Manager")]
+		self.frappe.has_permission.side_effect = lambda *args, user=None: user is None
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+
+		# 5. Manager holds a PIN, has write, but is outside branch (URY User) or applicable_for_users.
+		self.frappe.has_permission.side_effect = lambda *args, user=None: user in (None, manager)
+		self.frappe.db.exists.side_effect = lambda dt, *args: dt != "URY User"
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+		self.frappe.db.exists.side_effect = None
+		self.frappe.db.exists.return_value = True
+		self.profile.applicable_for_users = [Doc(user="other@example.test")]
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+		self.profile.applicable_for_users = []
+
+		# 6. Manager holds a PIN, but also holds System Manager (cannot use Floor PINs).
+		self.frappe.get_roles.side_effect = lambda u=None: ["URY Manager", "System Manager"]
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+
+		# 7. Manager holds a PIN, but account is disabled.
+		self.frappe.get_roles.side_effect = lambda u=None: ["URY Manager"]
+		self.frappe.db.get_value.side_effect = lambda dt, flt, field=None, **kw: 0 if field == "enabled" else None
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device("Floor POS", "Tablet A"))
+
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+
+	def test_pair_device_succeeds_once_active_eligible_manager_holds_floor_pin(self):
+		api = self.api()
+		manager = "manager@example.test"
+		self.profile.custom_floor_pin_roles = [Doc(role="URY Captain"), Doc(role="URY Manager")]
+		captured_kwargs = {}
+
+		def get_all(dt, **kw):
+			if dt == "User":
+				captured_kwargs.update(kw)
+				return [self.user, manager]
+			return [Doc(name=self.profile.name)]
+
+		self.frappe.get_all.side_effect = get_all
+		self.frappe.get_roles.side_effect = lambda u=None: ["URY Manager"] if u == manager else ["URY Captain"]
+		self.frappe.has_permission.side_effect = lambda *args, user=None: user in (None, manager)
+		self.frappe.db.get_value.side_effect = lambda dt, flt, field=None, **kw: 1 if field == "enabled" else None
+
+		api.pair_device("Floor POS", "Tablet A")
+		self.frappe.local.cookie_manager.set_cookie.assert_called_once()
+		self.assertEqual(captured_kwargs.get("filters"), {"enabled": 1, "custom_floor_pin_hash": ["is", "set"]})
+		self.assertEqual(captured_kwargs.get("pluck"), "name")
+		self.assertEqual(captured_kwargs.get("limit_page_length"), 0)
+
+	def test_ury_1_error_messages_translated_in_all_four_locales(self):
+		expected_messages = {
+			"At least one active manager must enroll a Floor PIN for this outlet before pairing a tablet.",
+			"Sign in again with MAX\\MUS to confirm your identity on this tablet.",
+			"Your MAX\\MUS sign-in is too old for this floor tablet. Sign in again.",
+			"System Manager and Administrator accounts cannot sign in on a paired floor tablet. Use an unpaired workstation.",
+			"Floor tablet sessions cannot access Desk. Sign in on an unpaired workstation.",
+		}
+		translations_dir = ROOT / "ury/translations"
+		for lang in ("en", "ar", "es", "fr"):
+			with self.subTest(lang=lang):
+				with (translations_dir / f"{lang}.csv").open(encoding="utf-8", newline="") as handle:
+					catalog = {row[0]: row[1] for row in csv.reader(handle) if len(row) >= 2}
+				missing = expected_messages - catalog.keys()
+				self.assertEqual(missing, set(), f"Missing URY-1 strings in {lang}.csv: {missing}")
+				for msg in expected_messages:
+					self.assertTrue(catalog[msg].strip(), f"Blank translation in {lang}.csv for {msg}")
+					self.assertNotRegex(catalog[msg], r"(?i)\b(?:ury|huf|kamra|simphony)\b|URY_")
 
 	def test_full_profile_reports_floor_pin_availability(self):
 		from ury.ury_pos import api
@@ -272,7 +392,7 @@ class TestFloorPin(FloorPinTestCase):
 		self.profile.update(role_allowed_for_billing=[], role_restricted_for_table_order=[],
 			transfer_role_permissions=[], applicable_for_users=[])
 		for enabled, central, disabled, expected in (
-			(1, 0, 0, True), (0, 0, 0, False), (1, 1, 0, False), (1, 0, 1, False),
+			(1, 0, 0, True), (0, 0, 0, False), (1, 1, 0, True), (1, 0, 1, False),
 		):
 			with self.subTest(enabled=enabled, central=central, disabled=disabled):
 				self.profile.update(custom_floor_pin_login=enabled, disabled=disabled)
@@ -292,13 +412,19 @@ class TestFloorPin(FloorPinTestCase):
 	def test_policy_change_keeps_cookie_visible_for_unpair_only(self):
 		api = self.pair()
 		for central in (False, True):
-			with self.subTest(central=central):
-				self.profile.custom_floor_pin_login = int(central)
+			with self.subTest(central=central, pin_login=0):
+				self.profile.custom_floor_pin_login = 0
 				self.frappe.get_system_settings.return_value = int(central)
 				pad = api.get_floor_pad()
 				self.assertIs(pad["paired"], False)
 				self.assertIs(pad["floor_pin_login"], False)
 				self.assertIs(pad.get("has_paired_cookie"), True)
+		self.profile.custom_floor_pin_login = 1
+		self.frappe.get_system_settings.return_value = 1
+		pad = api.get_floor_pad()
+		self.assertIs(pad["paired"], True)
+		self.assertIs(pad["floor_pin_login"], True)
+		self.assertIs(pad.get("has_paired_cookie"), True)
 
 	def test_logout_url_uses_enabled_maximus_key_and_pos_return(self):
 		api = self.api()

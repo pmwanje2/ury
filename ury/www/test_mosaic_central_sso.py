@@ -28,6 +28,8 @@ class MosaicCentralSSO(unittest.TestCase):
             cache.set_value.assert_not_called()
             cache.get_value.return_value = None
             request.path = "/api/method/frappe.integrations.oauth2_logins.custom/maximus"
+            request.method = "GET"
+            request.cookies = {"__Host-ury-social-cookie-check": "1"}
             floor_pin.check_social_callback_context()
             floor_pin.validate_floor_sso_login("kitchen", "maximus", {})
             self.assertIsNone(flags.floor_sso_state)

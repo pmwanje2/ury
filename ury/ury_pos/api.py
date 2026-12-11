@@ -1557,10 +1557,9 @@ def getPosProfileFull(pos_profile):
 
     floor_pin_login = False
     if profile.get("custom_floor_pin_login"):
-        from ury.login_policy import central_login_policy
         from ury.ury_pos.floor_pin import floor_pin_available
 
-        floor_pin_login = floor_pin_available(profile, central_login=central_login_policy() is not False)
+        floor_pin_login = floor_pin_available(profile)
 
     return {
         "name": profile.name,

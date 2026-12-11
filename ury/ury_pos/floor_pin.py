@@ -13,16 +13,22 @@ Refusal ids (closed, append-only):
   disabled, or no POS Profile has floor PIN login on.
 - URY_FLOOR_PIN_TARGET_INELIGIBLE (ValidationError): the user cannot hold a floor PIN (disabled,
   off-branch, no floor role, System Manager or Administrator).
+- URY_FLOOR_PAIR_NO_MANAGER_PIN (ValidationError): no active manager-eligible user has an enrolled
+  Floor PIN for this profile to unpair the tablet.
 - URY_FLOOR_DEVICE_NOT_PAIRED, URY_FLOOR_TILL_CLOSED, URY_FLOOR_PIN_LOCKED,
   URY_FLOOR_PIN_REFUSED (AuthenticationError): PIN sign-in refusals, as native login.
+- URY_FLOOR_SSO_PAIRED_FORBIDDEN, URY_FLOOR_SSO_AUTH_TIME_INVALID, URY_FLOOR_SSO_AUTH_TIME_STALE,
+  URY_FLOOR_SSO_PRIVILEGED_FORBIDDEN (AuthenticationError): paired-tablet SSO admission refusals.
 """
 
 import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import re
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from html import escape
 from urllib.parse import unquote, urlencode, urlsplit
@@ -40,6 +46,17 @@ CENTRAL_MESSAGE = "Sign in with MAX\\MUS."
 DEVICE_COOKIE = "ury_floor_device"
 MAX_LABEL_LENGTH = 80
 RESERVED_CHARACTERS = "|\r\n"
+DEFAULT_FLOOR_SSO_MAX_AGE = 300
+FLOOR_SSO_CLOCK_SKEW_SECONDS = 60
+NO_MANAGER_PIN_MESSAGE = (
+	"At least one active manager must enroll a Floor PIN for this outlet before pairing a tablet."
+)
+AUTH_TIME_INVALID_MESSAGE = "Sign in again with MAX\\MUS to confirm your identity on this tablet."
+AUTH_TIME_STALE_MESSAGE = "Your MAX\\MUS sign-in is too old for this floor tablet. Sign in again."
+PRIVILEGED_SSO_MESSAGE = (
+	"System Manager and Administrator accounts cannot sign in on a paired floor tablet. "
+	"Use an unpaired workstation."
+)
 
 
 # Keep the existing daily brake and never allow a weaker short-window policy.
@@ -93,19 +110,25 @@ def _sign_in_refused(code, message):
 
 
 def _central_login_enabled():
-	value = frappe.get_system_settings("disable_user_pass_login")
+	getter = getattr(frappe, "get_system_settings", None)
+	value = getter("disable_user_pass_login") if callable(getter) else 0
+	if isinstance(value, bool):
+		return value
+	if not isinstance(value, (int, str)):
+		return False
 	try:
 		return int(value) == 1
 	except (ValueError, TypeError, OverflowError):
 		return False
 
 
-def floor_pin_available(profile, *, central_login: bool) -> bool:
-	return not central_login and not profile.get("disabled") and bool(profile.get("custom_floor_pin_login"))
+def floor_pin_available(profile, *, central_login: bool = False) -> bool:
+	del central_login
+	return not profile.get("disabled") and bool(profile.get("custom_floor_pin_login"))
 
 
 def _enabled(profile):
-	return floor_pin_available(profile, central_login=_central_login_enabled())
+	return floor_pin_available(profile)
 
 
 def _in_outlet_scope(user, profile):
@@ -118,6 +141,27 @@ def _in_outlet_scope(user, profile):
 
 def _eligible(user, profile):
 	return _in_outlet_scope(user, profile) and _can_hold_pin(user, profile)
+
+
+def _can_unpair_with_pin(user, profile):
+	return (
+		_eligible(user, profile)
+		and "URY Manager" in frappe.get_roles(user)
+		and bool(frappe.has_permission("POS Profile", "write", profile, user=user))
+	)
+
+
+def _has_manager_pin_holder(profile):
+	pin_roles = {r.role for r in profile.get("custom_floor_pin_roles", [])}
+	if "URY Manager" not in pin_roles:
+		return False
+	holders = frappe.get_all(
+		"User",
+		filters={"enabled": 1, "custom_floor_pin_hash": ["is", "set"]},
+		pluck="name",
+		limit_page_length=0,
+	)
+	return any(_can_unpair_with_pin(user, profile) for user in holders)
 
 
 def _can_hold_pin(user, profile):
@@ -229,12 +273,44 @@ def _reject_paired_social_callback(request):
 	}))
 
 
+def _floor_sso_max_age(max_age=None):
+	raw = max_age if max_age is not None else (getattr(frappe, "conf", None) or {}).get("ury_floor_sso_max_age")
+	if raw is None or isinstance(raw, bool):
+		return DEFAULT_FLOOR_SSO_MAX_AGE
+	try:
+		value = int(raw)
+	except (TypeError, ValueError, OverflowError):
+		return DEFAULT_FLOOR_SSO_MAX_AGE
+	return value if value > 0 else DEFAULT_FLOOR_SSO_MAX_AGE
+
+
+def _validate_floor_sso_auth_time(claims, *, max_age, now=None):
+	if not isinstance(claims, dict):
+		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
+	raw = claims.get("auth_time")
+	if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
+	try:
+		auth_time = float(raw)
+	except OverflowError:
+		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
+	if not math.isfinite(auth_time) or auth_time <= 0:
+		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
+	current = time.time() if now is None else float(now)
+	if auth_time > current + FLOOR_SSO_CLOCK_SKEW_SECONDS:
+		_refuse("URY_FLOOR_SSO_AUTH_TIME_INVALID", AUTH_TIME_INVALID_MESSAGE, frappe.AuthenticationError)
+	if current - auth_time > max_age:
+		_refuse("URY_FLOOR_SSO_AUTH_TIME_STALE", AUTH_TIME_STALE_MESSAGE, frappe.AuthenticationError)
+	return auth_time
+
+
 def check_social_callback_context():
 	"""Check pairing in a first-party context before a browser exchanges its OAuth code."""
 	request = frappe.request
 	path = request.path.rstrip("/")
 	# Frappe also accepts its native OAuth callbacks through the legacy cmd dispatcher.
-	method = frappe.form_dict.get("cmd") or path.split("/method/", 1)[-1]
+	path_method = path.split("/method/", 1)[1] if "/method/" in path else None
+	method = path_method if path_method is not None else frappe.form_dict.get("cmd")
 	callback = isinstance(method, str) and method.startswith("frappe.integrations.oauth2_logins.")
 	if not callback:
 		if path != "/login" or request.method != "GET":
@@ -245,11 +321,13 @@ def check_social_callback_context():
 			"same-site", "same-origin", "none",
 		):
 			return
-	if _central_login_enabled():
-		return
+	central = _central_login_enabled()
 	if _device() is not None:
 		if callback:
-			_reject_paired_social_callback(request)
+			if not central or method != f"frappe.integrations.oauth2_logins.custom/{CENTRAL_PROVIDER}":
+				_reject_paired_social_callback(request)
+		return
+	if not callback and central:
 		return
 	probe = "__Host-ury-social-cookie-check"
 	if request.cookies.get(probe) == "1":
@@ -278,30 +356,50 @@ def check_social_callback_context():
 
 def validate_floor_sso_login(user=None, provider=None, claims=None):
 	"""Runs after native OAuth validation, before Frappe creates the login session."""
+	frappe.flags.floor_social_provider = None
+	frappe.flags.floor_social_method = None
+	frappe.flags.floor_sso_state = None
 	central = _central_login_enabled()
+	device = _device()
 	if central and provider != CENTRAL_PROVIDER:
 		_refuse("URY_FLOOR_PIN_CENTRAL", CENTRAL_MESSAGE, frappe.AuthenticationError)
-	if not central and _device() is not None:
+	if not central and device is not None:
 		_refuse("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL, frappe.AuthenticationError)
 	state = frappe.form_dict.get("state")
 	key = f"ury_floor_sso_state:{state}"
 	meta = frappe.cache.get_value(key, use_local_cache=False) if state else None
-	# Native social logins have no floor proof. Preserve this fact on the new
-	# session even if the Strict tablet cookie was omitted from the callback.
+	paired_meta = bool(meta and meta.get("paired"))
+	paired = device is not None or paired_meta
+	verified_state = None
+	if meta is not None:
+		# Only the winner of the Redis deletion can certify this login attempt.
+		if frappe.cache.delete(frappe.cache.make_key(key)) != 1 or meta["provider"] != provider:
+			if central and not paired:
+				pass  # Native OAuth succeeded on an unpaired workstation; omit unverified floor state.
+			else:
+				raise frappe.AuthenticationError(frappe._("Invalid sign-in attempt."))
+		else:
+			# Reject a still-live authorization issued to a tablet when central login is off.
+			if paired_meta and not central:
+				_refuse("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL, frappe.AuthenticationError)
+			verified_state = state
+	if paired:
+		_validate_floor_sso_auth_time(claims, max_age=_floor_sso_max_age())
+		if (
+			not isinstance(user, str)
+			or not user
+			or user in ("Administrator", "Guest")
+			or "System Manager" in set(frappe.get_roles(user))
+		):
+			_refuse("URY_FLOOR_SSO_PRIVILEGED_FORBIDDEN", PRIVILEGED_SSO_MESSAGE, frappe.AuthenticationError)
+		frappe.flags.floor_social_provider = provider
+		frappe.flags.floor_social_method = "floor_sso"
+		frappe.flags.floor_sso_state = verified_state
+		return
+	# Native social logins on unpaired workstations have no floor proof.
 	frappe.flags.floor_social_provider = provider
 	frappe.flags.floor_social_method = "social_unverified"
-	frappe.flags.floor_sso_state = None
-	if meta is None:
-		return
-	# Only the winner of the Redis deletion can certify this login attempt.
-	if frappe.cache.delete(frappe.cache.make_key(key)) != 1 or meta["provider"] != provider:
-		if central:
-			return  # Native OAuth succeeded; omit the unverified floor state.
-		raise frappe.AuthenticationError(frappe._("Invalid sign-in attempt."))
-	# Reject a still-live authorization issued to a tablet before this policy change.
-	if meta.get("paired") and not central:
-		_refuse("URY_FLOOR_SSO_PAIRED_FORBIDDEN", PAIRED_SSO_REFUSAL, frappe.AuthenticationError)
-	frappe.flags.floor_sso_state = state
+	frappe.flags.floor_sso_state = verified_state
 
 
 def record_floor_social_session(login_manager=None):
@@ -382,15 +480,16 @@ def _idp_logout_url():
 def get_floor_pad():
 	"""Page context for /pos with optional keypad bounds."""
 	central = _central_login_enabled()
-	device = None if central else _device()
+	device = _device()
+	request = getattr(frappe, "request", None)
 	context = {"paired": bool(device), "till_open": bool(device and _till_open(device[0]))}
 	# _device only returns a pairing for a currently enabled profile.
 	context["floor_pin_login"] = bool(device)
-	context["has_paired_cookie"] = bool(frappe.request and frappe.request.cookies.get(DEVICE_COOKIE))
+	context["has_paired_cookie"] = bool(request and request.cookies.get(DEVICE_COOKIE))
 	context["idp_logout_url"] = _idp_logout_url()
 	if central:
 		context["central_login"] = True
-	context["social_logins"] = [] if device is not None else _social_logins(central)
+	context["social_logins"] = [] if (device is not None and not central) else _social_logins(central)
 	method = frappe.session.data.get("floor_auth_method")
 	if method in ("pin", "floor_sso", "social_unverified"):
 		context["auth_method"] = method
@@ -412,8 +511,6 @@ def pair_device(pos_profile, label):
 	profile = frappe.get_doc("POS Profile", pos_profile)
 	if not frappe.has_permission("POS Profile", "write", profile):
 		_not_permitted("This tablet cannot be paired.")
-	if _central_login_enabled():
-		_refuse("URY_FLOOR_PIN_CENTRAL", CENTRAL_MESSAGE, frappe.ValidationError)
 	if not _enabled(profile):
 		_login_disabled("Floor PIN sign-in is off for this POS Profile.")
 	label = (label or "").strip()
@@ -421,6 +518,8 @@ def pair_device(pos_profile, label):
 		_refuse("URY_FLOOR_TABLET_LABEL_INVALID", "Enter a tablet label of up to 80 characters.", frappe.ValidationError)
 	if any(c in profile.name for c in RESERVED_CHARACTERS):
 		_refuse("URY_FLOOR_PROFILE_NOT_PAIRABLE", "This POS Profile name cannot be used for a floor tablet.", frappe.ValidationError)
+	if not _has_manager_pin_holder(profile):
+		_refuse("URY_FLOOR_PAIR_NO_MANAGER_PIN", NO_MANAGER_PIN_MESSAGE, frappe.ValidationError)
 	payload = f"v1|{profile.name}|{secrets.token_hex(8)}|{int(profile.get('custom_floor_device_epoch') or 0)}|{label}"
 	# CookieManager uses Werkzeug's default Path=/; it does not accept a path argument.
 	frappe.local.cookie_manager.set_cookie(
@@ -521,8 +620,6 @@ def revoke_pin(user, pos_profile):
 
 @frappe.whitelist(methods=["POST"])
 def issue_pin(user, pos_profile):
-	if _central_login_enabled():
-		_refuse("URY_FLOOR_PIN_CENTRAL", CENTRAL_MESSAGE, frappe.ValidationError)
 	profile = _managed_profile(pos_profile)
 	_require_eligible(user, profile)
 	eligible = [profile]
@@ -587,8 +684,6 @@ def sign_in(pin, expected_user=None):
 
 @rate_limit(limit=60, seconds=60)
 def _sign_in(pin, expected_user=None):
-	if _central_login_enabled():
-		_sign_in_refused("URY_FLOOR_PIN_CENTRAL", CENTRAL_MESSAGE)
 	device = _device()
 	if not device:
 		_sign_in_refused("URY_FLOOR_DEVICE_NOT_PAIRED", "Sign in with username to pair this tablet.")
@@ -619,8 +714,7 @@ def _verify_floor_pin(pin, device, policy, expected_user=None, require_manager=F
 			and re.fullmatch(r"[0-9]+", pin)):
 		user = frappe.db.get_value("User", {"custom_floor_pin_hash": _digest("ury-floor-pin-v1", pin), "enabled": 1}, "name")
 	if (not user or (expected_user is not None and user != expected_user) or not _eligible(user, profile)
-			or (require_manager and ("URY Manager" not in frappe.get_roles(user)
-				or not frappe.has_permission("POS Profile", "write", profile, user=user)))):
+			or (require_manager and not _can_unpair_with_pin(user, profile))):
 		short.add_failure_attempt()
 		day.add_failure_attempt()
 		add_authentication_log(f"Floor PIN refused on tablet '{escape(label)}'", "Guest", status="Failed")

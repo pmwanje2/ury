@@ -1,3 +1,6 @@
+import posixpath
+from urllib.parse import unquote
+
 import frappe
 
 # Paths that must keep working during setup (wizard SPA, APIs, static files, login).
@@ -30,6 +33,18 @@ _CAPTAIN_HOME = "/ury/serve"
 # that dies mid-flight is retried rather than blocked forever.
 _REPAIR_LOCK_KEY = "ury_setup_repair_in_flight"
 _REPAIR_LOCK_TTL = 60
+
+# Floor sessions (PIN and Phase 2 paired MAX\MUS SSO) are restricted to floor surfaces
+# and cannot reach Desk routes or Desk APIs.
+_FLOOR_SESSION_METHODS = frozenset({"pin", "floor_sso"})
+_FLOOR_FORBIDDEN_FIRST_SEGMENTS = frozenset({"app", "desk", "apps", "setup-wizard"})
+_FLOOR_FORBIDDEN_METHOD_PREFIXES = ("frappe.desk.", "frappe.apps.")
+_FLOOR_ALLOWED_DESK_METHODS = frozenset({
+    "frappe.desk.doctype.notification_log.notification_log.mark_as_read",
+})
+_FLOOR_DESK_FORBIDDEN_MESSAGE = (
+    "Floor tablet sessions cannot access Desk. Sign in on an unpaired workstation."
+)
 
 
 def _is_setup_complete_safe():
@@ -128,9 +143,59 @@ def _role_based_home_page():
     return None
 
 
+def _is_floor_session():
+    session = getattr(frappe, "session", None)
+    if not session or getattr(session, "user", None) in (None, "Guest"):
+        return False
+    data = getattr(session, "data", None)
+    if not isinstance(data, dict):
+        return False
+    return data.get("floor_auth_method") in _FLOOR_SESSION_METHODS
+
+
+def _normalized_request_path(path):
+    if not isinstance(path, str):
+        return "/"
+    raw = unquote(path)
+    if "\\" in raw or "\x00" in raw:
+        return None
+    norm = posixpath.normpath(raw or "/")
+    return norm if norm.startswith("/") else "/" + norm
+
+
+def _extract_api_methods(norm_path, cmd=None):
+    methods = []
+    if "/method/" in norm_path:
+        tail = norm_path.split("/method/", 1)[1].strip("/")
+        if tail:
+            methods.append(tail)
+    if isinstance(cmd, str) and cmd.strip():
+        methods.append(cmd.strip())
+    return methods
+
+
+def _is_desk_request(path, cmd=None):
+    norm = _normalized_request_path(path)
+    if norm is None:
+        return True
+    stripped = norm.strip("/")
+    first = stripped.split("/", 1)[0].lower() if stripped else ""
+    if first in _FLOOR_FORBIDDEN_FIRST_SEGMENTS:
+        return True
+    for method in _extract_api_methods(norm, cmd):
+        lowered = method.lower()
+        if lowered in _FLOOR_ALLOWED_DESK_METHODS:
+            continue
+        if any(lowered.startswith(prefix) for prefix in _FLOOR_FORBIDDEN_METHOD_PREFIXES):
+            return True
+    return False
+
+
 def guard_floor_request_user():
-    """Reject a POS request if its workspace belongs to a different server session."""
-    request = frappe.local.request
+    """Reject mismatched floor requests and keep floor sessions off Desk routes and APIs."""
+    request = getattr(frappe.local, "request", None)
+    if request is None:
+        return
     expected = request.headers.get("X-URY-Floor-User")
     if not expected and (request.path == "/printview" or request.path.startswith("/api/method/ury.ury.api.ury_print.")):
         expected = request.args.get("ury_floor_print_user")
@@ -146,6 +211,21 @@ def guard_floor_request_user():
         # AuthenticationError would requeue deletions in Frappe's error handler.
         frappe.local.response["floor_error"] = "URY_FLOOR_SESSION_MISMATCH"
         raise frappe.PermissionError("URY_FLOOR_SESSION_MISMATCH")
+
+    if _is_floor_session():
+        form_dict = getattr(frappe, "form_dict", None)
+        cmd = form_dict.get("cmd") if isinstance(form_dict, dict) else None
+        if not cmd:
+            args = getattr(request, "args", None)
+            if args is not None and hasattr(args, "get"):
+                raw_cmd = args.get("cmd")
+                cmd = raw_cmd if isinstance(raw_cmd, str) else None
+        if _is_desk_request(getattr(request, "path", None), cmd=cmd):
+            frappe.local.response_headers["X-URY-Floor-Error"] = "URY_FLOOR_DESK_FORBIDDEN"
+            frappe.local.response["floor_error"] = "URY_FLOOR_DESK_FORBIDDEN"
+            raise frappe.PermissionError(
+                f"URY_FLOOR_DESK_FORBIDDEN: {frappe._(_FLOOR_DESK_FORBIDDEN_MESSAGE)}"
+            )
 
 
 def on_session_creation(login_manager=None):
