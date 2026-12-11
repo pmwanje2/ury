@@ -21,6 +21,7 @@ Adversarial coverage:
 
 from __future__ import annotations
 
+from datetime import date, datetime, time, timedelta
 import hashlib
 import importlib.util
 import json
@@ -234,6 +235,31 @@ class FakeFrappeHarness:
         self.consumed_tokens: set[str] = set()
         self.branch_by_user: dict[str, str] = {u: "Main Branch" for u in self.user_roles}
         self.company_guest_clearing: dict[str, str] = {"Test Co": "Guest Ledger Clearing - TC"}
+        # Deliberate U-TENDER-RC-1 fixture update (§5.9): provide an open shift and
+        # business-day / consolidation tables so post-close tip adjustment guards
+        # execute against the same shift/day contract as void_return_reopen.
+        self.now_dt: datetime = datetime(2026, 11, 24, 10, 0, 0)
+        self.opening_entries: list[FakeDoc] = [
+            FakeDoc({
+                "name": "POS-OPE-1",
+                "pos_profile": "Main Till",
+                "user": "cashier@example.com",
+                "period_start_date": "2026-11-24 07:00:00",
+                "posting_date": "2026-11-24",
+                "custom_business_date": "2026-11-24",
+                "docstatus": 1,
+                "status": "Open",
+            })
+        ]
+        self.closing_entries: list[dict] = []
+        self.merge_logs: list[dict] = []
+        self.properties: dict[str, FakeDoc] = {}
+        self.night_audits: list[dict] = []
+        self.mops: dict[str, dict] = {
+            "Cash": {"name": "Cash", "type": "Cash"},
+            "Card": {"name": "Card", "type": "Bank"},
+            "Room Charge": {"name": "Room Charge", "type": "General"},
+        }
         self.frappe = self._build_frappe()
 
     def mint_token(
@@ -329,6 +355,24 @@ class FakeFrappeHarness:
         frappe_mod.get_meta = get_meta
 
         def db_exists(dt, filt=None):
+            if dt == "DocType":
+                if filt == "Property":
+                    return bool(harness.properties)
+                if filt == "Night Audit Run":
+                    return True
+                return filt in {
+                    "POS Privilege Rule",
+                    "POS Reason",
+                    "POS Authorisation Log",
+                    "POS Opening Entry",
+                    "POS Closing Entry",
+                    "POS Invoice Merge Log",
+                    "POS Invoice Reference",
+                    "Tax Category",
+                    "Tax Rule",
+                    "Item Tax Template",
+                    "E Invoice",
+                }
             if dt == "POS Privilege Rule":
                 if isinstance(filt, dict):
                     return any(
@@ -372,6 +416,27 @@ class FakeFrappeHarness:
                 return harness.item_prices.get((filt.get("item_code"), filt.get("price_list")))
             if dt == "Mode of Payment Account" and isinstance(filt, dict):
                 return harness.mop_accounts.get((filt.get("parent"), filt.get("company")))
+            if dt == "Mode of Payment" and isinstance(filt, str):
+                rec = harness.mops.get(filt)
+                if not rec:
+                    return None
+                if isinstance(fieldname, list):
+                    return FakeDict({f: rec.get(f) for f in fieldname}) if as_dict else tuple(rec.get(f) for f in fieldname)
+                return rec.get(fieldname)
+            if dt == "Property" and isinstance(filt, str):
+                prop = harness.properties.get(filt)
+                return prop.get(fieldname) if prop and isinstance(fieldname, str) else prop
+            if dt == "Night Audit Run" and isinstance(filt, dict):
+                statuses = filt.get("status")
+                allowed = statuses[1] if isinstance(statuses, (list, tuple)) and len(statuses) == 2 else [statuses]
+                for row in harness.night_audits:
+                    if (
+                        row.get("property") == filt.get("property")
+                        and str(row.get("business_date")) == str(filt.get("business_date"))
+                        and row.get("status") in allowed
+                    ):
+                        return FakeDict(row)
+                return None
             if dt == "Account" and isinstance(filt, str):
                 rec = harness.accounts.get(filt)
                 if not rec:
@@ -446,6 +511,10 @@ class FakeFrappeHarness:
                 item_code = filters.get("parent")
                 item_doc = harness.docs.get(("Item", item_code))
                 source = (item_doc.get("taxes") or []) if item_doc else []
+            elif dt == "POS Opening Entry":
+                source = harness.opening_entries
+            elif dt == "Property":
+                source = list(harness.properties.values())
             else:
                 source = [doc for (d_dt, _), doc in harness.docs.items() if d_dt == dt]
 
@@ -490,11 +559,34 @@ class FakeFrappeHarness:
             "POS Privilege Rule",
             "POS Reason",
             "POS Authorisation Log",
+            "POS Opening Entry",
+            "POS Closing Entry",
+            "POS Invoice Merge Log",
+            "POS Invoice Reference",
             "Tax Category",
             "Tax Rule",
             "Item Tax Template",
             "E Invoice",
         }
+
+        def db_sql(query, params=None, as_dict=False):
+            q = " ".join(str(query).lower().split())
+            target = params[0] if isinstance(params, (list, tuple)) and params else params
+            if "tabpos closing entry" in q:
+                return [
+                    (ce["name"],)
+                    for ce in harness.closing_entries
+                    if ce.get("docstatus", 1) == 1 and target in ce.get("invoices", [])
+                ]
+            if "tabpos invoice merge log" in q:
+                return [
+                    (ml["name"],)
+                    for ml in harness.merge_logs
+                    if ml.get("docstatus", 1) == 1 and target in ml.get("invoices", [])
+                ]
+            return []
+
+        db.sql = db_sql
         db.commit = lambda: None
         db.rollback = lambda: None
         frappe_mod.db = db
@@ -504,11 +596,43 @@ class FakeFrappeHarness:
         utils_mod.flt = lambda v, precision=None: (
             round(float(v or 0), precision) if precision is not None else float(v or 0)
         )
-        utils_mod.now_datetime = lambda: "2026-11-24 10:00:00"
-        utils_mod.nowdate = lambda: "2026-11-24"
-        utils_mod.today = lambda: "2026-11-24"
-        utils_mod.getdate = lambda d=None: str(d or "2026-11-24")[:10]
-        utils_mod.get_datetime = lambda d=None: str(d or "2026-11-24 10:00:00")
+
+        def _get_datetime(val=None):
+            if val is None:
+                return harness.now_dt
+            if isinstance(val, datetime):
+                return val
+            if isinstance(val, date):
+                return datetime(val.year, val.month, val.day)
+            text = str(val).strip()
+            if " " in text:
+                d_part, t_part = text.split(" ", 1)
+                h_part = t_part.split(":", 1)[0]
+                if len(h_part) == 1:
+                    t_part = f"0{t_part}"
+                text = f"{d_part} {t_part}"
+            return datetime.fromisoformat(text)
+
+        def _get_time(val):
+            if isinstance(val, time):
+                return val
+            if isinstance(val, timedelta):
+                total = int(val.total_seconds()) % (24 * 3600)
+                return time(total // 3600, (total % 3600) // 60, total % 60)
+            parts = [int(p) for p in str(val).split(":")]
+            while len(parts) < 3:
+                parts.append(0)
+            return time(parts[0], parts[1], parts[2])
+
+        utils_mod.now_datetime = lambda: harness.now_dt
+        utils_mod.nowdate = lambda: harness.now_dt.strftime("%Y-%m-%d")
+        utils_mod.today = lambda: harness.now_dt.strftime("%Y-%m-%d")
+        utils_mod.getdate = lambda d=None: (
+            d.date() if isinstance(d, datetime) else d if isinstance(d, date)
+            else date.fromisoformat(str(d or harness.now_dt.strftime("%Y-%m-%d"))[:10])
+        )
+        utils_mod.get_datetime = _get_datetime
+        utils_mod.get_time = _get_time
         frappe_mod.utils = utils_mod
 
         return frappe_mod
@@ -800,6 +924,10 @@ class TestPricingPrivilegedActions(unittest.TestCase):
         self.h.accounts["Guest Ledger Clearing - TC"] = {
             "company": "Test Co", "root_type": "Asset", "is_group": 0, "disabled": 0
         }
+        self.h.accounts["Cash - TC"] = {
+            "company": "Test Co", "root_type": "Asset", "is_group": 0, "disabled": 0
+        }
+        self.h.mop_accounts[("Cash", "Test Co")] = "Cash - TC"
         self.h.mop_accounts[("Card", "Test Co")] = "Card Clearing - TC"
         self.h.mop_accounts[("Room Charge", "Test Co")] = "Guest Ledger Clearing - TC"
 
@@ -843,6 +971,9 @@ class TestPricingPrivilegedActions(unittest.TestCase):
             "name": name,
             "docstatus": docstatus,
             "is_return": 0,
+            "status": "Paid" if docstatus == 1 else "Draft",
+            "posting_date": "2026-11-24",
+            "posting_time": "10:00:00",
             "company": "Test Co",
             "branch": "Main Branch",
             "restaurant": "Main Rest",
@@ -898,10 +1029,26 @@ class TestPricingPrivilegedActions(unittest.TestCase):
             "ury.ury_pos.api": ury_api,
             "ury.ury_pos.override": self.override_stub,
         }
+        # Keep runtime frappe/utils/business_date/void_return_reopen isolated to this
+        # test's harness so lazy imports inside adjust_closed_check_tip see this harness.
+        self.enterContext(patch.dict(sys.modules, extra))
+        for mod_name in (
+            "ury.ury_pos.business_date",
+            "ury.ury_pos.void_return_reopen",
+            "ury.ury_pos.privileged_auth",
+            "ury.ury_pos.pricing_actions",
+        ):
+            sys.modules.pop(mod_name, None)
+        bdate = _load_module("ury/ury_pos/business_date.py", "ury.ury_pos.business_date", extra)
+        sys.modules["ury.ury_pos.business_date"] = bdate
+        vr = _load_module("ury/ury_pos/void_return_reopen.py", "ury.ury_pos.void_return_reopen", {**extra, "ury.ury_pos.business_date": bdate})
+        sys.modules["ury.ury_pos.void_return_reopen"] = vr
         # Load privileged_auth first, then pricing_actions
         priv_auth = _load_module("ury/ury_pos/privileged_auth.py", "ury.ury_pos.privileged_auth", extra)
+        sys.modules["ury.ury_pos.privileged_auth"] = priv_auth
         extra["ury.ury_pos.privileged_auth"] = priv_auth
         pricing = _load_module("ury/ury_pos/pricing_actions.py", "ury.ury_pos.pricing_actions", extra)
+        sys.modules["ury.ury_pos.pricing_actions"] = pricing
         return pricing, priv_auth
 
     # ------------------------------------------------------------------
@@ -1520,6 +1667,233 @@ class TestPricingPrivilegedActions(unittest.TestCase):
         self.assertEqual(credit_row["credit_in_account_currency"], 3000.0)
         self.assertEqual(res["delta"], 3000.0)
         self.assertTrue(any(log.get("privilege") == "tip_adjust" for log in self.h.logs))
+
+    # ------------------------------------------------------------------
+    # U-TENDER-RC-1 (R4 / T10): Hard refusals in adjust_closed_check_tip
+    # ------------------------------------------------------------------
+
+    def _mint_tip_token(self, pricing, invoice_name, *, old_tip, new_tip, payment_mode, reason="TIP-SLIP"):
+        claim = pricing.build_tip_adjust_claim(
+            invoice_name=invoice_name,
+            old_tip=old_tip,
+            new_tip=new_tip,
+            tip_server="waiter@example.com",
+            payment_mode=payment_mode,
+            reason=reason,
+            reason_note="",
+        )
+        return self.h.mint_token(
+            approver="manager@example.com",
+            privilege="tip_adjust",
+            pos_profile="Main Till",
+            reference_name=invoice_name,
+            claim=claim,
+            requester="cashier@example.com",
+        )
+
+    def test_tip_adjust_refuses_room_charge_without_je(self):
+        """T10/R4: Room Charge checks must use Adjust tender / tip; refuse with TIP-ROOM-CHARGE-USE-ADJUST, zero JE, zero consumed token."""
+        pricing, _ = self._import_pricing_actions()
+        self.h.frappe.session.user = "cashier@example.com"
+
+        for label, extra in (
+            ("with_room_number", {"room_number": "107", "custom_room_charge_stay": "RES-107"}),
+            ("clearing_mode_only", {"room_number": ""}),
+        ):
+            with self.subTest(case=label):
+                closed = self._make_open_invoice(f"POS-RC-TIP-{label}", docstatus=1)
+                closed["payments"] = [FakeDict({"mode_of_payment": "Room Charge", "amount": 23600.0})]
+                closed["custom_charged_tip"] = 0.0
+                closed.update(extra)
+                self.h.docs[("POS Invoice", closed.name)] = closed
+
+                token = self._mint_tip_token(
+                    pricing, closed.name, old_tip=0.0, new_tip=3000.0, payment_mode="Room Charge"
+                )
+                with self.assertRaises(FakeValidationError) as ctx:
+                    pricing.adjust_closed_check_tip(
+                        closed.name,
+                        "Main Till",
+                        new_tip_amount=3000.0,
+                        payment_mode="Room Charge",
+                        reason="TIP-SLIP",
+                        approval_token=token,
+                    )
+                self.assertIn("TIP-ROOM-CHARGE-USE-ADJUST", str(ctx.exception))
+                self.assertEqual(len(self.h.journal_entries), 0)
+                self.assertNotIn(token, self.h.consumed_tokens)
+                self.assertEqual(closed["custom_charged_tip"], 0.0)
+
+    def test_tip_adjust_refuses_consolidated(self):
+        """R4: consolidated checks (status/consolidated_invoice or POS Invoice Merge Log) refuse with TIP-CHECK-CONSOLIDATED before auth/JE."""
+        pricing, _ = self._import_pricing_actions()
+        self.h.frappe.session.user = "cashier@example.com"
+
+        # Case A: status="Consolidated" / consolidated_invoice set
+        c1 = self._make_open_invoice("POS-CONS-TIP-1", docstatus=1)
+        c1["status"] = "Consolidated"
+        c1["consolidated_invoice"] = "SINV-CONS-1"
+        self.h.docs[("POS Invoice", c1.name)] = c1
+        tok1 = self._mint_tip_token(pricing, c1.name, old_tip=0.0, new_tip=2000.0, payment_mode="Card")
+        with self.assertRaises(FakeValidationError) as ctx1:
+            pricing.adjust_closed_check_tip(
+                c1.name, "Main Till", new_tip_amount=2000.0, payment_mode="Card", reason="TIP-SLIP", approval_token=tok1
+            )
+        self.assertIn("TIP-CHECK-CONSOLIDATED", str(ctx1.exception))
+        self.assertEqual(len(self.h.journal_entries), 0)
+        self.assertNotIn(tok1, self.h.consumed_tokens)
+
+        # Case B: submitted POS Invoice Merge Log references the check
+        c2 = self._make_open_invoice("POS-CONS-TIP-2", docstatus=1)
+        self.h.docs[("POS Invoice", c2.name)] = c2
+        self.h.merge_logs.append({"name": "PIML-TIP-1", "docstatus": 1, "invoices": [c2.name]})
+        tok2 = self._mint_tip_token(pricing, c2.name, old_tip=0.0, new_tip=2000.0, payment_mode="Card")
+        with self.assertRaises(FakeValidationError) as ctx2:
+            pricing.adjust_closed_check_tip(
+                c2.name, "Main Till", new_tip_amount=2000.0, payment_mode="Card", reason="TIP-SLIP", approval_token=tok2
+            )
+        self.assertIn("TIP-CHECK-CONSOLIDATED", str(ctx2.exception))
+        self.assertEqual(len(self.h.journal_entries), 0)
+        self.assertNotIn(tok2, self.h.consumed_tokens)
+
+    def test_tip_adjust_refuses_shift_closed(self):
+        """R4: closed shift, closing-entry membership, or earlier-shift check refuses with TIP-SHIFT-CLOSED before auth/JE."""
+        pricing, _ = self._import_pricing_actions()
+        self.h.frappe.session.user = "cashier@example.com"
+
+        # Case A: no open shift
+        c1 = self._make_open_invoice("POS-SH-TIP-1", docstatus=1)
+        self.h.docs[("POS Invoice", c1.name)] = c1
+        saved_openings = list(self.h.opening_entries)
+        self.h.opening_entries = []
+        tok1 = self._mint_tip_token(pricing, c1.name, old_tip=0.0, new_tip=2000.0, payment_mode="Card")
+        with self.assertRaises(FakeValidationError) as ctx1:
+            pricing.adjust_closed_check_tip(
+                c1.name, "Main Till", new_tip_amount=2000.0, payment_mode="Card", reason="TIP-SLIP", approval_token=tok1
+            )
+        self.assertIn("TIP-SHIFT-CLOSED", str(ctx1.exception))
+        self.assertEqual(len(self.h.journal_entries), 0)
+        self.assertNotIn(tok1, self.h.consumed_tokens)
+
+        # Case B: check in a submitted POS Closing Entry
+        self.h.opening_entries = saved_openings
+        c2 = self._make_open_invoice("POS-SH-TIP-2", docstatus=1)
+        self.h.docs[("POS Invoice", c2.name)] = c2
+        self.h.closing_entries.append({"name": "PCE-TIP-1", "docstatus": 1, "invoices": [c2.name]})
+        tok2 = self._mint_tip_token(pricing, c2.name, old_tip=0.0, new_tip=2000.0, payment_mode="Card")
+        with self.assertRaises(FakeValidationError) as ctx2:
+            pricing.adjust_closed_check_tip(
+                c2.name, "Main Till", new_tip_amount=2000.0, payment_mode="Card", reason="TIP-SLIP", approval_token=tok2
+            )
+        self.assertIn("TIP-SHIFT-CLOSED", str(ctx2.exception))
+        self.assertEqual(len(self.h.journal_entries), 0)
+        self.assertNotIn(tok2, self.h.consumed_tokens)
+
+        # Case C: check settled before the currently open shift started
+        self.h.opening_entries = [
+            FakeDoc({
+                "name": "POS-OPE-LATE",
+                "pos_profile": "Main Till",
+                "user": "cashier@example.com",
+                "period_start_date": "2026-11-24 15:00:00",
+                "posting_date": "2026-11-24",
+                "custom_business_date": "2026-11-24",
+                "docstatus": 1,
+                "status": "Open",
+            })
+        ]
+        c3 = self._make_open_invoice("POS-SH-TIP-3", docstatus=1)
+        self.h.docs[("POS Invoice", c3.name)] = c3
+        tok3 = self._mint_tip_token(pricing, c3.name, old_tip=0.0, new_tip=2000.0, payment_mode="Card")
+        with self.assertRaises(FakeValidationError) as ctx3:
+            pricing.adjust_closed_check_tip(
+                c3.name, "Main Till", new_tip_amount=2000.0, payment_mode="Card", reason="TIP-SLIP", approval_token=tok3
+            )
+        self.assertIn("TIP-SHIFT-CLOSED", str(ctx3.exception))
+        self.assertEqual(len(self.h.journal_entries), 0)
+        self.assertNotIn(tok3, self.h.consumed_tokens)
+
+    def test_tip_adjust_refuses_previous_day(self):
+        """R4: prior calendar/business day refuses with TIP-PREVIOUS-DAY before auth/JE."""
+        pricing, _ = self._import_pricing_actions()
+        self.h.frappe.session.user = "cashier@example.com"
+
+        # Case A: unconfigured site, check from yesterday
+        self.h.opening_entries = [
+            FakeDoc({
+                "name": "POS-OPE-YEST",
+                "pos_profile": "Main Till",
+                "user": "cashier@example.com",
+                "period_start_date": "2026-11-23 07:00:00",
+                "posting_date": "2026-11-23",
+                "custom_business_date": None,
+                "docstatus": 1,
+                "status": "Open",
+            })
+        ]
+        c1 = self._make_open_invoice("POS-DAY-TIP-1", docstatus=1)
+        c1["posting_date"] = "2026-11-23"
+        c1["posting_time"] = "22:00:00"
+        self.h.docs[("POS Invoice", c1.name)] = c1
+        tok1 = self._mint_tip_token(pricing, c1.name, old_tip=0.0, new_tip=2000.0, payment_mode="Card")
+        with self.assertRaises(FakeValidationError) as ctx1:
+            pricing.adjust_closed_check_tip(
+                c1.name, "Main Till", new_tip_amount=2000.0, payment_mode="Card", reason="TIP-SLIP", approval_token=tok1
+            )
+        self.assertIn("TIP-PREVIOUS-DAY", str(ctx1.exception))
+        self.assertEqual(len(self.h.journal_entries), 0)
+        self.assertNotIn(tok1, self.h.consumed_tokens)
+
+        # Case B: hotel site where business date moved to 2026-11-25 while 2026-11-24 shift is still open
+        self.h.docs[("Branch", "Main Branch")]["custom_property"] = "Hotel Main"
+        self.h.properties["Hotel Main"] = FakeDoc({"name": "Hotel Main", "business_date": "2026-11-25", "company": "Test Co"})
+        self.h.opening_entries = [
+            FakeDoc({
+                "name": "POS-OPE-HOTEL",
+                "pos_profile": "Main Till",
+                "user": "cashier@example.com",
+                "period_start_date": "2026-11-24 07:00:00",
+                "posting_date": "2026-11-24",
+                "custom_business_date": "2026-11-24",
+                "docstatus": 1,
+                "status": "Open",
+            })
+        ]
+        c2 = self._make_open_invoice("POS-DAY-TIP-2", docstatus=1)
+        c2["custom_business_date"] = "2026-11-24"
+        self.h.docs[("POS Invoice", c2.name)] = c2
+        tok2 = self._mint_tip_token(pricing, c2.name, old_tip=0.0, new_tip=2000.0, payment_mode="Card")
+        with self.assertRaises(FakeValidationError) as ctx2:
+            pricing.adjust_closed_check_tip(
+                c2.name, "Main Till", new_tip_amount=2000.0, payment_mode="Card", reason="TIP-SLIP", approval_token=tok2
+            )
+        self.assertIn("TIP-PREVIOUS-DAY", str(ctx2.exception))
+        self.assertEqual(len(self.h.journal_entries), 0)
+        self.assertNotIn(tok2, self.h.consumed_tokens)
+
+    def test_tip_adjust_cash_same_shift_still_works(self):
+        """No-regression guard (§5.9): non-room-charge Cash check in the open shift still posts balanced Tips Payable JE."""
+        pricing, _ = self._import_pricing_actions()
+        self.h.frappe.session.user = "manager@example.com"
+        cash_inv = self._make_open_invoice("POS-CASH-TIP-OK", docstatus=1)
+        cash_inv["payments"] = [FakeDict({"mode_of_payment": "Cash", "amount": 23600.0})]
+        cash_inv["custom_charged_tip"] = 0.0
+        self.h.docs[("POS Invoice", cash_inv.name)] = cash_inv
+
+        res = pricing.adjust_closed_check_tip(
+            cash_inv.name, "Main Till", new_tip_amount=4000.0, payment_mode="Cash", reason="TIP-SLIP"
+        )
+        self.assertEqual(res["delta"], 4000.0)
+        self.assertEqual(cash_inv["custom_charged_tip"], 4000.0)
+        self.assertEqual(len(self.h.journal_entries), 1)
+        je = self.h.journal_entries[0]
+        self.assertTrue(je.submitted)
+        debit_row = [r for r in je["accounts"] if float(r.get("debit_in_account_currency") or 0) > 0][0]
+        credit_row = [r for r in je["accounts"] if float(r.get("credit_in_account_currency") or 0) > 0][0]
+        self.assertEqual(debit_row["account"], "Cash - TC")
+        self.assertEqual(debit_row["debit_in_account_currency"], 4000.0)
+        self.assertEqual(credit_row["account"], "Tips Payable - TC")
+        self.assertEqual(credit_row["credit_in_account_currency"], 4000.0)
 
     # ------------------------------------------------------------------
     # Adversarial: Offline Replay Refusal for EVERY Pricing Action

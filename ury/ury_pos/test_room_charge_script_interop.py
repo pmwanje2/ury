@@ -203,6 +203,32 @@ class TestRoomChargeScriptInterop(unittest.TestCase):
         self.framework.get_doc.assert_not_called()
         self.assert_request_restored()
 
+    def test_room_charge_token_binds_to_original_check(self):
+        """T7: pre-reversal adjust binds room_charge_over_limit token to approval_docname=orig.name."""
+        self.payload["no_post"] = 1
+        self.payload["reservation"] = "RES-101"
+        self.invoice = SimpleNamespace(name="POS-REP-2", company="Hotel", currency="UGX", flags=SimpleNamespace())
+        consume = Mock(return_value={"approver": "duty@example.com", "claim": {"reason": "VIP adjust"}})
+        with patch.dict(sys.modules, {"ury.ury_pos.override": SimpleNamespace(consume=consume)}):
+            result = self.settle(
+                room_charge_stay="RES-101",
+                room_charge_approval="tok-orig",
+                room_charge_reason="VIP adjust",
+                approval_docname="POS-ORIG-1",
+            )
+        consume.assert_called_once_with(
+            "tok-orig",
+            "room_charge_over_limit",
+            "Hotel Till",
+            "POS-ORIG-1",
+            {"reservation": "RES-101", "room": "101", "amount": 25000, "currency": "UGX", "reason": "VIP adjust"},
+        )
+        self.assertEqual(result["override_approver"], "duty@example.com")
+        self.assertEqual(self.invoice.custom_room_charge_stay, "RES-101")
+        self.assertTrue(self.invoice.flags.pos_verified_room_charge)
+        self.assertTrue(self.invoice.flags.pos_verified_room_charge_override)
+        self.assert_request_restored()
+
 
 class TestPOSRoleHooks(unittest.TestCase):
     def test_exports_outlet_and_bypass_roles(self):
