@@ -29,6 +29,25 @@ export interface RefundPaymentEntry {
   amount: number;
 }
 
+export type AdjustModeKind = 'cash' | 'reference' | 'room_charge' | 'reopen_only';
+
+export interface AdjustModeRequirement {
+  mode: string;
+  kind: AdjustModeKind;
+  reason: string | null;
+  currency: string | null;
+  reference_label?: string | null;
+  reference_placeholder?: string | null;
+  reference_pattern?: string | null;
+  reference_date_required?: boolean;
+}
+
+export interface ReturnableCheckRoomCharge {
+  room_number?: string | null;
+  stay?: string | null;
+  guest_name?: string | null;
+}
+
 export interface ReturnableCheckResponse {
   invoice: string;
   pos_profile: string;
@@ -45,8 +64,11 @@ export interface ReturnableCheckResponse {
   remaining_refundable_amount: number;
   original_payments: RefundPaymentEntry[];
   available_modes: string[];
+  adjust_modes?: AdjustModeRequirement[];
   is_room_charge: boolean;
   room_number?: string | null;
+  room_charge?: ReturnableCheckRoomCharge | null;
+  room_lookup_method?: string | null;
   is_fiscalised: boolean;
   items: ReturnableCheckItem[];
   reasons: OverrideReason[];
@@ -248,6 +270,12 @@ export async function adjustClosedCheck(params: {
   tipAmount?: number;
   creditAndRebill?: boolean;
   approvalToken?: string;
+  roomNumber?: string;
+  roomChargeStay?: string;
+  roomChargeApproval?: string;
+  roomChargeReason?: string;
+  referenceNo?: string;
+  referenceDate?: string;
 }): Promise<AdjustClosedCheckResponse> {
   await assertOfflineActionAllowed('closed check adjustment');
   const payload: Record<string, unknown> = {
@@ -259,6 +287,12 @@ export async function adjustClosedCheck(params: {
   if (params.note) payload.note = params.note;
   if (params.tipAmount !== undefined) payload.tip_amount = params.tipAmount;
   if (params.approvalToken) payload.approval_token = params.approvalToken;
+  if (params.roomNumber) payload.room_number = params.roomNumber;
+  if (params.roomChargeStay) payload.room_charge_stay = params.roomChargeStay;
+  if (params.roomChargeApproval) payload.room_charge_approval = params.roomChargeApproval;
+  if (params.roomChargeReason) payload.room_charge_reason = params.roomChargeReason;
+  if (params.referenceNo) payload.reference_no = params.referenceNo;
+  if (params.referenceDate) payload.reference_date = params.referenceDate;
   const res = await call.post<{ message: AdjustClosedCheckResponse }>(
     VOID_RETURN_MODULE + 'adjust_closed_check',
     payload,

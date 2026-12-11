@@ -207,10 +207,11 @@ def is_safe_regex_pattern(pattern: str) -> bool:
     return True
 
 
-def get_mode_payment_config(mode_of_payment: str, company: str | None = None) -> dict:
+def get_mode_payment_config(mode_of_payment: str, company: str | None = None, *, _frappe=None) -> dict:
     """Return G25 payment-reference + G22 FX tender configuration for a Mode of Payment."""
     if not mode_of_payment:
         return {}
+    f = _frappe if _frappe is not None else frappe
     fields = [
         "name",
         "type",
@@ -224,12 +225,12 @@ def get_mode_payment_config(mode_of_payment: str, company: str | None = None) ->
     ]
     row = None
     try:
-        row = frappe.db.get_value("Mode of Payment", mode_of_payment, fields, as_dict=True)
+        row = f.db.get_value("Mode of Payment", mode_of_payment, fields, as_dict=True)
     except Exception:
         # Fallback if a mock/older DB does not have all fields yet.
         try:
-            doc = frappe.get_cached_doc("Mode of Payment", mode_of_payment)
-            row = {f: doc.get(f) for f in fields}
+            doc = f.get_cached_doc("Mode of Payment", mode_of_payment)
+            row = {fld: doc.get(fld) for fld in fields}
         except Exception:
             row = {}
 
@@ -252,7 +253,7 @@ def get_mode_payment_config(mode_of_payment: str, company: str | None = None) ->
     if company:
         acct = None
         try:
-            acct = frappe.db.get_value(
+            acct = f.db.get_value(
                 "Mode of Payment Account",
                 {"parent": mode_of_payment, "company": company},
                 ["default_account", "custom_fx_vault_account"],
@@ -260,7 +261,7 @@ def get_mode_payment_config(mode_of_payment: str, company: str | None = None) ->
             )
         except Exception:
             try:
-                default_acct = frappe.db.get_value(
+                default_acct = f.db.get_value(
                     "Mode of Payment Account",
                     {"parent": mode_of_payment, "company": company},
                     "default_account",
@@ -275,69 +276,103 @@ def get_mode_payment_config(mode_of_payment: str, company: str | None = None) ->
     return cfg
 
 
+def fx_tender_currency(mode_config: dict | None, home_currency: str | None) -> str | None:
+    """Return the normalized foreign tender currency when `mode_config` settles in FX, else None."""
+    cfg = mode_config if isinstance(mode_config, dict) else {}
+    tender_curr = (cfg.get("custom_tender_currency") or "").strip().upper()
+    home = (home_currency or "").strip().upper()
+    if tender_curr and home and tender_curr != home:
+        return tender_curr
+    return None
+
+
+def reference_requirement(mode_config: dict | None) -> dict:
+    """Return normalized G25 reference requirement metadata for a Mode of Payment config."""
+    cfg = mode_config if isinstance(mode_config, dict) else {}
+    ref_mode = (cfg.get("custom_reference_mode") or "Hidden").strip() or "Hidden"
+    label = (cfg.get("custom_reference_label") or "").strip() or None
+    placeholder = (cfg.get("custom_reference_placeholder") or "").strip() or None
+    pattern = (cfg.get("custom_reference_pattern") or "").strip() or None
+    date_required = cint(cfg.get("custom_reference_date_required")) == 1
+    return {
+        "required": ref_mode == "Required",
+        "mode": ref_mode,
+        "label": label,
+        "placeholder": placeholder,
+        "pattern": pattern,
+        "date_required": date_required,
+    }
+
+
 def validate_payment_reference(
     mode_of_payment: str,
     reference_no: str | None = None,
     reference_date: str | None = None,
     mode_config: dict | None = None,
+    *,
+    _frappe=None,
 ) -> dict:
     """Validate and normalize payment reference_no / reference_date per Mode of Payment config."""
-    cfg = mode_config if mode_config is not None else get_mode_payment_config(mode_of_payment)
-    ref_mode = (cfg.get("custom_reference_mode") or "Hidden").strip() or "Hidden"
-    label = (cfg.get("custom_reference_label") or "").strip() or _("Payment Reference")
-    pattern = (cfg.get("custom_reference_pattern") or "").strip()
-    date_required = cint(cfg.get("custom_reference_date_required")) == 1
+    f = _frappe if _frappe is not None else frappe
+    tr = getattr(f, "_", None) if _frappe is not None else _
+    tr = tr if callable(tr) else _
+    cfg = mode_config if mode_config is not None else get_mode_payment_config(mode_of_payment, _frappe=f)
+    req = reference_requirement(cfg)
+    ref_mode = req["mode"]
+    label = req["label"] or tr("Payment Reference")
+    pattern = req["pattern"] or ""
+    date_required = req["date_required"]
 
     ref = str(reference_no or "").strip()
     ref_date = str(reference_date).strip() if reference_date else None
 
     if len(ref) > MAX_REFERENCE_VALUE_LENGTH:
-        frappe.throw(
+        f.throw(
             coded_message(
                 "PAY-REF-INVALID",
-                _("{0} for {1} exceeds maximum length of {2} characters.").format(
+                tr("{0} for {1} exceeds maximum length of {2} characters.").format(
                     label, mode_of_payment, MAX_REFERENCE_VALUE_LENGTH
                 ),
             ),
-            frappe.ValidationError,
+            f.ValidationError,
         )
 
     if ref_mode == "Required" and not ref:
-        frappe.throw(
+        f.throw(
             coded_message(
                 "PAY-REF-REQUIRED",
-                _("{0} is required for payment mode {1}.").format(label, mode_of_payment),
+                tr("{0} is required for payment mode {1}.").format(label, mode_of_payment),
             ),
-            frappe.ValidationError,
+            f.ValidationError,
         )
 
     if ref and pattern:
         if not is_safe_regex_pattern(pattern):
-            frappe.throw(
+            f.throw(
                 coded_message(
                     "PAY-REF-INVALID",
-                    _("Configured reference validation pattern for {0} is invalid or unsafe.").format(
+                    tr("Configured reference validation pattern for {0} is invalid or unsafe.").format(
                         mode_of_payment
                     ),
                 ),
-                frappe.ValidationError,
+                f.ValidationError,
             )
         if not re.fullmatch(pattern, ref):
-            frappe.throw(
+            f.throw(
                 coded_message(
                     "PAY-REF-INVALID",
-                    _("{0} for {1} does not match the required format.").format(label, mode_of_payment),
+                    tr("{0} for {1} does not match the required format.").format(label, mode_of_payment),
                 ),
-                frappe.ValidationError,
+                f.ValidationError,
             )
 
     if date_required and (ref_mode == "Required" or bool(ref)) and not ref_date:
-        frappe.throw(
+        f.throw(
             coded_message(
                 "PAY-REF-REQUIRED",
-                _("Reference date is required for payment mode {0}.").format(mode_of_payment),
+                tr("Reference date is required for payment mode {0}.").format(mode_of_payment),
             ),
-            frappe.ValidationError,
+            f.ValidationError,
         )
 
     return {"reference_no": ref, "reference_date": ref_date}
@@ -693,8 +728,8 @@ def prepare_settlement_payments(
         if not mode:
             continue
         cfg = get_mode_payment_config(mode, company=company)
-        tender_currency = (cfg.get("custom_tender_currency") or "").strip().upper()
-        is_fx = bool(tender_currency and home_currency and tender_currency != home_currency)
+        tender_currency = fx_tender_currency(cfg, home_currency) or ""
+        is_fx = bool(tender_currency)
 
         raw_amount = flt(raw.get("amount"))
         raw_fx_amount = raw.get("custom_tender_amount")
@@ -839,8 +874,8 @@ def validate_invoice_fx_payments(doc, pos_profile=None) -> None:
         fx_amt = flt(row.get("custom_tender_amount"))
         row_fx_curr = (row.get("custom_tender_currency") or "").strip().upper()
         cfg = get_mode_payment_config(mode, company=company)
-        tender_curr = (cfg.get("custom_tender_currency") or "").strip().upper()
-        is_fx = bool(tender_curr and home_currency and tender_curr != home_currency)
+        tender_curr = fx_tender_currency(cfg, home_currency) or ""
+        is_fx = bool(tender_curr)
 
         if not is_fx:
             if (row_fx_curr and row_fx_curr != home_currency) or abs(fx_amt) > 0:

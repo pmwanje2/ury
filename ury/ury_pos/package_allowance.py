@@ -18,6 +18,11 @@ PREVIEW = "hospitality_packages.preview_allowance"
 SPLIT = "Package Allowance - POS Room Charge Split"
 
 
+def is_package_allowance_tender(mode_of_payment) -> bool:
+    """True when `mode_of_payment` is the virtual Package Allowance tender."""
+    return isinstance(mode_of_payment, str) and mode_of_payment.strip().casefold() == TENDER.casefold()
+
+
 def validate_absorption(*, requested, covered, remaining, total, paid, allowance_ref):
     if not allowance_ref or remaining <= 0:
         raise ValueError(_("No eligible package allowance for this check."))
@@ -310,7 +315,7 @@ def prepare(doc, profile, payments, *, submit=True):
     """Translate the virtual tender into the clearing mode recognized by F1."""
     import frappe
 
-    package = [row for row in payments if row.get("mode_of_payment") == TENDER]
+    package = [row for row in payments if is_package_allowance_tender(row.get("mode_of_payment"))]
     if not package:
         if doc.get("custom_requested_package_allowance"):
             doc.custom_requested_package_allowance = 0
@@ -336,7 +341,7 @@ def prepare(doc, profile, payments, *, submit=True):
     prepared = []
     for row in payments:
         tender = row.get("mode_of_payment")
-        if tender not in (TENDER, mode):
+        if not is_package_allowance_tender(tender) and tender != mode:
             prepared.append(row)
             continue
         if room_row is None:
@@ -367,7 +372,7 @@ def validate(doc):
     import frappe
     from frappe.utils import flt
 
-    if any(row.get("mode_of_payment") == TENDER for row in doc.get("payments") or []):
+    if any(is_package_allowance_tender(row.get("mode_of_payment")) for row in doc.get("payments") or []):
         frappe.throw(_("Use POS settlement to verify the Package Allowance tender."))
     requested = doc.get("custom_requested_package_allowance")
     if not requested or doc.docstatus != 1:

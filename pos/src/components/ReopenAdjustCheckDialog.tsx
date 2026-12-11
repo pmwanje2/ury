@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, FileWarning, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, BedDouble, FileWarning, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { Button, Textarea } from '@ury/ui';
 import { currencyFractionDigits, parseFrappeError } from '@ury/core';
 import { t } from '../i18n';
@@ -15,10 +15,13 @@ import {
   getReturnableCheck,
   reopenClosedCheck,
   type AdjustClosedCheckResponse,
+  type AdjustModeRequirement,
   type ReopenClosedCheckResponse,
   type ReturnableCheckResponse,
 } from '../lib/void-return-api';
 import { extractAuthChallenge } from '../lib/privileged-actions-api';
+import { useRoomChargeCheck } from '../lib/use-room-charge-check';
+import { usePOSStore } from '../store/pos-store';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 
 export interface ReopenAdjustBillSummary {
@@ -29,6 +32,9 @@ export interface ReopenAdjustBillSummary {
   rounded_total: number;
   efris_irn?: string | null;
   efris_status?: string | null;
+  room_number?: string | null;
+  custom_room_charge_stay?: string | null;
+  is_room_charge?: boolean;
   items: Array<{ item_name: string; qty: number; amount: number }>;
   payments: Array<{ mode_of_payment: string; amount: number }>;
 }
@@ -36,9 +42,17 @@ export interface ReopenAdjustBillSummary {
 export interface ReopenAdjustCheckDialogProps {
   open: boolean;
   bill: ReopenAdjustBillSummary;
+  initialMode?: 'adjust' | 'reopen';
   availableModes?: string[];
   onCompleted: (result: AdjustClosedCheckResponse | ReopenClosedCheckResponse) => void;
   onClose: () => void;
+}
+
+interface RoomOverrideGrant {
+  token: string;
+  approverName: string;
+  reason: string;
+  amount: number;
 }
 
 function roundToPrecision(value: number, precision: number): number {
@@ -49,19 +63,34 @@ function roundToPrecision(value: number, precision: number): number {
   return Number((Math.round((num + Math.sign(num) * 1e-12) * factor) / factor).toFixed(digits));
 }
 
+function todayIsoDate(): string {
+  const d = new Date();
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, '0'),
+    String(d.getDate()).padStart(2, '0'),
+  ].join('-');
+}
+
 export default function ReopenAdjustCheckDialog({
   open,
   bill,
+  initialMode = 'adjust',
   availableModes,
   onCompleted,
   onClose,
 }: ReopenAdjustCheckDialogProps) {
-  const [mode, setMode] = useState<'adjust' | 'reopen'>('adjust');
+  const [mode, setMode] = useState<'adjust' | 'reopen'>(initialMode);
   const [reasons, setReasons] = useState<OverrideReason[]>([]);
   const [selectedReasonCode, setSelectedReasonCode] = useState('');
   const [note, setNote] = useState('');
   const [selectedTender, setSelectedTender] = useState('');
   const [tipInput, setTipInput] = useState('0');
+  const [referenceNo, setReferenceNo] = useState('');
+  const [referenceDate, setReferenceDate] = useState(todayIsoDate);
+  const [roomQuery, setRoomQuery] = useState('');
+  const [roomApproval, setRoomApproval] = useState<RoomOverrideGrant | null>(null);
+  const [showRoomOverrideModal, setShowRoomOverrideModal] = useState(false);
   const [confirmCreditAndRebill, setConfirmCreditAndRebill] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,6 +117,15 @@ export default function ReopenAdjustCheckDialog({
       : effectiveCurrency
         ? currencyFractionDigits(effectiveCurrency)
         : 2;
+  const rawStoreLookup =
+    typeof usePOSStore?.getState === 'function'
+      ? (usePOSStore.getState().posProfile as { custom_room_lookup_method?: unknown } | null)?.custom_room_lookup_method
+      : undefined;
+  const storeRoomLookupMethod = typeof rawStoreLookup === 'string' ? rawStoreLookup : '';
+  const effectiveRoomLookupMethod = (
+    (typeof hydratedCheck?.room_lookup_method === 'string' ? hydratedCheck.room_lookup_method : '') ||
+    storeRoomLookupMethod
+  ).trim();
 
   const tenderModes = useMemo(() => {
     const set = new Set<string>(hydratedCheck?.available_modes || availableModes || []);
@@ -101,13 +139,70 @@ export default function ReopenAdjustCheckDialog({
     return Array.from(set);
   }, [availableModes, bill.payments, hydratedCheck]);
 
+  const adjustModeEntries = useMemo<AdjustModeRequirement[]>(() => {
+    if (hydratedCheck?.adjust_modes && hydratedCheck.adjust_modes.length > 0) {
+      return hydratedCheck.adjust_modes;
+    }
+    return tenderModes.map((m) => ({
+      mode: m,
+      kind: 'cash' as const,
+      reason: null,
+      currency: effectiveCurrency || null,
+    }));
+  }, [hydratedCheck, tenderModes, effectiveCurrency]);
+
+  const selectedModeReq = useMemo<AdjustModeRequirement>(
+    () =>
+      adjustModeEntries.find((entry) => entry.mode === selectedTender) ?? {
+        mode: selectedTender,
+        kind: 'cash',
+        reason: null,
+        currency: effectiveCurrency || null,
+      },
+    [adjustModeEntries, selectedTender, effectiveCurrency],
+  );
+
+  const reopenOnlyModes = useMemo(
+    () => adjustModeEntries.filter((entry) => entry.kind === 'reopen_only'),
+    [adjustModeEntries],
+  );
+  const isSplitOriginal = (hydratedCheck?.original_payments?.length ?? bill.payments?.length ?? 0) > 1;
+
+  const tipAmount = roundToPrecision(Math.max(0, Number(tipInput || 0) || 0), effectivePrecision);
+  const checkTotal = roundToPrecision(
+    Number(hydratedCheck?.grand_total ?? bill.rounded_total ?? bill.grand_total ?? 0),
+    effectivePrecision,
+  );
+  const existingTip = roundToPrecision(Math.max(0, Number(hydratedCheck?.charged_tip ?? 0) || 0), effectivePrecision);
+  const preTipTotal = roundToPrecision(Math.max(0, checkTotal - existingTip), effectivePrecision);
+  const adjustedTotal = roundToPrecision(preTipTotal + tipAmount, effectivePrecision);
+
+  const roomCheck = useRoomChargeCheck({
+    posProfile: effectiveProfile,
+    lookupMethod: effectiveRoomLookupMethod,
+    amount: adjustedTotal,
+    currency: effectiveCurrency,
+  });
+
+  useEffect(() => {
+    if (roomApproval && roomApproval.amount !== adjustedTotal) {
+      setRoomApproval(null);
+    }
+  }, [roomApproval, adjustedTotal]);
+
   useEffect(() => {
     if (!open) return;
     let active = true;
-    setMode('adjust');
+    setMode(initialMode);
     setSelectedReasonCode('');
     setNote('');
     setTipInput('0');
+    setReferenceNo('');
+    setReferenceDate(todayIsoDate());
+    setRoomQuery('');
+    setRoomApproval(null);
+    setShowRoomOverrideModal(false);
+    roomCheck.reset();
     setConfirmCreditAndRebill(false);
     setError(null);
     setPendingApproval(null);
@@ -115,15 +210,36 @@ export default function ReopenAdjustCheckDialog({
     setSelectedTender(bill.payments?.[0]?.mode_of_payment || availableModes?.[0] || 'Cash');
 
     // Always hydrate authoritative server metadata (is_fiscalised, pos_profile, precision,
-    // available_modes, original_payments, charged_tip) even when bill.payments was pre-filled.
+    // available_modes, adjust_modes, original_payments, charged_tip, room_charge, room_lookup_method).
     getReturnableCheck(bill.name)
       .then((res) => {
         if (!active || !res || typeof res !== 'object' || !('invoice' in res)) return;
         setHydratedCheck(res);
-        const firstMode = res.original_payments?.[0]?.mode_of_payment || res.available_modes?.[0];
-        if (firstMode) setSelectedTender(firstMode);
+        const origMode = res.original_payments?.[0]?.mode_of_payment;
+        const modes = res.adjust_modes;
+        let initialTender = origMode || res.available_modes?.[0];
+        if (modes && modes.length > 0) {
+          const origEntry = origMode ? modes.find((m) => m.mode === origMode) : undefined;
+          if (origEntry && origEntry.kind !== 'reopen_only') {
+            initialTender = origEntry.mode;
+          } else {
+            const firstSupported = modes.find((m) => m.kind !== 'reopen_only');
+            if (firstSupported) initialTender = firstSupported.mode;
+          }
+        }
+        if (initialTender) setSelectedTender(initialTender);
         if (typeof res.charged_tip === 'number' && res.charged_tip > 0) {
           setTipInput(String(res.charged_tip));
+        }
+        const prefillRoom = (res.room_charge?.room_number || res.room_number || '').trim();
+        if (res.is_room_charge && prefillRoom) {
+          setRoomQuery(prefillRoom);
+          roomCheck.prefill({
+            reservation: (res.room_charge?.stay || '').trim(),
+            guest_name: (res.room_charge?.guest_name || res.customer || '').trim(),
+            room: prefillRoom,
+            posting_allowed: true,
+          });
         }
       })
       .catch(() => {
@@ -132,16 +248,17 @@ export default function ReopenAdjustCheckDialog({
     return () => {
       active = false;
     };
-  }, [open, bill.name]);
+  }, [open, bill.name, initialMode]);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
-    setSelectedReasonCode('');
     const priv = mode === 'adjust' ? 'adjust_closed_check' : 'reopen_check';
     listReasons(priv)
       .then((rows) => {
-        if (active) setReasons(rows);
+        if (!active) return;
+        setReasons(rows);
+        setSelectedReasonCode((prev) => (prev && rows.some((r) => r.code === prev) ? prev : ''));
       })
       .catch(() => {
         if (active) setReasons([]);
@@ -156,21 +273,54 @@ export default function ReopenAdjustCheckDialog({
     [reasons, selectedReasonCode],
   );
   const requiresNote = Boolean(selectedReason && Number(selectedReason.requires_note) === 1);
-  const tipAmount = roundToPrecision(Math.max(0, Number(tipInput || 0) || 0), effectivePrecision);
-  const checkTotal = roundToPrecision(
-    Number(hydratedCheck?.grand_total ?? bill.rounded_total ?? bill.grand_total ?? 0),
-    effectivePrecision,
-  );
-  const existingTip = roundToPrecision(Math.max(0, Number(hydratedCheck?.charged_tip ?? 0) || 0), effectivePrecision);
-  const preTipTotal = roundToPrecision(Math.max(0, checkTotal - existingTip), effectivePrecision);
-  const adjustedTotal = roundToPrecision(preTipTotal + tipAmount, effectivePrecision);
 
   const reasonValid =
     reasons.length > 0
       ? Boolean(selectedReason) && (!requiresNote || note.trim().length >= 4)
       : note.trim().length >= 4;
   const fiscalValid = !isFiscalised || confirmCreditAndRebill;
-  const canSubmit = Boolean(reasonValid && fiscalValid && !submitting && (mode === 'reopen' || selectedTender));
+
+  const referenceValid =
+    selectedModeReq.kind !== 'reference' ||
+    (referenceNo.trim().length > 0 &&
+      (!selectedModeReq.reference_date_required || referenceDate.trim().length > 0));
+
+  const roomChargeValid =
+    selectedModeReq.kind !== 'room_charge' ||
+    roomCheck.state.status === 'ok' ||
+    (roomCheck.state.status === 'override_required' && Boolean(roomApproval?.token));
+
+  const tenderValid =
+    mode === 'reopen' ||
+    (Boolean(selectedTender) &&
+      selectedModeReq.kind !== 'reopen_only' &&
+      referenceValid &&
+      roomChargeValid);
+
+  const canSubmit = Boolean(reasonValid && fiscalValid && !submitting && tenderValid);
+
+  function handleTenderChange(nextMode: string) {
+    setSelectedTender(nextMode);
+    setError(null);
+    setRoomApproval(null);
+    setShowRoomOverrideModal(false);
+    const entry = adjustModeEntries.find((m) => m.mode === nextMode);
+    if (entry?.kind === 'reference' && !referenceDate) {
+      setReferenceDate(todayIsoDate());
+    }
+    if (entry?.kind === 'room_charge' && roomCheck.state.status === 'idle') {
+      const prefillRoom = (hydratedCheck?.room_charge?.room_number || hydratedCheck?.room_number || '').trim();
+      if (hydratedCheck?.is_room_charge && prefillRoom) {
+        setRoomQuery(prefillRoom);
+        roomCheck.prefill({
+          reservation: (hydratedCheck.room_charge?.stay || '').trim(),
+          guest_name: (hydratedCheck.room_charge?.guest_name || hydratedCheck.customer || '').trim(),
+          room: prefillRoom,
+          posting_allowed: true,
+        });
+      }
+    }
+  }
 
   async function handleSubmit(approvalToken?: string) {
     if (!canSubmit) return;
@@ -179,6 +329,9 @@ export default function ReopenAdjustCheckDialog({
     const reasonCode = reasons.length > 0 ? selectedReasonCode : note.trim();
     const trimmedNote = note.trim();
     const creditFlag = isFiscalised && confirmCreditAndRebill;
+    const isRoomCharge = selectedModeReq.kind === 'room_charge';
+    const isReference = selectedModeReq.kind === 'reference';
+    const rcFields = isRoomCharge ? roomCheck.fields(roomApproval?.token, roomApproval?.reason) : null;
 
     try {
       if (mode === 'adjust') {
@@ -191,6 +344,20 @@ export default function ReopenAdjustCheckDialog({
           tipAmount,
           creditAndRebill: creditFlag,
           approvalToken,
+          ...(rcFields
+            ? {
+                roomNumber: rcFields.room_number,
+                roomChargeStay: rcFields.room_charge_stay,
+                roomChargeApproval: rcFields.room_charge_approval,
+                roomChargeReason: rcFields.room_charge_reason,
+              }
+            : {}),
+          ...(isReference
+            ? {
+                referenceNo: referenceNo.trim(),
+                referenceDate: referenceDate.trim() || undefined,
+              }
+            : {}),
         });
         onCompleted(res);
       } else {
@@ -207,18 +374,23 @@ export default function ReopenAdjustCheckDialog({
       const msg = parseFrappeError(err, '') || (err instanceof Error ? err.message : '');
       if (!approvalToken && isAuthRequiredError(msg || err)) {
         if (mode === 'adjust') {
+          const adjustClaim: Record<string, unknown> = {
+            original_invoice: bill.name,
+            payments: [{ mode_of_payment: selectedTender, amount: adjustedTotal }],
+            tip_amount: tipAmount,
+            credit_and_rebill: creditFlag ? 1 : 0,
+            reason: selectedReason?.code || reasonCode,
+            note: reasons.length > 0 ? trimmedNote : '',
+          };
+          if (isRoomCharge && rcFields) {
+            adjustClaim.room_number = rcFields.room_number;
+            adjustClaim.room_charge_stay = rcFields.room_charge_stay;
+          }
           setPendingApproval({
             privilege: 'adjust_closed_check',
             amount: adjustedTotal,
             approvalAmount: extractAuthChallenge(err)?.amount ?? undefined,
-            claim: {
-              original_invoice: bill.name,
-              payments: [{ mode_of_payment: selectedTender, amount: adjustedTotal }],
-              tip_amount: tipAmount,
-              credit_and_rebill: creditFlag ? 1 : 0,
-              reason: selectedReason?.code || reasonCode,
-              note: reasons.length > 0 ? trimmedNote : '',
-            },
+            claim: adjustClaim,
           });
         } else {
           setPendingApproval({
@@ -248,6 +420,9 @@ export default function ReopenAdjustCheckDialog({
   }
 
   if (!open) return null;
+
+  const overrideCandidate =
+    roomCheck.state.status === 'override_required' ? roomCheck.state.candidate : null;
 
   return (
     <>
@@ -315,17 +490,205 @@ export default function ReopenAdjustCheckDialog({
                   <select
                     id="adjust-tender-select"
                     value={selectedTender}
-                    onChange={(e) => setSelectedTender(e.target.value)}
+                    onChange={(e) => handleTenderChange(e.target.value)}
                     disabled={submitting}
                     className="w-full min-h-[44px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
                   >
-                    {tenderModes.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
+                    {adjustModeEntries.map((entry) => (
+                      <option
+                        key={entry.mode}
+                        value={entry.mode}
+                        disabled={entry.kind === 'reopen_only'}
+                      >
+                        {entry.mode}
                       </option>
                     ))}
                   </select>
                 </div>
+
+                {(reopenOnlyModes.length > 0 || isSplitOriginal) && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-2.5 text-xs text-blue-950 space-y-2">
+                    {isSplitOriginal && <p>{t('void_return.split_tender_use_reopen')}</p>}
+                    {reopenOnlyModes.length > 0 && (
+                      <p>
+                        {t('void_return.adjust_mode_reopen_only_hint', {
+                          mode: reopenOnlyModes.map((m) => m.mode).join(', '),
+                        })}
+                      </p>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-[36px] bg-white"
+                      onClick={() => setMode('reopen')}
+                      disabled={submitting}
+                    >
+                      {t('void_return.switch_to_reopen')}
+                    </Button>
+                  </div>
+                )}
+
+                {selectedModeReq.kind === 'reference' && (
+                  <div className="grid gap-3 sm:grid-cols-2 rounded-lg border border-gray-200 bg-white p-3">
+                    <div className="space-y-1">
+                      <label htmlFor="adjust-reference-no" className="block text-sm font-medium text-gray-700">
+                        {selectedModeReq.reference_label || t('void_return.reference_number_label')}
+                      </label>
+                      <input
+                        id="adjust-reference-no"
+                        type="text"
+                        value={referenceNo}
+                        placeholder={selectedModeReq.reference_placeholder || ''}
+                        onChange={(e) => setReferenceNo(e.target.value)}
+                        disabled={submitting}
+                        className="w-full min-h-[44px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="adjust-reference-date" className="block text-sm font-medium text-gray-700">
+                        {t('void_return.reference_date_label')}
+                      </label>
+                      <input
+                        id="adjust-reference-date"
+                        type="date"
+                        value={referenceDate}
+                        onChange={(e) => setReferenceDate(e.target.value)}
+                        disabled={submitting}
+                        className="w-full min-h-[44px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedModeReq.kind === 'room_charge' && (
+                  <div className="space-y-2.5 rounded-lg border border-blue-200 bg-white p-3">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-900">
+                      <BedDouble className="h-4 w-4 text-blue-700 shrink-0" />
+                      <span>{t('void_return.room_charge_panel_title')}</span>
+                    </div>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                      <div className="flex-1 space-y-1">
+                        <label htmlFor="adjust-room-input" className="block text-xs font-medium text-gray-700">
+                          {t('void_return.room_or_surname_label')}
+                        </label>
+                        <input
+                          id="adjust-room-input"
+                          type="text"
+                          value={roomQuery}
+                          onChange={(e) => {
+                            setRoomQuery(e.target.value);
+                            setRoomApproval(null);
+                            roomCheck.reset();
+                          }}
+                          disabled={submitting || roomCheck.state.status === 'checking'}
+                          className="w-full min-h-[44px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-[44px]"
+                        disabled={
+                          submitting ||
+                          roomCheck.state.status === 'checking' ||
+                          !roomQuery.trim() ||
+                          !effectiveRoomLookupMethod
+                        }
+                        onClick={() => {
+                          setRoomApproval(null);
+                          void roomCheck.check(roomQuery);
+                        }}
+                      >
+                        {roomCheck.state.status === 'checking'
+                          ? t('common.loading')
+                          : t('void_return.check_room')}
+                      </Button>
+                    </div>
+
+                    {roomCheck.state.status === 'idle' && (
+                      <p className="text-xs text-gray-600">{t('void_return.room_charge_needs_check')}</p>
+                    )}
+
+                    {roomCheck.state.status === 'choose' && (
+                      <fieldset className="space-y-1.5 rounded-md border border-blue-200 bg-blue-50/50 p-2.5">
+                        <legend className="text-xs font-semibold text-blue-950 px-1">
+                          {t('void_return.choose_sharer')}
+                        </legend>
+                        {roomCheck.state.matches.map((cand) => (
+                          <label
+                            key={`${cand.reservation}-${cand.room}`}
+                            className="flex items-center gap-2 rounded-md border border-gray-200 bg-white px-2.5 py-2 text-sm cursor-pointer hover:bg-blue-50"
+                          >
+                            <input
+                              type="radio"
+                              name="adjust-room-sharer"
+                              value={cand.reservation}
+                              onChange={() => {
+                                setRoomApproval(null);
+                                roomCheck.choose(cand);
+                              }}
+                              className="h-4 w-4"
+                            />
+                            <span className="font-medium text-gray-900">{cand.guest_name || cand.reservation}</span>
+                            <span className="text-xs text-gray-500">· {cand.room}</span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+
+                    {roomCheck.state.status === 'ok' && (
+                      <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-medium text-emerald-900">
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        <span>
+                          {t('void_return.room_charge_target', {
+                            guest: roomCheck.state.candidate.guest_name || roomCheck.state.candidate.reservation,
+                            room: roomCheck.state.candidate.room,
+                          })}
+                        </span>
+                      </div>
+                    )}
+
+                    {roomCheck.state.status === 'override_required' && (
+                      <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950">
+                        <p className="font-medium">{roomCheck.state.message}</p>
+                        {roomApproval ? (
+                          <div className="flex items-center gap-1.5 text-emerald-900 font-medium">
+                            <ShieldCheck className="h-4 w-4 shrink-0" />
+                            <span>
+                              {t('void_return.room_charge_target', {
+                                guest: roomCheck.state.candidate.guest_name || roomCheck.state.candidate.reservation,
+                                room: roomCheck.state.candidate.room,
+                              })}
+                            </span>
+                          </div>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-[36px] bg-white"
+                            onClick={() => setShowRoomOverrideModal(true)}
+                            disabled={submitting}
+                          >
+                            {t('payment.request_room_override')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
+                    {roomCheck.state.status === 'blocked' && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800"
+                      >
+                        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <span>{roomCheck.state.message}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
                   <label htmlFor="adjust-tip-input" className="block text-sm font-medium text-gray-700">
                     {t('void_return.tip_amount_label')}
@@ -442,6 +805,41 @@ export default function ReopenAdjustCheckDialog({
           </div>
         </div>
       </div>
+
+      {showRoomOverrideModal && overrideCandidate && (
+        <ManagerApproval
+          open
+          posProfile={effectiveProfile}
+          privilege="room_charge_over_limit"
+          title={t('void_return.room_charge_panel_title')}
+          summaryLines={[
+            `${bill.name} · ${formatMoneyAmount(adjustedTotal, effectiveCurrency, effectivePrecision)}`,
+            t('void_return.room_charge_target', {
+              guest: overrideCandidate.guest_name || overrideCandidate.reservation,
+              room: overrideCandidate.room,
+            }),
+          ]}
+          reference={{ doctype: 'POS Invoice', name: bill.name }}
+          claim={{
+            reservation: overrideCandidate.reservation,
+            room: overrideCandidate.room,
+            amount: overrideCandidate.charge_amount ?? adjustedTotal,
+            currency: overrideCandidate.currency || effectiveCurrency,
+          }}
+          amount={overrideCandidate.charge_amount ?? adjustedTotal}
+          requireReason
+          onApproved={(res) => {
+            setRoomApproval({
+              token: res.token || '',
+              approverName: res.approverName || res.approver || '',
+              reason: res.reason || '',
+              amount: adjustedTotal,
+            });
+            setShowRoomOverrideModal(false);
+          }}
+          onCancel={() => setShowRoomOverrideModal(false)}
+        />
+      )}
 
       {pendingApproval && (
         <ManagerApproval

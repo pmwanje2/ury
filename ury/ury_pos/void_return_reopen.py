@@ -92,6 +92,8 @@ CODE_REOPEN_ALREADY_RETURNED = "POS-REOPEN-ALREADY-RETURNED"
 CODE_REOPEN_FISCALISED = "POS-REOPEN-FISCALISED"
 CODE_ADJUST_ITEMS_FORBIDDEN = "POS-ADJUST-ITEMS-FORBIDDEN"
 CODE_ADJUST_TOTAL_MISMATCH = "POS-ADJUST-TOTAL-MISMATCH"
+CODE_ADJUST_USE_REOPEN = "POS-ADJUST-USE-REOPEN"
+CODE_ADJUST_FOLIO_ACCESS = "POS-ADJUST-FOLIO-ACCESS"
 CODE_MODIFIER_ORPHAN = "POS-MODIFIER-ORPHAN"
 
 REOPEN_CODES = SimpleNamespace(
@@ -1198,11 +1200,24 @@ _ROOM_CHARGE_NAME_RE = re.compile(
 )
 
 
-def _is_room_charge_mode(mode_of_payment: str | None) -> bool:
+def _is_room_charge_mode(mode_of_payment: str | None, *, company: str | None = None) -> bool:
     if not isinstance(mode_of_payment, str) or not mode_of_payment.strip():
         return False
     mode = mode_of_payment.strip()
     fr = _f()
+    if isinstance(company, str) and company.strip() and _has_field("Company", "custom_guest_ledger_clearing"):
+        try:
+            clearing = fr.db.get_value("Company", company.strip(), "custom_guest_ledger_clearing")
+            if isinstance(clearing, str) and clearing.strip():
+                acct = fr.db.get_value(
+                    "Mode of Payment Account",
+                    {"parent": mode, "company": company.strip()},
+                    "default_account",
+                )
+                if isinstance(acct, str) and acct.strip() == clearing.strip():
+                    return True
+        except Exception:
+            pass
     if _has_field("Mode of Payment", "custom_is_room_charge"):
         try:
             flagged = fr.db.get_value("Mode of Payment", mode, "custom_is_room_charge")
@@ -1225,8 +1240,12 @@ def _is_room_charge_invoice(inv) -> bool:
     room = _field(inv, "room_number")
     if isinstance(room, str) and room.strip():
         return True
+    stay = _field(inv, "custom_room_charge_stay")
+    if isinstance(stay, str) and stay.strip():
+        return True
+    company = _field(inv, "company")
     for p in _field(inv, "payments") or []:
-        if flt(_field(p, "amount", 0)) > 0 and _is_room_charge_mode(_field(p, "mode_of_payment")):
+        if flt(_field(p, "amount", 0)) > 0 and _is_room_charge_mode(_field(p, "mode_of_payment"), company=company):
             return True
     return False
 
@@ -1944,6 +1963,8 @@ def get_returnable_check(invoice_id: str) -> dict[str, Any]:
             "custom_bundle_overrides_json": _field(row, "custom_bundle_overrides_json") or "",
         })
 
+    from ury.ury_pos.tender_policy import payment_mode_requirements
+
     profile_name = _safe_profile_name(_field(orig, "pos_profile"))
     profile_doc = fr.get_doc("POS Profile", profile_name) if profile_name and fr.db.exists("POS Profile", profile_name) else None
     orig_tip = _get_charged_tip(orig, profile_doc, precision)
@@ -1952,6 +1973,27 @@ def get_returnable_check(invoice_id: str) -> dict[str, Any]:
         for p in (_field(profile_doc, "payments") or [])
         if _field(p, "mode_of_payment")
     ]
+    adjust_modes = [payment_mode_requirements(profile_doc, m, _frappe=fr) for m in profile_modes]
+    is_rc = _is_room_charge_invoice(orig)
+    room_charge_info = None
+    if is_rc:
+        rc_stay = _field(orig, "custom_room_charge_stay") or None
+        rc_guest = None
+        if isinstance(rc_stay, str) and rc_stay.strip():
+            try:
+                rc_guest = fr.db.get_value("Reservation", rc_stay.strip(), "guest_name") or None
+            except Exception:
+                rc_guest = None
+        room_charge_info = {
+            "room_number": _field(orig, "room_number") or None,
+            "stay": rc_stay,
+            "guest_name": rc_guest,
+        }
+    room_lookup_method = None
+    if profile_doc is not None:
+        raw_lookup = _field(profile_doc, "room_lookup_method") or _field(profile_doc, "custom_room_lookup_method")
+        if isinstance(raw_lookup, str) and raw_lookup.strip():
+            room_lookup_method = raw_lookup.strip()
     return {
         "invoice": orig.name,
         "pos_profile": profile_name,
@@ -1968,8 +2010,11 @@ def get_returnable_check(invoice_id: str) -> dict[str, Any]:
         "remaining_refundable_amount": float(max(Decimal("0"), orig_net_paid - prior_paid_refunded)),
         "original_payments": [{"mode_of_payment": p["mode_of_payment"], "amount": float(p["amount"])} for p in orig_net_payments],
         "available_modes": profile_modes,
-        "is_room_charge": _is_room_charge_invoice(orig),
+        "adjust_modes": adjust_modes,
+        "is_room_charge": is_rc,
         "room_number": _field(orig, "room_number"),
+        "room_charge": room_charge_info,
+        "room_lookup_method": room_lookup_method,
         "is_fiscalised": is_fiscalised_invoice(orig),
         "items": items_out,
         "reasons": _active_pos_reasons("return"),
@@ -2797,6 +2842,29 @@ def _assert_shift_still_open(orig) -> None:
     _assert_check_in_open_business_day(orig)
 
 
+def _is_consolidated(doc) -> bool:
+    """True when `doc` is already consolidated via header fields or a submitted POS Invoice Merge Log."""
+    if _field(doc, "consolidated_invoice") or str(_field(doc, "status") or "") == "Consolidated":
+        return True
+    fr = _f()
+    name = _field(doc, "name")
+    if isinstance(name, str) and name and fr.db.table_exists("POS Invoice Reference") is True:
+        merge_rows = fr.db.sql(
+            """
+            SELECT piml.name
+            FROM `tabPOS Invoice Merge Log` piml
+            INNER JOIN `tabPOS Invoice Reference` pir
+                ON pir.parent = piml.name AND pir.parenttype = 'POS Invoice Merge Log'
+            WHERE piml.docstatus = 1 AND pir.pos_invoice = %s
+            LIMIT 1
+            """,
+            (name,),
+        )
+        if merge_rows:
+            return True
+    return False
+
+
 def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool:
     """Enforce shared same-day / open-shift / unconsolidated / unreturned / fiscal limits."""
     fr = _f()
@@ -2809,30 +2877,12 @@ def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool
         _refuse(CODE_RETURN_MERGED, "Legacy linked merged checks cannot be reopened individually.", fr.ValidationError)
 
     # Consolidation check
-    if _field(orig, "consolidated_invoice") or str(_field(orig, "status") or "") == "Consolidated":
+    if _is_consolidated(orig):
         _refuse(
             CODE_REOPEN_CONSOLIDATED,
-            "This check has already been consolidated and cannot be reopened or adjusted.",
+            "This check is already consolidated and cannot be reopened or adjusted.",
             fr.ValidationError,
         )
-    if fr.db.table_exists("POS Invoice Reference") is True:
-        merge_rows = fr.db.sql(
-            """
-            SELECT piml.name
-            FROM `tabPOS Invoice Merge Log` piml
-            INNER JOIN `tabPOS Invoice Reference` pir
-                ON pir.parent = piml.name AND pir.parenttype = 'POS Invoice Merge Log'
-            WHERE piml.docstatus = 1 AND pir.pos_invoice = %s
-            LIMIT 1
-            """,
-            (orig.name,),
-        )
-        if merge_rows:
-            _refuse(
-                CODE_REOPEN_CONSOLIDATED,
-                "This check is already consolidated and cannot be reopened or adjusted.",
-                fr.ValidationError,
-            )
 
     # Open shift and current business day (R1)
     _assert_check_in_open_business_day(orig)
@@ -3078,6 +3128,100 @@ def _record_before_after_audit(orig, replacement, action: str, before: dict[str,
             add_comment("Info", summary)
 
 
+def _replacement_table(orig, *, room_charge: bool, room: str | None):
+    """T9: drop a room-service table when leaving Room Charge or moving to a different room; keep dining tables."""
+    table = _field(orig, "restaurant_table")
+    if not table or not _has_field("URY Table", "custom_kamra_room"):
+        return table
+    fr = _f()
+    table_room = fr.db.get_value("URY Table", table, "custom_kamra_room")
+    if not table_room:
+        return table
+    table_room_no = fr.db.get_value("Room", table_room, "room_number") or table_room
+    return table if room_charge and room and str(room).strip() == str(table_room_no).strip() else None
+
+
+def _has_folio_write_permission(fr, doc=None) -> bool:
+    if doc is not None:
+        try:
+            return bool(fr.has_permission("Folio", "write", doc=doc))
+        except TypeError:
+            return bool(fr.has_permission("Folio", "write"))
+    return bool(fr.has_permission("Folio", "write"))
+
+
+def _preflight_room_charge(
+    orig,
+    rep,
+    profile,
+    *,
+    room_number: str | None,
+    room_charge_stay: str | None,
+    room_charge_approval: str | None,
+    room_charge_reason: str | None,
+) -> dict[str, Any]:
+    """Pre-reversal room-charge verification and Folio write permission check (§5.4, T7, T8, R5)."""
+    from ury.ury_pos.room_charge import enforce_room_charge_settlement
+
+    fr = _f()
+    folio_doctype_exists = bool(fr.db.exists("DocType", "Folio"))
+    if folio_doctype_exists and not _has_folio_write_permission(fr):
+        _refuse(
+            CODE_ADJUST_FOLIO_ACCESS,
+            "You can't post to guest folios. Ask a cashier with Room Charge access to make this change.",
+            fr.PermissionError,
+        )
+
+    orig_is_rc = _is_room_charge_invoice(orig)
+    eff_room = (room_number or "").strip() or None
+    eff_stay = (room_charge_stay or "").strip() or None
+    if orig_is_rc:
+        orig_room = str(_field(orig, "room_number") or "").strip() or None
+        orig_stay = str(_field(orig, "custom_room_charge_stay") or "").strip() or None
+        if not eff_room:
+            eff_room = orig_room
+            eff_stay = eff_stay or orig_stay
+        elif orig_room and eff_room == orig_room and not eff_stay:
+            eff_stay = orig_stay
+
+    try:
+        verified = enforce_room_charge_settlement(
+            rep,
+            profile,
+            _field(rep, "payments"),
+            room_number=eff_room,
+            room_charge_stay=eff_stay,
+            room_charge_approval=room_charge_approval,
+            room_charge_reason=room_charge_reason,
+            consume_token=True,
+            approval_docname=orig.name,
+            _frappe=fr,
+        )
+    except fr.ValidationError as exc:
+        msg_low = str(exc).lower()
+        if orig_is_rc and ("checked out" in msg_low or "checked_out" in msg_low or "departed" in msg_low):
+            _refuse(
+                "POS-RC-UNAVAILABLE",
+                "The guest has checked out. Return the check to the folio and settle it on another tender.",
+                fr.ValidationError,
+            )
+        raise
+
+    verified = verified if isinstance(verified, dict) else {}
+    resolved_folio = (
+        _field(rep, "custom_room_charge_folio")
+        or verified.get("folio")
+        or getattr(getattr(rep, "flags", None), "pos_verified_room_charge_folio", None)
+    )
+    if resolved_folio and folio_doctype_exists and not _has_folio_write_permission(fr, doc=resolved_folio):
+        _refuse(
+            CODE_ADJUST_FOLIO_ACCESS,
+            "You can't post to guest folios. Ask a cashier with Room Charge access to make this change.",
+            fr.PermissionError,
+        )
+    return verified
+
+
 @_default_frappe.whitelist()
 def adjust_closed_check(
     invoice_id: str,
@@ -3089,8 +3233,18 @@ def adjust_closed_check(
     approval_token: str | None = None,
     items: Any = None,
     offline_captured: int = 0,
+    *,
+    room_number: str | None = None,
+    room_charge_stay: str | None = None,
+    room_charge_approval: str | None = None,
+    room_charge_reason: str | None = None,
+    reference_no: str | None = None,
+    reference_date: str | None = None,
 ) -> dict[str, Any]:
     """Adjust tender/tip ONLY on a same-day open-shift closed check (Simphony Opt 67)."""
+    from ury.ury_pos.fx import validate_payment_reference
+    from ury.ury_pos.tender_policy import payment_mode_requirements
+
     fr = _f()
     if cint(offline_captured) == 1:
         _refuse(CODE_OFFLINE_NOT_ALLOWED, "Closed checks cannot be adjusted offline.", fr.ValidationError)
@@ -3101,6 +3255,7 @@ def adjust_closed_check(
             fr.ValidationError,
         )
 
+    # Step 1: base validation (same outlet, closed, not return/merged/consolidated, open shift/business day, unreturned, fiscal)
     orig = fr.get_doc("POS Invoice", invoice_id, for_update=True)
     is_fiscal = _validate_reopen_or_adjust_base(orig, credit_and_rebill=cint(credit_and_rebill))
 
@@ -3109,9 +3264,16 @@ def adjust_closed_check(
     currency = _field(orig, "currency") or "UGX"
     precision = _currency_precision(currency, doc=orig)
 
+    # Step 2: normalize payments; more than one row -> POS-ADJUST-USE-REOPEN
     parsed_pay = _parse_json_arg(payments)
     if not isinstance(parsed_pay, list) or not parsed_pay:
         _refuse(CODE_ADJUST_TOTAL_MISMATCH, "Provide at least one replacement payment method.", fr.ValidationError)
+    if len(parsed_pay) > 1:
+        _refuse(
+            CODE_ADJUST_USE_REOPEN,
+            "Split payments can't be used in Adjust tender / tip. Use Reopen check.",
+            fr.ValidationError,
+        )
 
     profile_modes = (
         {_field(p, "mode_of_payment") for p in (_field(profile_doc, "payments") or []) if _field(p, "mode_of_payment")}
@@ -3140,6 +3302,32 @@ def adjust_closed_check(
         pay_sum += amt
         normalized_payments.append({"mode_of_payment": mop, "amount": float(amt)})
 
+    single_mode = normalized_payments[0]["mode_of_payment"]
+    first_raw_row = parsed_pay[0] if isinstance(parsed_pay[0], dict) else {}
+
+    # Step 3: classify mode via tender_policy; refuse reopen_only before any write
+    mode_req = payment_mode_requirements(profile_doc, single_mode, _frappe=fr)
+    if mode_req["kind"] == "reopen_only":
+        _refuse(
+            CODE_ADJUST_USE_REOPEN,
+            "{0} can't be used in Adjust tender / tip. Use Reopen check to settle with {0}.",
+            fr.ValidationError,
+            single_mode,
+        )
+
+    # Step 4: reference validation before any write
+    eff_ref_no = reference_no if reference_no is not None else first_raw_row.get("reference_no")
+    eff_ref_date = reference_date if reference_date is not None else first_raw_row.get("reference_date")
+    validated_ref: dict[str, Any] = {"reference_no": str(eff_ref_no or "").strip(), "reference_date": str(eff_ref_date).strip() if eff_ref_date else None}
+    if mode_req["kind"] == "reference" or validated_ref["reference_no"]:
+        validated_ref = validate_payment_reference(
+            single_mode,
+            reference_no=eff_ref_no,
+            reference_date=eff_ref_date,
+            _frappe=fr,
+        )
+
+    # Step 5: total check (pre-tip + new tip)
     if abs(pay_sum - expected_pay_total) > Decimal("1e-9"):
         _refuse(
             CODE_ADJUST_TOTAL_MISMATCH,
@@ -3147,7 +3335,22 @@ def adjust_closed_check(
             fr.ValidationError,
         )
 
+    # Step 6: reason & manager override (room_number + room_charge_stay in claim ONLY when kind == "room_charge")
     reason_info = resolve_pos_reason("adjust_closed_check", profile_name, reason, note=note)
+    is_rc_target = mode_req["kind"] == "room_charge"
+    eff_room: str | None = None
+    eff_stay: str | None = None
+    if is_rc_target:
+        eff_room = (room_number or "").strip() or None
+        eff_stay = (room_charge_stay or "").strip() or None
+        if _is_room_charge_invoice(orig):
+            orig_room = str(_field(orig, "room_number") or "").strip() or None
+            orig_stay = str(_field(orig, "custom_room_charge_stay") or "").strip() or None
+            if not eff_room:
+                eff_room = orig_room
+                eff_stay = eff_stay or orig_stay
+            elif orig_room and eff_room == orig_room and not eff_stay:
+                eff_stay = orig_stay
 
     claim = {
         "original_invoice": orig.name,
@@ -3157,6 +3360,10 @@ def adjust_closed_check(
         "reason": reason_info["code"],
         "note": reason_info["note"],
     }
+    if is_rc_target:
+        claim["room_number"] = eff_room or ""
+        claim["room_charge_stay"] = eff_stay or ""
+
     approver = require_pos_override(
         "adjust_closed_check",
         profile_name,
@@ -3167,6 +3374,7 @@ def adjust_closed_check(
         amount=company_approval_amount(orig, expected_pay_total, fr),
     )
 
+    orig_table = _field(orig, "restaurant_table")
     before_snapshot = {
         "invoice": orig.name,
         "grand_total": float(orig_grand),
@@ -3176,11 +3384,11 @@ def adjust_closed_check(
             {"mode_of_payment": p["mode_of_payment"], "amount": float(p["amount"])}
             for p in _net_original_payments(orig, precision)
         ],
+        "original_table": orig_table,
         "status": _field(orig, "status"),
     }
 
-    rev = _build_full_reversal_return(orig, reason_info, approver, is_fiscal, pos_profile_doc=profile_doc, privilege="adjust_closed_check", approval_token=approval_token)
-
+    # Step 7: build replacement check IN MEMORY (nothing inserted yet)
     session_user = getattr(getattr(fr, "session", None), "user", None) or ""
     rep = fr.new_doc("POS Invoice")
     rep.is_return = 0
@@ -3198,13 +3406,15 @@ def adjust_closed_check(
     rep.set_posting_time = 0
     rep.update_stock = cint(_field(orig, "update_stock", 0))
     rep.invoice_printed = 1
-    rep.restaurant_table = _field(orig, "restaurant_table")
+    rep.restaurant_table = _replacement_table(orig, room_charge=is_rc_target, room=eff_room)
     rep.waiter = _field(orig, "waiter") or session_user
     rep.cashier = session_user
     if _has_field("POS Invoice", "custom_reopened_from"):
         rep.custom_reopened_from = orig.name
-    if _field(orig, "room_number") and any(_is_room_charge_mode(p["mode_of_payment"]) for p in normalized_payments):
-        rep.room_number = _field(orig, "room_number")
+    if is_rc_target and eff_room:
+        rep.room_number = eff_room
+    if is_rc_target and eff_stay:
+        rep.custom_room_charge_stay = eff_stay
 
     verified_priv_child_rates = _clone_check_lines_and_taxes(orig, rep, pos_profile_doc=profile_doc)
 
@@ -3230,24 +3440,65 @@ def adjust_closed_check(
         })
 
     for prow in normalized_payments:
-        rep.append("payments", {
+        pay_payload: dict[str, Any] = {
             "mode_of_payment": prow["mode_of_payment"],
             "amount": float(prow["amount"]),
-        })
+        }
+        if validated_ref.get("reference_no"):
+            pay_payload["reference_no"] = validated_ref["reference_no"]
+        if validated_ref.get("reference_date"):
+            pay_payload["reference_date"] = validated_ref["reference_date"]
+        rep.append("payments", pay_payload)
 
+    # Step 8: preflight room charge & Folio write permission BEFORE any insert or reversal
+    room_target = None
+    if is_rc_target:
+        verified_rc = _preflight_room_charge(
+            orig,
+            rep,
+            profile_doc,
+            room_number=eff_room,
+            room_charge_stay=eff_stay,
+            room_charge_approval=room_charge_approval,
+            room_charge_reason=room_charge_reason,
+        )
+        final_room = (verified_rc.get("room_number") or eff_room or "").strip() or None
+        final_stay = (verified_rc.get("reservation") or _field(rep, "custom_room_charge_stay") or eff_stay or "").strip() or None
+        if final_room:
+            rep.room_number = final_room
+        if final_stay:
+            rep.custom_room_charge_stay = final_stay
+        rep.restaurant_table = _replacement_table(orig, room_charge=True, room=final_room)
+        room_target = {"room_number": final_room, "stay": final_stay}
+
+    # Steps 9-11: insert replacement DRAFT first (Before Validate fences), then reversal return, then submit replacement
     prev_reopen_copy = getattr(fr.flags, "ury_reopen_adjust_copy", False)
+    prev_server_override = getattr(fr.flags, "pos_server_override_fields", False)
     prev_verified_rates = getattr(getattr(rep, "flags", None), "ury_verified_privileged_child_rates", None)
     fr.flags.ury_reopen_adjust_copy = True
+    if is_rc_target:
+        fr.flags.pos_server_override_fields = True
     if verified_priv_child_rates and getattr(rep, "flags", None) is not None:
         rep.flags.ury_verified_privileged_child_rates = verified_priv_child_rates
     try:
         rep.insert(ignore_permissions=True)
+        rev = _build_full_reversal_return(
+            orig,
+            reason_info,
+            approver,
+            is_fiscal,
+            pos_profile_doc=profile_doc,
+            privilege="adjust_closed_check",
+            approval_token=approval_token,
+        )
         rep.submit()
     finally:
         if getattr(rep, "flags", None) is not None:
             rep.flags.ury_verified_privileged_child_rates = prev_verified_rates
+        fr.flags.pos_server_override_fields = prev_server_override
         fr.flags.ury_reopen_adjust_copy = prev_reopen_copy
 
+    # Step 12: audit snapshot
     after_snapshot = {
         "reversal_return": rev.name,
         "replacement_invoice": rep.name,
@@ -3255,6 +3506,8 @@ def adjust_closed_check(
         "tip_amount": float(new_tip),
         "custom_charged_tip": float(new_tip),
         "payments": normalized_payments,
+        "original_table": orig_table,
+        "room_target": room_target,
         "status": _field(rep, "status") or "Paid",
         "credit_and_rebill": bool(is_fiscal and cint(credit_and_rebill) == 1),
     }

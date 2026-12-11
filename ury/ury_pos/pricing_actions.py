@@ -2577,6 +2577,35 @@ def adjust_closed_check_tip(
             frappe.ValidationError,
         )
 
+    from types import SimpleNamespace
+    from ury.ury_pos.void_return_reopen import (
+        _assert_check_in_open_business_day,
+        _is_consolidated,
+        _is_room_charge_invoice,
+    )
+
+    if _is_room_charge_invoice(doc):
+        frappe.throw(
+            coded_message(
+                "TIP-ROOM-CHARGE-USE-ADJUST",
+                _(
+                    "Tips on Room Charge checks are changed in Adjust tender / tip, "
+                    "so the guest folio and the ledger stay in step."
+                ),
+            ),
+            frappe.ValidationError,
+        )
+    if _is_consolidated(doc):
+        frappe.throw(
+            coded_message(
+                "TIP-CHECK-CONSOLIDATED",
+                _("This check is already consolidated. Finance corrects tips after consolidation in ERP."),
+            ),
+            frappe.ValidationError,
+        )
+    tip_codes = SimpleNamespace(shift_closed="TIP-SHIFT-CLOSED", previous_day="TIP-PREVIOUS-DAY")
+    _assert_check_in_open_business_day(doc, codes=tip_codes)
+
     precision = doc.precision("grand_total") if callable(getattr(doc, "precision", None)) else 2
     old_tip = flt(doc.get("custom_charged_tip"), precision)
     new_tip = flt(new_tip, precision)

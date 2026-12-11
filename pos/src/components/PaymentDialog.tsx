@@ -27,6 +27,13 @@ import { getPosFxRates, type PaymentModeConfig, type PosFxRateInfo } from '../li
 import { BreakfastLines, type BreakfastLine } from './BreakfastLines';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 import { isConfiguredDefaultCustomer, profileLacksDefaultCustomerConfig } from '@ury/core/default-customer';
+import {
+  buildRoomLookupParams,
+  evaluateRoomMatch,
+  isNoPostFlag,
+  type PaymentDialogRoomCheck as RoomCheckState,
+  type RoomMatchCandidate,
+} from '../lib/use-room-charge-check';
 
 const MAX_REF_PATTERN_LENGTH = 128;
 
@@ -219,10 +226,6 @@ function cashierError(error: unknown, fallback: string): string {
   return paymentError(error, fallback, t('payment.system_validation_error'));
 }
 
-function isNoPostFlag(flag: unknown): boolean {
-  return Boolean(flag && Number(flag) !== 0);
-}
-
 function roomLimitLabel(limit: number | null | undefined, allowed: boolean, currency?: string): string {
   if (limit != null && limit > 0) return `${t('payment.room_limit')}: ${formatCurrency(limit, currency)}`;
   return allowed && (limit == null || limit === 0) ? t('payment.room_no_limit') : '';
@@ -296,43 +299,6 @@ type CreditAccount = {
   currency: string;
   conversion_rate?: number | null;
 };
-
-interface RoomMatchCandidate {
-  ok?: boolean;
-  reservation?: string;
-  room_number?: string;
-  guest_name?: string;
-  departure?: string;
-  posting_allowed?: boolean;
-  no_post?: unknown;
-  limit?: number | null;
-  balance?: number;
-  available?: number | null;
-  currency?: string;
-  charge_amount?: number | null;
-  override_required?: boolean;
-  reason_code?: string | null;
-  reason?: string | null;
-}
-
-interface RoomCheckState {
-  room: string;
-  roomNumber?: string;
-  reservation?: string;
-  guestName?: string;
-  departure?: string;
-  label?: string;
-  ok: boolean;
-  error?: string;
-  overrideRequired?: boolean;
-  noPost?: boolean;
-  limit?: number | null;
-  balance?: number;
-  available?: number | null;
-  currency?: string;
-  chargeAmount?: number | null;
-  reason?: string | null;
-}
 
 interface ApprovalGrant {
   token: string;
@@ -856,95 +822,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   const applyRoomCandidate = (match: RoomMatchCandidate, queryKey: string) => {
     setRoomApproval(null);
     setRoomMatches([]);
-    const matchCurrency = match.currency || currencyCode;
-    const isNoPost = isNoPostFlag(match.no_post);
-    if (match.ok === false || (!match.guest_name && !match.reservation)) {
-      setRoomCheck({
-        room: queryKey,
-        ok: false,
-        overrideRequired: false,
-        limit: match.limit,
-        balance: match.balance,
-        available: match.available,
-        currency: matchCurrency,
-        error: match.reason || t('payment.room_check_failed'),
-      });
-      return;
-    }
-    if (match.override_required) {
-      const reasonMsg = match.reason || (isNoPost ? t('payment.room_no_post') : t('payment.room_over_limit'));
-      setRoomCheck({
-        room: queryKey,
-        roomNumber: match.room_number || queryKey,
-        reservation: match.reservation,
-        guestName: match.guest_name,
-        departure: match.departure,
-        ok: false,
-        overrideRequired: true,
-        noPost: isNoPost,
-        limit: match.limit,
-        balance: match.balance,
-        available: match.available,
-        currency: matchCurrency,
-        chargeAmount: match.charge_amount ?? null,
-        reason: reasonMsg,
-        error: reasonMsg,
-      });
-      return;
-    }
-    if (isNoPost) {
-      setRoomCheck({
-        room: queryKey,
-        ok: false,
-        overrideRequired: false,
-        noPost: true,
-        limit: match.limit,
-        balance: match.balance,
-        available: match.available,
-        currency: matchCurrency,
-        chargeAmount: match.charge_amount ?? null,
-        error: t('payment.room_no_post'),
-      });
-      return;
-    }
-    if (match.posting_allowed === false) {
-      setRoomCheck({
-        room: queryKey,
-        roomNumber: match.room_number || queryKey,
-        reservation: match.reservation,
-        guestName: match.guest_name,
-        departure: match.departure,
-        ok: false,
-        overrideRequired: false,
-        limit: match.limit,
-        balance: match.balance,
-        available: match.available,
-        currency: matchCurrency,
-        chargeAmount: match.charge_amount ?? null,
-        error: match.reason || t('payment.room_check_failed'),
-      });
-      return;
-    }
-    setRoomCheck({
-      room: queryKey,
-      roomNumber: match.room_number || queryKey,
-      reservation: match.reservation,
-      guestName: match.guest_name,
-      departure: match.departure,
-      ok: true,
-      overrideRequired: false,
-      noPost: false,
-      limit: match.limit,
-      balance: match.balance,
-      available: match.available,
-      currency: matchCurrency,
-      chargeAmount: match.charge_amount ?? null,
-      label: t('payment.room_match', {
-        room: match.room_number || queryKey,
-        guest: match.guest_name || '',
-        departure: match.departure || '',
-      }),
-    });
+    setRoomCheck(evaluateRoomMatch(match, queryKey, currencyCode));
   };
 
   const handleCheckRoom = async () => {
@@ -956,21 +834,13 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
     setRoomMatches([]);
     setRoomApproval(null);
     try {
-      const looksLikeSurname = /^[a-zA-Z\u00C0-\u024F\u0600-\u06FF\s'-]{2,}$/.test(queryText);
-      const isRichVerifier = roomLookupMethod.includes('verify_room_charge');
-      const params: Record<string, unknown> = looksLikeSurname
-        ? {
-            pos_profile: posProfile,
-            surname: queryText,
-            ...(roomChargeAmount > 0 ? { amount: roomChargeAmount, currency: currencyCode } : {}),
-          }
-        : isRichVerifier
-          ? {
-              pos_profile: posProfile,
-              room: queryText,
-              ...(roomChargeAmount > 0 ? { amount: roomChargeAmount, currency: currencyCode } : {}),
-            }
-          : { pos_profile: posProfile, room: queryText };
+      const params = buildRoomLookupParams({
+        posProfile,
+        lookupMethod: roomLookupMethod,
+        query: queryText,
+        amount: roomChargeAmount,
+        currency: currencyCode,
+      });
       const res = await call.get(roomLookupMethod, params);
       const msg = (res as { message?: RoomMatchCandidate & { matches?: RoomMatchCandidate[]; shared_room?: boolean } } | null)?.message;
       if (!msg) {

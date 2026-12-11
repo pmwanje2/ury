@@ -28,6 +28,16 @@ const filters = {
 const PAGE = 20;
 const method = 'ury.ury_pos.api.';
 
+function isRoomChargeBill(b: Bill | null): boolean {
+  if (!b) return false;
+  if (b.is_room_charge) return true;
+  if (typeof b.room_number === 'string' && b.room_number.trim()) return true;
+  if (typeof b.custom_room_charge_stay === 'string' && b.custom_room_charge_stay.trim()) return true;
+  return (b.payments || []).some(
+    (p) => Number(p.amount) > 0 && /\b(room[\s_-]*charge|folio)\b/i.test(p.mode_of_payment || ''),
+  );
+}
+
 function localDate(days = 0) {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -441,7 +451,13 @@ export default function SettledBills() {
                     variant="outline"
                     disabled={busy || !canModifyClosed}
                     className="min-h-11"
-                    onClick={() => setShowTipDialog(true)}
+                    onClick={() => {
+                      if (isRoomChargeBill(bill)) {
+                        setShowReopenDialog(true);
+                      } else {
+                        setShowTipDialog(true);
+                      }
+                    }}
                   >
                     {t('privileged_actions.tip_adjust')}
                   </Button>
@@ -559,6 +575,7 @@ export default function SettledBills() {
         <TipAdjustDialog
           open={showTipDialog}
           onOpenChange={setShowTipDialog}
+          onOpenAdjust={() => setShowReopenDialog(true)}
           posProfile={bill.pos_profile}
           invoiceName={bill.name}
           currentTip={bill.custom_charged_tip ?? 0}

@@ -1847,7 +1847,20 @@
     "badge_fiscalised": "معتمدة ضريبيًا",
     "consolidated_locked_hint": "لا يمكن إرجاع أو إعادة فتح الفواتير المجمّعة من الصندوق.",
     "decrease_return_qty": "إنقاص كمية الإرجاع لصنف {{item}}",
-    "increase_return_qty": "زيادة كمية الإرجاع لصنف {{item}}"
+    "increase_return_qty": "زيادة كمية الإرجاع لصنف {{item}}",
+    "adjust_mode_reopen_only_hint": "استخدم «إعادة فتح الفاتورة» للتسوية بـ {{mode}}.",
+    "switch_to_reopen": "التبديل إلى «إعادة فتح الفاتورة»",
+    "reference_number_label": "الرقم المرجعي",
+    "reference_date_label": "تاريخ المرجع",
+    "room_charge_panel_title": "تحميل على الغرفة",
+    "room_or_surname_label": "رقم الغرفة أو اسم عائلة النزيل",
+    "check_room": "تحقّق من الغرفة",
+    "room_charge_target": "تحميل على {{guest}} · الغرفة {{room}}",
+    "choose_sharer": "اختر النزيل الذي يوقّع",
+    "room_charge_needs_check": "تحقّق من الغرفة قبل الإرسال.",
+    "split_tender_use_reopen": "الدفع المجزّأ يتطلب «إعادة فتح الفاتورة».",
+    "tip_room_charge_use_adjust": "تُعدَّل الإكراميات على فواتير التحميل على الغرفة من «تعديل الدفع / الإكرامية».",
+    "open_adjust": "فتح «تعديل الدفع / الإكرامية»"
   },
   "floor": {
     "closed": "أغلق التدقيق الليلي يوم العمل",
