@@ -151,7 +151,7 @@ describe('paired floor tablet sign-in', () => {
       await act(async () => digit('Finish signing out of Staff ID').click());
       expect(boundary.callPost).not.toHaveBeenCalled();
       expect(replace).toHaveBeenCalledExactlyOnceWith(endpoint + '&state=nonce');
-      expect(localStorage.getItem(key)).toBe(marker);
+      expect(localStorage.getItem(key)).toBeNull();
     }
   });
 
@@ -206,7 +206,7 @@ describe('paired floor tablet sign-in', () => {
     localStorage.setItem(key, marker);
     await startFloorSso('maximus');
     expect(replace).toHaveBeenCalledExactlyOnceWith(new URL(endpoint).href + '?state=nonce');
-    expect(localStorage.getItem(key)).toBe(marker);
+    expect(localStorage.getItem(key)).toBeNull();
     expect(boundary.callPost).not.toHaveBeenCalled();
   });
 

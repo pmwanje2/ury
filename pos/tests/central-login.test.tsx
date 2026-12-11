@@ -32,16 +32,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it.each(['signed out', 'cold boot', 'logout failed', 'passwordOnly', 'paired open', 'paired closed', 'cancelled', 'boot flag'])(
-  'offers one central sign-in action when %s', async mode => {
+it.each(['signed out', 'logout failed', 'passwordOnly', 'cancelled', 'boot flag'])(
+  'offers one central sign-in action on unpaired workstation when %s', async mode => {
     window.floor_pad = {
-      central_login: mode !== 'boot flag', paired: mode.startsWith('paired') || mode === 'cold boot',
+      central_login: mode !== 'boot flag', paired: false,
       social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
-      till_open: mode !== 'paired closed', idp_logout_url: null, auth_method: 'pin',
+      till_open: true, idp_logout_url: null, auth_method: 'pin',
     };
     vi.stubGlobal('frappe', { boot: { central_login: mode === 'boot flag' } });
-    if (mode === 'cold boot' || mode === 'logout failed') state.user = { name: 'last-cashier', roles: [] };
-    if (mode === 'logout failed') session.failed = true;
+    if (mode === 'logout failed') {
+      state.user = { name: 'last-cashier', roles: [] };
+      session.failed = true;
+    }
     if (mode === 'cancelled') state.error = 'Sign-in cancelled';
     const { container } = render(mode === 'passwordOnly'
       ? <FloorPinPad usernameOnly />
@@ -51,6 +53,65 @@ it.each(['signed out', 'cold boot', 'logout failed', 'passwordOnly', 'paired ope
     expect(container.querySelectorAll('input, form')).toHaveLength(0);
     expect(container.querySelectorAll('p')).toHaveLength(1);
     expect(container).not.toHaveTextContent(/ask a POS manager|unpair this device|try PIN again/i);
+    fireEvent.click(signIn);
+    await waitFor(() => expect(startFloorSso).toHaveBeenCalledWith('maximus', undefined));
+  },
+);
+
+it.each(['paired open', 'cold boot'])(
+  'offers the Floor PIN pad plus secondary Manager sign-in (MAX\\MUS) when %s under central login', async mode => {
+    window.floor_pad = {
+      central_login: true, paired: true, till_open: true,
+      social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
+      idp_logout_url: null, auth_method: 'pin',
+    };
+    vi.stubGlobal('frappe', { boot: { central_login: true } });
+    if (mode === 'cold boot') state.user = { name: 'last-cashier', roles: [] };
+    const { container } = render(<AuthGuard><main>Workspace</main></AuthGuard>);
+    expect(await screen.findByLabelText('4-digit PIN')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1' })).toBeEnabled();
+    const managerSignIn = screen.getByRole('button', { name: 'Manager sign-in (MAX\\MUS)' });
+    expect(container.querySelectorAll('input, form')).toHaveLength(0);
+    expect(container).not.toHaveTextContent(/sign in with username/i);
+    fireEvent.click(managerSignIn);
+    await waitFor(() => expect(startFloorSso).toHaveBeenCalledWith('maximus', undefined));
+  },
+);
+
+it('shows till-closed MAX\\MUS sign-in with Try PIN again and zero password inputs when paired closed under central login', async () => {
+  window.floor_pad = {
+    central_login: true, paired: true, till_open: false,
+    social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
+    idp_logout_url: null,
+  };
+  vi.stubGlobal('frappe', { boot: { central_login: true } });
+  const { container } = render(<AuthGuard><main>Workspace</main></AuthGuard>);
+  expect(await screen.findByRole('heading', { name: 'The till shift is closed' })).toBeInTheDocument();
+  const signIn = screen.getByRole('button', { name: 'Sign in with MAX\\MUS' });
+  expect(screen.getByRole('button', { name: 'Try PIN again' })).toBeEnabled();
+  expect(container.querySelectorAll('input, form')).toHaveLength(0);
+  fireEvent.click(signIn);
+  await waitFor(() => expect(startFloorSso).toHaveBeenCalledWith('maximus', undefined));
+});
+
+it.each(['paired logout failed', 'paired passwordOnly'])(
+  'keeps MAX\\MUS sign-in and Try PIN again with zero password inputs on %s under central login', async mode => {
+    window.floor_pad = {
+      central_login: true, paired: true, till_open: true,
+      social_logins: [{ name: 'maximus', provider_name: 'Staff' }],
+      idp_logout_url: null, auth_method: 'pin',
+    };
+    vi.stubGlobal('frappe', { boot: { central_login: true } });
+    if (mode === 'paired logout failed') {
+      state.user = { name: 'last-cashier', roles: [] };
+      session.failed = true;
+    }
+    const { container } = render(mode === 'paired passwordOnly'
+      ? <FloorPinPad usernameOnly />
+      : <AuthGuard><main>Workspace</main></AuthGuard>);
+    const signIn = await screen.findByRole('button', { name: 'Sign in with MAX\\MUS' });
+    expect(screen.getByRole('button', { name: 'Try PIN again' })).toBeEnabled();
+    expect(container.querySelectorAll('input, form')).toHaveLength(0);
     fireEvent.click(signIn);
     await waitFor(() => expect(startFloorSso).toHaveBeenCalledWith('maximus', undefined));
   },
