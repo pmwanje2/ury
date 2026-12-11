@@ -3141,3 +3141,7 @@ This check has no printable kitchen tickets.,لا توجد تذاكر مطبخ �
 Split {0} of {1},الفاتورة {0} من {1},
 Shared {0},مشترك {0},
 Guest,الضيف,
+Check {0} was settled in an earlier shift. Only checks from the open shift {1} can be changed here.,تمت تسوية الفاتورة {0} في وردية سابقة. يمكن هنا تعديل فواتير الوردية المفتوحة {1} فقط.,
+Check {0} belongs to business date {1}. The open shift {2} is on business date {3}.,الفاتورة {0} تخص يوم العمل {1}. الوردية المفتوحة {2} على يوم العمل {3}.,
+Business date {0} is closed. Correct this check with a return on the current business date.,يوم العمل {0} مغلق. صحّح هذه الفاتورة بمرتجع في يوم العمل الحالي.,
+Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.,تجاوزت الوردية المفتوحة {0} نافذة الترحيل ({1}). أغلق الوردية وافتح وردية جديدة.,

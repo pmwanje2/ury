@@ -125,3 +125,7 @@ Cannot represent the proportional modifier quantity.,Cannot represent the propor
 A cancelled kitchen ticket cannot be recalled.,A cancelled kitchen ticket cannot be recalled.,
 Cannot reprint a cancelled check.,Cannot reprint a cancelled check.,
 This check has no printable kitchen tickets.,This check has no printable kitchen tickets.,
+Check {0} was settled in an earlier shift. Only checks from the open shift {1} can be changed here.,Check {0} was settled in an earlier shift. Only checks from the open shift {1} can be changed here.,
+Check {0} belongs to business date {1}. The open shift {2} is on business date {3}.,Check {0} belongs to business date {1}. The open shift {2} is on business date {3}.,
+Business date {0} is closed. Correct this check with a return on the current business date.,Business date {0} is closed. Correct this check with a return on the current business date.,
+Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.,Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.,

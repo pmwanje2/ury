@@ -16,6 +16,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 import json
 import re
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import frappe as _default_frappe
@@ -93,6 +94,11 @@ CODE_ADJUST_ITEMS_FORBIDDEN = "POS-ADJUST-ITEMS-FORBIDDEN"
 CODE_ADJUST_TOTAL_MISMATCH = "POS-ADJUST-TOTAL-MISMATCH"
 CODE_MODIFIER_ORPHAN = "POS-MODIFIER-ORPHAN"
 
+REOPEN_CODES = SimpleNamespace(
+    shift_closed=CODE_REOPEN_SHIFT_CLOSED,
+    previous_day=CODE_REOPEN_PREVIOUS_DAY,
+)
+
 ZERO_DECIMAL_CURRENCIES = frozenset({"UGX", "RWF", "BIF", "JPY", "KRW", "VND", "TZS", "XAF", "XOF"})
 THREE_DECIMAL_CURRENCIES = frozenset({"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"})
 
@@ -154,9 +160,12 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
-def _refuse(code: str, message: str, exc=None) -> None:
+def _refuse(code: str, message: str, exc=None, *args) -> None:
     fr = _f()
-    fr.throw(f"{_tr(message)} [{code}]", exc or fr.ValidationError)
+    translated = _tr(message)
+    if args:
+        translated = translated.format(*args)
+    fr.throw(f"{translated} [{code}]", exc or fr.ValidationError)
 
 
 def _override_module():
@@ -2604,9 +2613,60 @@ def validate_pos_return_doc(doc, *, on_submit_check: bool = False) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _assert_shift_still_open(orig) -> None:
+def _to_datetime(value: Any, *, time_part: Any = None) -> _dt.datetime:
+    if isinstance(value, _dt.datetime) and time_part is None:
+        return value
+    if time_part is not None:
+        if isinstance(time_part, _dt.timedelta):
+            day = value if isinstance(value, _dt.date) and not isinstance(value, _dt.datetime) else _dt.date.fromisoformat(str(value)[:10])
+            return _dt.datetime.combine(day, _dt.time.min) + time_part
+        combined = f"{str(value)[:10]} {time_part or '00:00:00'}"
+    else:
+        combined = value
+    utils = sys.modules.get("frappe.utils")
+    fn = getattr(utils, "get_datetime", None) if utils else None
+    if callable(fn):
+        res = fn(combined)
+        if isinstance(res, _dt.datetime):
+            return res
+    if isinstance(combined, _dt.datetime):
+        return combined
+    if isinstance(combined, _dt.date):
+        return _dt.datetime(combined.year, combined.month, combined.day)
+    text = str(combined).strip()
+    if " " in text:
+        d_part, t_part = text.split(" ", 1)
+        h_part = t_part.split(":", 1)[0]
+        if len(h_part) == 1:
+            t_part = f"0{t_part}"
+        text = f"{d_part} {t_part}"
+    return _dt.datetime.fromisoformat(text)
+
+
+def _shift_context(profile_name: str) -> dict[str, Any]:
+    """Test seam. Returns {"cutoff", "property", "hotel_date"}."""
+    from ury.ury_pos.business_date import hotel_business_date, profile_day_cutoff, profile_property
+
+    prop = profile_property(profile_name)
+    return {
+        "cutoff": profile_day_cutoff(profile_name),
+        "property": prop,
+        "hotel_date": hotel_business_date(prop),
+    }
+
+
+def _assert_check_in_open_business_day(orig, *, codes=REOPEN_CODES) -> dict[str, Any]:
+    """R1. Returns {"opening", "day", "window"}. Raises with codes.shift_closed / codes.previous_day."""
+    from ury.ury_pos.business_date import (
+        check_business_date,
+        done_audit,
+        opening_business_date,
+        shift_window,
+    )
+
     fr = _f()
     orig_name = _field(orig, "name")
+    # (a) Closing-entry membership
     if isinstance(orig_name, str) and orig_name and fr.db.table_exists("POS Invoice Reference") is True:
         close_rows = fr.db.sql(
             """
@@ -2621,22 +2681,114 @@ def _assert_shift_still_open(orig) -> None:
         )
         if close_rows:
             _refuse(
-                CODE_REOPEN_SHIFT_CLOSED,
+                codes.shift_closed,
                 "The shift for this check has already closed.",
                 fr.ValidationError,
             )
+
+    # (b) Owning shift
     profile_name = _safe_profile_name(_field(orig, "pos_profile"))
-    if profile_name and fr.db.table_exists("POS Opening Entry") is True:
-        open_entry = fr.db.exists(
-            "POS Opening Entry",
-            {"pos_profile": profile_name, "docstatus": 1, "status": "Open"},
+    if not profile_name:
+        _refuse(
+            codes.shift_closed,
+            "An open shift on this till is required to reopen or adjust a closed check.",
+            fr.ValidationError,
         )
-        if not open_entry:
+    opening_fields = ["name", "period_start_date", "posting_date"]
+    if _has_field("POS Opening Entry", "custom_business_date"):
+        opening_fields.append("custom_business_date")
+    openings = (
+        fr.get_all(
+            "POS Opening Entry",
+            filters={"pos_profile": profile_name, "docstatus": 1, "status": "Open"},
+            fields=opening_fields,
+            order_by="period_start_date desc",
+        )
+        if fr.db.table_exists("POS Opening Entry") is True
+        else []
+    )
+    if not openings:
+        _refuse(
+            codes.shift_closed,
+            "An open shift on this till is required to reopen or adjust a closed check.",
+            fr.ValidationError,
+        )
+
+    posted = _to_datetime(_field(orig, "posting_date"), time_part=_field(orig, "posting_time") or "00:00:00")
+    ordered_openings = sorted(
+        openings,
+        key=lambda o: _to_datetime(_field(o, "period_start_date") or _field(o, "posting_date")),
+        reverse=True,
+    )
+    owning = next(
+        (o for o in ordered_openings if _to_datetime(_field(o, "period_start_date") or _field(o, "posting_date")) <= posted),
+        None,
+    )
+    if owning is None:
+        _refuse(
+            codes.shift_closed,
+            "Check {0} was settled in an earlier shift. Only checks from the open shift {1} can be changed here.",
+            fr.ValidationError,
+            orig_name,
+            _field(ordered_openings[0], "name"),
+        )
+
+    ctx = _shift_context(profile_name)
+    if ctx["cutoff"] is None and not ctx["hotel_date"]:
+        # (c-legacy) Unconfigured site: keep today's calendar rule unchanged (behaviour case J).
+        if str(_field(orig, "posting_date") or "")[:10] != _today_date():
             _refuse(
-                CODE_REOPEN_SHIFT_CLOSED,
-                "An open shift on this till is required to reopen or adjust a closed check.",
+                codes.previous_day,
+                "Only checks from the current business day can be reopened or adjusted.",
                 fr.ValidationError,
             )
+        return {"opening": owning, "day": _today_date(), "window": None}
+
+    day = opening_business_date(owning, ctx["cutoff"])
+    stamped = check_business_date(orig)
+    if stamped and stamped != day:
+        # (d) Check stamped on a different business date (e.g., mis-stamped or shift rolled)
+        _refuse(
+            codes.previous_day,
+            "Check {0} belongs to business date {1}. The open shift {2} is on business date {3}.",
+            fr.ValidationError,
+            orig_name,
+            stamped,
+            _field(owning, "name"),
+            day,
+        )
+
+    audit = done_audit(ctx["property"], day) if ctx["hotel_date"] else None
+    owning_start = _to_datetime(_field(owning, "period_start_date") or _field(owning, "posting_date"))
+    window = shift_window(
+        owning_start,
+        _field(owning, "custom_business_date"),
+        ctx["cutoff"],
+        ctx["hotel_date"],
+        audit_done=bool(audit),
+    )
+    if window["closed"]:
+        # (e) Night audit closed the business date
+        _refuse(
+            codes.previous_day,
+            "Business date {0} is closed. Correct this check with a return on the current business date.",
+            fr.ValidationError,
+            window["day"],
+        )
+    if window["deadline"] and _now_dt() >= window["deadline"]:
+        # (f) 24 h cap or business-day end passed
+        _refuse(
+            codes.shift_closed,
+            "Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.",
+            fr.ValidationError,
+            _field(owning, "name"),
+            window["deadline"],
+        )
+    return {"opening": owning, "day": day, "window": window}
+
+
+def _assert_shift_still_open(orig) -> None:
+    _assert_check_in_open_business_day(orig)
 
 
 def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool:
@@ -2676,17 +2828,8 @@ def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool
                 fr.ValidationError,
             )
 
-    # Same business day only
-    orig_day = str(_field(orig, "posting_date") or "")[:10]
-    if orig_day != _today_date():
-        _refuse(
-            CODE_REOPEN_PREVIOUS_DAY,
-            "Only checks from the current business day can be reopened or adjusted.",
-            fr.ValidationError,
-        )
-
-    # Shift still open
-    _assert_shift_still_open(orig)
+    # Open shift and current business day (R1)
+    _assert_check_in_open_business_day(orig)
 
     # Not already returned
     prior_returns = _load_prior_returns(orig.name, for_update=True)

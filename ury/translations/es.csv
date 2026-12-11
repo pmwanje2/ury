@@ -49,3 +49,7 @@ This check has no printable kitchen tickets.,Esta cuenta no tiene comandas de co
 Split {0} of {1},Cuenta {0} de {1},
 Shared {0},Compartido {0},
 Guest,Cliente,
+Check {0} was settled in an earlier shift. Only checks from the open shift {1} can be changed here.,La cuenta {0} se liquidó en un turno anterior. Aquí solo se pueden cambiar cuentas del turno abierto {1}.,
+Check {0} belongs to business date {1}. The open shift {2} is on business date {3}.,La cuenta {0} pertenece a la fecha operativa {1}. El turno abierto {2} está en la fecha operativa {3}.,
+Business date {0} is closed. Correct this check with a return on the current business date.,La fecha operativa {0} está cerrada. Corrija esta cuenta con una devolución en la fecha operativa actual.,
+Open shift {0} has passed its posting window ({1}). Close the shift and open a new one.,El turno abierto {0} superó su ventana de registro ({1}). Cierre el turno y abra uno nuevo.,

@@ -59,6 +59,60 @@ def done_audit(property_name, business_date):
 		return {"audit": row.name, "completed_at": row.get("finished_at") or row.creation}
 
 
+def _doc_value(doc, fieldname):
+	if doc is None:
+		return None
+	if isinstance(doc, dict):
+		return doc.get(fieldname)
+	getter = getattr(doc, "get", None)
+	if callable(getter):
+		try:
+			return getter(fieldname)
+		except Exception:
+			pass
+	return getattr(doc, fieldname, None)
+
+
+def profile_day_cutoff(pos_profile: str):
+	"""POS Profile.custom_business_day_start as a time, or None."""
+	if pos_profile and frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
+		value = frappe.get_cached_value("POS Profile", pos_profile, "custom_business_day_start")
+		# MariaDB represents an explicit midnight cutoff as timedelta(0).
+		if value not in (None, ""):
+			return frappe.utils.get_time(value)
+	return None
+
+
+def service_day(doc) -> str:
+	"""Allowance/consumption day. Precedence matches bridge scripts 30/31/32:
+	custom_service_date -> service_date -> posting_date. Returns an ISO date string."""
+	for fieldname in ("custom_service_date", "service_date", "posting_date"):
+		value = _doc_value(doc, fieldname)
+		if value not in (None, ""):
+			return str(value)[:10]
+	return ""
+
+
+def check_business_date(doc) -> str | None:
+	"""The shift-stamped business date of a POS Invoice, or None. Meta-guarded on 'custom_business_date'."""
+	if not frappe.get_meta("POS Invoice").has_field("custom_business_date"):
+		return None
+	value = _doc_value(doc, "custom_business_date")
+	if value in (None, ""):
+		return None
+	return str(value)[:10]
+
+
+def opening_business_date(opening, cutoff) -> str:
+	pinned = _doc_value(opening, "custom_business_date")
+	if pinned not in (None, ""):
+		return str(pinned)[:10]
+	start = _doc_value(opening, "period_start_date")
+	if not isinstance(start, datetime):
+		start = frappe.utils.get_datetime(start)
+	return str(business_day(start, cutoff))
+
+
 def business_day(moment, cutoff):
 	return moment.date() - timedelta(days=int(cutoff is not None and moment.time() < cutoff))
 
