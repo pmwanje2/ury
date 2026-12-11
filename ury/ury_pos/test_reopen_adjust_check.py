@@ -1992,6 +1992,121 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.assertEqual(self._inserted_returns(), [])
         self.assertEqual(self.h.op_log, [])
 
+    def test_r1_p2_1_no_token_burn_on_folio_permission_or_room_preflight_refusal(self):
+        """R1 P2-1: neither adjust_closed_check nor room_charge_over_limit token is consumed when preflight/folio permission refuses."""
+        self.h.frappe.session.user = "cashier@example.test"
+        state = {"available": False}
+
+        def _verifier(**kw):
+            if not state["available"]:
+                return {
+                    "ok": False,
+                    "posting_allowed": False,
+                    "override_required": False,
+                    "reason_code": "POS-RC-UNAVAILABLE",
+                    "reason": "Room 107 is not checked in.",
+                }
+            return {
+                "ok": True,
+                "posting_allowed": False,
+                "override_required": True,
+                "reservation": "RES-107",
+                "room_number": "107",
+                "folio": "FOLIO-107",
+                "currency": "UGX",
+                "charge_amount": 50000.0,
+                "reason_code": "KMR-RC-005",
+                "reason": "Charge exceeds room credit limit.",
+            }
+
+        self._enable_room_charge(verifier=_verifier)
+        inv = self.h.add_closed_check("POS-NOBURN-1")
+        adjust_claim = {
+            "original_invoice": inv.name,
+            "payments": [{"amount": 50000.0, "mode_of_payment": "Room Charge"}],
+            "tip_amount": 0.0,
+            "credit_and_rebill": 0,
+            "reason": "REOPEN-TENDER",
+            "note": "",
+            "room_number": "107",
+            "room_charge_stay": "RES-107",
+        }
+        rc_claim = {
+            "reservation": "RES-107",
+            "room": "107",
+            "amount": 50000.0,
+            "currency": "UGX",
+            "reason": "VIP guest",
+        }
+        adj_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, adjust_claim
+        )
+        rc_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "room_charge_over_limit", inv.name, rc_claim
+        )
+
+        # A) Room preflight unavailable must NOT burn adj_tok or rc_tok
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RC-UNAVAILABLE"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                approval_token=adj_tok,
+                room_number="107",
+                room_charge_stay="RES-107",
+                room_charge_approval=rc_tok,
+                room_charge_reason="VIP guest",
+            )
+
+        # B) Doc-level Folio write refusal must NOT burn adj_tok or rc_tok
+        state["available"] = True
+        self.h.folio_write_allowed = True
+        self.h.folio_doc_write_denied.add("FOLIO-107")
+        with self.assertRaisesRegex(self.h.frappe.PermissionError, "POS-ADJUST-FOLIO-ACCESS"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                approval_token=adj_tok,
+                room_number="107",
+                room_charge_stay="RES-107",
+                room_charge_approval=rc_tok,
+                room_charge_reason="VIP guest",
+            )
+
+        # C) Once Folio write permission is granted, the exact same unconsumed tokens succeed
+        self.h.folio_doc_write_denied.discard("FOLIO-107")
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+            approval_token=adj_tok,
+            room_number="107",
+            room_charge_stay="RES-107",
+            room_charge_approval=rc_tok,
+            room_charge_reason="VIP guest",
+        )
+        self.assertEqual(res["action"], "adjust_closed_check")
+        self.assertEqual(res["after"]["room_target"], {"room_number": "107", "stay": "RES-107"})
+
+    def test_r1_p2_2_room_charge_without_guest_ledger_clearing_fails_closed(self):
+        """R1 P2-2: mode classified as room_charge without Company.custom_guest_ledger_clearing fails closed (POS-RC-UNCONFIGURED)."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.mops["Room Charge"] = Doc(name="Room Charge", type="General", custom_is_room_charge=1, accounts=[])
+        self.h.profiles["Till A"].payments.append(Doc(mode_of_payment="Room Charge", default=0))
+        for company_doc in self.h.companies.values():
+            company_doc.custom_guest_ledger_clearing = None
+        inv = self.h.add_closed_check("POS-RC-UNCFG-1")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RC-UNCONFIGURED"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Room Charge", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                room_number="107",
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
     def test_replacement_draft_inserted_before_reversal_submit(self):
         """R3: rep.insert runs BEFORE rev.submit, which runs BEFORE rep.submit; draft insert failure leaves zero returns."""
         self.h.frappe.session.user = "manager2@example.test"

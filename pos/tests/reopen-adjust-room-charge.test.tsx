@@ -422,4 +422,189 @@ describe('ReopenAdjustCheckDialog inline Room Charge flow (U-TENDER-RC-1)', () =
     render(<ReturnCheckDialog open invoiceId="POS-RC-1" onCompleted={vi.fn()} onClose={vi.fn()} />);
     expect(await screen.findByText(/Room 107 folio charge.*Jane Doe/)).toBeInTheDocument();
   });
+
+  it('R1 P1-1a: changing tip invalidates stale roomCheck and forces re-check for the new adjustedTotal', async () => {
+    const VERIFY_METHOD = 'hospitality_kamra.verify_room_charge';
+    let checkedAmounts: number[] = [];
+    vi.spyOn(call, 'get').mockImplementation(async (method: string, params?: unknown) => {
+      const q = (params || {}) as Record<string, unknown>;
+      if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
+        return { message: makeReturnablePayload({ room_lookup_method: VERIFY_METHOD }) };
+      }
+      if (method === 'ury.ury_pos.override.list_reasons') {
+        return {
+          message: [
+            { code: 'REOPEN-TENDER', description: 'Wrong payment method', requires_note: 0, applies_to: ['adjust_closed_check'] },
+          ],
+        };
+      }
+      if (method === VERIFY_METHOD) {
+        checkedAmounts.push(Number(q.amount || 0));
+        return {
+          message: {
+            ok: true,
+            posting_allowed: false,
+            override_required: true,
+            room_number: '107',
+            reservation: 'RES-107',
+            guest_name: 'Jane Doe',
+            currency: 'UGX',
+            charge_amount: Number(q.amount || 38000),
+            reason: 'Charge exceeds room credit limit.',
+          },
+        };
+      }
+      return { message: [] };
+    });
+
+    render(<ReopenAdjustCheckDialog open bill={makeBill()} onCompleted={vi.fn()} onClose={vi.fn()} />);
+    const tenderSelect = await screen.findByLabelText(/replacement payment method/i);
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Room Charge' })).toBeInTheDocument());
+    fireEvent.change(tenderSelect, { target: { value: 'Room Charge' } });
+    fireEvent.change(await screen.findByLabelText(/^reason$/i), { target: { value: 'REOPEN-TENDER' } });
+
+    fireEvent.change(screen.getByLabelText('Room or guest surname'), { target: { value: '107' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check room' }));
+    expect(await screen.findByRole('button', { name: /request manager approval/i })).toBeInTheDocument();
+    expect(checkedAmounts).toEqual([38000]);
+
+    // Increase tip -> roomCheck must invalidate (no stale 38000 override_required state)
+    const tipInput = screen.getByLabelText(/tip amount/i) as HTMLInputElement;
+    fireEvent.change(tipInput, { target: { value: '2000' } });
+    await waitFor(() => expect(screen.getByText('Check the room before you submit.')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /request manager approval/i })).not.toBeInTheDocument();
+    expect((screen.getByLabelText('Room or guest surname') as HTMLInputElement).value).toBe('107');
+
+    // Re-checking room verifies the updated 40000 total
+    fireEvent.click(screen.getByRole('button', { name: 'Check room' }));
+    expect(await screen.findByRole('button', { name: /request manager approval/i })).toBeInTheDocument();
+    expect(checkedAmounts).toEqual([38000, 40000]);
+  });
+
+  it('R1 P1-1b: KMR-RC-005 [POS-AUTH-REQUIRED] on submit never misroutes to adjust_closed_check approval', async () => {
+    const getSpy = vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
+      if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
+        return { message: makeReturnablePayload() };
+      }
+      if (method === 'ury.ury_pos.override.list_reasons') {
+        return {
+          message: [
+            { code: 'REOPEN-TENDER', description: 'Wrong payment method', requires_note: 0, applies_to: ['adjust_closed_check'] },
+          ],
+        };
+      }
+      if (method === LOOKUP_METHOD) {
+        return {
+          message: {
+            ok: true,
+            posting_allowed: true,
+            room_number: '107',
+            reservation: 'RES-107',
+            guest_name: 'Jane Doe',
+            currency: 'UGX',
+          },
+        };
+      }
+      return { message: [] };
+    });
+
+    vi.spyOn(call, 'post').mockRejectedValue(
+      new Error('Charge exceeds room credit limit. [KMR-RC-005] [POS-AUTH-REQUIRED]'),
+    );
+
+    render(<ReopenAdjustCheckDialog open bill={makeBill()} onCompleted={vi.fn()} onClose={vi.fn()} />);
+    const tenderSelect = await screen.findByLabelText(/replacement payment method/i);
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Room Charge' })).toBeInTheDocument());
+    fireEvent.change(tenderSelect, { target: { value: 'Room Charge' } });
+    fireEvent.change(await screen.findByLabelText(/^reason$/i), { target: { value: 'REOPEN-TENDER' } });
+    fireEvent.change(screen.getByLabelText('Room or guest surname'), { target: { value: '107' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check room' }));
+    expect(await screen.findByText('Charge to Jane Doe · Room 107')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /apply adjustment/i }));
+
+    expect(await screen.findByText(/Charge exceeds room credit limit/i)).toBeInTheDocument();
+    expect(getSpy).not.toHaveBeenCalledWith(
+      'ury.ury_pos.override.list_approvers',
+      expect.objectContaining({ privilege: 'adjust_closed_check' }),
+    );
+  });
+
+  it('R1 P3-2: FX room folio without charge_amount falls back to conversion_rate in room_charge_over_limit claim', async () => {
+    vi.spyOn(call, 'get').mockImplementation(async (method: string, params?: unknown) => {
+      const q = (params || {}) as Record<string, unknown>;
+      if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
+        return { message: makeReturnablePayload({ currency: 'UGX', precision: 0 }) };
+      }
+      if (method === 'ury.ury_pos.override.list_reasons') {
+        if (q.privilege === 'room_charge_over_limit') {
+          return { message: [{ code: 'RC-VIP', description: 'VIP guest', requires_note: 0, applies_to: ['room_charge_over_limit'] }] };
+        }
+        return { message: [{ code: 'REOPEN-TENDER', description: 'Wrong payment method', requires_note: 0, applies_to: ['adjust_closed_check'] }] };
+      }
+      if (method === 'ury.ury_pos.override.list_approvers') {
+        return { message: [{ user: 'mgr@example.com', full_name: 'Alice Manager' }] };
+      }
+      if (method === 'ury.ury_pos.override.privilege_policy') {
+        return { message: { privilege: String(q.privilege || ''), label: 'Override', may_perform: false, requires_reason: true } };
+      }
+      if (method === LOOKUP_METHOD) {
+        return {
+          message: {
+            ok: true,
+            posting_allowed: false,
+            override_required: true,
+            room_number: '107',
+            reservation: 'RES-107',
+            guest_name: 'Jane Doe',
+            currency: 'USD',
+            charge_amount: null,
+            reason: 'Charge exceeds room credit limit.',
+          },
+        };
+      }
+      return { message: [] };
+    });
+
+    const postSpy = vi.spyOn(call, 'post').mockResolvedValue({
+      message: { token: 'tok-fx-rc', approver: 'mgr@example.com', approver_name: 'Alice Manager', expires_in: 120 },
+    });
+
+    render(
+      <ReopenAdjustCheckDialog
+        open
+        bill={makeBill({ conversion_rate: 0.00027 })}
+        onCompleted={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const tenderSelect = await screen.findByLabelText(/replacement payment method/i);
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Room Charge' })).toBeInTheDocument());
+    fireEvent.change(tenderSelect, { target: { value: 'Room Charge' } });
+    fireEvent.change(await screen.findByLabelText(/^reason$/i), { target: { value: 'REOPEN-TENDER' } });
+    fireEvent.change(screen.getByLabelText('Room or guest surname'), { target: { value: '107' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check room' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: /request manager approval/i }));
+    await screen.findByText(/Alice Manager/);
+    const approvalReason = document.getElementById('manager-approval-reason') as HTMLSelectElement;
+    fireEvent.change(approvalReason, { target: { value: 'RC-VIP' } });
+    for (const d of ['7', '4', '1', '2']) {
+      fireEvent.click(screen.getByRole('button', { name: d }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: /approve/i }));
+
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith(
+        'ury.ury_pos.override.authorise',
+        expect.objectContaining({
+          privilege: 'room_charge_over_limit',
+          claim: expect.objectContaining({
+            amount: 10.26,
+            currency: 'USD',
+          }),
+        }),
+      ),
+    );
+  });
 });
