@@ -1,4 +1,13 @@
 import { call } from '@ury/core';
+import type {
+  CloseBranchDayParams,
+  CloseBranchDayResult,
+  CloseDayContext,
+  CloseWindow,
+  LastClosedDay,
+  RecoverStuckDateResult,
+  StuckDateInfo,
+} from '../lib/dayClose';
 
 const unwrap = <T,>(res: unknown): T => ((res as any)?.message ?? res) as T;
 
@@ -259,6 +268,18 @@ export interface CloseDayChecklist {
   items: CloseDayChecklistItem[];
   has_pos_profile: boolean;
   unposted_production_is_company_wide: boolean;
+  branch_timezone?: string;
+  branch_date?: string;
+  branch_now?: string;
+  branch_now_utc?: string;
+  business_date?: string;
+  last_closed_day?: LastClosedDay | null;
+  close_window?: CloseWindow | null;
+  effective_floor_notice?: string | null;
+  managed_by_hotel_audit?: boolean;
+  linked_property?: string | null;
+  hotel_audit_notice?: string | null;
+  stuck_date?: StuckDateInfo | null;
 }
 
 export const uryDashboardService = {
@@ -319,5 +340,31 @@ export const uryDashboardService = {
       service_date: serviceDate,
     });
     return unwrap<CloseDayChecklist>(res);
+  },
+
+  async getCloseDayContext(branch: string): Promise<CloseDayContext> {
+    const res = await call.get<CloseDayContext>('ury.ury.report_api.day_close.get_close_day_context', {
+      branch,
+    });
+    return unwrap<CloseDayContext>(res);
+  },
+
+  async closeBranchDay(params: CloseBranchDayParams): Promise<CloseBranchDayResult> {
+    const res = await call<CloseBranchDayResult>('ury.ury.report_api.day_close.close_branch_day', params);
+    return unwrap<CloseBranchDayResult>(res);
+  },
+
+  async recoverStuckBranchBusinessDate(
+    branch: string,
+    expectedBusinessDate?: string,
+  ): Promise<RecoverStuckDateResult> {
+    const res = await call<RecoverStuckDateResult>(
+      'ury.ury.report_api.day_close.recover_stuck_branch_business_date',
+      {
+        branch,
+        ...(expectedBusinessDate ? { expected_business_date: expectedBusinessDate } : {}),
+      },
+    );
+    return unwrap<RecoverStuckDateResult>(res);
   },
 };

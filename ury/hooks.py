@@ -813,6 +813,7 @@ fixtures = [
                     "POS Opening Entry-custom_room",
                     "Branch-user",
                     "Branch-company",
+                    "Branch-custom_current_business_date",
                     "Branch-custom_aggregator_settings",
                     "Branch-custom_aggregators",
                     "Branch-custom_make_unpaid",

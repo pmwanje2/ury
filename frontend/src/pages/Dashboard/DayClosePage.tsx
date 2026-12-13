@@ -1,8 +1,22 @@
 import { isDayCloseDenied, isProfitabilityDenied, resolveProfitabilityTier } from '../../lib/reportAccess';
-import React, { useEffect, useState } from 'react';
-import { formatFixedAmount } from '@ury/core';
-import { Page, Section, Panel, Spinner, Input, Button, DatePicker, KpiStrip, DataTable, StatusDot, numericCellClass, type DataTableColumn, type KpiItemProps } from '@ury/ui';
-import { call } from '@ury/core';
+import React, { useEffect, useRef, useState } from 'react';
+import { call, formatFixedAmount, parseFrappeError } from '@ury/core';
+import {
+  Page,
+  Section,
+  Panel,
+  Spinner,
+  Input,
+  Button,
+  DatePicker,
+  KpiStrip,
+  DataTable,
+  StatusDot,
+  showToast,
+  numericCellClass,
+  type DataTableColumn,
+  type KpiItemProps,
+} from '@ury/ui';
 import { useReportRoles } from '../../context/ReportRoles';
 import { useBranchContext } from '../../context/BranchContext';
 import {
@@ -11,26 +25,30 @@ import {
   PlanVsActualRow,
 } from '../../services/departmentProfitability';
 import { uryDashboardService, DailyPnlSummary, PlanStatus, CloseDayChecklist } from '../../services/dashboard';
+import {
+  addCivilDays,
+  isDateConflictRefusal,
+  isLockBusyRefusal,
+  parseDayCloseRefusal,
+  type CloseDayContext,
+  type DayCloseRefusal,
+} from '../../lib/dayClose';
+import RecentlyClosedStrip from '../../components/day-close/RecentlyClosedStrip';
+import CloseWindowGateStrip from '../../components/day-close/CloseWindowGateStrip';
+import ConfirmCloseDialog from '../../components/day-close/ConfirmCloseDialog';
+import EarlyCloseOverrideDialog, {
+  type EarlyCloseOverrideSubmission,
+} from '../../components/day-close/EarlyCloseOverrideDialog';
+import StaleDateConflictDialog from '../../components/day-close/StaleDateConflictDialog';
 import { __ } from '../../i18n';
 
 /**
- * Day-close overview page. Ties together:
- *  - a real KPI strip from `getDailyPnlSummary` / `getPlanStatus`
- *  - a real plan-vs-actual DataTable from `getPlanVsActual` (same backend
- *    and visual language as DepartmentProfitabilityPage.tsx)
- *  - a real close-day blocker checklist from `getCloseDayChecklist`,
- *    assembled from existing data (URY Table occupancy, Work Order status,
- *    POS Closing Entry, URY Wastage sign-off) -- see
- *    ury/ury/report_api/day_close.py for the exact sourcing.
- *  - one HONEST "coming soon" section: carrying today's variance into
- *    tomorrow's sales plan. That is a real product feature requiring
- *    business-logic decisions about how variance should carry forward,
- *    not a thin read -- it is intentionally not half-built here, and the
- *    UI never mentions backend/API/endpoint internals to end users.
+ * Operational Branch Day-Close page.
  *
- * Company is derived from the selected branch (same pattern as
- * DepartmentProfitabilityPage.tsx / DepartmentStockPage.tsx), never free
- * text.
+ * Driven by server-authoritative `get_close_day_context` (branch timezone clock,
+ * business date, last closed day, 6-state close window, CAS & OB52 override
+ * guardrails) alongside the daily P&L KPI strip, plan-vs-actual table, open
+ * shifts list, and operational close-day checklist.
  */
 
 type LoadState = 'loading' | 'empty' | 'populated' | 'error' | 'denied';
@@ -79,8 +97,10 @@ export const DayClosePage: React.FC = () => {
   const roles = useReportRoles();
 
   const [company, setCompany] = useState<string>('');
-  const [serviceDate, setServiceDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [serviceDate, setServiceDate] = useState<string>('');
+  const [manualDateSelected, setManualDateSelected] = useState<boolean>(false);
 
+  const [closeContext, setCloseContext] = useState<CloseDayContext | null>(null);
   const [pnlSummary, setPnlSummary] = useState<DailyPnlSummary | null>(null);
   const [planStatus, setPlanStatus] = useState<PlanStatus | null>(null);
   const [planVsActual, setPlanVsActual] = useState<PlanVsActualResult | null>(null);
@@ -89,15 +109,36 @@ export const DayClosePage: React.FC = () => {
   const [state, setState] = useState<LoadState>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
+  const [showConfirmDialog, setShowConfirmDialog] = useState<boolean>(false);
+  const [showOverrideDialog, setShowOverrideDialog] = useState<boolean>(false);
+  const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [staleConflict, setStaleConflict] = useState<{
+    expectedBusinessDate: string;
+    refusal: DayCloseRefusal;
+  } | null>(null);
+  const [lockBusyMessage, setLockBusyMessage] = useState<string | null>(null);
+  const [closingBusy, setClosingBusy] = useState<boolean>(false);
+  const submitGuardRef = useRef<boolean>(false);
+
   const isDenied = roles !== null && isDayCloseDenied(roles);
   const tier = resolveProfitabilityTier(roles ?? []);
-
   const canReadDailyPnl = tier === 'FULL' || tier === 'BRANCH_MANAGER';
 
   const branch = selectedBranch !== 'all' ? selectedBranch : activeBranch?.id || '';
 
-  // Company is derived from the selected branch, never entered by hand --
-  // mirrors DepartmentProfitabilityPage.tsx's Branch -> Company lookup.
+  // Reset branch-scoped date selection and dialogs when switching branches.
+  useEffect(() => {
+    setManualDateSelected(false);
+    setServiceDate('');
+    setCloseContext(null);
+    setShowConfirmDialog(false);
+    setShowOverrideDialog(false);
+    setOverrideError(null);
+    setStaleConflict(null);
+    setLockBusyMessage(null);
+  }, [branch]);
+
+  // Company is derived from the selected branch, never entered by hand.
   useEffect(() => {
     let cancelled = false;
     if (!branch) {
@@ -112,7 +153,7 @@ export const DayClosePage: React.FC = () => {
             doctype: 'Branch',
             filters: branch,
             fieldname: 'company',
-          }
+          },
         );
         const value = res?.message?.company ?? res?.company ?? '';
         if (!cancelled) setCompany(value || '');
@@ -125,22 +166,48 @@ export const DayClosePage: React.FC = () => {
     };
   }, [branch]);
 
-  const load = async () => {
-    if (!branch || !company || !serviceDate) {
+  const load = async (resetToAuthoritativeDate = false) => {
+    if (!branch || !company) {
       setState('empty');
       return;
     }
     setState('loading');
     setErrorMessage('');
+    setLockBusyMessage(null);
+
+    let ctx: CloseDayContext | null = null;
+    if (typeof uryDashboardService.getCloseDayContext === 'function') {
+      try {
+        ctx = await uryDashboardService.getCloseDayContext(branch);
+        setCloseContext(ctx);
+      } catch {
+        setCloseContext(null);
+      }
+    }
+
+    const useAuthoritative = resetToAuthoritativeDate || !manualDateSelected || !serviceDate;
+    const effectiveDate = useAuthoritative
+      ? ctx?.business_date || new Date().toISOString().slice(0, 10)
+      : serviceDate;
+
+    if (resetToAuthoritativeDate) {
+      setManualDateSelected(false);
+    }
+    if (effectiveDate !== serviceDate) {
+      setServiceDate(effectiveDate);
+    }
+
     try {
       const [pnlResult, planStatusResult, planVsActualResult] = await Promise.all([
-        canReadDailyPnl ? uryDashboardService.getDailyPnlSummary(branch, serviceDate) : null,
-        uryDashboardService.getPlanStatus(branch, serviceDate),
-        isProfitabilityDenied(tier) ? null : departmentProfitabilityService.getPlanVsActual({
-          company,
-          branch,
-          service_date_or_period: serviceDate,
-        }),
+        canReadDailyPnl ? uryDashboardService.getDailyPnlSummary(branch, effectiveDate) : null,
+        uryDashboardService.getPlanStatus(branch, effectiveDate),
+        isProfitabilityDenied(tier)
+          ? null
+          : departmentProfitabilityService.getPlanVsActual({
+              company,
+              branch,
+              service_date_or_period: effectiveDate,
+            }),
       ]);
       setPnlSummary(pnlResult);
       setPlanStatus(planStatusResult);
@@ -155,8 +222,26 @@ export const DayClosePage: React.FC = () => {
 
     try {
       setChecklistError('');
-      const checklistResult = await uryDashboardService.getCloseDayChecklist(branch, serviceDate);
+      const checklistResult = await uryDashboardService.getCloseDayChecklist(branch, effectiveDate);
       setChecklist(checklistResult);
+      if (!ctx && checklistResult?.close_window && checklistResult.business_date) {
+        setCloseContext({
+          branch: checklistResult.branch || branch,
+          company,
+          branch_timezone: checklistResult.branch_timezone || 'UTC',
+          branch_date: checklistResult.branch_date || checklistResult.business_date,
+          branch_now: checklistResult.branch_now || checklistResult.business_date,
+          branch_now_utc: checklistResult.branch_now_utc,
+          business_date: checklistResult.business_date,
+          managed_by_hotel_audit: checklistResult.managed_by_hotel_audit,
+          linked_property: checklistResult.linked_property,
+          hotel_audit_notice: checklistResult.hotel_audit_notice,
+          last_closed_day: checklistResult.last_closed_day ?? null,
+          stuck_date: checklistResult.stuck_date ?? null,
+          effective_floor_notice: checklistResult.effective_floor_notice ?? null,
+          close_window: checklistResult.close_window,
+        });
+      }
     } catch (err) {
       setChecklist(null);
       setChecklistError(err instanceof Error ? err.message : __('Failed to load close-day checklist'));
@@ -164,14 +249,124 @@ export const DayClosePage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (roles === null) return; // wait for role resolution before first load
+    if (roles === null) return;
     if (isDenied) {
       setState('denied');
       return;
     }
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roles, company, branch, serviceDate]);
+  }, [roles, company, branch, manualDateSelected ? serviceDate : '']);
+
+  const handleCloseError = (err: unknown, expectedBusinessDate: string, fromOverrideDialog: boolean) => {
+    const refusal = parseDayCloseRefusal(err);
+    if (isDateConflictRefusal(refusal) && refusal) {
+      setShowConfirmDialog(false);
+      setShowOverrideDialog(false);
+      setOverrideError(null);
+      setStaleConflict({ expectedBusinessDate, refusal });
+      return;
+    }
+    if (isLockBusyRefusal(refusal) && refusal) {
+      setShowConfirmDialog(false);
+      setShowOverrideDialog(false);
+      setOverrideError(null);
+      setLockBusyMessage(
+        refusal.message ||
+          __('Another day-close operation is already in progress for this branch. Wait a moment and reload.'),
+      );
+      return;
+    }
+    const msg = refusal?.message || parseFrappeError(err, __('Failed to close branch business date'));
+    if (fromOverrideDialog) {
+      setOverrideError(msg);
+    } else {
+      setShowConfirmDialog(false);
+      showToast.error(msg);
+    }
+  };
+
+  const handleConfirmNormalClose = async () => {
+    if (!branch || !closeContext || submitGuardRef.current) return;
+    submitGuardRef.current = true;
+    setClosingBusy(true);
+    setLockBusyMessage(null);
+    const expectedDate = closeContext.business_date;
+    try {
+      const result = await uryDashboardService.closeBranchDay({
+        branch,
+        expected_business_date: expectedDate,
+      });
+      setShowConfirmDialog(false);
+      showToast.success(
+        __('Closed {0}. Open business date is now {1}.', [
+          result.business_date || expectedDate,
+          result.next_business_date || addCivilDays(expectedDate, 1),
+        ]),
+      );
+      await load(true);
+    } catch (err) {
+      handleCloseError(err, expectedDate, false);
+    } finally {
+      setClosingBusy(false);
+      submitGuardRef.current = false;
+    }
+  };
+
+  const handleSubmitEarlyOverride = async (payload: EarlyCloseOverrideSubmission) => {
+    if (!branch || !closeContext || submitGuardRef.current) return;
+    submitGuardRef.current = true;
+    setClosingBusy(true);
+    setOverrideError(null);
+    setLockBusyMessage(null);
+    const expectedDate = closeContext.business_date;
+    try {
+      const result = await uryDashboardService.closeBranchDay({
+        branch,
+        expected_business_date: expectedDate,
+        early_close_override: 1,
+        early_close_reason_code: payload.reasonCode,
+        early_close_rationale: payload.rationale,
+        confirm_business_date: payload.confirmBusinessDate,
+      });
+      setShowOverrideDialog(false);
+      showToast.success(
+        __('Early close override recorded for {0}. Open business date is now {1}.', [
+          result.business_date || expectedDate,
+          result.next_business_date || addCivilDays(expectedDate, 1),
+        ]),
+      );
+      await load(true);
+    } catch (err) {
+      handleCloseError(err, expectedDate, true);
+    } finally {
+      setClosingBusy(false);
+      submitGuardRef.current = false;
+    }
+  };
+
+  const handleRecoverStuckDate = async () => {
+    if (!branch || !closeContext || submitGuardRef.current) return;
+    submitGuardRef.current = true;
+    setClosingBusy(true);
+    setLockBusyMessage(null);
+    const expectedDate = closeContext.business_date;
+    try {
+      const result = await uryDashboardService.recoverStuckBranchBusinessDate(branch, expectedDate);
+      showToast.success(
+        __('Business date advanced from {0} to {1}.', [
+          result.business_date || expectedDate,
+          result.next_business_date || addCivilDays(expectedDate, 1),
+        ]),
+      );
+      await load(true);
+    } catch (err) {
+      handleCloseError(err, expectedDate, false);
+    } finally {
+      setClosingBusy(false);
+      submitGuardRef.current = false;
+    }
+  };
 
   if (roles === null || state === 'loading') {
     return (
@@ -211,13 +406,15 @@ export const DayClosePage: React.FC = () => {
         value: formatCurrency(field.amount),
         hint: `${field.percent.toFixed(1)}% of sales`,
       }))
-    : canReadDailyPnl ? [
-        {
-          label: __('Daily P&L'),
-          value: '—',
-          hint: pnlSummary ? __('No P&L posted for this date yet') : undefined,
-        },
-      ] : [];
+    : canReadDailyPnl
+      ? [
+          {
+            label: __('Daily P&L'),
+            value: '—',
+            hint: pnlSummary ? __('No P&L posted for this date yet') : undefined,
+          },
+        ]
+      : [];
 
   kpiItems.push({
     label: __('Sales Plan Status'),
@@ -225,8 +422,38 @@ export const DayClosePage: React.FC = () => {
     hint: planStatus?.name || undefined,
   });
 
+  const openTillsCount = checklist?.open_tills?.length ?? 0;
+  const blockingItemsCount = (checklist?.items || []).filter((item) => item.blocking).length;
+  const nextBusinessDate = closeContext ? addCivilDays(closeContext.business_date, 1) : '';
+
   return (
     <Page data-testid="day-close-page">
+      {closeContext?.close_window.recently_closed && closeContext.last_closed_day && (
+        <Section>
+          <RecentlyClosedStrip
+            lastClosed={closeContext.last_closed_day}
+            currentBusinessDate={closeContext.business_date}
+          />
+        </Section>
+      )}
+
+      {closeContext && (
+        <Section>
+          <CloseWindowGateStrip
+            context={closeContext}
+            busy={closingBusy}
+            lockBusyMessage={lockBusyMessage}
+            onRequestClose={() => setShowConfirmDialog(true)}
+            onRequestOverride={() => {
+              setOverrideError(null);
+              setShowOverrideDialog(true);
+            }}
+            onRecoverStuckDate={handleRecoverStuckDate}
+            onRefresh={() => load(true)}
+          />
+        </Section>
+      )}
+
       <div className="flex flex-wrap gap-3 items-end">
         <div>
           <label className="text-xs text-muted-foreground">{__('Company')}</label>
@@ -238,11 +465,14 @@ export const DayClosePage: React.FC = () => {
             id="close-day-service-date"
             aria-label={__('Service date')}
             value={serviceDate}
-            onChange={(_id, next) => setServiceDate(next)}
+            onChange={(_id, next) => {
+              setManualDateSelected(true);
+              setServiceDate(next);
+            }}
             className="w-[180px]"
           />
         </div>
-        <Button onClick={load} variant="chrome">{__('Refresh')}</Button>
+        <Button onClick={() => load(false)} variant="chrome">{__('Refresh')}</Button>
       </div>
 
       {state === 'error' && (
@@ -258,24 +488,27 @@ export const DayClosePage: React.FC = () => {
       </Section>
 
       {!!checklist?.open_tills?.length && (
-        <Section><Panel pad>
-          <h3 className="text-sm font-semibold">{__('Open shifts')}</h3>
-          <ul className="divide-y">
-            {checklist.open_tills.map(till => (
-              <li key={till.name} className="flex flex-wrap items-center gap-3 py-2 text-sm">
-                <strong>{till.pos_profile}</strong>
-                <span>{till.user_full_name || till.user}</span>
-                <time dateTime={till.period_start_date.replace(' ', 'T')}>
-                  {new Date(till.period_start_date.replace(' ', 'T')).toLocaleString(undefined, {
-                    dateStyle: 'medium', timeStyle: 'short',
-                  })}
-                </time>
-                <span>{__('Open checks')}: {till.open_checks_count}</span>
-                <a className="underline" href={till.close_url}>{__('Close shift')}</a>
-              </li>
-            ))}
-          </ul>
-        </Panel></Section>
+        <Section>
+          <Panel pad>
+            <h3 className="text-sm font-semibold">{__('Open shifts')}</h3>
+            <ul className="divide-y">
+              {checklist.open_tills.map((till) => (
+                <li key={till.name} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                  <strong>{till.pos_profile}</strong>
+                  <span>{till.user_full_name || till.user}</span>
+                  <time dateTime={till.period_start_date.replace(' ', 'T')}>
+                    {new Date(till.period_start_date.replace(' ', 'T')).toLocaleString(undefined, {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}
+                  </time>
+                  <span>{__('Open checks')}: {till.open_checks_count}</span>
+                  <a className="underline" href={till.close_url}>{__('Close shift')}</a>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        </Section>
       )}
 
       {state === 'empty' && !isProfitabilityDenied(tier) && (
@@ -318,7 +551,9 @@ export const DayClosePage: React.FC = () => {
                   <span className="inline-flex items-center gap-2">
                     <StatusDot tone={(item.unavailable || item.blocking || (item.href && item.count > 0)) ? 'warning' : 'success'} />
                     {item.href ? <a href={item.href} className="underline">{item.label}</a> : item.label}
-                    {!item.unavailable && item.total_void_value != null && <small>{formatCurrency(item.total_void_value)} · {item.manager_pin_count} {__('manager PIN approvals')}</small>}
+                    {!item.unavailable && item.total_void_value != null && (
+                      <small>{formatCurrency(item.total_void_value)} · {item.manager_pin_count} {__('manager PIN approvals')}</small>
+                    )}
                     {item.scope_note && (
                       <span className="text-xs text-muted-foreground">({item.scope_note})</span>
                     )}
@@ -333,11 +568,6 @@ export const DayClosePage: React.FC = () => {
         </Panel>
       </Section>
 
-      {/* Product decision: carrying today's variance into tomorrow's sales
-          plan needs real business-logic decisions (which variance sources
-          count, how much to carry, manager override rules) that are out of
-          scope here. This is an honest "coming soon" state, not a
-          backend-availability note -- it never mentions APIs/endpoints. */}
       <Section>
         <Panel pad data-testid="close-day-apply-to-plan-stub">
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -353,6 +583,49 @@ export const DayClosePage: React.FC = () => {
           </div>
         </Panel>
       </Section>
+
+      {showConfirmDialog && closeContext && (
+        <ConfirmCloseDialog
+          branchName={branch}
+          businessDate={closeContext.business_date}
+          nextBusinessDate={nextBusinessDate}
+          branchNow={closeContext.branch_now}
+          openTillsCount={openTillsCount}
+          blockingItemsCount={blockingItemsCount}
+          busy={closingBusy}
+          onCancel={() => setShowConfirmDialog(false)}
+          onConfirm={handleConfirmNormalClose}
+        />
+      )}
+
+      {showOverrideDialog && closeContext && (
+        <EarlyCloseOverrideDialog
+          key={closeContext.business_date}
+          businessDate={closeContext.business_date}
+          nextBusinessDate={nextBusinessDate}
+          branchDate={closeContext.branch_date}
+          branchNow={closeContext.branch_now}
+          closeWindow={closeContext.close_window}
+          busy={closingBusy}
+          error={overrideError}
+          onCancel={() => {
+            setShowOverrideDialog(false);
+            setOverrideError(null);
+          }}
+          onSubmit={handleSubmitEarlyOverride}
+        />
+      )}
+
+      {staleConflict && (
+        <StaleDateConflictDialog
+          expectedBusinessDate={staleConflict.expectedBusinessDate}
+          refusal={staleConflict.refusal}
+          onReload={() => {
+            setStaleConflict(null);
+            load(true);
+          }}
+        />
+      )}
     </Page>
   );
 };

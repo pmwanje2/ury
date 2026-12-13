@@ -1,0 +1,223 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "format:BDC-{business_date}-{branch}",
+ "creation": "2026-12-13 00:00:00.000000",
+ "default_view": "List",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "branch",
+  "company",
+  "business_date",
+  "column_break_header",
+  "status",
+  "run_trigger",
+  "section_break_audit",
+  "closed_by",
+  "closed_by_name",
+  "column_break_times",
+  "closed_at_utc",
+  "closed_at_local",
+  "section_break_summary",
+  "open_tills_count",
+  "checklist_snapshot",
+  "section_break_override",
+  "early_close_override",
+  "early_close_reason_code",
+  "early_close_rationale",
+  "section_break_notes",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "branch",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Branch",
+   "options": "Branch",
+   "reqd": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "business_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Business Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_header",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Completed",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Completed\nCompleted with Warnings",
+   "reqd": 1
+  },
+  {
+   "default": "Manual",
+   "fieldname": "run_trigger",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Run Trigger",
+   "options": "Manual\nScheduled\nSynced",
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_break_audit",
+   "fieldtype": "Section Break",
+   "label": "Completion Audit"
+  },
+  {
+   "fieldname": "closed_by",
+   "fieldtype": "Link",
+   "label": "Closed By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closed_by_name",
+   "fieldtype": "Data",
+   "label": "Closed By Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_times",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "closed_at_utc",
+   "fieldtype": "Datetime",
+   "label": "Closed At (UTC)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closed_at_local",
+   "fieldtype": "Data",
+   "label": "Closed At (Local)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_break_summary",
+   "fieldtype": "Section Break",
+   "label": "Operational Snapshot"
+  },
+  {
+   "default": "0",
+   "fieldname": "open_tills_count",
+   "fieldtype": "Int",
+   "label": "Open Shifts Count",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checklist_snapshot",
+   "fieldtype": "Long Text",
+   "label": "Checklist Snapshot",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_break_override",
+   "fieldtype": "Section Break",
+   "label": "Early-Close Override"
+  },
+  {
+   "default": "0",
+   "fieldname": "early_close_override",
+   "fieldtype": "Check",
+   "label": "Early Close Override",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.early_close_override==1",
+   "fieldname": "early_close_reason_code",
+   "fieldtype": "Select",
+   "label": "Early Close Reason Code",
+   "options": "\nSEASONAL_SHUTDOWN\nEMERGENCY_EARLY_CLOSE\nPROPERTY_TRANSFER_CUTOVER\nAUDIT_CORRECTION_APPROVED\nOTHER",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.early_close_override==1",
+   "fieldname": "early_close_rationale",
+   "fieldtype": "Small Text",
+   "label": "Early Close Rationale",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_break_notes",
+   "fieldtype": "Section Break",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-13 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "URY",
+ "name": "URY Branch Day Close",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "URY Admin"
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "URY Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager"
+  }
+ ],
+ "sort_field": "business_date",
+ "sort_order": "DESC",
+ "states": []
+}
