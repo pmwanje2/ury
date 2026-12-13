@@ -6,6 +6,7 @@ composition, hotel-linked branch safety, and cashier shift handover isolation.
 
 from __future__ import annotations
 
+import ast
 import csv
 import importlib
 import json
@@ -151,11 +152,20 @@ def _ensure_siteless_frappe():
 
 	class _Document:
 		def __init__(self, data=None):
+			self.flags = _Row()
+			self._is_new = True
+			self._doc_before_save = None
 			for k, v in (data or {}).items():
 				setattr(self, k, v)
 
 		def get(self, key, default=None):
 			return getattr(self, key, default)
+
+		def is_new(self):
+			return bool(self._is_new)
+
+		def get_doc_before_save(self):
+			return self._doc_before_save
 
 	doc_mod.Document = _Document
 
@@ -166,7 +176,23 @@ def _ensure_siteless_frappe():
 	return frappe_mod
 
 
+def _ensure_custom_field_stub():
+	if "frappe.custom.doctype.custom_field.custom_field" in sys.modules:
+		return sys.modules["frappe.custom.doctype.custom_field.custom_field"]
+	for mod_name in (
+		"frappe.custom",
+		"frappe.custom.doctype",
+		"frappe.custom.doctype.custom_field",
+	):
+		sys.modules.setdefault(mod_name, ModuleType(mod_name))
+	cf_mod = ModuleType("frappe.custom.doctype.custom_field.custom_field")
+	cf_mod.create_custom_fields = lambda fields, update=True: None
+	sys.modules["frappe.custom.doctype.custom_field.custom_field"] = cf_mod
+	return cf_mod
+
+
 _FRAPPE = _ensure_siteless_frappe()
+_ensure_custom_field_stub()
 
 
 class _FakeMeta:
@@ -181,13 +207,37 @@ class _FakeDayCloseDoc(_Row):
 	def __init__(self, data: dict, store: "_DayCloseMemoryEnv"):
 		super().__init__(data)
 		self._store = store
+		self["flags"] = _Row()
+		self._is_new = not bool(data.get("name"))
+
+	def is_new(self):
+		return bool(self._is_new)
 
 	def insert(self, ignore_permissions: bool = False):
 		dt = self.get("doctype")
 		if dt == "URY Branch Day Close":
+			if not ignore_permissions:
+				schema = json.loads(
+					(APP / "ury" / "doctype" / "ury_branch_day_close" / "ury_branch_day_close.json").read_text(encoding="utf-8")
+				)
+				actor = self._store.current_user
+				roles = set(self._store.user_roles.get(actor, []))
+				can_create = actor == "Administrator" or any(
+					perm.get("role") in roles and perm.get("create") == 1
+					for perm in schema.get("permissions", [])
+				)
+				if not can_create:
+					_FRAPPE.throw("Not permitted to create URY Branch Day Close", _FRAPPE.PermissionError)
+			bdc_mod = importlib.import_module("ury.ury.doctype.ury_branch_day_close.ury_branch_day_close")
+			ctrl_cls = bdc_mod.URYBranchDayClose
+			if hasattr(ctrl_cls, "before_insert"):
+				ctrl_cls.before_insert(self)
+			if hasattr(ctrl_cls, "validate"):
+				ctrl_cls.validate(self)
 			if not self.get("name"):
 				self["name"] = f"BDC-{self.get('business_date')}-{self.get('branch')}"
 			self.setdefault("creation", self._store.now_utc.replace(tzinfo=None))
+			self._is_new = False
 			self._store.branch_day_closes[self["name"]] = self
 		elif dt == "Notification Log":
 			self["name"] = f"NOTIF-{len(self._store.notifications) + 1}"
@@ -423,11 +473,16 @@ class _DayCloseMemoryEnv:
 			return row.get(fieldname)
 
 		def set_value(doctype, name, fieldname, value=None, **kwargs):
+			target = None
 			if doctype == "Branch" and name in env.branches:
+				target = env.branches[name]
+			elif doctype == "URY Report Settings" and name in env.report_settings:
+				target = env.report_settings[name]
+			if target is not None:
 				if isinstance(fieldname, dict):
-					env.branches[name].update(fieldname)
+					target.update(fieldname)
 				else:
-					env.branches[name][fieldname] = value
+					target[fieldname] = value
 
 		def exists(doctype, filters=None):
 			if doctype == "DocType":
@@ -479,6 +534,7 @@ class _DayCloseMemoryEnv:
 			set_value=set_value,
 			count=lambda dt, flt=None: len([r for r in env._table(dt) if env._match(r, flt)]),
 			exists=exists,
+			has_column=lambda dt, col: col in env.meta_fields.get(dt, set()),
 			sql=sql,
 			commit=lambda: None,
 			rollback=lambda: None,
@@ -558,6 +614,51 @@ class TestDayCloseGuardSchemaAndWhiteLabel(unittest.TestCase):
 			text = path.read_text(encoding="utf-8")
 			self.assertNotRegex(text, r"""['"][^'"\n]*\bURY-[A-Z0-9]+-[A-Z0-9-]+\b""")
 			self.assertNotRegex(text, r"\[URY-[A-Z0-9-]+")
+
+	def test_branch_day_close_permissions_are_read_only_audit_ledger(self):
+		"""[P1-2] URY Branch Day Close must be server-insert-only (read/export/print/report only)."""
+		dt_path = APP / "ury" / "doctype" / "ury_branch_day_close" / "ury_branch_day_close.json"
+		schema = json.loads(dt_path.read_text(encoding="utf-8"))
+		perms = schema.get("permissions", [])
+		roles = {p.get("role") for p in perms}
+		self.assertTrue(
+			{"System Manager", "URY Admin", "URY Manager", "Accounts Manager"}.issubset(roles),
+			roles,
+		)
+		for perm in perms:
+			with self.subTest(role=perm.get("role")):
+				for forbidden in ("create", "write", "delete", "submit", "cancel", "amend"):
+					self.assertFalse(perm.get(forbidden), f"{perm.get('role')} must not have {forbidden}")
+				for required in ("read", "export", "print", "report"):
+					self.assertEqual(perm.get(required), 1, f"{perm.get('role')} missing {required}")
+
+	def test_branch_custom_business_date_permlevel_and_validate_hook_wired(self):
+		"""[P1-3] Branch.custom_current_business_date must be permlevel 1 in fixture & patch and guarded in hooks.py."""
+		custom_fields = json.loads((APP / "fixtures" / "custom_field.json").read_text(encoding="utf-8"))
+		match = next((f for f in custom_fields if f.get("name") == "Branch-custom_current_business_date"), None)
+		self.assertIsNotNone(match)
+		self.assertEqual(match.get("permlevel"), 1)
+		self.assertEqual(match.get("read_only"), 1)
+
+		patch_mod = importlib.import_module("ury.patches.v3_48.add_branch_day_close_fields")
+		patch_fields = patch_mod.BRANCH_DAY_CLOSE_FIELDS.get("Branch", [])
+		patch_field = next((f for f in patch_fields if f.get("fieldname") == "custom_current_business_date"), None)
+		self.assertIsNotNone(patch_field)
+		self.assertEqual(patch_field.get("permlevel"), 1)
+		self.assertEqual(patch_field.get("read_only"), 1)
+
+		hooks_ast = ast.parse((APP / "hooks.py").read_text(encoding="utf-8"))
+		doc_events = None
+		for node in hooks_ast.body:
+			if isinstance(node, ast.Assign):
+				for target in node.targets:
+					if isinstance(target, ast.Name) and target.id == "doc_events":
+						doc_events = ast.literal_eval(node.value)
+		self.assertIsInstance(doc_events, dict)
+		branch_validate = doc_events.get("Branch", {}).get("validate")
+		handlers = [branch_validate] if isinstance(branch_validate, str) else list(branch_validate or [])
+		self.assertIn("ury.ury.api.table_reservation.validate_branch_reservation_settings", handlers)
+		self.assertIn("ury.ury.report_api.day_close_guard.validate_branch_business_date_mutation", handlers)
 
 
 class TestDayCloseGuardPureLogic(unittest.TestCase):
@@ -746,6 +847,31 @@ class TestDayCloseGuardPureLogic(unittest.TestCase):
 		self.assertEqual(pol3["earliest_manual_close_time"], "23:15")
 		self.assertEqual(pol3["cooldown_minutes"], 240)
 		self.assertEqual(pol3["policy_source"], "branch_setting")
+
+	def test_string_stubbed_getdate_does_not_crash_resolve_cutoff_or_context(self):
+		"""[P1-1] Stubbed frappe.utils.getdate returning str must not break resolve_local_cutoff_utc or context."""
+		g = self.guard
+		utils = sys.modules["frappe.utils"]
+		with patch.object(utils, "getdate", side_effect=lambda v=None: str(v or "2026-12-12")[:10]):
+			cutoff_utc, cutoff_local = g.resolve_local_cutoff_utc("2026-12-12", time(22, 0), "Africa/Kampala")
+			self.assertEqual(cutoff_utc, datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc))
+			self.assertEqual(cutoff_local.date(), date(2026, 12, 12))
+
+			ctx = g.build_close_context(
+				"Kampala Grill",
+				user="manager@example.com",
+				now_utc=datetime(2026, 12, 12, 19, 30, 0, tzinfo=timezone.utc),
+			)
+			self.assertEqual(ctx["business_date"], "2026-12-12")
+			self.assertEqual(ctx["close_window"]["state"], "eligible")
+
+			res = g.enforce_branch_day_close(
+				"Kampala Grill",
+				expected_business_date="2026-12-12",
+				user="manager@example.com",
+				now_utc=datetime(2026, 12, 12, 19, 30, 0, tzinfo=timezone.utc),
+			)
+			self.assertEqual(res["business_date"], "2026-12-12")
 
 
 class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
@@ -1136,6 +1262,257 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 			self.assertEqual(probe.store.openings["OPEN-MAIN-1"]["status"], "Closed")
 		finally:
 			probe.doCleanups()
+
+	def test_direct_branch_day_close_insert_blocked_and_cannot_forge_stuck_date_bypass(self):
+		"""[P1-2] Direct URY Branch Day Close insert by URY Manager / URY Admin must fail closed
+		so callers cannot forge a Completed row and abuse recover_stuck_branch_business_date."""
+		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-12"
+		self.env.now_utc = datetime(2026, 12, 12, 0, 5, 18, tzinfo=timezone.utc)  # 03:05 EAT early
+
+		for actor in ("manager@example.com", "admin@example.com"):
+			with self.subTest(actor=actor):
+				self.env.current_user = actor
+				forged = _FRAPPE.get_doc({
+					"doctype": "URY Branch Day Close",
+					"branch": "Kampala Grill",
+					"company": "Maximus Dining Ltd",
+					"business_date": "2026-12-12",
+					"status": "Completed",
+					"run_trigger": "Manual",
+				})
+				with self.assertRaises(_FRAPPE.PermissionError):
+					forged.insert()
+
+				# Even with ignore_permissions=True or a forged boolean flag, controller must refuse.
+				forged_bypass = _FRAPPE.get_doc({
+					"doctype": "URY Branch Day Close",
+					"branch": "Kampala Grill",
+					"company": "Maximus Dining Ltd",
+					"business_date": "2026-12-12",
+					"status": "Completed",
+					"run_trigger": "Manual",
+				})
+				forged_bypass.flags.ury_day_close_document = True
+				with self.assertRaises(_FRAPPE.PermissionError) as err:
+					forged_bypass.insert(ignore_permissions=True)
+				self.assertEqual(err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-004")
+
+		self.assertEqual(len(self.env.branch_day_closes), 0)
+		self.env.current_user = "manager@example.com"
+		with self.assertRaises(_FRAPPE.ValidationError):
+			self.day_close.recover_stuck_branch_business_date("Kampala Grill", expected_business_date="2026-12-12")
+		self.assertEqual(self.env.branches["Kampala Grill"]["custom_current_business_date"], "2026-12-12")
+
+		# Controller validate() must also enforce user_can_override_early_close when early_close_override == 1
+		bdc_mod = importlib.import_module("ury.ury.doctype.ury_branch_day_close.ury_branch_day_close")
+		override_doc = bdc_mod.URYBranchDayClose({
+			"doctype": "URY Branch Day Close",
+			"branch": "Kampala Grill",
+			"business_date": "2026-12-12",
+			"closed_by": "manager@example.com",
+			"early_close_override": 1,
+			"early_close_reason_code": "EMERGENCY_EARLY_CLOSE",
+			"early_close_rationale": "Power outage forced immediate outlet closure.",
+		})
+		override_doc.flags.ury_day_close_document = override_doc
+		self.env.current_user = "manager@example.com"
+		with self.assertRaises(_FRAPPE.PermissionError) as ov_err:
+			override_doc.validate()
+		self.assertEqual(ov_err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-004")
+
+		# Legitimate close_branch_day succeeds and pops the server-only flag in finally
+		self.env.now_utc = datetime(2026, 12, 12, 20, 0, 0, tzinfo=timezone.utc)  # 23:00 EAT eligible
+		res = self.day_close.close_branch_day("Kampala Grill", expected_business_date="2026-12-12")
+		saved = self.env.branch_day_closes[res["day_close"]]
+		self.assertIsNone(saved.flags.get("ury_day_close_document"))
+		with self.assertRaises(_FRAPPE.PermissionError):
+			bdc_mod.URYBranchDayClose.validate(saved)
+
+	def test_direct_branch_business_date_mutation_blocked_on_validate(self):
+		"""[P1-3] Direct Branch.custom_current_business_date mutation must fail closed on Branch validate."""
+		doc_cls = sys.modules["frappe.model.document"].Document
+
+		def make_branch_doc(new_val, *, prev_val="2026-12-12", is_new=False):
+			doc = doc_cls({
+				"doctype": "Branch",
+				"name": "Kampala Grill",
+				"custom_current_business_date": new_val,
+			})
+			doc._is_new = is_new
+			doc._doc_before_save = None if is_new else _Row(
+				name="Kampala Grill",
+				custom_current_business_date=prev_val,
+			)
+			return doc
+
+		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-12"
+
+		# Rollback, roll-forward, or clearing an existing business date must be blocked
+		for tampered in ("2026-12-11", "2026-12-13", "", None):
+			with self.subTest(tampered=tampered):
+				doc = make_branch_doc(tampered)
+				with self.assertRaises(_FRAPPE.PermissionError) as err:
+					self.guard.validate_branch_business_date_mutation(doc)
+				self.assertEqual(err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-004")
+
+		# Forged boolean flag (not identity `is doc`) must still be refused
+		spoofed = make_branch_doc("2026-12-11")
+		spoofed.flags.ury_day_close_branch_date_update = True
+		with self.assertRaises(_FRAPPE.PermissionError) as spoof_err:
+			self.guard.validate_branch_business_date_mutation(spoofed)
+		self.assertEqual(spoof_err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-004")
+
+		# Unrelated Branch save keeping the same business date (str or date) is allowed
+		self.guard.validate_branch_business_date_mutation(make_branch_doc("2026-12-12"))
+		self.guard.validate_branch_business_date_mutation(make_branch_doc(date(2026, 12, 12)))
+
+		# Initial seed when previous value is unset (existing or new Branch) is allowed
+		self.env.branches["Kampala Grill"]["custom_current_business_date"] = None
+		self.guard.validate_branch_business_date_mutation(make_branch_doc("2026-12-12", prev_val=None))
+		self.guard.validate_branch_business_date_mutation(make_branch_doc("2026-12-12", is_new=True))
+
+		# Server-only identity flag allows controlled mutation
+		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-12"
+		trusted = make_branch_doc("2026-12-13")
+		trusted.flags.ury_day_close_branch_date_update = trusted
+		self.guard.validate_branch_business_date_mutation(trusted)
+
+	def test_patch_backfills_unmigrated_report_settings_and_validate_still_rejects_zero(self):
+		"""[P2-1] Patch must backfill unmigrated URY Report Settings rows (0/NULL/empty) to safe defaults
+		while keeping URYReportSettings.validate() strict against explicit 0 cooldown."""
+		self.env.report_settings["Legacy Branch"] = _Row(
+			name="Legacy Branch",
+			branch="Legacy Branch",
+			day_close_earliest_time=None,
+			day_close_cooldown_minutes=0,
+			day_close_override_roles_preset="",
+		)
+		self.env.report_settings["Null Branch"] = _Row(
+			name="Null Branch",
+			branch="Null Branch",
+			day_close_earliest_time="",
+			day_close_cooldown_minutes=None,
+			day_close_override_roles_preset=None,
+		)
+		self.env.report_settings["Custom Branch"] = _Row(
+			name="Custom Branch",
+			branch="Custom Branch",
+			day_close_earliest_time="21:30",
+			day_close_cooldown_minutes=90,
+			day_close_override_roles_preset="Admin only",
+		)
+
+		patch_mod = importlib.import_module("ury.patches.v3_48.add_branch_day_close_fields")
+		with patch.object(patch_mod, "create_custom_fields") as mock_create:
+			patch_mod.execute()
+			mock_create.assert_called_once()
+			# Idempotent second execution
+			patch_mod.execute()
+
+		for name in ("Legacy Branch", "Null Branch"):
+			row = self.env.report_settings[name]
+			self.assertEqual(row["day_close_earliest_time"], "22:00")
+			self.assertEqual(row["day_close_cooldown_minutes"], 120)
+			self.assertEqual(row["day_close_override_roles_preset"], "Finance & Admin")
+
+		custom = self.env.report_settings["Custom Branch"]
+		self.assertEqual(custom["day_close_earliest_time"], "21:30")
+		self.assertEqual(custom["day_close_cooldown_minutes"], 90)
+		self.assertEqual(custom["day_close_override_roles_preset"], "Admin only")
+
+		# Explicit save of 0 must still fail with FIN-DAYCLOSE-008
+		rs_mod = importlib.import_module("ury.ury.doctype.ury_report_settings.ury_report_settings")
+		zero_doc = rs_mod.URYReportSettings({
+			"extended_hours": 0,
+			"hours": 0,
+			"day_close_earliest_time": "22:00",
+			"day_close_cooldown_minutes": 0,
+			"day_close_override_roles_preset": "Finance & Admin",
+		})
+		with self.assertRaises(_FRAPPE.ValidationError) as err:
+			zero_doc.validate()
+		self.assertEqual(err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-008")
+
+	def test_hotel_linked_branch_with_unset_property_business_date_stays_hotel_managed(self):
+		"""[P2-2] Hotel-linked branch with Property.business_date = None must NEVER fall back to standalone."""
+		self.env.installed_doctypes.add("Property")
+		self.env.meta_fields["Branch"].add("custom_property")
+		self.env.branches["Kampala Grill"]["custom_property"] = "Tankhill Inn"
+		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-12"
+		self.env.properties["Tankhill Inn"] = _Row(
+			name="Tankhill Inn",
+			company="Maximus Dining Ltd",
+			timezone="Africa/Kampala",
+			business_date=None,
+		)
+		self.env.current_user = "manager@example.com"
+		self.env.now_utc = datetime(2026, 12, 12, 20, 0, 0, tzinfo=timezone.utc)  # 23:00 EAT
+
+		bd, managed, prop = self.guard.resolve_branch_business_date("Kampala Grill")
+		self.assertTrue(managed)
+		self.assertEqual(prop, "Tankhill Inn")
+		self.assertEqual(bd, "2026-12-12")
+
+		ctx = self.day_close.get_close_day_context("Kampala Grill")
+		self.assertTrue(ctx["managed_by_hotel_audit"])
+		self.assertEqual(ctx["linked_property"], "Tankhill Inn")
+		self.assertTrue(ctx["hotel_audit_notice"])
+		self.assertFalse(ctx["close_window"]["early_close_override_allowed"])
+
+		with self.assertRaises(_FRAPPE.ValidationError) as close_err:
+			self.day_close.close_branch_day("Kampala Grill", expected_business_date="2026-12-12")
+		self.assertEqual(close_err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-008")
+		self.assertEqual(len(self.env.branch_day_closes), 0)
+		self.assertEqual(self.env.branches["Kampala Grill"]["custom_current_business_date"], "2026-12-12")
+
+		# Even if a completed day close exists, recover_stuck_branch_business_date must also refuse
+		self.env.branch_day_closes["BDC-2026-12-12-Kampala Grill"] = _Row(
+			name="BDC-2026-12-12-Kampala Grill",
+			branch="Kampala Grill",
+			company="Maximus Dining Ltd",
+			business_date="2026-12-12",
+			status="Completed",
+			run_trigger="Manual",
+			closed_by="manager@example.com",
+			closed_by_name="Alex Manager",
+			closed_at_utc=datetime(2026, 12, 12, 19, 30, 0),
+			closed_at_local="2026-12-12T22:30:00+03:00",
+		)
+		with self.assertRaises(_FRAPPE.ValidationError) as rec_err:
+			self.day_close.recover_stuck_branch_business_date("Kampala Grill", expected_business_date="2026-12-12")
+		self.assertEqual(rec_err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-008")
+		self.assertEqual(self.env.branches["Kampala Grill"]["custom_current_business_date"], "2026-12-12")
+
+	def test_missing_branch_business_date_meta_fails_closed_before_insert(self):
+		"""[P3-2] close_branch_day and recover_stuck_branch_business_date must fail closed BEFORE
+		inserting URY Branch Day Close when Branch.custom_current_business_date is missing from meta."""
+		self.env.meta_fields["Branch"].discard("custom_current_business_date")
+		self.env.current_user = "manager@example.com"
+		self.env.now_utc = datetime(2026, 12, 12, 20, 0, 0, tzinfo=timezone.utc)  # 23:00 EAT eligible
+
+		with self.assertRaises(_FRAPPE.ValidationError) as close_err:
+			self.day_close.close_branch_day("Kampala Grill", expected_business_date="2026-12-12")
+		self.assertEqual(close_err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-008")
+		self.assertEqual(len(self.env.branch_day_closes), 0, "Must never insert Completed day close when date cannot advance")
+		self.assertEqual(len(self.env.realtime_events), 0)
+
+		# Seed a completed day close and verify recover_stuck_branch_business_date also refuses cleanly
+		self.env.branch_day_closes["BDC-2026-12-12-Kampala Grill"] = _Row(
+			name="BDC-2026-12-12-Kampala Grill",
+			branch="Kampala Grill",
+			company="Maximus Dining Ltd",
+			business_date="2026-12-12",
+			status="Completed",
+			run_trigger="Manual",
+			closed_by="manager@example.com",
+			closed_by_name="Alex Manager",
+			closed_at_utc=datetime(2026, 12, 12, 19, 30, 0),
+			closed_at_local="2026-12-12T22:30:00+03:00",
+		)
+		with self.assertRaises(_FRAPPE.ValidationError) as rec_err:
+			self.day_close.recover_stuck_branch_business_date("Kampala Grill", expected_business_date="2026-12-12")
+		self.assertEqual(rec_err.exception.day_close_refusal["rule_id"], "FIN-DAYCLOSE-008")
+		self.assertEqual(len(self.env.realtime_events), 0)
 
 
 if __name__ == "__main__":

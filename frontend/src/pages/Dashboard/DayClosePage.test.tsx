@@ -1,12 +1,17 @@
 import { getUserRoles } from '@ury/core';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { CloseBranchDayResult, CloseDayContext, CloseWindow } from '../../lib/dayClose';
 import { departmentProfitabilityService } from '../../services/departmentProfitability';
 import DayClosePage from './DayClosePage';
 import { uryDashboardService } from '../../services/dashboard';
 
-function makeContext(overrides: Record<string, unknown> = {}) {
-  const baseWindow = {
+type ContextOverrides = Omit<Partial<CloseDayContext>, 'close_window'> & {
+  close_window?: Partial<CloseWindow>;
+};
+
+function makeContext(overrides: ContextOverrides = {}): CloseDayContext {
+  const baseWindow: CloseWindow = {
     state: 'eligible',
     expected_business_date: '2026-12-12',
     earliest_manual_close_time: '22:00',
@@ -32,6 +37,7 @@ function makeContext(overrides: Record<string, unknown> = {}) {
       { code: 'OTHER', label: 'Other (explain in rationale)' },
     ],
   };
+  const { close_window, ...rest } = overrides;
   return {
     branch: 'Kozhikode',
     company: 'TestCompany',
@@ -46,10 +52,10 @@ function makeContext(overrides: Record<string, unknown> = {}) {
     last_closed_day: null,
     stuck_date: null,
     effective_floor_notice: null,
-    ...overrides,
+    ...rest,
     close_window: {
       ...baseWindow,
-      ...((overrides.close_window as Record<string, unknown>) || {}),
+      ...(close_window || {}),
     },
   };
 }
@@ -63,7 +69,7 @@ vi.mock('../../context/BranchContext', () => ({
 }));
 
 vi.mock('@ury/core', async (importOriginal) => {
-  const actual = await importOriginal<any>();
+  const actual = await importOriginal<typeof import('@ury/core')>();
   return {
     ...actual,
     call: vi.fn().mockImplementation(async (method: string) => {
@@ -78,7 +84,7 @@ vi.mock('@ury/core', async (importOriginal) => {
 });
 
 vi.mock('@ury/ui', async (importOriginal) => {
-  const actual = await importOriginal<any>();
+  const actual = await importOriginal<typeof import('@ury/ui')>();
   return {
     ...actual,
     showToast: {
@@ -91,10 +97,11 @@ vi.mock('@ury/ui', async (importOriginal) => {
 });
 
 vi.mock('../../services/dashboard', async (importOriginal) => {
-  const actual = await importOriginal<any>();
+  const actual = await importOriginal<typeof import('../../services/dashboard')>();
   return {
     ...actual,
     uryDashboardService: {
+      ...actual.uryDashboardService,
       getDailyPnlSummary: vi.fn().mockResolvedValue(null),
       getPlanStatus: vi.fn().mockResolvedValue(null),
       getCloseDayContext: vi.fn().mockImplementation(async () => makeContext()),
@@ -123,10 +130,11 @@ vi.mock('../../services/dashboard', async (importOriginal) => {
 });
 
 vi.mock('../../services/departmentProfitability', async (importOriginal) => {
-  const actual = await importOriginal<any>();
+  const actual = await importOriginal<typeof import('../../services/departmentProfitability')>();
   return {
     ...actual,
     departmentProfitabilityService: {
+      ...actual.departmentProfitabilityService,
       getPlanVsActual: vi.fn().mockResolvedValue({ rows: [] }),
     },
   };
@@ -206,8 +214,8 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
     cleanup();
     vi.clearAllMocks();
     vi.mocked(getUserRoles).mockResolvedValue({ roles: ['System Manager'], full_name: 'Test User' });
-    vi.mocked((uryDashboardService as any).getCloseDayContext).mockImplementation(async () => makeContext());
-    vi.mocked((uryDashboardService as any).closeBranchDay).mockResolvedValue({
+    vi.mocked(uryDashboardService.getCloseDayContext).mockImplementation(async () => makeContext());
+    vi.mocked(uryDashboardService.closeBranchDay).mockResolvedValue({
       day_close: 'BDC-2026-12-12-Kozhikode',
       branch: 'Kozhikode',
       business_date: '2026-12-12',
@@ -217,7 +225,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
   });
 
   it('uses server-authoritative closeContext.business_date instead of browser clock', async () => {
-    vi.mocked((uryDashboardService as any).getCloseDayContext).mockResolvedValueOnce(
+    vi.mocked(uryDashboardService.getCloseDayContext).mockResolvedValueOnce(
       makeContext({
         branch_date: '2026-12-12',
         business_date: '2026-12-10',
@@ -233,7 +241,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
   });
 
   it('renders RecentlyClosedStrip and early_blocked gate without override CTA for non-override role', async () => {
-    vi.mocked((uryDashboardService as any).getCloseDayContext).mockResolvedValueOnce(
+    vi.mocked(uryDashboardService.getCloseDayContext).mockResolvedValueOnce(
       makeContext({
         branch_now: '2026-12-12T03:05:18+03:00',
         business_date: '2026-12-12',
@@ -273,9 +281,9 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
   });
 
   it('requires mandatory Cancel-focused ConfirmCloseDialog and prevents double-click duplicate calls', async () => {
-    let resolveClose!: (value: unknown) => void;
-    const pendingClose = new Promise((res) => { resolveClose = res; });
-    vi.mocked((uryDashboardService as any).closeBranchDay).mockReturnValueOnce(pendingClose);
+    let resolveClose!: (value: CloseBranchDayResult) => void;
+    const pendingClose = new Promise<CloseBranchDayResult>((res) => { resolveClose = res; });
+    vi.mocked(uryDashboardService.closeBranchDay).mockReturnValueOnce(pendingClose);
 
     render(<DayClosePage />);
     const closeBtn = await screen.findByTestId('close-branch-day-button');
@@ -283,7 +291,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
 
     // Clicking primary CTA opens confirmation dialog — does NOT call closeBranchDay directly
     fireEvent.click(closeBtn);
-    expect((uryDashboardService as any).closeBranchDay).not.toHaveBeenCalled();
+    expect(uryDashboardService.closeBranchDay).not.toHaveBeenCalled();
 
     const dialog = await screen.findByTestId('confirm-close-dialog');
     const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
@@ -293,8 +301,8 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
     fireEvent.click(confirmBtn);
     fireEvent.click(confirmBtn);
 
-    expect((uryDashboardService as any).closeBranchDay).toHaveBeenCalledTimes(1);
-    expect((uryDashboardService as any).closeBranchDay).toHaveBeenCalledWith(
+    expect(uryDashboardService.closeBranchDay).toHaveBeenCalledTimes(1);
+    expect(uryDashboardService.closeBranchDay).toHaveBeenCalledWith(
       expect.objectContaining({
         branch: 'Kozhikode',
         expected_business_date: '2026-12-12',
@@ -314,7 +322,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
   });
 
   it('enforces 4-factor validation in EarlyCloseOverrideDialog for early_override_eligible', async () => {
-    vi.mocked((uryDashboardService as any).getCloseDayContext).mockResolvedValueOnce(
+    vi.mocked(uryDashboardService.getCloseDayContext).mockResolvedValueOnce(
       makeContext({
         branch_date: '2026-12-12',
         branch_now: '2026-12-12T03:05:18+03:00',
@@ -352,7 +360,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
 
     fireEvent.click(submitBtn);
     await waitFor(() => {
-      expect((uryDashboardService as any).closeBranchDay).toHaveBeenCalledWith(
+      expect(uryDashboardService.closeBranchDay).toHaveBeenCalledWith(
         expect.objectContaining({
           branch: 'Kozhikode',
           expected_business_date: '2026-12-12',
@@ -366,7 +374,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
   });
 
   it('opens StaleDateConflictDialog on FIN-DAYCLOSE-002 and reloads authoritative date', async () => {
-    vi.mocked((uryDashboardService as any).getCloseDayContext)
+    vi.mocked(uryDashboardService.getCloseDayContext)
       .mockResolvedValueOnce(
         makeContext({
           business_date: '2026-12-11',
@@ -380,7 +388,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
         }),
       );
 
-    vi.mocked((uryDashboardService as any).closeBranchDay).mockRejectedValueOnce({
+    vi.mocked(uryDashboardService.closeBranchDay).mockRejectedValueOnce({
       day_close_refusal: {
         rule_id: 'FIN-DAYCLOSE-002',
         reason_code: 'FIN-DAYCLOSE-DATE-CONFLICT',
@@ -424,7 +432,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
   });
 
   it('shows FIN-DAYCLOSE-007 busy banner on lock contention and handles future_blocked / stuck_date', async () => {
-    vi.mocked((uryDashboardService as any).closeBranchDay).mockRejectedValueOnce({
+    vi.mocked(uryDashboardService.closeBranchDay).mockRejectedValueOnce({
       day_close_refusal: {
         rule_id: 'FIN-DAYCLOSE-007',
         reason_code: 'FIN-DAYCLOSE-LOCK-BUSY',
@@ -442,7 +450,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
     expect(await screen.findByTestId('close-day-lock-busy-banner')).toBeInTheDocument();
 
     cleanup();
-    vi.mocked((uryDashboardService as any).getCloseDayContext).mockResolvedValueOnce(
+    vi.mocked(uryDashboardService.getCloseDayContext).mockResolvedValueOnce(
       makeContext({
         branch_date: '2026-12-12',
         business_date: '2026-12-13',
@@ -458,7 +466,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
     expect(screen.queryByTestId('early-close-override-button')).not.toBeInTheDocument();
 
     cleanup();
-    vi.mocked((uryDashboardService as any).getCloseDayContext).mockResolvedValueOnce(
+    vi.mocked(uryDashboardService.getCloseDayContext).mockResolvedValueOnce(
       makeContext({
         business_date: '2026-12-12',
         stuck_date: { day_close: 'BDC-2026-12-12-Kozhikode', status: 'Completed', business_date: '2026-12-12' },
@@ -469,7 +477,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
     const recoverBtn = await screen.findByTestId('recover-stuck-date-button');
     fireEvent.click(recoverBtn);
     await waitFor(() => {
-      expect((uryDashboardService as any).recoverStuckBranchBusinessDate).toHaveBeenCalledWith('Kozhikode', '2026-12-12');
+      expect(uryDashboardService.recoverStuckBranchBusinessDate).toHaveBeenCalledWith('Kozhikode', '2026-12-12');
     });
   });
 
