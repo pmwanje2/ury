@@ -181,18 +181,13 @@
  "owner": "Administrator",
  "permissions": [
   {
-   "create": 1,
-   "email": 1,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "System Manager",
-   "share": 1
+   "role": "System Manager"
   },
   {
-   "create": 1,
-   "email": 1,
    "export": 1,
    "print": 1,
    "read": 1,
@@ -200,8 +195,6 @@
    "role": "URY Admin"
   },
   {
-   "create": 1,
-   "email": 1,
    "export": 1,
    "print": 1,
    "read": 1,
@@ -209,7 +202,6 @@
    "role": "URY Manager"
   },
   {
-   "email": 1,
    "export": 1,
    "print": 1,
    "read": 1,

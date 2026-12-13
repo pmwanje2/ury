@@ -21,7 +21,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, getdate
 
 
 def _frappe():
@@ -29,7 +28,69 @@ def _frappe():
 
 
 def _utils():
-	return sys.modules["frappe.utils"]
+	return sys.modules.get("frappe.utils") or getattr(_frappe(), "utils", None)
+
+
+def _cint(value) -> int:
+	utils = _utils()
+	fn = getattr(utils, "cint", None) if utils is not None else None
+	if callable(fn):
+		return int(fn(value))
+	if value in (None, ""):
+		return 0
+	try:
+		return int(float(value))
+	except (TypeError, ValueError):
+		return 0
+
+
+def _to_date(value) -> date:
+	"""Strictly normalize date/datetime/ISO strings into a real `datetime.date`.
+
+	Never trusts a stubbed `frappe.utils.getdate()` to return a `date` object.
+	"""
+	if isinstance(value, datetime):
+		return value.date()
+	if isinstance(value, date):
+		return value
+	if value is None:
+		raise ValueError("Empty date value")
+	text = str(value).strip()
+	if not text:
+		raise ValueError("Empty date value")
+	if re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[T\s])", text):
+		return date.fromisoformat(text[:10])
+	utils = _utils()
+	getdate_fn = getattr(utils, "getdate", None) if utils is not None else None
+	if callable(getdate_fn):
+		parsed = getdate_fn(value)
+		if isinstance(parsed, datetime):
+			return parsed.date()
+		if isinstance(parsed, date):
+			return parsed
+		return date.fromisoformat(str(parsed).strip()[:10])
+	return date.fromisoformat(text[:10])
+
+
+def _to_datetime(value) -> datetime:
+	if isinstance(value, datetime):
+		return value
+	if isinstance(value, date):
+		return datetime.combine(value, time.min)
+	utils = _utils()
+	get_dt = getattr(utils, "get_datetime", None) if utils is not None else None
+	if callable(get_dt):
+		parsed = get_dt(value)
+		if isinstance(parsed, datetime):
+			return parsed
+		if isinstance(parsed, date):
+			return datetime.combine(parsed, time.min)
+		text = str(parsed).strip()
+	else:
+		text = str(value).strip()
+	if text.endswith("Z"):
+		text = text[:-1] + "+00:00"
+	return datetime.fromisoformat(text)
 
 
 EARLIEST_CLOSE_MIN = time(18, 0)
@@ -124,7 +185,7 @@ def aware_branch_now(tz_name: str, now_utc: datetime | None = None) -> tuple[dat
 	return utc, utc.astimezone(tz)
 
 
-def resolve_local_cutoff_utc(target_date: date, cutoff_time: time, tz_name: str) -> tuple[datetime, datetime]:
+def resolve_local_cutoff_utc(target_date: date | str, cutoff_time: time, tz_name: str) -> tuple[datetime, datetime]:
 	"""Convert (target_date, cutoff_time) in IANA tz_name to aware (utc, local) DST-safely.
 
 	Fail-closed DST rules (never prematurely open the close window):
@@ -134,16 +195,17 @@ def resolve_local_cutoff_utc(target_date: date, cutoff_time: time, tz_name: str)
 	   wall-time shift and advance 1 minute at a time to the first valid local instant
 	   after the transition gap.
 	"""
+	norm_date = _to_date(target_date)
 	tz = ZoneInfo(tz_name)
-	candidate_local = datetime.combine(target_date, cutoff_time, tzinfo=tz).replace(fold=1)
+	candidate_local = datetime.combine(norm_date, cutoff_time, tzinfo=tz).replace(fold=1)
 	candidate_utc = candidate_local.astimezone(timezone.utc)
 	roundtrip_local = candidate_utc.astimezone(tz)
 
-	if roundtrip_local.date() != target_date or roundtrip_local.time() != cutoff_time:
-		probe_utc = datetime.combine(target_date, cutoff_time, tzinfo=tz).replace(fold=0).astimezone(timezone.utc)
+	if roundtrip_local.date() != norm_date or roundtrip_local.time() != cutoff_time:
+		probe_utc = datetime.combine(norm_date, cutoff_time, tzinfo=tz).replace(fold=0).astimezone(timezone.utc)
 		candidate_utc = min(candidate_utc, probe_utc)
 		roundtrip_local = candidate_utc.astimezone(tz)
-		while (roundtrip_local.date(), roundtrip_local.time()) < (target_date, cutoff_time):
+		while (roundtrip_local.date(), roundtrip_local.time()) < (norm_date, cutoff_time):
 			candidate_utc += timedelta(minutes=1)
 			roundtrip_local = candidate_utc.astimezone(tz)
 
@@ -242,7 +304,7 @@ def _site_tz() -> ZoneInfo:
 
 
 def _site_datetime_to_utc(value) -> datetime:
-	dt = value if isinstance(value, datetime) else get_datetime(value)
+	dt = value if isinstance(value, datetime) else _to_datetime(value)
 	if dt.tzinfo is not None:
 		return dt.astimezone(timezone.utc)
 	return dt.replace(tzinfo=_site_tz()).astimezone(timezone.utc)
@@ -677,7 +739,7 @@ def _safe_date_str(value) -> str | None:
 	if not re.match(r"^\d{4}-\d{2}-\d{2}", text):
 		return None
 	try:
-		return str(getdate(text[:10]))
+		return _to_date(text[:10]).isoformat()
 	except Exception:
 		return None
 
@@ -691,23 +753,28 @@ def resolve_branch_business_date(
 ) -> tuple[str, bool, str | None]:
 	"""Return `(business_date_iso, managed_by_hotel_audit, linked_property)`.
 
-	- If `Branch.custom_property` links to an installed hotel `Property` with a
-	  `business_date`, read `Property.business_date` directly (never fork from
-	  the hotel property's business date!).
+	- If `Branch.custom_property` links to an installed hotel `Property`, ALWAYS
+	  mark `managed_by_hotel_audit=True` (using `Property.business_date` when set,
+	  otherwise falling back to branch local date) so standalone day close or
+	  recovery can NEVER fork from the hotel property's business date.
 	- Otherwise use standalone `Branch.custom_current_business_date` (or initialize
 	  from branch TZ local clock / extended-hours `_business_day_bounds` if unset).
 	"""
 	frp = _frappe()
 	prop = linked_hotel_property(branch)
 	if prop:
+		prop_bd = None
 		try:
 			prop_meta = frp.get_meta("Property")
 			if prop_meta and prop_meta.has_field("business_date"):
 				prop_bd = _safe_date_str(frp.db.get_value("Property", prop, "business_date"))
-				if prop_bd:
-					return prop_bd, True, prop
 		except Exception:
-			pass
+			prop_bd = None
+		if prop_bd:
+			return prop_bd, True, prop
+		if local_now is None:
+			_, _, local_now = resolve_clock(branch, tz_hint=tz_name)
+		return local_now.date().isoformat(), True, prop
 
 	if locked_row and (bd := _safe_date_str(locked_row.get("custom_current_business_date"))):
 		return bd, False, None
@@ -725,7 +792,7 @@ def resolve_branch_business_date(
 		_, _, local_now = resolve_clock(branch, tz_hint=tz_name)
 
 	rs = _read_report_settings(branch)
-	if cint(rs.get("extended_hours")) == 1 and cint(rs.get("hours")) > 0:
+	if _cint(rs.get("extended_hours")) == 1 and _cint(rs.get("hours")) > 0:
 		try:
 			from ury.ury.api.ury_dashboard import _business_day_bounds
 
@@ -733,7 +800,7 @@ def resolve_branch_business_date(
 			if isinstance(start, datetime):
 				return start.date().isoformat(), False, None
 		except Exception:
-			cutoff_hour = cint(rs.get("hours"))
+			cutoff_hour = _cint(rs.get("hours"))
 			if local_now.hour < cutoff_hour:
 				return (local_now.date() - timedelta(days=1)).isoformat(), False, None
 
@@ -746,7 +813,7 @@ def resolve_branch_business_date(
 def _parse_stored_closed_utc(row: dict) -> datetime | None:
 	raw_utc = row.get("closed_at_utc")
 	if raw_utc:
-		dt = raw_utc if isinstance(raw_utc, datetime) else get_datetime(raw_utc)
+		dt = raw_utc if isinstance(raw_utc, datetime) else _to_datetime(raw_utc)
 		if dt is not None:
 			return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 	creation = row.get("creation")
@@ -784,7 +851,7 @@ def last_closed_day_info(
 
 	filters: dict = {"branch": branch, "status": ["in", list(_COMPLETED_STATUSES)]}
 	if business_date:
-		filters["business_date"] = str(getdate(business_date))
+		filters["business_date"] = _to_date(business_date).isoformat()
 
 	frp = _frappe()
 	fields = [
@@ -832,8 +899,8 @@ def last_closed_day_info(
 		"closed_at_utc": _iso_utc(closed_utc) if closed_utc else None,
 		"closed_at_local": closed_local,
 		"elapsed_minutes": elapsed_minutes,
-		"open_tills_count": cint(row.get("open_tills_count")),
-		"early_close_override": bool(cint(row.get("early_close_override"))),
+		"open_tills_count": _cint(row.get("open_tills_count")),
+		"early_close_override": bool(_cint(row.get("early_close_override"))),
 		"early_close_reason_code": row.get("early_close_reason_code") or None,
 	}
 
@@ -859,8 +926,8 @@ def build_close_context(
 	resolved_bd, managed_by_hotel, linked_prop = resolve_branch_business_date(
 		branch, local_now=local_now, tz_name=tz_name, locked_row=locked_row
 	)
-	bd_str = str(getdate(business_date)) if business_date else resolved_bd
-	bd_date = getdate(bd_str)
+	bd_date = _to_date(business_date) if business_date else _to_date(resolved_bd)
+	bd_str = bd_date.isoformat()
 	branch_date = local_now.date()
 
 	policy = effective_policy(branch, company=company)
@@ -1000,7 +1067,7 @@ def _normalize_date_arg(value, *, field: str = "expected_business_date") -> str:
 			expected={"format": "YYYY-MM-DD"},
 		)
 	try:
-		parsed = str(getdate(text))
+		parsed = _to_date(text).isoformat()
 		if parsed != text:
 			raise ValueError("non-canonical")
 		return parsed
@@ -1143,7 +1210,7 @@ def enforce_branch_day_close(
 
 	# 4. Future business-date hard block (NEVER overridable by any role or flag)
 	branch_date = local_now.date()
-	bd_date = getdate(current)
+	bd_date = _to_date(current)
 	if bd_date > branch_date:
 		throw_refusal(
 			"FIN-DAYCLOSE-006",
@@ -1180,7 +1247,7 @@ def enforce_branch_day_close(
 	override_meta = None
 	if cw["state"] not in ("catching_up", "eligible"):
 		# Inside early window (early_blocked / early_override_eligible)
-		if cint(early_close_override) != 1:
+		if _cint(early_close_override) != 1:
 			throw_refusal(
 				"FIN-DAYCLOSE-003",
 				"FIN-DAYCLOSE-EARLY-BLOCKED",
@@ -1220,7 +1287,7 @@ def enforce_branch_day_close(
 		# Explicit target-date confirmation echo
 		confirm_raw = str(confirm_business_date or "").strip()
 		try:
-			confirm_norm = str(getdate(confirm_raw)) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", confirm_raw) else ""
+			confirm_norm = _to_date(confirm_raw).isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", confirm_raw) else ""
 		except Exception:
 			confirm_norm = ""
 		if confirm_norm != current:
@@ -1309,3 +1376,64 @@ def assert_recover_branch_cas(
 		"now_utc": utc_now,
 		"now_local": local_now,
 	}
+
+
+def validate_branch_business_date_mutation(doc, method=None) -> None:
+	"""`Branch.validate` hook preventing direct tampering with `custom_current_business_date`.
+
+	Blocks any change to an already-set `Branch.custom_current_business_date`
+	unless the document carries the server-only object-identity flag
+	`doc.flags.get("ury_day_close_branch_date_update") is doc`. Initial seeding
+	when the previously stored value is unset remains allowed.
+	"""
+	flags = getattr(doc, "flags", None)
+	trusted = (
+		flags.get("ury_day_close_branch_date_update")
+		if isinstance(flags, dict)
+		else getattr(flags, "ury_day_close_branch_date_update", None)
+	)
+	if trusted is doc:
+		return
+
+	frp = _frappe()
+	try:
+		branch_meta = frp.get_meta("Branch")
+		if branch_meta and not branch_meta.has_field("custom_current_business_date"):
+			return
+	except Exception:
+		pass
+
+	is_new = bool(doc.is_new()) if callable(getattr(doc, "is_new", None)) else not bool(doc.get("name"))
+	if is_new:
+		return
+
+	raw_prev = None
+	before = doc.get_doc_before_save() if callable(getattr(doc, "get_doc_before_save", None)) else None
+	if before is not None:
+		raw_prev = before.get("custom_current_business_date")
+	elif doc.get("name"):
+		try:
+			raw_prev = frp.db.get_value("Branch", doc.get("name"), "custom_current_business_date")
+		except Exception:
+			return
+
+	prev_norm = _safe_date_str(raw_prev)
+	if prev_norm is None:
+		# Initial seed when previously unset is permitted.
+		return
+
+	raw_new = doc.get("custom_current_business_date")
+	new_norm = _safe_date_str(raw_new) if raw_new not in (None, "") else None
+	if new_norm == prev_norm:
+		return
+
+	throw_refusal(
+		"FIN-DAYCLOSE-004",
+		"FIN-DAYCLOSE-OVERRIDE-DENIED",
+		_("Branch business date can only be advanced through Branch Day Close."),
+		exc=frp.PermissionError,
+		stage="permission_doctype",
+		recoverable=False,
+		retryable=False,
+		title=_("Business date protected"),
+	)

@@ -199,10 +199,9 @@ export const ReportSettingsPage: React.FC = () => {
         setExtendedHours(settings.extended_hours || false);
         setHoursOffset(settings.hours || 4);
         setDayCloseEarliestTime(settings.day_close_earliest_time || '22:00');
+        const loadedCooldown = Number(settings.day_close_cooldown_minutes);
         setDayCloseCooldownMinutes(
-          settings.day_close_cooldown_minutes !== undefined && settings.day_close_cooldown_minutes !== null
-            ? Number(settings.day_close_cooldown_minutes)
-            : 120,
+          Number.isFinite(loadedCooldown) && loadedCooldown > 0 ? loadedCooldown : 120,
         );
         setDayCloseOverrideRolesPreset(settings.day_close_override_roles_preset || 'Finance & Admin');
         setBuyingPriceList(settings.buying_price_list || 'Standard Buying');
@@ -360,10 +359,10 @@ export const ReportSettingsPage: React.FC = () => {
         extended_hours: reportSettingsData.extended_hours ? 1 : 0,
         hours: reportSettingsData.hours || 4,
         day_close_earliest_time: reportSettingsData.day_close_earliest_time || '22:00',
-        day_close_cooldown_minutes:
-          reportSettingsData.day_close_cooldown_minutes !== undefined && reportSettingsData.day_close_cooldown_minutes !== null
-            ? Number(reportSettingsData.day_close_cooldown_minutes)
-            : 120,
+        day_close_cooldown_minutes: (() => {
+          const loaded = Number(reportSettingsData.day_close_cooldown_minutes);
+          return Number.isFinite(loaded) && loaded > 0 ? loaded : 120;
+        })(),
         day_close_override_roles_preset: reportSettingsData.day_close_override_roles_preset || 'Finance & Admin',
         buying_price_list: reportSettingsData.buying_price_list || 'Standard Buying',
         depreciation: parseFloat(reportSettingsData.depreciation as any) || 0,

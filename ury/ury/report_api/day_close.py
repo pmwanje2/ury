@@ -10,8 +10,28 @@ from ury.ury.report_api.day_close_guard import (
 	build_close_context,
 	enforce_branch_day_close,
 	last_closed_day_info,
+	throw_refusal,
 )
 from ury.ury.report_api.utils import require_manager
+
+
+def _assert_branch_business_date_field():
+	branch_meta = frappe.get_meta("Branch")
+	if branch_meta and not branch_meta.has_field("custom_current_business_date"):
+		throw_refusal(
+			"FIN-DAYCLOSE-008",
+			"FIN-DAYCLOSE-POLICY-BOUNDS",
+			frappe._(
+				"Branch business date field (custom_current_business_date) is not installed on this site. "
+				"Run site migrations before closing or recovering a branch business date."
+			),
+			stage="controller_validate",
+			recoverable=False,
+			retryable=False,
+			field="branch",
+			expected={"required_field": "Branch.custom_current_business_date"},
+			title=frappe._("Migration required"),
+		)
 
 
 def _assert_branch_scope(branch, *, write=False):
@@ -331,6 +351,8 @@ def close_branch_day(
 		company=company,
 	)
 
+	_assert_branch_business_date_field()
+
 	target_date = guard_result["business_date"]
 	target_dt = getdate(target_date)
 	eff_company = guard_result["company"] or company
@@ -361,12 +383,19 @@ def close_branch_day(
 		"early_close_rationale": override_meta["rationale"] if override_meta else None,
 		"notes": str(notes or "").strip() or None,
 	})
-	doc.insert(ignore_permissions=True)
+	if getattr(doc, "flags", None) is None:
+		doc.flags = frappe._dict()
+	doc.flags.ury_day_close_document = doc
+	try:
+		doc.insert(ignore_permissions=True)
+	finally:
+		if hasattr(doc.flags, "pop"):
+			doc.flags.pop("ury_day_close_document", None)
+		elif hasattr(doc.flags, "ury_day_close_document"):
+			delattr(doc.flags, "ury_day_close_document")
 
 	next_business_date = str(add_days(target_dt, 1))
-	branch_meta = frappe.get_meta("Branch")
-	if not branch_meta or branch_meta.has_field("custom_current_business_date"):
-		frappe.db.set_value("Branch", branch, "custom_current_business_date", next_business_date)
+	frappe.db.set_value("Branch", branch, "custom_current_business_date", next_business_date)
 
 	if override_meta:
 		_emit_early_close_override_alert(doc, override_meta)
@@ -413,10 +442,10 @@ def recover_stuck_branch_business_date(branch=None, expected_business_date=None)
 			frappe.ValidationError,
 		)
 
+	_assert_branch_business_date_field()
+
 	next_business_date = str(add_days(getdate(current), 1))
-	branch_meta = frappe.get_meta("Branch")
-	if not branch_meta or branch_meta.has_field("custom_current_business_date"):
-		frappe.db.set_value("Branch", branch, "custom_current_business_date", next_business_date)
+	frappe.db.set_value("Branch", branch, "custom_current_business_date", next_business_date)
 
 	_publish_branch_roll(branch, next_business_date)
 
