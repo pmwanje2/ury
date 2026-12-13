@@ -87,8 +87,10 @@ def after_install():
     setup_pos_modifiers_and_combos.execute()
     setup_pos_config_sweep.execute()
     from ury.patches.v3_46 import add_floor_lifecycle_fields
+    from ury.patches.v3_48 import add_branch_day_close_fields
 
     add_floor_lifecycle_fields.execute()
+    add_branch_day_close_fields.execute()
 
 
 

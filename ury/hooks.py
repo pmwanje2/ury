@@ -358,7 +358,10 @@ doc_events = {
     "POS Profile": {"validate": "ury.ury.hooks.ury_pos_profile.validate"},
     "Mode of Payment": {"validate": "ury.ury.hooks.ury_pos_tender.validate_mode_of_payment_halo"},
     "Branch": {
-        "validate": "ury.ury.api.table_reservation.validate_branch_reservation_settings",
+        "validate": [
+            "ury.ury.api.table_reservation.validate_branch_reservation_settings",
+            "ury.ury.report_api.day_close_guard.validate_branch_business_date_mutation",
+        ],
         "on_update": "ury.ury.doctype.ury_production_unit.station_scope.branch_owner_updated",
     },
     "User Permission": {
@@ -813,6 +816,7 @@ fixtures = [
                     "POS Opening Entry-custom_room",
                     "Branch-user",
                     "Branch-company",
+                    "Branch-custom_current_business_date",
                     "Branch-custom_aggregator_settings",
                     "Branch-custom_aggregators",
                     "Branch-custom_make_unpaid",

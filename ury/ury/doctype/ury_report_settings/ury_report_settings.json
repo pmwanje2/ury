@@ -11,6 +11,10 @@
   "branch",
   "extended_hours",
   "hours",
+  "day_close_guardrails_section",
+  "day_close_earliest_time",
+  "day_close_cooldown_minutes",
+  "day_close_override_roles_preset",
   "pricing_section",
   "buying_price_list",
   "daily_p_and_l",
@@ -147,6 +151,33 @@
    "fieldname": "pricing_section",
    "fieldtype": "Section Break",
    "label": "Pricing"
+  },
+  {
+   "fieldname": "day_close_guardrails_section",
+   "fieldtype": "Section Break",
+   "label": "Day-Close Guardrails"
+  },
+  {
+   "default": "22:00",
+   "description": "Branch local time (HH:MM, 18:00 to 23:59) when today's business date enters its normal manual close window.",
+   "fieldname": "day_close_earliest_time",
+   "fieldtype": "Data",
+   "label": "Earliest Manual Close Time"
+  },
+  {
+   "default": "120",
+   "description": "Minimum wait in minutes (30 to 720) after closing the previous business date before today's date can be closed normally.",
+   "fieldname": "day_close_cooldown_minutes",
+   "fieldtype": "Int",
+   "label": "Post-Close Cooldown (Minutes)"
+  },
+  {
+   "default": "Finance & Admin",
+   "description": "Roles authorized to perform a four-factor early-close override. Operational cashier, captain, and sales roles are never permitted.",
+   "fieldname": "day_close_override_roles_preset",
+   "fieldtype": "Select",
+   "label": "Early-Close Override Roles",
+   "options": "Finance & Admin\nAdmin only\nSystem Manager only"
   }
  ],
  "index_web_pages_for_search": 1,

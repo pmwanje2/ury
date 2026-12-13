@@ -8,10 +8,12 @@ import {
   Trash2,
   Save,
   Calculator,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Info,
+  ShieldCheck
 } from 'lucide-react';
 import { Button, Input, Select, SelectItem, Card, Spinner, Switch, showToast, DataTable, type DataTableColumn } from '@ury/ui';
-import { call } from '@ury/core';
+import { call, parseFrappeError } from '@ury/core';
 import { useBranchContext } from '../../context/BranchContext';
 import { __ } from '../../i18n';
 
@@ -110,6 +112,9 @@ interface ReportSettingsData {
   creation?: string;
   extended_hours?: boolean;
   hours?: number;
+  day_close_earliest_time?: string;
+  day_close_cooldown_minutes?: number;
+  day_close_override_roles_preset?: string;
   buying_price_list?: string;
   depreciation?: number;
   electricity_charges?: number;
@@ -132,6 +137,7 @@ export const ReportSettingsPage: React.FC = () => {
     businessHours: true,
     costConfig: true,
     expenses: true,
+    dayCloseGuardrails: true,
   });
 
   const toggleSection = (sectionKey: string) => {
@@ -141,6 +147,12 @@ export const ReportSettingsPage: React.FC = () => {
   // Section 1: Business Hours
   const [extendedHours, setExtendedHours] = useState<boolean>(false);
   const [hoursOffset, setHoursOffset] = useState<number>(4);
+
+  // Section 4: Day-Close Guardrails
+  const [dayCloseEarliestTime, setDayCloseEarliestTime] = useState<string>('22:00');
+  const [dayCloseCooldownMinutes, setDayCloseCooldownMinutes] = useState<number>(120);
+  const [dayCloseOverrideRolesPreset, setDayCloseOverrideRolesPreset] = useState<string>('Finance & Admin');
+  const [effectiveFloorNotice, setEffectiveFloorNotice] = useState<string | null>(null);
 
   // Section 2: Cost Configuration
   const [buyingPriceList, setBuyingPriceList] = useState<string>('Standard Buying');
@@ -186,6 +198,12 @@ export const ReportSettingsPage: React.FC = () => {
         // Populate form from fetched data
         setExtendedHours(settings.extended_hours || false);
         setHoursOffset(settings.hours || 4);
+        setDayCloseEarliestTime(settings.day_close_earliest_time || '22:00');
+        const loadedCooldown = Number(settings.day_close_cooldown_minutes);
+        setDayCloseCooldownMinutes(
+          Number.isFinite(loadedCooldown) && loadedCooldown > 0 ? loadedCooldown : 120,
+        );
+        setDayCloseOverrideRolesPreset(settings.day_close_override_roles_preset || 'Finance & Admin');
         setBuyingPriceList(settings.buying_price_list || 'Standard Buying');
         setDepreciation(settings.depreciation || 5.0);
         setElectricityCharges(settings.electricity_charges || 1200.0);
@@ -239,6 +257,9 @@ export const ReportSettingsPage: React.FC = () => {
         setReportSettingsData(null);
         setExtendedHours(false);
         setHoursOffset(4);
+        setDayCloseEarliestTime('22:00');
+        setDayCloseCooldownMinutes(120);
+        setDayCloseOverrideRolesPreset('Finance & Admin');
         setBuyingPriceList('Standard Buying');
         setDepreciation(5.0);
         setElectricityCharges(1200.0);
@@ -248,6 +269,25 @@ export const ReportSettingsPage: React.FC = () => {
         setEmployeeCosts([]);
         setMonthlyFixedExpenses([]);
         setConsumables([]);
+      }
+
+      try {
+        type ContextEnvelope = {
+          message?: { effective_floor_notice?: string | null; close_window?: { policy_source?: string } };
+          effective_floor_notice?: string | null;
+          close_window?: { policy_source?: string };
+        };
+        const ctxRes = typeof call.get === 'function'
+          ? await call.get<ContextEnvelope>('ury.ury.report_api.day_close.get_close_day_context', { branch: branchToFetch })
+          : await call<ContextEnvelope>('ury.ury.report_api.day_close.get_close_day_context', { branch: branchToFetch });
+        const ctx = ctxRes?.message ?? ctxRes;
+        if (ctx?.close_window?.policy_source === 'company_floor' && ctx?.effective_floor_notice) {
+          setEffectiveFloorNotice(String(ctx.effective_floor_notice));
+        } else {
+          setEffectiveFloorNotice(null);
+        }
+      } catch {
+        setEffectiveFloorNotice(null);
       }
     } catch (err) {
       console.error('Failed to fetch report settings:', err);
@@ -318,6 +358,12 @@ export const ReportSettingsPage: React.FC = () => {
       const original = {
         extended_hours: reportSettingsData.extended_hours ? 1 : 0,
         hours: reportSettingsData.hours || 4,
+        day_close_earliest_time: reportSettingsData.day_close_earliest_time || '22:00',
+        day_close_cooldown_minutes: (() => {
+          const loaded = Number(reportSettingsData.day_close_cooldown_minutes);
+          return Number.isFinite(loaded) && loaded > 0 ? loaded : 120;
+        })(),
+        day_close_override_roles_preset: reportSettingsData.day_close_override_roles_preset || 'Finance & Admin',
         buying_price_list: reportSettingsData.buying_price_list || 'Standard Buying',
         depreciation: parseFloat(reportSettingsData.depreciation as any) || 0,
         electricity_charges: parseFloat(reportSettingsData.electricity_charges as any) || 0,
@@ -351,6 +397,9 @@ export const ReportSettingsPage: React.FC = () => {
       const current = {
         extended_hours: extendedHours ? 1 : 0,
         hours: hoursOffset,
+        day_close_earliest_time: dayCloseEarliestTime,
+        day_close_cooldown_minutes: Number(dayCloseCooldownMinutes),
+        day_close_override_roles_preset: dayCloseOverrideRolesPreset,
         buying_price_list: buyingPriceList,
         depreciation: parseFloat(depreciation as any) || 0,
         electricity_charges: parseFloat(electricityCharges as any) || 0,
@@ -400,6 +449,9 @@ export const ReportSettingsPage: React.FC = () => {
         branch: branchToFetch,
         extended_hours: extendedHours,
         hours: hoursOffset,
+        day_close_earliest_time: dayCloseEarliestTime,
+        day_close_cooldown_minutes: Number(dayCloseCooldownMinutes),
+        day_close_override_roles_preset: dayCloseOverrideRolesPreset,
         buying_price_list: buyingPriceList,
         depreciation: depreciation,
         electricity_charges: electricityCharges,
@@ -444,7 +496,7 @@ export const ReportSettingsPage: React.FC = () => {
       showToast.success(__('Report settings saved successfully'));
       await fetchReportSettings();
     } catch (err: any) {
-      showToast.error(err.message || __('Failed to save report settings'));
+      showToast.error(parseFrappeError(err, err?.message || __('Failed to save report settings')));
     } finally {
       setSaving(false);
     }
@@ -876,6 +928,104 @@ export const ReportSettingsPage: React.FC = () => {
                   />
                 </div>
 
+              </div>
+            )}
+          </Card>
+
+          {/* Accordion 4: Day-Close Guardrails */}
+          <Card padding="none" className="rounded-xl overflow-hidden shadow-xs" data-testid="day-close-guardrails-section">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => toggleSection('dayCloseGuardrails')}
+              className="h-auto w-full rounded-none px-6 py-4 bg-card flex items-center justify-between border-b border-border hover:bg-card/80 transition-colors text-start"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-foreground">{__('4. Day-Close Guardrails')}</h2>
+                  <p className="text-xs text-muted-foreground">
+                    {__('Earliest manual close cutoff, post-close cooldown, and authorized early-close override roles.')}
+                  </p>
+                </div>
+              </div>
+              {openSections.dayCloseGuardrails ? (
+                <ChevronUp className="w-5 h-5 text-muted-foreground" />
+              ) : (
+                <ChevronDown className="w-5 h-5 text-muted-foreground" />
+              )}
+            </Button>
+
+            {openSections.dayCloseGuardrails && (
+              <div className="p-6 space-y-6 bg-card">
+                {effectiveFloorNotice && (
+                  <div
+                    role="status"
+                    data-testid="day-close-floor-notice"
+                    className="flex items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-sm text-sky-900"
+                  >
+                    <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <p className="min-w-0 flex-1">{effectiveFloorNotice}</p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  <div>
+                    <label htmlFor="day-close-earliest-time" className="block text-sm font-medium text-foreground mb-1.5">
+                      {__('Earliest Manual Close Time')}
+                    </label>
+                    <Input
+                      id="day-close-earliest-time"
+                      data-testid="day-close-earliest-time"
+                      type="text"
+                      value={dayCloseEarliestTime}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDayCloseEarliestTime(e.target.value)}
+                      placeholder="22:00"
+                    />
+                    <span className="text-xs text-muted-foreground mt-1 block">
+                      {__('Branch local time (18:00 to 23:59) when today enters its normal close window.')}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label htmlFor="day-close-cooldown-minutes" className="block text-sm font-medium text-foreground mb-1.5">
+                      {__('Post-Close Cooldown (minutes)')}
+                    </label>
+                    <Input
+                      id="day-close-cooldown-minutes"
+                      data-testid="day-close-cooldown-minutes"
+                      type="number"
+                      min={30}
+                      max={720}
+                      value={dayCloseCooldownMinutes}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDayCloseCooldownMinutes(Number(e.target.value))}
+                    />
+                    <span className="text-xs text-muted-foreground mt-1 block">
+                      {__('Minimum wait (30 to 720 minutes) after closing the previous business date.')}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label htmlFor="day-close-override-roles" className="block text-sm font-medium text-foreground mb-1.5">
+                      {__('Roles Allowed for Early-Close Override')}
+                    </label>
+                    <Select
+                      id="day-close-override-roles"
+                      data-testid="day-close-override-roles"
+                      value={dayCloseOverrideRolesPreset}
+                      onValueChange={(val: string) => setDayCloseOverrideRolesPreset(val)}
+                    >
+                      <SelectItem value="Finance & Admin">{__('Finance & Admin')}</SelectItem>
+                      <SelectItem value="Admin only">{__('Admin only')}</SelectItem>
+                      <SelectItem value="System Manager only">{__('System Manager only')}</SelectItem>
+                    </Select>
+                    <span className="text-xs text-muted-foreground mt-1 block">
+                      {__('Cashiers, captains, and sales users can never override an early close.')}
+                    </span>
+                  </div>
+                </div>
               </div>
             )}
           </Card>

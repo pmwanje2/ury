@@ -28,7 +28,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
     // MenuItemCard and the other shared components are also rendered by serve.
     'npm --prefix ../packages/ui test --offline -- --maxWorkers=1',
     'npm --prefix ../serve test --offline -- --maxWorkers=1',
-    'npm --prefix ../frontend test --offline -- src/pages/Dashboard/PrinterConfigPage.test.tsx src/pages/Pos/lib/print.test.ts --maxWorkers=1',
+    'npm --prefix ../frontend test --offline -- src/pages/Dashboard/PrinterConfigPage.test.tsx src/pages/Pos/lib/print.test.ts src/pages/Dashboard/DayClosePage.test.tsx --maxWorkers=1',
     // The print-format tests render with the Jinja2 and MarkupSafe that Frappe v16 pins.
     `python3 -m pip install --user --break-system-packages --no-deps --only-binary=:all: --require-hashes -r ../${PRINT_JINJA}`,
     [
@@ -89,6 +89,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.ury.hooks.test_ury_pos_opening_entry',
       'ury.ury_pos.test_checklist_period',
       'ury.ury_pos.test_pricing_privileged_actions',
+      'ury.ury.report_api.test_day_close_guard',
     ].map(module => `PYTHONPATH=.. python3 -m unittest ${module}`).join('\n') + '\n',
   ]);
 });
