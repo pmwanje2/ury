@@ -205,6 +205,12 @@ class ReopenHarness:
                 company="Hotel Co",
                 currency="UGX",
                 branch="Branch A",
+                customer="Walk-in",
+                disabled=0,
+                allow_partial_payment=0,
+                applicable_for_users=[],
+                role_allowed_for_billing=[],
+                custom_order_type_customers=[],
                 warehouse="Kitchen - HC",
                 cost_center="Restaurant - HC",
                 selling_price_list="Standard Selling",
@@ -240,6 +246,15 @@ class ReopenHarness:
         self.folio_doctype_exists = True
         self.folio_write_allowed = True
         self.folio_doc_write_denied = set()
+        self.customers = {}
+        self.customer_credit_limits = {}
+        self.customer_gl_outstanding = {}
+        self.customer_blocked = set()
+        self.customer_overdue = {}
+        self.customer_read_denied = set()
+        self.accounts_settings = {"enable_overdue_billing_threshold": 0}
+        self.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+        self.locked_customers = []
         self.op_log = []
         self.on_insert_invoice = None
         self.tables = {
@@ -279,6 +294,7 @@ class ReopenHarness:
             ("POS Invoice", "custom_charged_tip"),
             ("POS Invoice", "custom_tip_server"),
             ("POS Invoice", "custom_business_date"),
+            ("POS Invoice", "restaurant"),
             ("POS Opening Entry", "custom_business_date"),
             ("POS Opening Entry", "custom_business_date_rolled_from"),
             ("POS Profile", "custom_business_day_start"),
@@ -334,6 +350,10 @@ class ReopenHarness:
         waiter="cashier@example.test",
         cashier="cashier@example.test",
         owner="cashier@example.test",
+        customer="Walk-in",
+        customer_name=None,
+        currency="UGX",
+        conversion_rate=None,
         payments=None,
         tip_amount=0.0,
         efris_irn=None,
@@ -342,8 +362,11 @@ class ReopenHarness:
         status="Paid",
         docstatus=1,
         grand_total=None,
+        outstanding_amount=None,
         room_number=None,
         custom_room_charge_stay=None,
+        naming_series=None,
+        restaurant=None,
     ):
         if grand_total is not None:
             grand = float(grand_total)
@@ -356,16 +379,19 @@ class ReopenHarness:
                 Doc(name="ROW-2", item_code="BEER", item_name="Beer", qty=1.0, rate=15000.0, amount=15000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0),
             ]
             grand = 50000.0
-        pay_docs = [Doc(p) for p in (payments or [{"mode_of_payment": "Cash", "amount": grand + float(tip_amount)}])]
+        raw_payments = payments if payments is not None else [{"mode_of_payment": "Cash", "amount": grand + float(tip_amount)}]
+        pay_docs = [Doc(p) for p in raw_payments]
+        paid = sum(float(p.amount) for p in pay_docs)
+        eff_outstanding = float(outstanding_amount) if outstanding_amount is not None else max(0.0, grand - paid)
         inv = Doc(
             doctype="POS Invoice",
             name=name,
             company="Hotel Co",
-            currency="UGX",
+            currency=currency,
             pos_profile="Till A",
             branch=branch,
-            customer="Walk-in",
-            customer_name="Walk-in",
+            customer=customer,
+            customer_name=customer_name or customer,
             order_type="Dine In",
             selling_price_list="Standard Selling",
             posting_date=posting_date,
@@ -390,19 +416,25 @@ class ReopenHarness:
             grand_total=grand,
             rounded_total=grand,
             tip_amount=float(tip_amount),
-            paid_amount=sum(float(p.amount) for p in pay_docs),
+            paid_amount=paid,
             change_amount=0.0,
-            outstanding_amount=0.0,
+            outstanding_amount=eff_outstanding,
             items=items,
             taxes=[],
             payments=pay_docs,
         )
+        if conversion_rate is not None:
+            inv.conversion_rate = float(conversion_rate)
         if custom_business_date is not None:
             inv.custom_business_date = custom_business_date
         if room_number is not None:
             inv.room_number = room_number
         if custom_room_charge_stay is not None:
             inv.custom_room_charge_stay = custom_room_charge_stay
+        if naming_series is not None:
+            inv.naming_series = naming_series
+        if restaurant is not None:
+            inv.restaurant = restaurant
         inv.add_comment = lambda ctype, text: self.comments.append({"invoice": inv.name, "type": ctype, "text": text})
         self.invoices[name] = inv
         return inv
@@ -430,9 +462,13 @@ class ReopenHarness:
                     return False
                 if doc is not None and str(doc) in h.folio_doc_write_denied:
                     return False
+            if dt == "Customer" and perm == "read":
+                if "*" in h.customer_read_denied or (doc is not None and str(doc) in h.customer_read_denied):
+                    return False
             return True
 
         fw.has_permission = _has_permission
+        fw.get_installed_apps = lambda: []
 
         def _get_attr(method_path):
             if method_path in h.room_verifiers:
@@ -444,6 +480,11 @@ class ReopenHarness:
         def _get_meta(dt):
             m = MagicMock()
             m.has_field = lambda fn: (dt, fn) in h.custom_fields_present
+            m.get_field = lambda fn: (
+                SimpleNamespace(options=h.naming_series_options)
+                if (dt == "POS Invoice" and fn == "naming_series" and h.naming_series_options is not None)
+                else None
+            )
             return m
 
         fw.get_meta = _get_meta
@@ -537,6 +578,19 @@ class ReopenHarness:
             if dt == "URY Table" and isinstance(filters, str):
                 t = h.tables.get(filters)
                 return t.get(fieldname) if t and isinstance(fieldname, str) else None
+            if dt == "Customer" and isinstance(filters, str):
+                cust = h.customers.get(filters)
+                if not cust:
+                    return None
+                if isinstance(fieldname, list):
+                    return {f: cust.get(f) for f in fieldname} if as_dict else tuple(cust.get(f) for f in fieldname)
+                return cust.get(fieldname) if isinstance(fieldname, str) else cust
+            if dt == "Customer Credit Limit" and isinstance(filters, dict):
+                key = (filters.get("parenttype"), filters.get("parent"), filters.get("company"))
+                val = h.customer_credit_limits.get(key, 0.0)
+                if filters.get("credit_limit") == [">", 0] and float(val or 0) <= 0:
+                    return None
+                return val
             if dt == "E Invoice":
                 return None
             return None
@@ -590,6 +644,33 @@ class ReopenHarness:
         def _sql(query, params=None, as_dict=False):
             q = " ".join(str(query).lower().split())
             orig_name = params[0] if isinstance(params, (list, tuple)) else params
+            if "from `tabcustomer`" in q and "for update" in q:
+                cust_name = orig_name
+                h.locked_customers.append(cust_name)
+                cust = h.customers.get(cust_name)
+                if cust is not None:
+                    return [(cust.name, int(cust.get("disabled") or 0))]
+                return []
+            if "from `tabpos invoice`" in q and "outstanding_amount" in q and "is_return = 1" in q:
+                cust_name, comp_name, exclude_name = params
+                total = 0.0
+                for inv in h.invoices.values():
+                    if (
+                        inv.get("customer") == cust_name
+                        and inv.get("company") == comp_name
+                        and int(inv.get("docstatus") or 0) == 1
+                        and not (inv.get("consolidated_invoice") or "")
+                        and inv.get("status") != "Consolidated"
+                        and inv.get("name") != exclude_name
+                    ):
+                        conv = float(inv.get("conversion_rate") or 1.0)
+                        if int(inv.get("is_return") or 0) == 1:
+                            gt = float(inv.get("rounded_total") or inv.get("grand_total") or 0.0)
+                            pa = float(inv.get("paid_amount") or 0.0)
+                            total += min(0.0, gt - pa) * conv
+                        else:
+                            total += float(inv.get("outstanding_amount") or 0.0) * conv
+                return [(total,)]
             if "from `tabpos invoice`" in q and "return_against" in q:
                 matches = [
                     inv for inv in h.invoices.values()
@@ -629,6 +710,7 @@ class ReopenHarness:
                 d.grand_total = d.net_total + excl
                 d.rounded_total = d.grand_total
                 d.paid_amount = sum(float(p.amount) for p in d.payments)
+                d.outstanding_amount = max(0.0, d.grand_total - d.paid_amount) if kind != "rev" else 0.0
                 d.add_comment = lambda ctype, text: h.comments.append({"invoice": d.name, "type": ctype, "text": text})
                 h.invoices[d.name] = d
                 h.op_log.append(("insert", kind, d.name))
@@ -637,7 +719,12 @@ class ReopenHarness:
             def _submit():
                 kind = "rev" if int(d.get("is_return") or 0) == 1 else "rep"
                 d.docstatus = 1
-                d.status = "Return" if kind == "rev" else "Paid"
+                if kind == "rev":
+                    d.status = "Return"
+                elif d.paid_amount <= 0 and d.grand_total > 0:
+                    d.status = "Unpaid"
+                else:
+                    d.status = "Paid"
                 h.op_log.append(("submit", kind, d.name))
                 return d
 
@@ -666,6 +753,7 @@ class ReopenHarness:
             exists=_exists,
             table_exists=_table_exists,
             get_value=_get_value,
+            get_single_value=lambda dt, fn: h.accounts_settings.get(fn) if dt == "Accounts Settings" else None,
             set_value=_set_value,
             sql=_sql,
         )
@@ -694,7 +782,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.clock = SimpleNamespace(now=datetime(2026, 11, 24, 14, 0, 0))
         utils = ModuleType("frappe.utils")
         utils.cint = lambda v: int(v or 0)
-        utils.flt = lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)
+        utils.flt = lambda v, p=None, rounding_method=None: round(float(v or 0), p) if p is not None else float(v or 0)
         utils.now_datetime = lambda: self.clock.now
         utils.nowdate = lambda: self.clock.now.strftime("%Y-%m-%d")
         utils.nowtime = lambda: self.clock.now.strftime("%H:%M:%S")
@@ -736,15 +824,37 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         pos_api = ModuleType("ury.ury_pos.api")
         pos_api.getBranch = lambda: self.h.user_branch.get(self.h.frappe.session.user, "Branch A")
 
+        frappe_db_mod = ModuleType("frappe.database.database")
+        frappe_db_mod.Database = type("Database", (), {})
+        erpnext_cust_mod = ModuleType("erpnext.selling.doctype.customer.customer")
+        erpnext_cust_mod.is_customer_blocked = lambda cust: cust in self.h.customer_blocked
+        erpnext_cust_mod.get_customer_outstanding = (
+            lambda cust, comp, ignore_outstanding_sales_order=True: float(self.h.customer_gl_outstanding.get((cust, comp), 0.0))
+        )
+        erpnext_cust_mod.get_customer_overdue_amount = (
+            lambda cust, comp: float(self.h.customer_overdue.get((cust, comp), (0.0, 0.0))[0])
+        )
+        erpnext_cust_mod.get_overdue_billing_threshold = (
+            lambda cust, comp: float(self.h.customer_overdue.get((cust, comp), (0.0, 0.0))[1])
+        )
+
         self.enterContext(patch.dict(sys.modules, {
             "frappe": self.h.frappe,
             "frappe.utils": utils,
+            "frappe.database": ModuleType("frappe.database"),
+            "frappe.database.database": frappe_db_mod,
+            "erpnext": ModuleType("erpnext"),
+            "erpnext.selling": ModuleType("erpnext.selling"),
+            "erpnext.selling.doctype": ModuleType("erpnext.selling.doctype"),
+            "erpnext.selling.doctype.customer": ModuleType("erpnext.selling.doctype.customer"),
+            "erpnext.selling.doctype.customer.customer": erpnext_cust_mod,
             "ury.ury_pos.override": self.h.override,
             "ury.ury_pos.api": pos_api,
         }))
         for mod_name in (
             "ury.brand",
             "ury.ury_pos.business_date",
+            "ury.ury_pos.credit",
             "ury.ury_pos.fx",
             "ury.ury_pos.room_charge",
             "ury.ury_pos.package_allowance",
@@ -2207,6 +2317,576 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
             "The guest has checked out. Return the check to the folio and settle it on another tender.",
             "Tips on Room Charge checks are changed in Adjust tender / tip, so the guest folio and the ledger stay in step.",
             "This check is already consolidated. Finance corrects tips after consolidation in ERP.",
+        ]
+        translations_dir = Path(__file__).resolve().parents[1] / "translations"
+        for lang in ("en", "ar", "es", "fr"):
+            with (translations_dir / f"{lang}.csv").open(encoding="utf-8", newline="") as fh:
+                rows = {row[0]: row[1] for row in csv.reader(fh) if len(row) >= 2}
+            for src in sources:
+                self.assertIn(src, rows, f"missing translation in {lang}.csv: {src}")
+                self.assertTrue(rows[src].strip(), f"empty translation in {lang}.csv: {src}")
+                if lang != "en":
+                    self.assertNotEqual(rows[src].strip(), src, f"untranslated in {lang}.csv: {src}")
+
+    # ------------------------------------------------------------------
+    # Tankhill Inn Incident Permanent Fixes:
+    # 1. Preserve naming_series & restaurant on rev / rep / reopened
+    # 2. Direct Cash <-> On Account in adjust_closed_check + get_returnable_check
+    # 3. Post-midnight business_date edge case & custom_business_date stamping
+    # ------------------------------------------------------------------
+
+    def _configure_credit_customer(
+        self,
+        name="Acme Corp",
+        *,
+        limit=100000.0,
+        gl_balance=0.0,
+        disabled=0,
+        is_frozen=0,
+        blocked=False,
+        overdue=None,
+    ):
+        self.h.profiles["Till A"].allow_partial_payment = 1
+        self.h.profiles["Till A"].customer = "Walk-in"
+        self.h.customers[name] = Doc(
+            name=name,
+            customer_name=name,
+            disabled=disabled,
+            is_frozen=is_frozen,
+            customer_group="Corporate",
+        )
+        if limit is not None:
+            self.h.customer_credit_limits[("Customer", name, "Hotel Co")] = float(limit)
+        self.h.customer_gl_outstanding[(name, "Hotel Co")] = float(gl_balance)
+        if blocked:
+            self.h.customer_blocked.add(name)
+        else:
+            self.h.customer_blocked.discard(name)
+        if overdue is not None:
+            self.h.custom_fields_present.add(("Accounts Settings", "enable_overdue_billing_threshold"))
+            self.h.accounts_settings["enable_overdue_billing_threshold"] = 1
+            self.h.customer_overdue[(name, "Hotel Co")] = overdue
+        else:
+            self.h.accounts_settings["enable_overdue_billing_threshold"] = 0
+            self.h.customer_overdue.pop((name, "Hotel Co"), None)
+
+    def test_preserve_naming_series_and_restaurant_on_reversal_replacement_and_reopen(self):
+        """Defect 1: Tankhill Inn naming_series ('THI') and restaurant ('Tankhill Inn') stay preserved on rev/rep/reopened."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+
+        inv_reopen = self.h.add_closed_check(
+            "THI00265",
+            naming_series="THI",
+            restaurant="Tankhill Inn",
+            table="T1",
+            waiter="cashier@example.test",
+        )
+        res_reopen = self.mod.reopen_closed_check(inv_reopen.name, reason="REOPEN-SPLIT")
+        rev_reopen = self.h.invoices[res_reopen["reversal_return"]]
+        reopened = self.h.invoices[res_reopen["reopened_invoice"]]
+
+        self.assertEqual(rev_reopen.get("naming_series"), "THI")
+        self.assertEqual(rev_reopen.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(reopened.get("naming_series"), "THI")
+        self.assertEqual(reopened.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(reopened.branch, "Branch A")
+        self.assertEqual(reopened.pos_profile, "Till A")
+        self.assertEqual(reopened.restaurant_table, "T1")
+        self.assertEqual(reopened.waiter, "cashier@example.test")
+
+        # Reset T1 so adjust check tests preservation cleanly
+        self.h.tables["T1"].occupied = 0
+        inv_adjust = self.h.add_closed_check(
+            "THI00266",
+            naming_series="THI",
+            restaurant="Tankhill Inn",
+            table="T1",
+            waiter="cashier@example.test",
+        )
+        res_adjust = self.mod.adjust_closed_check(
+            inv_adjust.name,
+            [{"mode_of_payment": "Card", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev_adj = self.h.invoices[res_adjust["reversal_return"]]
+        rep_adj = self.h.invoices[res_adjust["replacement_invoice"]]
+
+        self.assertEqual(rev_adj.get("naming_series"), "THI")
+        self.assertEqual(rev_adj.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(rep_adj.get("naming_series"), "THI")
+        self.assertEqual(rep_adj.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(rep_adj.branch, "Branch A")
+        self.assertEqual(rep_adj.pos_profile, "Till A")
+        self.assertEqual(rep_adj.restaurant_table, "T1")
+        self.assertEqual(rep_adj.waiter, "cashier@example.test")
+
+    def test_invalid_naming_series_not_copied_and_missing_restaurant_field_safe(self):
+        """Defect 1 safety: retired/invalid naming_series is not copied; missing restaurant field on POS Invoice is skipped."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+        self.h.custom_fields_present.discard(("POS Invoice", "restaurant"))
+
+        inv = self.h.add_closed_check(
+            "LEGACY-001",
+            naming_series="RETIRED-OLD-",
+            restaurant="Tankhill Inn",
+        )
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Card", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev = self.h.invoices[res["reversal_return"]]
+        rep = self.h.invoices[res["replacement_invoice"]]
+        self.assertIsNone(rev.get("naming_series"))
+        self.assertIsNone(rep.get("naming_series"))
+        self.assertIsNone(rev.get("restaurant"))
+        self.assertIsNone(rep.get("restaurant"))
+
+    def test_adjust_cash_to_on_account_enforces_all_credit_gates_before_reversal(self):
+        """Defect 2: every On Account credit gate refuses BEFORE any reversal or write (zero orphan returns)."""
+        self.h.frappe.session.user = "manager2@example.test"
+
+        # (a) allow_partial_payment disabled on till -> PermissionError, zero writes
+        self.h.profiles["Till A"].allow_partial_payment = 0
+        self._configure_credit_customer("Acme Corp", limit=100000.0)
+        self.h.profiles["Till A"].allow_partial_payment = 0
+        inv_a = self.h.add_closed_check("POS-OA-GATE-A", customer="Acme Corp")
+        self.h.op_log.clear()
+        with self.assertRaises(self.h.frappe.PermissionError):
+            self.mod.adjust_closed_check(inv_a.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (b) Walk-in / default customer -> CREDIT-001, zero writes
+        self.h.profiles["Till A"].allow_partial_payment = 1
+        inv_b = self.h.add_closed_check("POS-OA-GATE-B", customer="Walk-in")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "CREDIT-001"):
+            self.mod.adjust_closed_check(inv_b.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (c) Missing Customer read permission -> PermissionError, zero writes
+        inv_c = self.h.add_closed_check("POS-OA-GATE-C", customer="Acme Corp")
+        self.h.customer_read_denied.add("Acme Corp")
+        with self.assertRaises(self.h.frappe.PermissionError):
+            self.mod.adjust_closed_check(inv_c.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.h.customer_read_denied.clear()
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (d) Inactive customer (disabled=1) -> CREDIT-002 AND acquires Customer FOR UPDATE lock, zero writes
+        self._configure_credit_customer("Disabled Corp", limit=100000.0, disabled=1)
+        inv_d = self.h.add_closed_check("POS-OA-GATE-D", customer="Disabled Corp")
+        self.h.locked_customers.clear()
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "CREDIT-002"):
+            self.mod.adjust_closed_check(inv_d.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.assertIn("Disabled Corp", self.h.locked_customers)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (e) Credit hold (frozen / blocked) -> CREDIT-005, zero writes
+        self._configure_credit_customer("Hold Corp", limit=100000.0, is_frozen=1)
+        inv_e = self.h.add_closed_check("POS-OA-GATE-E", customer="Hold Corp")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "CREDIT-005"):
+            self.mod.adjust_closed_check(inv_e.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (f) Overdue limit exceeded -> CREDIT-006, zero writes
+        self._configure_credit_customer("Overdue Corp", limit=100000.0, overdue=(50000.0, 10000.0))
+        inv_f = self.h.add_closed_check("POS-OA-GATE-F", customer="Overdue Corp")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "CREDIT-006"):
+            self.mod.adjust_closed_check(inv_f.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (g) Zero credit limit -> CREDIT-003, zero writes
+        self._configure_credit_customer("Zero Limit Corp", limit=0.0)
+        inv_g = self.h.add_closed_check("POS-OA-GATE-G", customer="Zero Limit Corp")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "CREDIT-003"):
+            self.mod.adjust_closed_check(inv_g.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (h) Mixing on_account=1 with positive tender fails closed with POS-ADJUST-USE-REOPEN, zero writes
+        self._configure_credit_customer("Acme Corp", limit=100000.0)
+        inv_h = self.h.add_closed_check("POS-OA-GATE-H", customer="Acme Corp")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-ADJUST-USE-REOPEN"):
+            self.mod.adjust_closed_check(
+                inv_h.name,
+                [{"mode_of_payment": "Cash", "amount": 10000.0}],
+                reason="REOPEN-TENDER",
+                on_account=1,
+            )
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # (i) Empty payments WITHOUT on_account=1 still fails closed with POS-ADJUST-TOTAL-MISMATCH
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-ADJUST-TOTAL-MISMATCH"):
+            self.mod.adjust_closed_check(inv_h.name, [], reason="REOPEN-TENDER", on_account=0)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+    def test_adjust_cash_to_on_account_within_limit_and_claim_replay_protection(self):
+        """Defect 2: Cash -> On Account succeeds within credit limit, sets Unpaid + verified flags, and binds claim."""
+        self.h.frappe.session.user = "cashier@example.test"
+        self._configure_credit_customer("Acme Corp", limit=100000.0, gl_balance=20000.0)
+        inv = self.h.add_closed_check("POS-OA-OK-1", customer="Acme Corp", naming_series="THI", restaurant="Tankhill Inn")
+
+        # Token signed for Cash CANNOT be replayed for On Account!
+        cash_claim = {
+            "original_invoice": inv.name,
+            "payments": [{"amount": 50000.0, "mode_of_payment": "Cash"}],
+            "tip_amount": 0.0,
+            "credit_and_rebill": 0,
+            "reason": "REOPEN-TENDER",
+            "note": "",
+        }
+        cash_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, cash_claim
+        )
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-AUTH-CHANGED"):
+            self.mod.adjust_closed_check(inv.name, [], reason="REOPEN-TENDER", on_account=1, approval_token=cash_tok)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # Token signed for On Account succeeds and CANNOT be replayed for Cash
+        oa_claim = {
+            "original_invoice": inv.name,
+            "payments": [],
+            "tip_amount": 0.0,
+            "credit_and_rebill": 0,
+            "reason": "REOPEN-TENDER",
+            "note": "",
+            "on_account": 1,
+            "customer": "Acme Corp",
+        }
+        oa_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, oa_claim
+        )
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-AUTH-CHANGED"):
+            self.mod.adjust_closed_check(
+                inv.name,
+                [{"mode_of_payment": "Cash", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+                approval_token=oa_tok,
+            )
+
+        res = self.mod.adjust_closed_check(inv.name, [], reason="REOPEN-TENDER", on_account=1, approval_token=oa_tok)
+        rev = self.h.invoices[res["reversal_return"]]
+        rep = self.h.invoices[res["replacement_invoice"]]
+
+        self.assertEqual([(p.mode_of_payment, float(p.amount)) for p in rev.payments], [("Cash", -50000.0)])
+        self.assertEqual(rep.paid_amount, 0.0)
+        self.assertEqual(rep.outstanding_amount, 50000.0)
+        self.assertEqual(rep.status, "Unpaid")
+        # Keeps 1 zero-amount native payment row pre-submit so ERPNext validate_mode_of_payment() passes
+        self.assertEqual(len(rep.payments), 1)
+        self.assertEqual(float(rep.payments[0].amount), 0.0)
+        self.assertTrue(getattr(rep.flags, "pos_verified_on_account_checked", False))
+        self.assertEqual(rep.get("naming_series"), "THI")
+        self.assertEqual(rep.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(res["after"]["payments"], [])
+        self.assertTrue(res["after"]["on_account"])
+        self.assertEqual(res["after"]["status"], "Unpaid")
+        self.assertIn("Acme Corp", self.h.locked_customers)
+
+    def test_adjust_cash_to_on_account_over_limit_requires_pin_without_burning_adjust_token(self):
+        """Defect 2: over-limit Cash -> On Account requires consumed on_account_over_limit PIN bound to orig.name."""
+        self.h.frappe.session.user = "cashier@example.test"
+        self._configure_credit_customer("Acme Corp", limit=60000.0, gl_balance=30000.0)
+        inv = self.h.add_closed_check("POS-OA-OVER-1", customer="Acme Corp")
+
+        oa_claim = {
+            "original_invoice": inv.name,
+            "payments": [],
+            "tip_amount": 0.0,
+            "credit_and_rebill": 0,
+            "reason": "REOPEN-TENDER",
+            "note": "",
+            "on_account": 1,
+            "customer": "Acme Corp",
+        }
+        adj_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, oa_claim
+        )
+
+        # 1) Missing on_account_approval -> CREDIT-004 + POS-AUTH-REQUIRED BEFORE burning adj_tok or writing
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, r"CREDIT-004.*POS-AUTH-REQUIRED"):
+            self.mod.adjust_closed_check(inv.name, [], reason="REOPEN-TENDER", on_account=1, approval_token=adj_tok)
+        self.assertEqual(self._inserted_returns(), [])
+        self.assertEqual(self.h.op_log, [])
+
+        # 2) Valid on_account_over_limit token bound to orig.name succeeds using the SAME unburned adj_tok!
+        credit_claim = {
+            "customer": "Acme Corp",
+            "company": "Hotel Co",
+            "proposed": 50000.0,
+            "projected": 80000.0,
+            "limit": 60000.0,
+            "currency": "UGX",
+            "reason": "VIP corporate banquet",
+        }
+        credit_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "on_account_over_limit", inv.name, credit_claim
+        )
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [],
+            reason="REOPEN-TENDER",
+            on_account=1,
+            approval_token=adj_tok,
+            on_account_approval=credit_tok,
+            on_account_reason="VIP corporate banquet",
+        )
+        rep = self.h.invoices[res["replacement_invoice"]]
+        self.assertEqual(rep.status, "Unpaid")
+        self.assertEqual(rep.custom_override_approver, "manager@example.test")
+        self.assertEqual(rep.custom_override_reason, "VIP corporate banquet")
+        self.assertTrue(getattr(rep.flags, "pos_verified_on_account_checked", False))
+        self.assertEqual(
+            getattr(rep.flags, "pos_verified_on_account_override", None),
+            ("Acme Corp", 50000.0, 60000.0, 80000.0),
+        )
+
+    def test_adjust_from_on_account_to_cash_reopen_and_on_account_no_double_count(self):
+        """Defect 2: Unpaid On Account -> Cash & Reopen handle empty payments cleanly; On Account -> On Account avoids double-counting."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self._configure_credit_customer("Acme Corp", limit=50000.0, gl_balance=0.0)
+
+        # Case 1: Unpaid On Account -> Cash
+        unpaid_inv = self.h.add_closed_check(
+            "POS-OA-TO-CASH",
+            customer="Acme Corp",
+            payments=[],
+            status="Unpaid",
+            outstanding_amount=50000.0,
+        )
+        res_cash = self.mod.adjust_closed_check(
+            unpaid_inv.name,
+            [{"mode_of_payment": "Cash", "amount": 50000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev_cash = self.h.invoices[res_cash["reversal_return"]]
+        rep_cash = self.h.invoices[res_cash["replacement_invoice"]]
+        # Reversal keeps 1 zero-amount payment row for validate_mode_of_payment() with ZERO negative cash payout
+        self.assertEqual(len(rev_cash.payments), 1)
+        self.assertEqual(float(rev_cash.payments[0].amount), 0.0)
+        self.assertEqual(rev_cash.paid_amount, 0.0)
+        self.assertEqual([(p.mode_of_payment, float(p.amount)) for p in rep_cash.payments], [("Cash", 50000.0)])
+        self.assertEqual(rep_cash.status, "Paid")
+        self.assertEqual(res_cash["before"]["payments"], [])
+        self.assertEqual(res_cash["before"]["status"], "Unpaid")
+
+        # Case 2: Reopen an Unpaid On Account check -> reversal has 1 zero-amount row, zero negative cash
+        unpaid_reopen = self.h.add_closed_check(
+            "POS-OA-REOPEN",
+            customer="Acme Corp",
+            payments=[],
+            status="Unpaid",
+            outstanding_amount=50000.0,
+        )
+        res_reopen = self.mod.reopen_closed_check(unpaid_reopen.name, reason="REOPEN-SPLIT")
+        rev_reopen = self.h.invoices[res_reopen["reversal_return"]]
+        self.assertEqual(len(rev_reopen.payments), 1)
+        self.assertEqual(float(rev_reopen.payments[0].amount), 0.0)
+        self.assertEqual(rev_reopen.paid_amount, 0.0)
+
+        # Case 3: Unpaid On Account (50k) with limit exactly 50k -> On Account adjust must NOT double-count (50k + 50k = 100k)!
+        unpaid_same = self.h.add_closed_check(
+            "POS-OA-SAME-LIMIT",
+            customer="Acme Corp",
+            payments=[],
+            status="Unpaid",
+            outstanding_amount=50000.0,
+        )
+        res_same = self.mod.adjust_closed_check(unpaid_same.name, [], reason="REOPEN-TENDER", on_account=1)
+        self.assertEqual(self.h.invoices[res_same["replacement_invoice"]].status, "Unpaid")
+
+        # Case 4: Unpaid On Account (50k) with limit 50k + tip 2000 -> projected 52k > 50k -> refuses CREDIT-004!
+        unpaid_tip = self.h.add_closed_check(
+            "POS-OA-TIP-OVER",
+            customer="Acme Corp",
+            payments=[],
+            status="Unpaid",
+            outstanding_amount=50000.0,
+        )
+        # Clear prior replacement's outstanding so only unpaid_tip (50k) exists in AR
+        self.h.invoices[res_same["replacement_invoice"]].outstanding_amount = 0.0
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, r"CREDIT-004.*POS-AUTH-REQUIRED"):
+            self.mod.adjust_closed_check(unpaid_tip.name, [], reason="REOPEN-TENDER", tip_amount=2000.0, on_account=1)
+
+    def test_get_returnable_check_exposes_on_account_metadata(self):
+        """Defect 2: get_returnable_check exposes is_on_account and on_account credit metadata."""
+        self.h.frappe.session.user = "manager2@example.test"
+
+        # 1) allow_partial_payment=0 -> on_account is None
+        self.h.profiles["Till A"].allow_partial_payment = 0
+        inv_disabled = self.h.add_closed_check("POS-RET-OA-OFF")
+        info_off = self.mod.get_returnable_check(inv_disabled.name)
+        self.assertIsNone(info_off["on_account"])
+        self.assertFalse(info_off["is_on_account"])
+
+        # 2) allow_partial_payment=1 + named eligible customer
+        self._configure_credit_customer("Acme Corp", limit=100000.0, gl_balance=25000.0)
+        inv_named = self.h.add_closed_check("POS-RET-OA-NAMED", customer="Acme Corp")
+        info_named = self.mod.get_returnable_check(inv_named.name)
+        self.assertFalse(info_named["is_on_account"])
+        self.assertTrue(info_named["on_account"]["enabled"])
+        self.assertTrue(info_named["on_account"]["selectable"])
+        self.assertTrue(info_named["on_account"]["eligible"])
+        self.assertEqual(info_named["on_account"]["limit"], 100000.0)
+        self.assertEqual(info_named["on_account"]["balance"], 25000.0)
+        self.assertEqual(info_named["on_account"]["available"], 75000.0)
+        self.assertEqual(info_named["on_account"]["currency"], "UGX")
+
+        # 3) allow_partial_payment=1 + walk-in customer -> selectable=False, is_default_customer=True
+        inv_walkin = self.h.add_closed_check("POS-RET-OA-WALKIN", customer="Walk-in")
+        info_walkin = self.mod.get_returnable_check(inv_walkin.name)
+        self.assertTrue(info_walkin["on_account"]["enabled"])
+        self.assertFalse(info_walkin["on_account"]["selectable"])
+        self.assertTrue(info_walkin["on_account"]["is_default_customer"])
+        self.assertEqual(info_walkin["on_account"]["reason_code"], "CREDIT-001")
+
+        # 4) allow_partial_payment=1 + credit-hold named customer -> selectable=True, eligible=False, CREDIT-005
+        self._configure_credit_customer("Hold Corp", limit=100000.0, is_frozen=1)
+        inv_hold = self.h.add_closed_check("POS-RET-OA-HOLD", customer="Hold Corp")
+        info_hold = self.mod.get_returnable_check(inv_hold.name)
+        self.assertTrue(info_hold["on_account"]["selectable"])
+        self.assertFalse(info_hold["on_account"]["eligible"])
+        self.assertTrue(info_hold["on_account"]["credit_hold"])
+        self.assertEqual(info_hold["on_account"]["reason_code"], "CREDIT-005")
+
+        # 5) Already Unpaid check -> is_on_account=True and balance excludes orig (no double-count)
+        self._configure_credit_customer("Acme Corp", limit=100000.0, gl_balance=25000.0)
+        inv_unpaid = self.h.add_closed_check(
+            "POS-RET-OA-UNPAID",
+            customer="Acme Corp",
+            payments=[],
+            status="Unpaid",
+            outstanding_amount=50000.0,
+        )
+        info_unpaid = self.mod.get_returnable_check(inv_unpaid.name)
+        self.assertTrue(info_unpaid["is_on_account"])
+        self.assertEqual(info_unpaid["on_account"]["balance"], 25000.0)
+        self.assertEqual(info_unpaid["on_account"]["available"], 75000.0)
+
+    def test_post_midnight_tankhill_business_date_and_stamps_custom_business_date(self):
+        """Defect 3: post-midnight checks (with & without custom_business_date) pass and stamp custom_business_date on rev/rep/reopened."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.configure_cutoff("04:00:00")
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-TANKHILL-1",
+                pos_profile="Till A",
+                period_start_date="2026-12-18 09:21:00",
+                posting_date="2026-12-18",
+                custom_business_date="2026-12-18",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+
+        # Scenario 1: Check settled 2026-12-18 23:28, reopened & adjusted at 2026-12-19 00:04 (stamped & unstamped)
+        self.set_now(datetime(2026, 12, 19, 0, 4, 0))
+        for suffix, stamped_bd in (("STAMPED", "2026-12-18"), ("UNSTAMPED", None)):
+            with self.subTest(case=f"pre_midnight_{suffix}"):
+                inv_r = self.h.add_closed_check(
+                    f"THI-PRE-REOP-{suffix}",
+                    posting_date="2026-12-18",
+                    posting_time="23:28:00",
+                    custom_business_date=stamped_bd,
+                )
+                res_r = self.mod.reopen_closed_check(inv_r.name, reason="REOPEN-SPLIT")
+                rev_r = self.h.invoices[res_r["reversal_return"]]
+                reop_r = self.h.invoices[res_r["reopened_invoice"]]
+                self.assertEqual(rev_r.posting_date, "2026-12-19")
+                self.assertEqual(reop_r.posting_date, "2026-12-19")
+                self.assertEqual(rev_r.get("custom_business_date"), "2026-12-18")
+                self.assertEqual(reop_r.get("custom_business_date"), "2026-12-18")
+
+                inv_a = self.h.add_closed_check(
+                    f"THI-PRE-ADJ-{suffix}",
+                    posting_date="2026-12-18",
+                    posting_time="23:28:00",
+                    custom_business_date=stamped_bd,
+                )
+                res_a = self.mod.adjust_closed_check(
+                    inv_a.name,
+                    [{"mode_of_payment": "Card", "amount": 50000.0}],
+                    reason="REOPEN-TENDER",
+                )
+                rev_a = self.h.invoices[res_a["reversal_return"]]
+                rep_a = self.h.invoices[res_a["replacement_invoice"]]
+                self.assertEqual(rev_a.get("custom_business_date"), "2026-12-18")
+                self.assertEqual(rep_a.get("custom_business_date"), "2026-12-18")
+
+        # Scenario 2: Check settled post-midnight 2026-12-19 00:10, adjusted at 2026-12-19 00:20 (stamped & unstamped)
+        self.set_now(datetime(2026, 12, 19, 0, 20, 0))
+        for suffix, stamped_bd in (("STAMPED", "2026-12-18"), ("UNSTAMPED", None)):
+            with self.subTest(case=f"post_midnight_{suffix}"):
+                inv_p = self.h.add_closed_check(
+                    f"THI-POST-ADJ-{suffix}",
+                    posting_date="2026-12-19",
+                    posting_time="00:10:00",
+                    custom_business_date=stamped_bd,
+                )
+                # check_business_date with cutoff derives 2026-12-18 (NOT raw calendar 2026-12-19!)
+                self.assertEqual(
+                    self.business_date.check_business_date(inv_p, cutoff=time(4, 0, 0)),
+                    "2026-12-18",
+                )
+                res_p = self.mod.adjust_closed_check(
+                    inv_p.name,
+                    [{"mode_of_payment": "Card", "amount": 50000.0}],
+                    reason="REOPEN-TENDER",
+                )
+                rev_p = self.h.invoices[res_p["reversal_return"]]
+                rep_p = self.h.invoices[res_p["replacement_invoice"]]
+                self.assertEqual(rev_p.posting_date, "2026-12-19")
+                self.assertEqual(rep_p.posting_date, "2026-12-19")
+                self.assertEqual(rev_p.get("custom_business_date"), "2026-12-18")
+                self.assertEqual(rep_p.get("custom_business_date"), "2026-12-18")
+
+        # Scenario 3: Unstamped check posted BEFORE 04:00 cutoff on 2026-12-18 (business_day = 2026-12-17)
+        # under a rolled shift pinned to 2026-12-18 must be refused with POS-REOPEN-PREVIOUS-DAY!
+        self.h.set_open_shifts([
+            Doc(
+                name="POS-OPE-ROLLED-CUTOFF",
+                pos_profile="Till A",
+                period_start_date="2026-12-18 02:00:00",
+                posting_date="2026-12-18",
+                custom_business_date="2026-12-18",
+                docstatus=1,
+                status="Open",
+            )
+        ])
+        self.set_now(datetime(2026, 12, 18, 10, 0, 0))
+        inv_prev = self.h.add_closed_check(
+            "THI-PRE-CUTOFF-PREV-DAY",
+            posting_date="2026-12-18",
+            posting_time="03:30:00",
+            custom_business_date=None,
+        )
+        self.assertEqual(
+            self.business_date.check_business_date(inv_prev, cutoff=time(4, 0, 0)),
+            "2026-12-17",
+        )
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-REOPEN-PREVIOUS-DAY"):
+            self.mod.adjust_closed_check(
+                inv_prev.name,
+                [{"mode_of_payment": "Card", "amount": 50000.0}],
+                reason="REOPEN-TENDER",
+            )
+
+    def test_on_account_adjust_backend_translations_present_in_all_locales(self):
+        """New On Account adjust backend strings exist and are translated in en, ar, es, fr."""
+        import csv
+
+        sources = [
+            "Partial payments with On Account can't be used in Adjust tender / tip. Use Reopen check.",
         ]
         translations_dir = Path(__file__).resolve().parents[1] / "translations"
         for lang in ("en", "ar", "es", "fr"):
