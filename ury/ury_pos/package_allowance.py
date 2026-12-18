@@ -16,6 +16,43 @@ except ImportError:  # Site-less unit tests
 TENDER = "Package Allowance"
 PREVIEW = "hospitality_packages.preview_allowance"
 SPLIT = "Package Allowance - POS Room Charge Split"
+_ALLOWANCE_RECEIPT_FIELDS = (
+    "custom_package_allowance_ref",
+    "custom_package_allowance_applied",
+    "custom_package_overage_amount",
+    "custom_package_allowance_mode",
+    "custom_package_allowance_allocations",
+    "custom_package_allowance_policy",
+    "custom_package_allowance_refs",
+    "custom_package_allowance_currency",
+)
+
+
+def _throw(message):
+    try:
+        import frappe
+    except ImportError:
+        raise ValueError(message)
+    frappe.throw(message)
+
+
+def _package_allowance_row(doc):
+    """Return the active package allowance receipt row (v2 companion child table or v1 legacy header).
+
+    Mirrors SiteOps's HSP-PKG-DETAIL contract: fail closed when the companion child table
+    contains multiple rows or mixes v2 companion rows with retired v1 header fields.
+    """
+    rows = doc.get("custom_package_allowance_detail") or []
+    if not isinstance(rows, (list, tuple)):
+        rows = []
+    if len(rows) > 1:
+        _throw(_("HSP-PKG-DETAIL: POS Invoice must have at most one package allowance detail row."))
+    legacy = any(doc.get(field) for field in _ALLOWANCE_RECEIPT_FIELDS)
+    if rows and legacy:
+        _throw(_("HSP-PKG-DETAIL: Mixed header and companion package allowance receipts are not allowed."))
+    if rows:
+        return rows[0]
+    return doc if legacy else {}
 
 
 def is_package_allowance_tender(mode_of_payment) -> bool:
@@ -78,7 +115,7 @@ def _allowance_quote(doc, reservation=None):
         if reservation:
             return reservation, {"status": "unavailable"}
         frappe.throw(_("The check must use the current hotel business date for Package Allowance."))
-    ref = doc.get("custom_package_allowance_ref")
+    ref = _package_allowance_row(doc).get("custom_package_allowance_ref")
     stay = frappe.db.get_value("Reservation Package Allowance", ref, "reservation") if ref else reservation
     if not stay:
         return None, {}
@@ -213,14 +250,14 @@ def preview(invoice, room):
     return {
         "reservation": stay, "room_number": doc.room_number, "guest_name": match.get("guest_name"),
         "remaining_allowance": remaining,
-        "covered_amount": doc.get("custom_package_allowance_applied") or 0,
+        "covered_amount": _package_allowance_row(doc).get("custom_package_allowance_applied") or 0,
     }
 
 
 def _line_reasons(doc, remaining):
     from frappe.utils import flt
 
-    policy = doc.get("custom_package_allowance_policy")
+    policy = _package_allowance_row(doc).get("custom_package_allowance_policy")
     if isinstance(policy, str):
         try:
             policy = json.loads(policy)
@@ -296,7 +333,7 @@ def room_context(invoice, room, room_charge_amount=None, tip=None, reservation=N
             else:
                 status = "available" if remaining > 0 else "used"
         if status == "available":
-            covered = max(0, min(doc.get("custom_package_allowance_applied") or 0, doc.grand_total, unpaid_meal))
+            covered = max(0, min(_package_allowance_row(doc).get("custom_package_allowance_applied") or 0, doc.grand_total, unpaid_meal))
         lines = _line_reasons(doc, covered)
     return {
         **{key: match[key] for key in ("currency", "charge_amount", "available", "reason", "reason_code") if key in match},
@@ -380,13 +417,22 @@ def validate(doc):
     profile = frappe.get_cached_doc("POS Profile", doc.pos_profile)
     configured_mode(profile)
     remaining = allowance_balance(doc)[1]
+    receipt = _package_allowance_row(doc)
     digits = doc.precision("grand_total")
     requested = flt(requested, digits)
     tip = flt(doc.get("custom_charged_tip"), digits)
     if tip:
         # The hotel's signed allocation is also the source of the clearing journal.
         # Reject a split that would clear any gratuity against the meal entitlement.
-        policy = json.loads(doc.get("custom_package_allowance_policy") or "{}")
+        raw_policy = receipt.get("custom_package_allowance_policy")
+        if isinstance(raw_policy, dict):
+            policy = raw_policy
+        else:
+            try:
+                parsed = json.loads(raw_policy or "{}")
+            except (TypeError, ValueError):
+                parsed = {}
+            policy = parsed if isinstance(parsed, dict) else {}
         tip_account = profile.get("custom_tips_payable_account")
         if (not tip_account or "tax_breakdown" not in policy
                 or requested > flt(doc.grand_total - tip, digits)
@@ -396,10 +442,10 @@ def validate(doc):
     try:
         validate_absorption(
             requested=requested, remaining=remaining,
-            covered=flt(doc.get("custom_package_allowance_applied"), digits),
+            covered=flt(receipt.get("custom_package_allowance_applied"), digits),
             total=flt(doc.get("rounded_total") or doc.grand_total, digits),
             paid=flt(sum(flt(row.amount) for row in doc.payments), digits),
-            allowance_ref=doc.get("custom_package_allowance_ref"),
+            allowance_ref=receipt.get("custom_package_allowance_ref"),
         )
     except ValueError as exc:
         frappe.throw(str(exc))
