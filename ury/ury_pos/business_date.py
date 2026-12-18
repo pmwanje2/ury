@@ -94,14 +94,38 @@ def service_day(doc) -> str:
 	return ""
 
 
-def check_business_date(doc) -> str | None:
-	"""The shift-stamped business date of a POS Invoice, or None. Meta-guarded on 'custom_business_date'."""
-	if not frappe.get_meta("POS Invoice").has_field("custom_business_date"):
-		return None
-	value = _doc_value(doc, "custom_business_date")
-	if value in (None, ""):
-		return None
-	return str(value)[:10]
+def check_business_date(doc, cutoff=None) -> str | None:
+	"""The business date of a POS Invoice.
+
+	Prefers the shift-stamped `custom_business_date` (meta-guarded). When that
+	field is absent or empty and a POS cutoff time is provided, derives the
+	business date from `(posting_date, posting_time)` via `business_day(...)`
+	so post-midnight checks before cutoff resolve to the prior business day
+	rather than raw calendar `posting_date`.
+	"""
+	if frappe.get_meta("POS Invoice").has_field("custom_business_date"):
+		value = _doc_value(doc, "custom_business_date")
+		if value not in (None, ""):
+			return str(value)[:10]
+	if cutoff is not None:
+		posting_date = _doc_value(doc, "posting_date")
+		if posting_date not in (None, ""):
+			posting_time = _doc_value(doc, "posting_time")
+			if isinstance(posting_time, timedelta):
+				base_day = (
+					posting_date
+					if isinstance(posting_date, date) and not isinstance(posting_date, datetime)
+					else date.fromisoformat(str(posting_date)[:10])
+				)
+				posted = datetime.combine(base_day, time.min) + posting_time
+			else:
+				t_part = str(posting_time or "00:00:00").strip()
+				h_part = t_part.split(":", 1)[0]
+				if len(h_part) == 1 and h_part.isdigit():
+					t_part = f"0{t_part}"
+				posted = frappe.utils.get_datetime(f"{str(posting_date)[:10]} {t_part}")
+			return str(business_day(posted, cutoff))
+	return None
 
 
 def opening_business_date(opening, cutoff) -> str:

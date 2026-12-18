@@ -2399,6 +2399,91 @@ class TestOverrideContract(unittest.TestCase):
         self.assertEqual(doc.net_total, 500)
         self.assertEqual(doc.taxes, [])
 
+    def test_r2_p2_1_validate_token_checks_without_consuming_and_rejects_invalid_tokens(self):
+        """R2 P2-1: validate_token runs full consume checks without writing Consumed or burning the token."""
+        api = self.api()
+        self.enroll("manager@example.test", "2468")
+        self.store.privilege_rules.append(Doc(
+            company="Hotel Co",
+            pos_profile="",
+            privilege="on_account_over_limit",
+            role="URY Manager",
+            may_perform=0,
+            may_authorise=1,
+            max_amount=100000,
+            requires_reason=0,
+        ))
+        self.frappe.session.user = "cashier@example.test"
+        claim = {
+            "customer": "Acme Corp",
+            "company": "Hotel Co",
+            "proposed": 50000.0,
+            "projected": 80000.0,
+            "limit": 60000.0,
+            "currency": "UGX",
+            "reason": "Other: VIP guest",
+        }
+        issued = api.authorise(
+            "Main Till",
+            "on_account_over_limit",
+            "manager@example.test",
+            "2468",
+            "POS Invoice",
+            "POS-INV-100",
+            claim,
+        )
+        tok = issued["token"]
+        logs_before = len(self.store.auth_logs)
+
+        # 1) Valid token passes validate_token with ZERO Consumed logs written
+        checked = api.validate_token(
+            tok, "on_account_over_limit", "Main Till", "POS-INV-100", claim, approval_amount=20000.0,
+        )
+        self.assertEqual(checked.approver, "manager@example.test")
+        self.assertEqual(len(self.store.auth_logs), logs_before)
+        self.assertEqual(len(self.store.consumed_hashes), 0)
+
+        # 2) Wrong claim / reference / requester / cap lowered all refuse without consuming
+        bad_claim = {**claim, "projected": 99999.0}
+        self.refused("POS-AUTH-CHANGED", Invalid, lambda: api.validate_token(
+            tok, "on_account_over_limit", "Main Till", "POS-INV-100", bad_claim, approval_amount=20000.0,
+        ))
+        self.refused("POS-AUTH-CHANGED", Invalid, lambda: api.validate_token(
+            tok, "on_account_over_limit", "Main Till", "POS-INV-OTHER", claim, approval_amount=20000.0,
+        ))
+        self.frappe.session.user = "manager2@example.test"
+        self.refused("POS-AUTH-CHANGED", Invalid, lambda: api.validate_token(
+            tok, "on_account_over_limit", "Main Till", "POS-INV-100", claim, approval_amount=20000.0,
+        ))
+        self.frappe.session.user = "cashier@example.test"
+
+        # 3) Same token is still unconsumed and succeeds in real consume()
+        consumed = api.consume(
+            tok, "on_account_over_limit", "Main Till", "POS-INV-100", claim, approval_amount=20000.0,
+        )
+        self.assertEqual(consumed.approver, "manager@example.test")
+        self.assertEqual(len(self.store.consumed_hashes), 1)
+
+        # 4) Already-consumed token fails validate_token with POS-AUTH-EXPIRED
+        self.refused("POS-AUTH-EXPIRED", Invalid, lambda: api.validate_token(
+            tok, "on_account_over_limit", "Main Till", "POS-INV-100", claim, approval_amount=20000.0,
+        ))
+
+        # 5) Expired token fails validate_token with POS-AUTH-EXPIRED
+        issued_exp = api.authorise(
+            "Main Till",
+            "on_account_over_limit",
+            "manager@example.test",
+            "2468",
+            "POS Invoice",
+            "POS-INV-100",
+            claim,
+        )
+        self.clock += timedelta(minutes=10)
+        self.refused("POS-AUTH-EXPIRED", Invalid, lambda: api.validate_token(
+            issued_exp["token"], "on_account_over_limit", "Main Till", "POS-INV-100", claim, approval_amount=20000.0,
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

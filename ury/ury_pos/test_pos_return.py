@@ -284,6 +284,7 @@ class ReturnHarness:
         self.auth_logs = []
         self.for_update_locks = []
         self.on_lock_original = None  # hook for simulating concurrent consolidation race!
+        self.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
         self.custom_fields_present = {
             ("POS Profile", "custom_unreferenced_return_roles"),
             ("POS Invoice", "custom_return_approver"),
@@ -293,6 +294,7 @@ class ReturnHarness:
             ("POS Invoice", "room_number"),
             ("POS Invoice", "efris_irn"),
             ("POS Invoice", "efris_status"),
+            ("POS Invoice", "restaurant"),
         }
         self.frappe = self._build_frappe()
         self.override = ContractOverrideStub(self)
@@ -323,6 +325,8 @@ class ReturnHarness:
         efris_irn=None,
         efris_status="",
         posting_date="2026-11-24",
+        naming_series=None,
+        restaurant=None,
     ):
         raw_items = items or [
             {"name": "ROW-1", "item_code": "BURGER", "item_name": "Burger", "qty": 3, "rate": 10000.0, "amount": 30000.0, "uom": "Nos", "warehouse": "Kitchen - HC", "income_account": "Sales - HC", "cost_center": "Restaurant - HC"},
@@ -395,6 +399,10 @@ class ReturnHarness:
             taxes=tax_docs,
             payments=pay_docs,
         )
+        if naming_series is not None:
+            inv.naming_series = naming_series
+        if restaurant is not None:
+            inv.restaurant = restaurant
         self.invoices[name] = inv
         return inv
 
@@ -419,6 +427,11 @@ class ReturnHarness:
         def _get_meta(dt):
             m = MagicMock()
             m.has_field = lambda fn: (dt, fn) in h.custom_fields_present
+            m.get_field = lambda fn: (
+                SimpleNamespace(options=h.naming_series_options)
+                if (dt == "POS Invoice" and fn == "naming_series" and h.naming_series_options is not None)
+                else None
+            )
             return m
 
         fw.get_meta = _get_meta
@@ -1396,6 +1409,41 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         )
         self.inv_hook.validate_invoice(rest_folio, "validate")
         self.inv_hook.before_submit(rest_folio, "before_submit")
+
+    def test_create_pos_return_preserves_naming_series_restaurant_and_handles_unpaid_return(self):
+        """Defect 1 & 2: create_pos_return preserves valid naming_series & restaurant and keeps a 0-amount payment row for Unpaid checks."""
+        self.h.frappe.session.user = "manager2@example.test"
+        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+
+        inv = self.h.add_closed_check(
+            "THI00270",
+            naming_series="THI",
+            restaurant="Tankhill Inn",
+            payments=[],
+            outstanding_amount=30000.0,
+            status="Unpaid",
+        )
+        res = self.mod.create_pos_return(inv.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+        ret = self.h.invoices[res["return_invoice"]]
+        self.assertEqual(ret.get("naming_series"), "THI")
+        self.assertEqual(ret.get("restaurant"), "Tankhill Inn")
+        # Unpaid check return refunds zero cash while keeping 1 zero-amount payment row for ERPNext validate_mode_of_payment()
+        self.assertEqual(res["refund_payments"], [])
+        self.assertEqual(res["unpaid_credit_reduction"], 10000.0)
+        self.assertEqual(len(ret.payments), 1)
+        self.assertEqual(float(ret.payments[0].amount), 0.0)
+        self.assertEqual(ret.paid_amount, 0.0)
+
+        # Retired/invalid naming_series not in POS Invoice options is NOT copied
+        inv_bad_ns = self.h.add_closed_check(
+            "LEGACY-RET-1",
+            naming_series="RETIRED-SERIES-",
+            restaurant="Tankhill Inn",
+        )
+        res_bad = self.mod.create_pos_return(inv_bad_ns.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+        ret_bad = self.h.invoices[res_bad["return_invoice"]]
+        self.assertIsNone(ret_bad.get("naming_series"))
+        self.assertEqual(ret_bad.get("restaurant"), "Tankhill Inn")
 
 
 if __name__ == "__main__":

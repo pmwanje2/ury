@@ -48,6 +48,26 @@ export interface ReturnableCheckRoomCharge {
   guest_name?: string | null;
 }
 
+export interface ReturnableCheckOnAccount {
+  enabled: boolean;
+  selectable: boolean;
+  eligible: boolean;
+  is_default_customer: boolean;
+  customer?: string | null;
+  customer_name?: string | null;
+  company?: string | null;
+  currency?: string | null;
+  conversion_rate?: number | null;
+  limit: number;
+  balance: number;
+  available: number;
+  credit_hold?: boolean;
+  overdue_blocked?: boolean;
+  disabled?: boolean;
+  reason_code?: string | null;
+  reason?: string | null;
+}
+
 export interface ReturnableCheckResponse {
   invoice: string;
   pos_profile: string;
@@ -70,6 +90,8 @@ export interface ReturnableCheckResponse {
   room_number?: string | null;
   room_charge?: ReturnableCheckRoomCharge | null;
   room_lookup_method?: string | null;
+  is_on_account?: boolean;
+  on_account?: ReturnableCheckOnAccount | null;
   is_fiscalised: boolean;
   items: ReturnableCheckItem[];
   reasons: OverrideReason[];
@@ -278,6 +300,9 @@ export async function adjustClosedCheck(params: {
   roomChargeReason?: string;
   referenceNo?: string;
   referenceDate?: string;
+  onAccount?: boolean;
+  onAccountApproval?: string;
+  onAccountReason?: string;
 }): Promise<AdjustClosedCheckResponse> {
   await assertOfflineActionAllowed('closed check adjustment');
   const payload: Record<string, unknown> = {
@@ -295,6 +320,9 @@ export async function adjustClosedCheck(params: {
   if (params.roomChargeReason) payload.room_charge_reason = params.roomChargeReason;
   if (params.referenceNo) payload.reference_no = params.referenceNo;
   if (params.referenceDate) payload.reference_date = params.referenceDate;
+  if (params.onAccount) payload.on_account = 1;
+  if (params.onAccountApproval) payload.on_account_approval = params.onAccountApproval;
+  if (params.onAccountReason) payload.on_account_reason = params.onAccountReason;
   const res = await call.post<{ message: AdjustClosedCheckResponse }>(
     VOID_RETURN_MODULE + 'adjust_closed_check',
     payload,

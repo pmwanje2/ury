@@ -1859,7 +1859,17 @@
     "room_charge_needs_check": "Check the room before you submit.",
     "split_tender_use_reopen": "Split payments need Reopen check.",
     "tip_room_charge_use_adjust": "Tips on Room Charge checks are changed in Adjust tender / tip.",
-    "open_adjust": "Open Adjust tender / tip"
+    "open_adjust": "Open Adjust tender / tip",
+    "on_account_option": "On Account",
+    "on_account_panel_title": "Charge to customer account",
+    "on_account_target": "Charge to {{customer}} · Available {{available}}",
+    "on_account_credit_summary": "Limit {{limit}} · Balance {{balance}} · Available {{available}}",
+    "on_account_over_limit_hint": "Exceeds available credit by {{excess}}. Manager approval required.",
+    "on_account_override_approved": "Credit limit override approved by {{approver}}",
+    "on_account_request_override": "Request credit limit override",
+    "on_account_named_customer_hint": "On Account requires a named customer. Use Reopen check to assign a customer account.",
+    "on_account_fx_rate_missing": "Exchange rate is unavailable for this customer account currency.",
+    "current_tender_on_account": "Current tender: On Account (Unpaid)"
   },
   "floor": {
     "closed": "Business date closed by Night Audit",

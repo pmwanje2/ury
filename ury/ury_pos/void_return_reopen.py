@@ -1326,6 +1326,197 @@ def _copy_currency_rate_fields(src: Any, dst: Any) -> None:
         dst.plc_conversion_rate = plc_conv
 
 
+def _pos_invoice_naming_series_options() -> list[str]:
+    """Read live POS Invoice.naming_series Select options when installed."""
+    try:
+        meta = _f().get_meta("POS Invoice")
+        field = meta.get_field("naming_series") if meta else None
+        raw = getattr(field, "options", None)
+        if isinstance(raw, str) and raw.strip():
+            return [line.strip() for line in raw.splitlines() if line.strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _copy_outlet_series_and_restaurant(orig: Any, dst: Any, *, pos_profile_doc: Any = None) -> None:
+    """Preserve outlet `naming_series` (when valid on POS Invoice) and `restaurant` (when field exists)."""
+    raw_series = _field(orig, "naming_series")
+    if isinstance(raw_series, str) and raw_series.strip():
+        series = raw_series.strip()
+        options = _pos_invoice_naming_series_options()
+        if not options or series in options:
+            dst.naming_series = series
+
+    raw_restaurant = _field(orig, "restaurant")
+    if not (isinstance(raw_restaurant, str) and raw_restaurant.strip()) and pos_profile_doc is not None:
+        raw_restaurant = _field(pos_profile_doc, "restaurant")
+    if isinstance(raw_restaurant, str) and raw_restaurant.strip() and _has_field("POS Invoice", "restaurant"):
+        dst.restaurant = raw_restaurant.strip()
+
+
+def _default_zero_payment_mode(orig: Any, pos_profile_doc: Any = None) -> str | None:
+    """Pick a valid till Mode of Payment for a zero-amount unpaid/reversal placeholder row.
+
+    ERPNext v16 `POSInvoice.validate_mode_of_payment()` requires at least one payment row
+    on save/validate; `clear_unallocated_mode_of_payments()` strips `amount == 0` rows on submit.
+    """
+    if pos_profile_doc is not None:
+        prof_pays = _field(pos_profile_doc, "payments") or []
+        for row in prof_pays:
+            mop = _field(row, "mode_of_payment")
+            if cint(_field(row, "default", 0)) == 1 and isinstance(mop, str) and mop.strip():
+                return mop.strip()
+        for row in prof_pays:
+            mop = _field(row, "mode_of_payment")
+            if isinstance(mop, str) and mop.strip():
+                return mop.strip()
+    for row in (_field(orig, "payments") or []):
+        mop = _field(row, "mode_of_payment")
+        if isinstance(mop, str) and mop.strip():
+            return mop.strip()
+    return None
+
+
+def _account_currency_and_rate(orig: Any, profile_doc: Any, fr: Any) -> tuple[str, float]:
+    """Return `(account_currency, conversion_rate)` for On Account exposure calculations."""
+    company = _field(orig, "company") or (_field(profile_doc, "company") if profile_doc is not None else None)
+    raw_company_currency = (
+        fr.get_cached_value("Company", company, "default_currency")
+        if isinstance(company, str) and company.strip()
+        else None
+    )
+    inv_currency = (_field(orig, "currency") or (_field(profile_doc, "currency") if profile_doc is not None else "") or "").strip()
+    acct_currency = (
+        raw_company_currency.strip()
+        if isinstance(raw_company_currency, str) and raw_company_currency.strip()
+        else inv_currency
+    )
+    same_currency = not acct_currency or not inv_currency or acct_currency.upper() == inv_currency.upper()
+    raw_conv = flt(_field(orig, "conversion_rate", 0))
+    if same_currency:
+        return acct_currency, raw_conv if raw_conv > 0 else 1.0
+    return acct_currency, raw_conv
+
+
+def _get_on_account_check_context(orig: Any, profile_doc: Any) -> dict[str, Any] | None:
+    """Read-only On Account credit context for `get_returnable_check` (never throws or leaks balances)."""
+    if profile_doc is None or cint(_field(profile_doc, "allow_partial_payment", 0)) != 1:
+        return None
+    from ury.ury_pos.credit import (
+        balance,
+        credit_limit,
+        default_accounts,
+        is_credit_held,
+        overdue_limit_exceeded,
+        require_credit_access,
+    )
+
+    fr = _f()
+    customer = _field(orig, "customer") or ""
+    customer_name = _field(orig, "customer_name") or customer
+    company = _field(orig, "company") or _field(profile_doc, "company") or ""
+    acct_currency, conv_rate = _account_currency_and_rate(orig, profile_doc, fr)
+
+    is_default = (
+        not customer
+        or not _field(profile_doc, "customer")
+        or customer in default_accounts(profile_doc)
+    )
+    if is_default:
+        return {
+            "enabled": True,
+            "selectable": False,
+            "eligible": False,
+            "is_default_customer": True,
+            "customer": customer,
+            "customer_name": customer_name,
+            "company": company,
+            "currency": acct_currency,
+            "conversion_rate": conv_rate or None,
+            "limit": 0.0,
+            "balance": 0.0,
+            "available": 0.0,
+            "credit_hold": False,
+            "overdue_blocked": False,
+            "disabled": False,
+            "reason_code": "CREDIT-001",
+            "reason": _tr("Select a named customer account."),
+        }
+
+    try:
+        require_credit_access(profile_doc)
+        if not fr.has_permission("Customer", "read", doc=customer):
+            fr.throw(_tr("Not permitted to use this account."), fr.PermissionError)
+    except Exception as exc:
+        return {
+            "enabled": True,
+            "selectable": True,
+            "eligible": False,
+            "is_default_customer": False,
+            "customer": customer,
+            "customer_name": customer_name,
+            "company": company,
+            "currency": acct_currency,
+            "conversion_rate": conv_rate or None,
+            "limit": 0.0,
+            "balance": 0.0,
+            "available": 0.0,
+            "credit_hold": False,
+            "overdue_blocked": False,
+            "disabled": False,
+            "reason_code": "PERMISSION",
+            "reason": str(exc) or _tr("Not permitted to charge accounts on this till."),
+        }
+
+    customer_disabled = cint(fr.db.get_value("Customer", customer, "disabled") or 0) == 1
+    credit_hold = bool(is_credit_held(customer))
+    overdue_blocked = bool(overdue_limit_exceeded(customer, company)[0])
+    limit = flt(credit_limit(customer, company, for_update=False))
+    current_bal = flt(balance(customer, company, orig.name, current=False))
+    available = flt(limit) - current_bal
+
+    eligible = True
+    reason_code = None
+    reason_msg = None
+    if customer_disabled:
+        eligible = False
+        reason_code = "CREDIT-002"
+        reason_msg = _tr("This customer is inactive.")
+    elif credit_hold:
+        eligible = False
+        reason_code = "CREDIT-005"
+        reason_msg = _tr("This customer account is on credit hold.")
+    elif overdue_blocked:
+        eligible = False
+        reason_code = "CREDIT-006"
+        reason_msg = _tr("This customer account has overdue invoices exceeding the allowed overdue limit.")
+    elif limit <= 0:
+        eligible = False
+        reason_code = "CREDIT-003"
+        reason_msg = _tr("This customer has no positive credit limit for the company.")
+
+    return {
+        "enabled": True,
+        "selectable": True,
+        "eligible": eligible,
+        "is_default_customer": False,
+        "customer": customer,
+        "customer_name": customer_name,
+        "company": company,
+        "currency": acct_currency,
+        "conversion_rate": conv_rate or None,
+        "limit": float(limit),
+        "balance": float(current_bal),
+        "available": float(available),
+        "credit_hold": credit_hold,
+        "overdue_blocked": overdue_blocked,
+        "disabled": customer_disabled,
+        "reason_code": reason_code,
+        "reason": reason_msg,
+    }
+
+
 def _unreferenced_return_roles(pos_profile_doc) -> set[str]:
     raw = _field(pos_profile_doc, "custom_unreferenced_return_roles") or ""
     if not isinstance(raw, str):
@@ -1995,6 +2186,10 @@ def get_returnable_check(invoice_id: str) -> dict[str, Any]:
         raw_lookup = _field(profile_doc, "room_lookup_method") or _field(profile_doc, "custom_room_lookup_method")
         if isinstance(raw_lookup, str) and raw_lookup.strip():
             room_lookup_method = raw_lookup.strip()
+    orig_grand = _q(_dec(_field(orig, "rounded_total") or _field(orig, "grand_total") or 0), precision)
+    orig_outstanding = max(Decimal("0"), orig_grand - orig_net_paid)
+    is_on_account_orig = bool(orig_grand > 0 and orig_net_paid <= 0 and orig_outstanding > 0)
+    on_account_info = _get_on_account_check_context(orig, profile_doc)
     return {
         "invoice": orig.name,
         "pos_profile": profile_name,
@@ -2017,6 +2212,8 @@ def get_returnable_check(invoice_id: str) -> dict[str, Any]:
         "room_number": _field(orig, "room_number"),
         "room_charge": room_charge_info,
         "room_lookup_method": room_lookup_method,
+        "is_on_account": is_on_account_orig,
+        "on_account": on_account_info,
         "is_fiscalised": is_fiscalised_invoice(orig),
         "items": items_out,
         "reasons": _active_pos_reasons("return"),
@@ -2177,6 +2374,7 @@ def create_pos_return(
     ret.currency = plan["currency"]
     ret.selling_price_list = _field(orig, "selling_price_list")
     _copy_currency_rate_fields(orig, ret)
+    _copy_outlet_series_and_restaurant(orig, ret, pos_profile_doc=profile_doc)
     ret.posting_date = _today_date()
     ret.posting_time = _now_time()
     ret.set_posting_time = 0
@@ -2222,11 +2420,16 @@ def create_pos_return(
     if _has_field("POS Invoice", "custom_tip_server"):
         ret.custom_tip_server = None
 
-    for prow in plan["refund_payments"]:
-        ret.append("payments", {
-            "mode_of_payment": prow["mode_of_payment"],
-            "amount": -float(prow["amount"]),
-        })
+    if plan["refund_payments"]:
+        for prow in plan["refund_payments"]:
+            ret.append("payments", {
+                "mode_of_payment": prow["mode_of_payment"],
+                "amount": -float(prow["amount"]),
+            })
+    else:
+        zero_mop = _default_zero_payment_mode(orig, profile_doc)
+        if zero_mop:
+            ret.append("payments", {"mode_of_payment": zero_mop, "amount": 0.0})
 
     efris_code = None
     if plan["is_fiscalised"] or _has_field("POS Invoice", "efris_creditnote_reasoncode"):
@@ -2803,7 +3006,7 @@ def _assert_check_in_open_business_day(orig, *, codes=REOPEN_CODES) -> dict[str,
         return {"opening": owning, "day": _today_date(), "window": None}
 
     day = opening_business_date(owning, ctx["cutoff"])
-    stamped = check_business_date(orig)
+    stamped = check_business_date(orig, cutoff=None if ctx["hotel_date"] else ctx["cutoff"])
     if stamped and stamped != day:
         # (d) Check stamped on a different business date (e.g., mis-stamped or shift rolled)
         _refuse(
@@ -2880,8 +3083,8 @@ def _is_consolidated(doc) -> bool:
     return False
 
 
-def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool:
-    """Enforce shared same-day / open-shift / unconsolidated / unreturned / fiscal limits."""
+def _validate_reopen_or_adjust_context(orig, *, credit_and_rebill: int = 0) -> dict[str, Any]:
+    """Enforce shared same-day / open-shift / unconsolidated / unreturned / fiscal limits and return shift context."""
     fr = _f()
     _assert_same_outlet(_field(orig, "branch"))
     if cint(_field(orig, "docstatus", 0)) != 1:
@@ -2900,7 +3103,7 @@ def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool
         )
 
     # Open shift and current business day (R1)
-    _assert_check_in_open_business_day(orig)
+    shift_binding = _assert_check_in_open_business_day(orig)
 
     # Not already returned
     prior_returns = _load_prior_returns(orig.name, for_update=True)
@@ -2919,10 +3122,30 @@ def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool
             "This check was fiscalised. Confirm credit and rebill to issue an EFRIS credit note and replacement check.",
             fr.ValidationError,
         )
-    return is_fiscal
+    return {
+        "is_fiscal": is_fiscal,
+        "business_date": shift_binding.get("day"),
+        "opening": shift_binding.get("opening"),
+        "window": shift_binding.get("window"),
+    }
 
 
-def _build_full_reversal_return(orig, reason_info: dict[str, Any], approver: str, is_fiscal: bool, *, pos_profile_doc=None, privilege="reopen_check", approval_token=None):
+def _validate_reopen_or_adjust_base(orig, *, credit_and_rebill: int = 0) -> bool:
+    """Enforce shared same-day / open-shift / unconsolidated / unreturned / fiscal limits."""
+    return bool(_validate_reopen_or_adjust_context(orig, credit_and_rebill=credit_and_rebill)["is_fiscal"])
+
+
+def _build_full_reversal_return(
+    orig,
+    reason_info: dict[str, Any],
+    approver: str,
+    is_fiscal: bool,
+    *,
+    pos_profile_doc=None,
+    privilege="reopen_check",
+    approval_token=None,
+    business_date: str | None = None,
+):
     """Create and submit a full reversal POS Return against `orig` (preserving inclusive VAT & reversing charged tips)."""
     fr = _f()
     currency = _field(orig, "currency") or "UGX"
@@ -2943,9 +3166,12 @@ def _build_full_reversal_return(orig, reason_info: dict[str, Any], approver: str
     rev.currency = currency
     rev.selling_price_list = _field(orig, "selling_price_list")
     _copy_currency_rate_fields(orig, rev)
+    _copy_outlet_series_and_restaurant(orig, rev, pos_profile_doc=pos_profile_doc)
     rev.posting_date = _today_date()
     rev.posting_time = _now_time()
     rev.set_posting_time = 0
+    if business_date and _has_field("POS Invoice", "custom_business_date"):
+        rev.custom_business_date = business_date
     rev.update_stock = cint(_field(orig, "update_stock", 0))
     rev.invoice_printed = 0
     rev.restaurant_table = None
@@ -3004,11 +3230,18 @@ def _build_full_reversal_return(orig, reason_info: dict[str, Any], approver: str
         if _has_field("POS Invoice", "custom_tip_server"):
             rev.custom_tip_server = None
 
-    for p in orig_net_payments:
-        rev.append("payments", {
-            "mode_of_payment": p["mode_of_payment"],
-            "amount": -float(p["amount"]),
-        })
+    if orig_net_payments:
+        for p in orig_net_payments:
+            rev.append("payments", {
+                "mode_of_payment": p["mode_of_payment"],
+                "amount": -float(p["amount"]),
+            })
+    else:
+        # Unpaid (On Account) original check: keep one zero-amount payment row so ERPNext v16
+        # `validate_mode_of_payment()` passes without creating spurious negative cash outflow.
+        zero_mop = _default_zero_payment_mode(orig, pos_profile_doc)
+        if zero_mop:
+            rev.append("payments", {"mode_of_payment": zero_mop, "amount": 0.0})
 
     if is_fiscal or _has_field("POS Invoice", "efris_creditnote_reasoncode"):
         efris_code = _resolve_efris_credit_reason(reason_info["code"])
@@ -3245,11 +3478,169 @@ def _preflight_room_charge(
     return verified
 
 
+def _preflight_on_account(
+    orig,
+    rep,
+    profile_doc,
+    *,
+    expected_total: Decimal,
+    on_account_approval: str | None = None,
+    on_account_reason: str | None = None,
+    consume_token: bool = True,
+) -> dict[str, Any]:
+    """Pre-reversal On Account credit enforcement (mirrors `ury_order._enforce_on_account`).
+
+    Enforces till `allow_partial_payment`, named non-default customer (`CREDIT-001`),
+    `require_credit_access`, Customer read permission, `FOR UPDATE` customer lock,
+    credit status (`CREDIT-002`/`005`/`006`), positive credit limit (`CREDIT-003`),
+    and projected exposure excluding `orig.name` (avoiding double-count when `orig`
+    was already Unpaid) with consumed `on_account_over_limit` PIN when over limit
+    (`CREDIT-004` + `[POS-AUTH-REQUIRED]`).
+    """
+    from ury.brand import coded_message
+    from ury.ury_pos.credit import (
+        balance,
+        credit_approval_key,
+        credit_limit,
+        default_accounts,
+        enforce_credit_status,
+        require_credit_access,
+    )
+    from ury.ury_pos.offline_tenders import currency_precision
+
+    fr = _f()
+    if profile_doc is None or cint(_field(profile_doc, "allow_partial_payment", 0)) != 1:
+        fr.throw(_tr("Not permitted to charge accounts on this till."), fr.PermissionError)
+
+    customer = _field(orig, "customer")
+    company = _field(orig, "company") or _field(profile_doc, "company")
+    if not customer or not _field(profile_doc, "customer") or customer in default_accounts(profile_doc):
+        fr.throw(coded_message("CREDIT-001", _tr("Select a named customer account.")), fr.ValidationError)
+
+    require_credit_access(profile_doc)
+    if not fr.has_permission("Customer", "read", doc=customer):
+        fr.throw(_tr("Not permitted to use this account."), fr.PermissionError)
+
+    locked_rows = fr.db.sql(
+        "SELECT name, disabled FROM `tabCustomer` WHERE name=%s FOR UPDATE",
+        (customer,),
+    )
+    customer_disabled = (
+        locked_rows[0][1]
+        if locked_rows
+        else fr.db.get_value("Customer", customer, "disabled")
+    )
+    enforce_credit_status(customer, company, customer_disabled)
+
+    limit = credit_limit(customer, company)
+    if limit <= 0:
+        fr.throw(
+            coded_message("CREDIT-003", _tr("This customer has no positive credit limit for the company.")),
+            fr.ValidationError,
+        )
+
+    acct_currency, conv_rate = _account_currency_and_rate(orig, profile_doc, fr)
+    if conv_rate <= 0:
+        fr.throw(_tr("Missing invoice conversion rate."), fr.ValidationError)
+
+    proposed = float(expected_total) * float(conv_rate)
+    # Excluding `orig.name` prevents double-counting when `orig` is already an unconsolidated
+    # Unpaid/Partly Paid check whose AR will be offset by the reversal return.
+    projected = balance(customer, company, orig.name, current=True) + proposed
+
+    claim_prec = currency_precision(acct_currency)
+    base_prec = _pos_invoice_field_precision(orig, "base_grand_total")
+    eff_prec = max(base_prec if base_prec is not None else claim_prec, claim_prec)
+
+    over_limit = flt(projected, eff_prec) > flt(limit, eff_prec)
+    approval_key = None
+    if over_limit:
+        approval_key = credit_approval_key(customer, proposed, limit, projected, claim_prec)
+        rounded_proposed, rounded_limit, rounded_projected = approval_key[1:]
+        if not on_account_approval:
+            fr.throw(
+                coded_message("CREDIT-004", _tr("The charge exceeds the available credit."))
+                + " [POS-AUTH-REQUIRED]",
+                fr.ValidationError,
+            )
+        ov = _override_module()
+        if ov is None:
+            _refuse(CODE_AUTH_REQUIRED, "Manager approval service is unavailable.", fr.PermissionError)
+        credit_claim = {
+            "customer": customer,
+            "company": company,
+            "proposed": rounded_proposed,
+            "projected": rounded_projected,
+            "limit": rounded_limit,
+            "currency": acct_currency,
+            "reason": (on_account_reason or "").strip(),
+        }
+        approval_excess = max(0.0, rounded_projected - rounded_limit)
+        if not consume_token:
+            ov.validate_token(
+                on_account_approval,
+                "on_account_over_limit",
+                profile_doc.name,
+                orig.name,
+                credit_claim,
+                approval_amount=approval_excess,
+            )
+            return {
+                "customer": customer,
+                "company": company,
+                "proposed": rounded_proposed,
+                "projected": rounded_projected,
+                "limit": rounded_limit,
+                "currency": acct_currency,
+                "over_limit": True,
+                "approval_key": approval_key,
+            }
+        consumed = ov.consume(
+            on_account_approval,
+            "on_account_over_limit",
+            profile_doc.name,
+            orig.name,
+            credit_claim,
+            approval_amount=approval_excess,
+        )
+        approver_name = (
+            consumed.get("approver") if isinstance(consumed, dict) else getattr(consumed, "approver", None)
+        )
+        approved_reason = (
+            (
+                (consumed.get("claim") or {}).get("reason")
+                if isinstance(consumed, dict)
+                else (getattr(consumed, "claim", None) or {}).get("reason")
+            )
+            or (on_account_reason or "").strip()
+        )
+        if _has_field("POS Invoice", "custom_override_approver") or hasattr(rep, "custom_override_approver"):
+            rep.custom_override_approver = approver_name
+        if _has_field("POS Invoice", "custom_override_reason") or hasattr(rep, "custom_override_reason"):
+            rep.custom_override_reason = str(approved_reason)[:200]
+        if getattr(rep, "flags", None) is not None:
+            rep.flags.pos_verified_on_account_override = approval_key
+
+    if consume_token and getattr(rep, "flags", None) is not None:
+        rep.flags.pos_verified_on_account_checked = True
+
+    return {
+        "customer": customer,
+        "company": company,
+        "proposed": float(flt(proposed, claim_prec)),
+        "projected": float(flt(projected, claim_prec)),
+        "limit": float(flt(limit, claim_prec)),
+        "currency": acct_currency,
+        "over_limit": over_limit,
+        "approval_key": approval_key,
+    }
+
+
 @_default_frappe.whitelist()
 def adjust_closed_check(
     invoice_id: str,
-    payments: Any,
-    reason: Any,
+    payments: Any = None,
+    reason: Any = None,
     note: Any = None,
     tip_amount: Any = None,
     credit_and_rebill: int = 0,
@@ -3263,6 +3654,9 @@ def adjust_closed_check(
     room_charge_reason: str | None = None,
     reference_no: str | None = None,
     reference_date: str | None = None,
+    on_account: int = 0,
+    on_account_approval: str | None = None,
+    on_account_reason: str | None = None,
 ) -> dict[str, Any]:
     """Adjust tender/tip ONLY on a same-day open-shift closed check (Simphony Opt 67)."""
     from ury.ury_pos.fx import validate_payment_reference
@@ -3280,29 +3674,16 @@ def adjust_closed_check(
 
     # Step 1: base validation (same outlet, closed, not return/merged/consolidated, open shift/business day, unreturned, fiscal)
     orig = fr.get_doc("POS Invoice", invoice_id, for_update=True)
-    is_fiscal = _validate_reopen_or_adjust_base(orig, credit_and_rebill=cint(credit_and_rebill))
+    ctx = _validate_reopen_or_adjust_context(orig, credit_and_rebill=cint(credit_and_rebill))
+    is_fiscal = bool(ctx["is_fiscal"])
+    active_business_day = ctx.get("business_date")
 
     profile_name = _safe_profile_name(_field(orig, "pos_profile"))
     profile_doc = fr.get_doc("POS Profile", profile_name) if profile_name and fr.db.exists("POS Profile", profile_name) else None
     currency = _field(orig, "currency") or "UGX"
     precision = _currency_precision(currency, doc=orig)
+    is_on_account_target = cint(on_account) == 1
 
-    # Step 2: normalize payments; more than one row -> POS-ADJUST-USE-REOPEN
-    parsed_pay = _parse_json_arg(payments)
-    if not isinstance(parsed_pay, list) or not parsed_pay:
-        _refuse(CODE_ADJUST_TOTAL_MISMATCH, "Provide at least one replacement payment method.", fr.ValidationError)
-    if len(parsed_pay) > 1:
-        _refuse(
-            CODE_ADJUST_USE_REOPEN,
-            "Split payments can't be used in Adjust tender / tip. Use Reopen check.",
-            fr.ValidationError,
-        )
-
-    profile_modes = (
-        {_field(p, "mode_of_payment") for p in (_field(profile_doc, "payments") or []) if _field(p, "mode_of_payment")}
-        if profile_doc is not None
-        else set()
-    )
     orig_tip = _get_charged_tip(orig, profile_doc, precision)
     new_tip = _q(_dec(tip_amount), precision) if tip_amount is not None else orig_tip
     if new_tip < 0:
@@ -3312,55 +3693,93 @@ def adjust_closed_check(
     orig_pre_tip_total = max(Decimal("0"), orig_grand - orig_tip)
     expected_pay_total = orig_pre_tip_total + new_tip
 
-    normalized_payments = []
-    pay_sum = Decimal("0")
-    for p in parsed_pay:
-        mop = p.get("mode_of_payment") if isinstance(p, dict) else None
-        amt = _q(_dec(p.get("amount", 0) if isinstance(p, dict) else 0), precision)
-        if not isinstance(mop, str) or not mop.strip() or amt <= 0:
-            _refuse(CODE_ADJUST_TOTAL_MISMATCH, "Each payment row needs a valid payment method and positive amount.", fr.ValidationError)
-        mop = mop.strip()
-        if profile_modes and mop not in profile_modes:
-            _refuse(CODE_RETURN_DIFFERENT_TENDER, f"Payment method '{mop}' is not enabled on this till.", fr.ValidationError)
-        pay_sum += amt
-        normalized_payments.append({"mode_of_payment": mop, "amount": float(amt)})
+    normalized_payments: list[dict[str, Any]] = []
+    validated_ref: dict[str, Any] = {"reference_no": "", "reference_date": None}
+    is_rc_target = False
 
-    single_mode = normalized_payments[0]["mode_of_payment"]
-    first_raw_row = parsed_pay[0] if isinstance(parsed_pay[0], dict) else {}
+    if is_on_account_target:
+        # Step 2 (On Account): fail closed if mixed with any non-zero paid tender.
+        parsed_pay = [] if payments is None else _parse_json_arg(payments)
+        if not isinstance(parsed_pay, list):
+            _refuse(CODE_ADJUST_TOTAL_MISMATCH, "Provide a valid payment list.", fr.ValidationError)
+        for p in parsed_pay:
+            if not isinstance(p, dict):
+                _refuse(CODE_ADJUST_TOTAL_MISMATCH, "Each payment row must be an object.", fr.ValidationError)
+            amt = _q(_dec(p.get("amount", 0)), precision)
+            if abs(amt) > Decimal("1e-9"):
+                _refuse(
+                    CODE_ADJUST_USE_REOPEN,
+                    "Partial payments with On Account can't be used in Adjust tender / tip. Use Reopen check.",
+                    fr.ValidationError,
+                )
+    else:
+        # Step 2 (Paid tender): normalize payments; more than one row -> POS-ADJUST-USE-REOPEN
+        parsed_pay = _parse_json_arg(payments)
+        if not isinstance(parsed_pay, list) or not parsed_pay:
+            _refuse(CODE_ADJUST_TOTAL_MISMATCH, "Provide at least one replacement payment method.", fr.ValidationError)
+        if len(parsed_pay) > 1:
+            _refuse(
+                CODE_ADJUST_USE_REOPEN,
+                "Split payments can't be used in Adjust tender / tip. Use Reopen check.",
+                fr.ValidationError,
+            )
 
-    # Step 3: classify mode via tender_policy; refuse reopen_only before any write
-    mode_req = payment_mode_requirements(profile_doc, single_mode, _frappe=fr)
-    if mode_req["kind"] == "reopen_only":
-        _refuse(
-            CODE_ADJUST_USE_REOPEN,
-            "{0} can't be used in Adjust tender / tip. Use Reopen check to settle with {0}.",
-            fr.ValidationError,
-            single_mode,
+        profile_modes = (
+            {_field(p, "mode_of_payment") for p in (_field(profile_doc, "payments") or []) if _field(p, "mode_of_payment")}
+            if profile_doc is not None
+            else set()
         )
+        pay_sum = Decimal("0")
+        for p in parsed_pay:
+            mop = p.get("mode_of_payment") if isinstance(p, dict) else None
+            amt = _q(_dec(p.get("amount", 0) if isinstance(p, dict) else 0), precision)
+            if not isinstance(mop, str) or not mop.strip() or amt <= 0:
+                _refuse(CODE_ADJUST_TOTAL_MISMATCH, "Each payment row needs a valid payment method and positive amount.", fr.ValidationError)
+            mop = mop.strip()
+            if profile_modes and mop not in profile_modes:
+                _refuse(CODE_RETURN_DIFFERENT_TENDER, f"Payment method '{mop}' is not enabled on this till.", fr.ValidationError)
+            pay_sum += amt
+            normalized_payments.append({"mode_of_payment": mop, "amount": float(amt)})
 
-    # Step 4: reference validation before any write
-    eff_ref_no = reference_no if reference_no is not None else first_raw_row.get("reference_no")
-    eff_ref_date = reference_date if reference_date is not None else first_raw_row.get("reference_date")
-    validated_ref: dict[str, Any] = {"reference_no": str(eff_ref_no or "").strip(), "reference_date": str(eff_ref_date).strip() if eff_ref_date else None}
-    if mode_req["kind"] == "reference" or validated_ref["reference_no"]:
-        validated_ref = validate_payment_reference(
-            single_mode,
-            reference_no=eff_ref_no,
-            reference_date=eff_ref_date,
-            _frappe=fr,
-        )
+        single_mode = normalized_payments[0]["mode_of_payment"]
+        first_raw_row = parsed_pay[0] if isinstance(parsed_pay[0], dict) else {}
 
-    # Step 5: total check (pre-tip + new tip)
-    if abs(pay_sum - expected_pay_total) > Decimal("1e-9"):
-        _refuse(
-            CODE_ADJUST_TOTAL_MISMATCH,
-            f"Adjusted payments ({pay_sum}) must equal check total plus tip ({expected_pay_total}).",
-            fr.ValidationError,
-        )
+        # Step 3: classify mode via tender_policy; refuse reopen_only before any write
+        mode_req = payment_mode_requirements(profile_doc, single_mode, _frappe=fr)
+        if mode_req["kind"] == "reopen_only":
+            _refuse(
+                CODE_ADJUST_USE_REOPEN,
+                "{0} can't be used in Adjust tender / tip. Use Reopen check to settle with {0}.",
+                fr.ValidationError,
+                single_mode,
+            )
 
-    # Step 6: reason & manager override (room_number + room_charge_stay in claim ONLY when kind == "room_charge")
+        # Step 4: reference validation before any write
+        eff_ref_no = reference_no if reference_no is not None else first_raw_row.get("reference_no")
+        eff_ref_date = reference_date if reference_date is not None else first_raw_row.get("reference_date")
+        validated_ref = {
+            "reference_no": str(eff_ref_no or "").strip(),
+            "reference_date": str(eff_ref_date).strip() if eff_ref_date else None,
+        }
+        if mode_req["kind"] == "reference" or validated_ref["reference_no"]:
+            validated_ref = validate_payment_reference(
+                single_mode,
+                reference_no=eff_ref_no,
+                reference_date=eff_ref_date,
+                _frappe=fr,
+            )
+
+        # Step 5: total check (pre-tip + new tip)
+        if abs(pay_sum - expected_pay_total) > Decimal("1e-9"):
+            _refuse(
+                CODE_ADJUST_TOTAL_MISMATCH,
+                f"Adjusted payments ({pay_sum}) must equal check total plus tip ({expected_pay_total}).",
+                fr.ValidationError,
+            )
+        is_rc_target = mode_req["kind"] == "room_charge"
+
+    # Step 6: reason & manager override (bind room_number/stay for Room Charge; bind on_account/customer for On Account)
     reason_info = resolve_pos_reason("adjust_closed_check", profile_name, reason, note=note)
-    is_rc_target = mode_req["kind"] == "room_charge"
     eff_room: str | None = None
     eff_stay: str | None = None
     if is_rc_target:
@@ -3386,6 +3805,9 @@ def adjust_closed_check(
     if is_rc_target:
         claim["room_number"] = eff_room or ""
         claim["room_charge_stay"] = eff_stay or ""
+    if is_on_account_target:
+        claim["on_account"] = 1
+        claim["customer"] = _field(orig, "customer") or ""
 
     orig_table = _field(orig, "restaurant_table")
     before_snapshot = {
@@ -3414,9 +3836,12 @@ def adjust_closed_check(
     rep.currency = currency
     rep.selling_price_list = _field(orig, "selling_price_list")
     _copy_currency_rate_fields(orig, rep)
+    _copy_outlet_series_and_restaurant(orig, rep, pos_profile_doc=profile_doc)
     rep.posting_date = _today_date()
     rep.posting_time = _now_time()
     rep.set_posting_time = 0
+    if active_business_day and _has_field("POS Invoice", "custom_business_date"):
+        rep.custom_business_date = active_business_day
     rep.update_stock = cint(_field(orig, "update_stock", 0))
     rep.invoice_printed = 1
     rep.restaurant_table = _replacement_table(orig, room_charge=is_rc_target, room=eff_room)
@@ -3452,18 +3877,26 @@ def adjust_closed_check(
             "included_in_print_rate": 0,
         })
 
-    for prow in normalized_payments:
-        pay_payload: dict[str, Any] = {
-            "mode_of_payment": prow["mode_of_payment"],
-            "amount": float(prow["amount"]),
-        }
-        if validated_ref.get("reference_no"):
-            pay_payload["reference_no"] = validated_ref["reference_no"]
-        if validated_ref.get("reference_date"):
-            pay_payload["reference_date"] = validated_ref["reference_date"]
-        rep.append("payments", pay_payload)
+    if is_on_account_target:
+        # Native ERPNext v16 / URY On Account representation: keep one 0-amount payment row
+        # so `validate_mode_of_payment()` passes; `clear_unallocated_mode_of_payments()` strips
+        # it on submit leaving `paid_amount = 0`, `outstanding_amount = grand_total`, `status = "Unpaid"`.
+        zero_mop = _default_zero_payment_mode(orig, profile_doc)
+        if zero_mop:
+            rep.append("payments", {"mode_of_payment": zero_mop, "amount": 0.0})
+    else:
+        for prow in normalized_payments:
+            pay_payload: dict[str, Any] = {
+                "mode_of_payment": prow["mode_of_payment"],
+                "amount": float(prow["amount"]),
+            }
+            if validated_ref.get("reference_no"):
+                pay_payload["reference_no"] = validated_ref["reference_no"]
+            if validated_ref.get("reference_date"):
+                pay_payload["reference_date"] = validated_ref["reference_date"]
+            rep.append("payments", pay_payload)
 
-    # Step 8a: non-consuming room-charge & Folio write preflight BEFORE consuming any approval token
+    # Step 8a: non-consuming Room Charge / On Account preflight BEFORE consuming any approval token
     verified_rc: dict[str, Any] | None = None
     if is_rc_target:
         verified_rc = _preflight_room_charge(
@@ -3476,8 +3909,18 @@ def adjust_closed_check(
             room_charge_reason=room_charge_reason,
             consume_token=False,
         )
+    elif is_on_account_target:
+        _preflight_on_account(
+            orig,
+            rep,
+            profile_doc,
+            expected_total=expected_pay_total,
+            on_account_approval=on_account_approval,
+            on_account_reason=on_account_reason,
+            consume_token=False,
+        )
 
-    # Step 8b: consume adjust_closed_check approval, then consume room_charge_over_limit token if needed
+    # Step 8b: consume adjust_closed_check approval, then consume over-limit token if needed
     approver = require_pos_override(
         "adjust_closed_check",
         profile_name,
@@ -3510,13 +3953,23 @@ def adjust_closed_check(
             rep.custom_room_charge_stay = final_stay
         rep.restaurant_table = _replacement_table(orig, room_charge=True, room=final_room)
         room_target = {"room_number": final_room, "stay": final_stay}
+    elif is_on_account_target:
+        _preflight_on_account(
+            orig,
+            rep,
+            profile_doc,
+            expected_total=expected_pay_total,
+            on_account_approval=on_account_approval,
+            on_account_reason=on_account_reason,
+            consume_token=True,
+        )
 
     # Steps 9-11: insert replacement DRAFT first (Before Validate fences), then reversal return, then submit replacement
     prev_reopen_copy = getattr(fr.flags, "ury_reopen_adjust_copy", False)
     prev_server_override = getattr(fr.flags, "pos_server_override_fields", False)
     prev_verified_rates = getattr(getattr(rep, "flags", None), "ury_verified_privileged_child_rates", None)
     fr.flags.ury_reopen_adjust_copy = True
-    if is_rc_target:
+    if is_rc_target or is_on_account_target:
         fr.flags.pos_server_override_fields = True
     if verified_priv_child_rates and getattr(rep, "flags", None) is not None:
         rep.flags.ury_verified_privileged_child_rates = verified_priv_child_rates
@@ -3530,6 +3983,7 @@ def adjust_closed_check(
             pos_profile_doc=profile_doc,
             privilege="adjust_closed_check",
             approval_token=approval_token,
+            business_date=active_business_day,
         )
         rep.submit()
     finally:
@@ -3546,9 +4000,10 @@ def adjust_closed_check(
         "tip_amount": float(new_tip),
         "custom_charged_tip": float(new_tip),
         "payments": normalized_payments,
+        "on_account": bool(is_on_account_target),
         "original_table": orig_table,
         "room_target": room_target,
-        "status": _field(rep, "status") or "Paid",
+        "status": _field(rep, "status") or ("Unpaid" if is_on_account_target else "Paid"),
         "credit_and_rebill": bool(is_fiscal and cint(credit_and_rebill) == 1),
     }
     _record_before_after_audit(orig, rep, "Adjust Closed Check", before_snapshot, after_snapshot, approver, reason_info)
@@ -3581,7 +4036,9 @@ def reopen_closed_check(
         _refuse(CODE_OFFLINE_NOT_ALLOWED, "Closed checks cannot be reopened offline.", fr.ValidationError)
 
     orig = fr.get_doc("POS Invoice", invoice_id, for_update=True)
-    is_fiscal = _validate_reopen_or_adjust_base(orig, credit_and_rebill=cint(credit_and_rebill))
+    ctx = _validate_reopen_or_adjust_context(orig, credit_and_rebill=cint(credit_and_rebill))
+    is_fiscal = bool(ctx["is_fiscal"])
+    active_business_day = ctx.get("business_date")
 
     profile_name = _safe_profile_name(_field(orig, "pos_profile"))
     profile_doc = fr.get_doc("POS Profile", profile_name) if profile_name and fr.db.exists("POS Profile", profile_name) else None
@@ -3618,7 +4075,15 @@ def reopen_closed_check(
         "status": _field(orig, "status"),
     }
 
-    rev = _build_full_reversal_return(orig, reason_info, approver, is_fiscal, pos_profile_doc=profile_doc, approval_token=approval_token)
+    rev = _build_full_reversal_return(
+        orig,
+        reason_info,
+        approver,
+        is_fiscal,
+        pos_profile_doc=profile_doc,
+        approval_token=approval_token,
+        business_date=active_business_day,
+    )
 
     # Restore original table ONLY if it exists and is currently free; never collide with another guest!
     orig_table = _field(orig, "restaurant_table")
@@ -3643,23 +4108,19 @@ def reopen_closed_check(
     reopened.currency = currency
     reopened.selling_price_list = _field(orig, "selling_price_list")
     _copy_currency_rate_fields(orig, reopened)
+    _copy_outlet_series_and_restaurant(orig, reopened, pos_profile_doc=profile_doc)
     reopened.posting_date = _today_date()
     reopened.posting_time = _now_time()
     reopened.set_posting_time = 0
+    if active_business_day and _has_field("POS Invoice", "custom_business_date"):
+        reopened.custom_business_date = active_business_day
     reopened.update_stock = cint(_field(orig, "update_stock", 0))
     reopened.invoice_printed = 0
     reopened.restaurant_table = restored_table
     reopened.waiter = _field(orig, "waiter") or session_user
     reopened.cashier = session_user
     reopened.payments = []
-    default_mop = None
-    orig_pays = _field(orig, "payments") or []
-    if orig_pays:
-        default_mop = _field(orig_pays[0], "mode_of_payment")
-    if not default_mop and profile_doc is not None:
-        prof_pays = _field(profile_doc, "payments") or []
-        if prof_pays:
-            default_mop = _field(prof_pays[0], "mode_of_payment")
+    default_mop = _default_zero_payment_mode(orig, profile_doc)
     if default_mop:
         # ERPNext v16 requires at least one payment row on POS Invoice drafts (zero-amount unpaid).
         reopened.append("payments", {"mode_of_payment": default_mop, "amount": 0.0})

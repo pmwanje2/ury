@@ -483,6 +483,22 @@ class TestConfigurableShiftModesAndHotelBusinessDate(unittest.TestCase):
 			closing_hook.stamp_closing_business_date(closing_doc)
 		self.assertIsNone(closing_doc.custom_business_date)
 
+	def test_r2_p3_check_business_date_zero_pads_single_digit_hour_posting_time(self):
+		"""R2 P3: single-digit string hour posting_time ('0:10:00', '9:05:00') parses cleanly under strict ISO get_datetime."""
+		inv_post_midnight = frappe._dict(
+			posting_date="2026-12-19",
+			posting_time="0:10:00",
+			custom_business_date=None,
+		)
+		inv_morning = frappe._dict(
+			posting_date="2026-12-19",
+			posting_time="9:05:00",
+			custom_business_date=None,
+		)
+		with patch.object(frappe, "get_meta", return_value=Mock(has_field=lambda f: True)):
+			self.assertEqual(bd.check_business_date(inv_post_midnight, cutoff=time(4, 0, 0)), "2026-12-18")
+			self.assertEqual(bd.check_business_date(inv_morning, cutoff=time(4, 0, 0)), "2026-12-19")
+
 
 if __name__ == "__main__":
 	unittest.main()
