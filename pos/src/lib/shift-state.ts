@@ -10,10 +10,34 @@ function microseconds(stamp?: string | null) {
   return Date.parse(zoned) * 1000 + Number(fraction.slice(3, 6));
 }
 
-export function isOpeningExpired(profile: BusinessDateSnapshot | null, now: number) {
+export const SINGLE_SHIFT_MODE = 'Single Shift per Business Day';
+
+export function isUntimedSingleShift(profile: BusinessDateSnapshot | null | undefined): boolean {
   const maxHours = profile?.shift_max_hours;
-  if (maxHours !== undefined && maxHours !== null && maxHours <= 0) return false;
-  const capHours = maxHours ?? 24;
+  return (
+    profile?.shift_mode === SINGLE_SHIFT_MODE &&
+    maxHours !== undefined &&
+    maxHours !== null &&
+    Number.isFinite(maxHours) &&
+    maxHours <= 0
+  );
+}
+
+export function hasActiveShiftWindow(
+  profile: BusinessDateSnapshot | null | undefined,
+  state: string,
+): boolean {
+  return (
+    (Boolean(profile?.shift_post_until) || isUntimedSingleShift(profile)) &&
+    (state === 'current' || state === 'expiring' || state === 'audit_overdue')
+  );
+}
+
+export function isOpeningExpired(profile: BusinessDateSnapshot | null, now: number) {
+  if (isUntimedSingleShift(profile)) return false;
+  const maxHours = profile?.shift_max_hours;
+  const capHours =
+    typeof maxHours === 'number' && Number.isFinite(maxHours) && maxHours > 0 ? maxHours : 24;
   const ageAtSample = microseconds(profile?.shift_clock) - microseconds(profile?.shift_started_at);
   const elapsed = now - (profile?.shift_clock_received_at ?? NaN);
   return ageAtSample + elapsed * 1000 > capHours * 60 * 60 * 1_000_000;

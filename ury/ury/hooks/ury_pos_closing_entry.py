@@ -19,13 +19,15 @@ def _is_pos_invoice_mode():
 def stamp_closing_business_date(doc):
     """Tag POS Closing Entry.custom_business_date from its opening shift without
     altering statutory ERP posting_date (VAT/EFRIS compliance)."""
-    if not doc or not frappe.get_meta("POS Closing Entry").has_field("custom_business_date"):
+    closing_meta = frappe.get_meta("POS Closing Entry") if doc else None
+    if not closing_meta or not closing_meta.has_field("custom_business_date"):
         return
     opening_name = doc.get("pos_opening_entry")
     if not opening_name:
         return
     opening_fields = ["name", "period_start_date"]
-    if frappe.get_meta("POS Opening Entry").has_field("custom_business_date"):
+    opening_meta = frappe.get_meta("POS Opening Entry")
+    if opening_meta and opening_meta.has_field("custom_business_date"):
         opening_fields.append("custom_business_date")
     opening = frappe.db.get_value("POS Opening Entry", opening_name, opening_fields, as_dict=True)
     if not opening:

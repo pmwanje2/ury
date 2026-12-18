@@ -26,6 +26,11 @@ def _profile_values(enabled):
 
 
 class TestValidatePosClose(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch("ury.ury_pos.api._hotel_business_date_for_close", return_value=(None, {}))
+        )
+
     @patch("ury.ury_pos.api.frappe.db.exists")
     @patch("ury.ury_pos.api.frappe.db.get_value")
     def test_disabled_option_always_success(self, mock_get_value, mock_exists):

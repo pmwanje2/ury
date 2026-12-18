@@ -3,7 +3,7 @@ import { useBusinessDateRefresh } from '../lib/business-date-refresh';
 import { useOutbox } from '../offline/use-outbox';
 import { readConfirmedProfileOpening } from '../lib/confirmed-opening';
 import { ShiftRecovery, tillCloseBlocked } from './ShiftRecovery';
-import { useShiftState } from '../lib/shift-state';
+import { hasActiveShiftWindow, useShiftState } from '../lib/shift-state';
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Coins, Printer, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { usePOSStore } from '../store/pos-store';
@@ -603,8 +603,7 @@ const InvoicePaymentDialog: React.FC<PaymentDialogProps> = ({
   function confirmedOpening() {
     if (!paymentProfile || !(linkDown || policy.status === 'offline' || localInvoice)) return false;
     const opening = readConfirmedProfileOpening(getUserSessionStorageKey('ury_offline_opening', user?.name), paymentProfile);
-    const hasShiftWindow = !!localShift?.shift_post_until &&
-      (localState === 'current' || localState === 'expiring' || localState === 'audit_overdue');
+    const hasShiftWindow = hasActiveShiftWindow(localShift, localState);
     return !!opening && (opening.daily_pos_close === true || hasShiftWindow) &&
       (!localShift?.active_opening_entry || opening.name === localShift.active_opening_entry);
   }

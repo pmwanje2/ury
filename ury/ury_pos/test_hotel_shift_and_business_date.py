@@ -158,7 +158,7 @@ class TestConfigurableShiftModesAndHotelBusinessDate(unittest.TestCase):
 		}
 		with (
 			patch.object(frappe, "get_meta", return_value=Mock(has_field=lambda f: True)),
-			patch.object(frappe.db, "get_value", return_value=values),
+			patch.object(frappe, "get_cached_value", side_effect=lambda dt, name, field: values.get(field)),
 		):
 			policy = bd.profile_shift_policy("Tankhill Grill Room POS")
 		self.assertEqual(policy["shift_mode"], "Single Shift per Business Day")

@@ -285,11 +285,12 @@ class CustomPOSInvoice(POSInvoice):
 		start = get_datetime(opening.period_start_date)
 		posted = get_datetime(f"{self.posting_date} {self.posting_time or '00:00:00'}")
 		day = opening.get("custom_business_date") or business_day(start, cutoff)
-		from ury.ury_pos.business_date import SINGLE_SHIFT_MODE, profile_shift_policy
+		from ury.ury_pos.business_date import _effective_shift_hours, profile_shift_policy
 		policy = profile_shift_policy(self.pos_profile)
 		effective_hotel_date = None if policy.get("business_date_source") == "POS Cutoff" else hotel_date
 		max_hours = policy["max_shift_hours"]
-		untimed = policy["shift_mode"] == SINGLE_SHIFT_MODE and (max_hours is None or float(max_hours) <= 0)
+		effective_hours = _effective_shift_hours(max_hours, policy["shift_mode"])
+		untimed = effective_hours is None
 		audit = done_audit(prop, day) if effective_hotel_date else None
 		window = shift_window(
 			start,
@@ -308,7 +309,7 @@ class CustomPOSInvoice(POSInvoice):
 			if (
 				audit and capture and verified_replay(self, capture)
 				and get_datetime(capture) == posted < get_datetime(audit["completed_at"])
-				and (untimed or posted <= start + timedelta(hours=float(max_hours)))
+				and (untimed or posted <= start + timedelta(hours=effective_hours))
 			):
 				if has_late_marker:
 					self.custom_late_after_audit = 1
@@ -317,8 +318,9 @@ class CustomPOSInvoice(POSInvoice):
 			return
 
 		closed = _("POS-SHIFT-002: Business date {0} is closed. Close this shift to continue; open checks carry over.").format(day)
-		if not untimed and posted > start + timedelta(hours=float(max_hours)):
-			message = _("POS-SHIFT-001: Open shift {0} (opened {1}) has exceeded {2} hours. Close this shift in Sessions → Close Shift and open a new shift.").format(opening.name, start, max_hours)
+		if not untimed and posted > start + timedelta(hours=effective_hours):
+			hours_label = int(effective_hours) if effective_hours.is_integer() else effective_hours
+			message = _("POS-SHIFT-001: Open shift {0} (opened {1}) has exceeded {2} hours. Close this shift in Sessions → Close Shift and open a new shift.").format(opening.name, start, hours_label)
 		else:
 			posting_day = effective_hotel_date or business_day(posted, cutoff)
 			if str(posting_day) == str(day):

@@ -4,7 +4,13 @@ import type { POSOpeningEntryRef } from './pos-opening-api';
 export const POS_SHIFT_CLOSED = 'ury:pos-shift-closed';
 export const REVOKED_OPENING_PREFIX = 'ury_revoked_opening:';
 export const REVOCATIONS = 'ury:pos-confirmed-opening';
-type Confirmation = POSOpeningEntryRef & { daily_pos_close?: boolean; business_day_end_ms?: number; revocation_seq?: number; epoch?: string };
+type Confirmation = POSOpeningEntryRef & {
+  daily_pos_close?: boolean;
+  business_day_end_ms?: number;
+  night_audit_controlled?: boolean;
+  revocation_seq?: number;
+  epoch?: string;
+};
 interface Revocations {
   epoch: string;
   seq: number;
@@ -130,7 +136,13 @@ export function readConfirmedOpening(key: string | null) {
   const entry = cachedOpening(key);
   if (!entry || typeof entry.epoch !== 'string' || !entry.epoch) return null;
   try {
-    if (entry.daily_pos_close && !(typeof entry.business_day_end_ms === 'number' && Date.now() < entry.business_day_end_ms)) return null;
+    if (entry.daily_pos_close) {
+      if (typeof entry.business_day_end_ms === 'number') {
+        if (!(Date.now() < entry.business_day_end_ms)) return null;
+      } else if (entry.night_audit_controlled !== true) {
+        return null;
+      }
+    }
     const store = readStore();
     if (revoked(entry.name, store) || entry.epoch !== store?.epoch) return null;
     const through = watermark(entry.name, store);

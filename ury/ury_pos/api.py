@@ -2261,16 +2261,25 @@ def get_open_pos_opening_entries(pos_profile=None):
     )
 
 
+def _hotel_business_date_for_close(pos_profile):
+    """Resolve hotel Night Audit business date for validate_pos_close unless profile
+    explicitly selects POS Cutoff. Extracted as a clean seam for standalone tests."""
+    from ury.ury_pos.business_date import profile_shift_policy, property_business_date
+
+    policy = profile_shift_policy(pos_profile)
+    if policy.get("business_date_source") == "POS Cutoff":
+        return None, policy
+    return property_business_date(pos_profile), policy
+
+
 @frappe.whitelist()
 def validate_pos_close(pos_profile, include_business_day_end=False):
     enable_unclosed_pos_check = frappe.db.get_value("POS Profile",pos_profile,"custom_daily_pos_close")
     
     if enable_unclosed_pos_check:
-        from ury.ury_pos.business_date import profile_shift_policy, property_business_date
         from ury.ury_pos.outlet_context import _opening_entry_has_business_date, shift_state
 
-        policy = profile_shift_policy(pos_profile)
-        hotel_date = None if policy.get("business_date_source") == "POS Cutoff" else property_business_date(pos_profile)
+        hotel_date, _policy = _hotel_business_date_for_close(pos_profile)
         if hotel_date:
             opening_fields = ["name", "pos_profile", "user", "period_start_date", "posting_date"]
             if _opening_entry_has_business_date():
@@ -2282,11 +2291,20 @@ def validate_pos_close(pos_profile, include_business_day_end=False):
                 order_by="period_start_date asc",
             )
             overdue_opening = None
+            earliest_deadline = None
             for row in open_rows or []:
                 st = shift_state(pos_profile, row.get("user"), opening=row)
                 if st.get("business_date_state") in ("closed", "expired"):
                     overdue_opening = row.get("name")
                     break
+                post_until = st.get("shift_post_until")
+                if post_until:
+                    try:
+                        deadline_dt = frappe.utils.get_datetime(post_until)
+                        if earliest_deadline is None or deadline_dt < earliest_deadline:
+                            earliest_deadline = deadline_dt
+                    except Exception:
+                        pass
             if overdue_opening:
                 if include_business_day_end and frappe.has_permission(
                     "POS Opening Entry", "read", doc=overdue_opening
@@ -2294,7 +2312,13 @@ def validate_pos_close(pos_profile, include_business_day_end=False):
                     return {"status": "Failed", "overdue_opening": overdue_opening}
                 return "Failed"
             if include_business_day_end:
-                return {"status": "Success", "business_day_end_ms": None}
+                payload = {"status": "Success", "night_audit_controlled": True}
+                if earliest_deadline is not None:
+                    from zoneinfo import ZoneInfo
+
+                    end = earliest_deadline.replace(tzinfo=ZoneInfo(frappe.utils.get_system_timezone()))
+                    payload["business_day_end_ms"] = int(end.timestamp() * 1000)
+                return payload
             return "Success"
 
         from ury.ury.api.ury_dashboard import _business_day_bounds
