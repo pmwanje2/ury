@@ -1867,7 +1867,17 @@
     "room_charge_needs_check": "تحقّق من الغرفة قبل الإرسال.",
     "split_tender_use_reopen": "الدفع المجزّأ يتطلب «إعادة فتح الفاتورة».",
     "tip_room_charge_use_adjust": "تُعدَّل الإكراميات على فواتير التحميل على الغرفة من «تعديل الدفع / الإكرامية».",
-    "open_adjust": "فتح «تعديل الدفع / الإكرامية»"
+    "open_adjust": "فتح «تعديل الدفع / الإكرامية»",
+    "on_account_option": "على الحساب",
+    "on_account_panel_title": "تحميل على حساب العميل",
+    "on_account_target": "تحميل على {{customer}} · المتاح {{available}}",
+    "on_account_credit_summary": "الحد {{limit}} · الرصيد {{balance}} · المتاح {{available}}",
+    "on_account_over_limit_hint": "يتجاوز الرصيد المتاح بمقدار {{excess}}. تتطلب العملية موافقة المدير.",
+    "on_account_override_approved": "تمت الموافقة على تجاوز الحد الائتماني بواسطة {{approver}}",
+    "on_account_request_override": "طلب تجاوز الحد الائتماني",
+    "on_account_named_customer_hint": "يتطلب الدفع على الحساب عميلًا مسمّى. استخدم «إعادة فتح الفاتورة» لتعيين حساب عميل.",
+    "on_account_fx_rate_missing": "سعر الصرف غير متاح لعملة حساب العميل.",
+    "current_tender_on_account": "وسيلة الدفع الحالية: على الحساب (غير مدفوع)"
   },
   "floor": {
     "closed": "أغلق التدقيق الليلي يوم العمل",

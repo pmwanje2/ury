@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, BedDouble, FileWarning, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, BedDouble, Building2, FileWarning, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { Button, Textarea } from '@ury/ui';
 import { currencyFractionDigits, parseFrappeError } from '@ury/core';
 import { t } from '../i18n';
@@ -57,6 +57,8 @@ interface RoomOverrideGrant {
   amount: number;
 }
 
+const ON_ACCOUNT_TENDER = '__on_account__';
+
 function roundToPrecision(value: number, precision: number): number {
   const digits = Math.max(0, Math.min(6, Math.trunc(precision)));
   const num = Number(value || 0);
@@ -94,6 +96,8 @@ export default function ReopenAdjustCheckDialog({
   const [checkedRoomAmount, setCheckedRoomAmount] = useState<number | null>(null);
   const [roomApproval, setRoomApproval] = useState<RoomOverrideGrant | null>(null);
   const [showRoomOverrideModal, setShowRoomOverrideModal] = useState(false);
+  const [onAccountApproval, setOnAccountApproval] = useState<RoomOverrideGrant | null>(null);
+  const [showOnAccountOverrideModal, setShowOnAccountOverrideModal] = useState(false);
   const [confirmCreditAndRebill, setConfirmCreditAndRebill] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -180,6 +184,37 @@ export default function ReopenAdjustCheckDialog({
   const preTipTotal = roundToPrecision(Math.max(0, checkTotal - existingTip), effectivePrecision);
   const adjustedTotal = roundToPrecision(preTipTotal + tipAmount, effectivePrecision);
 
+  const onAccountMeta = hydratedCheck?.on_account ?? null;
+  const canSelectOnAccount = Boolean(onAccountMeta?.selectable);
+  const showWalkInOnAccountHint = Boolean(onAccountMeta?.enabled && onAccountMeta?.is_default_customer);
+  const isOnAccountSelected = selectedTender === ON_ACCOUNT_TENDER;
+  const accountCurrency = (onAccountMeta?.currency || effectiveCurrency || '').trim();
+  const accountPrecision = accountCurrency ? currencyFractionDigits(accountCurrency) : effectivePrecision;
+  const isFxAccount = Boolean(
+    accountCurrency &&
+      effectiveCurrency &&
+      accountCurrency.toUpperCase() !== effectiveCurrency.toUpperCase(),
+  );
+  const accountConvRate = isFxAccount
+    ? Number(hydratedCheck?.conversion_rate ?? bill.conversion_rate ?? onAccountMeta?.conversion_rate ?? 0)
+    : 1;
+  const missingAccountFxRate = isFxAccount && !(accountConvRate > 0);
+  const proposedInAccountCurrency = roundToPrecision(
+    isFxAccount && accountConvRate > 0 ? adjustedTotal * accountConvRate : adjustedTotal,
+    accountPrecision,
+  );
+  const accountBalance = roundToPrecision(Number(onAccountMeta?.balance || 0), accountPrecision);
+  const accountLimit = roundToPrecision(Number(onAccountMeta?.limit || 0), accountPrecision);
+  const projectedBalance = roundToPrecision(accountBalance + proposedInAccountCurrency, accountPrecision);
+  const accountAvailable = roundToPrecision(accountLimit - accountBalance, accountPrecision);
+  const accountExcess = roundToPrecision(Math.max(0, projectedBalance - accountLimit), accountPrecision);
+  const accountTolerance = 0.5 * Math.pow(10, -accountPrecision);
+  const onAccountOverLimit =
+    isOnAccountSelected &&
+    Boolean(onAccountMeta?.eligible) &&
+    !missingAccountFxRate &&
+    projectedBalance > accountLimit + accountTolerance;
+
   const roomCheck = useRoomChargeCheck({
     posProfile: effectiveProfile,
     lookupMethod: effectiveRoomLookupMethod,
@@ -205,6 +240,13 @@ export default function ReopenAdjustCheckDialog({
   }, [selectedModeReq.kind, roomCheck.state.status, roomCheck.reset, checkedRoomAmount, roomApproval, adjustedTotal]);
 
   useEffect(() => {
+    if (onAccountApproval && onAccountApproval.amount !== adjustedTotal) {
+      setOnAccountApproval(null);
+      setShowOnAccountOverrideModal(false);
+    }
+  }, [onAccountApproval, adjustedTotal]);
+
+  useEffect(() => {
     if (!open) return;
     let active = true;
     setMode(initialMode);
@@ -217,6 +259,8 @@ export default function ReopenAdjustCheckDialog({
     setCheckedRoomAmount(null);
     setRoomApproval(null);
     setShowRoomOverrideModal(false);
+    setOnAccountApproval(null);
+    setShowOnAccountOverrideModal(false);
     roomCheck.reset();
     setConfirmCreditAndRebill(false);
     setError(null);
@@ -318,12 +362,18 @@ export default function ReopenAdjustCheckDialog({
     roomCheck.state.status === 'ok' ||
     (roomCheck.state.status === 'override_required' && Boolean(roomApproval?.token));
 
+  const onAccountValid =
+    !isOnAccountSelected ||
+    (Boolean(onAccountMeta?.eligible) &&
+      !missingAccountFxRate &&
+      (!onAccountOverLimit || Boolean(onAccountApproval?.token)));
+
   const tenderValid =
     mode === 'reopen' ||
     (Boolean(selectedTender) &&
-      selectedModeReq.kind !== 'reopen_only' &&
-      referenceValid &&
-      roomChargeValid);
+      (isOnAccountSelected
+        ? onAccountValid
+        : selectedModeReq.kind !== 'reopen_only' && referenceValid && roomChargeValid));
 
   const canSubmit = Boolean(reasonValid && fiscalValid && !submitting && tenderValid);
 
@@ -332,6 +382,8 @@ export default function ReopenAdjustCheckDialog({
     setError(null);
     setRoomApproval(null);
     setShowRoomOverrideModal(false);
+    setOnAccountApproval(null);
+    setShowOnAccountOverrideModal(false);
     setCheckedRoomAmount(null);
     const entry = adjustModeEntries.find((m) => m.mode === nextMode);
     if (entry?.kind === 'reference' && !referenceDate) {
@@ -361,13 +413,13 @@ export default function ReopenAdjustCheckDialog({
     const reasonCode = reasons.length > 0 ? selectedReasonCode : note.trim();
     const trimmedNote = note.trim();
     const creditFlag = isFiscalised && confirmCreditAndRebill;
-    const isRoomCharge = selectedModeReq.kind === 'room_charge';
-    const isReference = selectedModeReq.kind === 'reference';
+    const isRoomCharge = !isOnAccountSelected && selectedModeReq.kind === 'room_charge';
+    const isReference = !isOnAccountSelected && selectedModeReq.kind === 'reference';
     const rcFields = isRoomCharge ? roomCheck.fields(roomApproval?.token, roomApproval?.reason) : null;
 
     try {
       if (mode === 'adjust') {
-        const payments = [{ mode_of_payment: selectedTender, amount: adjustedTotal }];
+        const payments = isOnAccountSelected ? [] : [{ mode_of_payment: selectedTender, amount: adjustedTotal }];
         const res = await adjustClosedCheck({
           invoiceId: bill.name,
           payments,
@@ -376,6 +428,17 @@ export default function ReopenAdjustCheckDialog({
           tipAmount,
           creditAndRebill: creditFlag,
           approvalToken,
+          ...(isOnAccountSelected
+            ? {
+                onAccount: true,
+                ...(onAccountApproval?.token
+                  ? {
+                      onAccountApproval: onAccountApproval.token,
+                      onAccountReason: onAccountApproval.reason,
+                    }
+                  : {}),
+              }
+            : {}),
           ...(rcFields
             ? {
                 roomNumber: rcFields.room_number,
@@ -409,17 +472,32 @@ export default function ReopenAdjustCheckDialog({
         challenge?.privilege === 'room_charge_over_limit' ||
         /\b(?:KMR-RC-|POS-RC-)/.test(msg) ||
         (err instanceof Error && /\b(?:KMR-RC-|POS-RC-)/.test(err.message));
+      const isOnAccountAuthError =
+        challenge?.privilege === 'on_account_over_limit' ||
+        /\b[A-Z][A-Z0-9]{1,9}-CREDIT-\d{3}\b/.test(msg) ||
+        (err instanceof Error && /\b[A-Z][A-Z0-9]{1,9}-CREDIT-\d{3}\b/.test(err.message));
       if (isRoomAuthError) {
         setRoomApproval(null);
         setShowRoomOverrideModal(false);
         setCheckedRoomAmount(null);
         roomCheck.reset();
         setError(msg || overrideActionErrorMessage(err) || t('void_return.reopen_failed'));
+      } else if (isOnAccountAuthError) {
+        setOnAccountApproval(null);
+        setShowOnAccountOverrideModal(false);
+        void getReturnableCheck(bill.name)
+          .then((fresh) => {
+            if (fresh && typeof fresh === 'object' && 'invoice' in fresh) {
+              setHydratedCheck(fresh);
+            }
+          })
+          .catch(() => {});
+        setError(msg || overrideActionErrorMessage(err) || t('void_return.reopen_failed'));
       } else if (!approvalToken && isAuthRequiredError(msg || err)) {
         if (mode === 'adjust') {
           const adjustClaim: Record<string, unknown> = {
             original_invoice: bill.name,
-            payments: [{ mode_of_payment: selectedTender, amount: adjustedTotal }],
+            payments: isOnAccountSelected ? [] : [{ mode_of_payment: selectedTender, amount: adjustedTotal }],
             tip_amount: tipAmount,
             credit_and_rebill: creditFlag ? 1 : 0,
             reason: selectedReason?.code || reasonCode,
@@ -428,6 +506,10 @@ export default function ReopenAdjustCheckDialog({
           if (isRoomCharge && rcFields) {
             adjustClaim.room_number = rcFields.room_number;
             adjustClaim.room_charge_stay = rcFields.room_charge_stay;
+          }
+          if (isOnAccountSelected) {
+            adjustClaim.on_account = 1;
+            adjustClaim.customer = onAccountMeta?.customer || hydratedCheck?.customer || '';
           }
           setPendingApproval({
             privilege: 'adjust_closed_check',
@@ -526,6 +608,11 @@ export default function ReopenAdjustCheckDialog({
             {mode === 'adjust' ? (
               <div className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-xs text-gray-600">{t('void_return.adjust_items_locked_hint')}</p>
+                {hydratedCheck?.is_on_account && (
+                  <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-950">
+                    {t('void_return.current_tender_on_account')}
+                  </div>
+                )}
                 <div className="space-y-1.5">
                   <label htmlFor="adjust-tender-select" className="block text-sm font-medium text-gray-700">
                     {t('void_return.replacement_tender_label')}
@@ -546,10 +633,13 @@ export default function ReopenAdjustCheckDialog({
                         {entry.mode}
                       </option>
                     ))}
+                    {canSelectOnAccount && (
+                      <option value={ON_ACCOUNT_TENDER}>{t('void_return.on_account_option')}</option>
+                    )}
                   </select>
                 </div>
 
-                {(reopenOnlyModes.length > 0 || isSplitOriginal) && (
+                {(reopenOnlyModes.length > 0 || isSplitOriginal || showWalkInOnAccountHint) && (
                   <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-2.5 text-xs text-blue-950 space-y-2">
                     {isSplitOriginal && <p>{t('void_return.split_tender_use_reopen')}</p>}
                     {reopenOnlyModes.length > 0 && (
@@ -559,6 +649,7 @@ export default function ReopenAdjustCheckDialog({
                         })}
                       </p>
                     )}
+                    {showWalkInOnAccountHint && <p>{t('void_return.on_account_named_customer_hint')}</p>}
                     <Button
                       type="button"
                       variant="outline"
@@ -572,7 +663,94 @@ export default function ReopenAdjustCheckDialog({
                   </div>
                 )}
 
-                {selectedModeReq.kind === 'reference' && (
+                {isOnAccountSelected && onAccountMeta && (
+                  <div className="space-y-2 rounded-lg border border-blue-200 bg-white p-3">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-900">
+                      <Building2 className="h-4 w-4 text-blue-700 shrink-0" />
+                      <span>{t('void_return.on_account_panel_title')}</span>
+                    </div>
+                    {!onAccountMeta.eligible ? (
+                      <>
+                        <p className="text-xs font-medium text-gray-900">
+                          {onAccountMeta.customer_name || onAccountMeta.customer}
+                        </p>
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800"
+                        >
+                          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                          <span>{onAccountMeta.reason || t('void_return.reopen_failed')}</span>
+                        </div>
+                      </>
+                    ) : missingAccountFxRate ? (
+                      <>
+                        <p className="text-xs font-medium text-gray-900">
+                          {onAccountMeta.customer_name || onAccountMeta.customer}
+                        </p>
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800"
+                        >
+                          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                          <span>{t('void_return.on_account_fx_rate_missing')}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs text-gray-600">
+                          {t('void_return.on_account_credit_summary', {
+                            limit: formatMoneyAmount(accountLimit, accountCurrency, accountPrecision),
+                            balance: formatMoneyAmount(accountBalance, accountCurrency, accountPrecision),
+                            available: formatMoneyAmount(accountAvailable, accountCurrency, accountPrecision),
+                          })}
+                        </p>
+                        {onAccountOverLimit ? (
+                          <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950">
+                            <p className="font-medium">
+                              {onAccountMeta.customer_name || onAccountMeta.customer} ·{' '}
+                              {t('void_return.on_account_over_limit_hint', {
+                                excess: formatMoneyAmount(accountExcess, accountCurrency, accountPrecision),
+                              })}
+                            </p>
+                            {onAccountApproval ? (
+                              <div className="flex items-center gap-1.5 text-emerald-900 font-medium">
+                                <ShieldCheck className="h-4 w-4 shrink-0" />
+                                <span>
+                                  {t('void_return.on_account_override_approved', {
+                                    approver: onAccountApproval.approverName,
+                                  })}
+                                </span>
+                              </div>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-[36px] bg-white"
+                                onClick={() => setShowOnAccountOverrideModal(true)}
+                                disabled={submitting}
+                              >
+                                {t('void_return.on_account_request_override')}
+                              </Button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-medium text-emerald-900">
+                            <ShieldCheck className="h-4 w-4 shrink-0" />
+                            <span>
+                              {t('void_return.on_account_target', {
+                                customer: onAccountMeta.customer_name || onAccountMeta.customer || '',
+                                available: formatMoneyAmount(accountAvailable, accountCurrency, accountPrecision),
+                              })}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {!isOnAccountSelected && selectedModeReq.kind === 'reference' && (
                   <div className="grid gap-3 sm:grid-cols-2 rounded-lg border border-gray-200 bg-white p-3">
                     <div className="space-y-1">
                       <label htmlFor="adjust-reference-no" className="block text-sm font-medium text-gray-700">
@@ -604,7 +782,7 @@ export default function ReopenAdjustCheckDialog({
                   </div>
                 )}
 
-                {selectedModeReq.kind === 'room_charge' && (
+                {!isOnAccountSelected && selectedModeReq.kind === 'room_charge' && (
                   <div className="space-y-2.5 rounded-lg border border-blue-200 bg-white p-3">
                     <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-900">
                       <BedDouble className="h-4 w-4 text-blue-700 shrink-0" />
@@ -903,6 +1081,44 @@ export default function ReopenAdjustCheckDialog({
           />
         );
       })()}
+
+      {showOnAccountOverrideModal && onAccountMeta && (
+        <ManagerApproval
+          open
+          posProfile={effectiveProfile}
+          privilege="on_account_over_limit"
+          title={t('void_return.on_account_panel_title')}
+          summaryLines={[
+            `${bill.name} · ${formatMoneyAmount(adjustedTotal, effectiveCurrency, effectivePrecision)}`,
+            `${onAccountMeta.customer_name || onAccountMeta.customer || ''} · ${t(
+              'void_return.on_account_over_limit_hint',
+              { excess: formatMoneyAmount(accountExcess, accountCurrency, accountPrecision) },
+            )}`,
+          ]}
+          reference={{ doctype: 'POS Invoice', name: bill.name }}
+          claim={{
+            customer: onAccountMeta.customer || hydratedCheck?.customer || '',
+            company: onAccountMeta.company || '',
+            proposed: proposedInAccountCurrency,
+            projected: projectedBalance,
+            limit: accountLimit,
+            currency: accountCurrency,
+          }}
+          amount={accountExcess}
+          percent={accountLimit > 0 ? (accountExcess * 100) / accountLimit : undefined}
+          requireReason
+          onApproved={(res) => {
+            setOnAccountApproval({
+              token: res.token || '',
+              approverName: res.approverName || res.approver || '',
+              reason: res.reason || '',
+              amount: adjustedTotal,
+            });
+            setShowOnAccountOverrideModal(false);
+          }}
+          onCancel={() => setShowOnAccountOverrideModal(false)}
+        />
+      )}
 
       {pendingApproval && (
         <ManagerApproval

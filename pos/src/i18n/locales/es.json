@@ -1634,7 +1634,17 @@
     "room_charge_needs_check": "Verifique la habitación antes de enviar.",
     "split_tender_use_reopen": "Los pagos divididos requieren «Reabrir cuenta».",
     "tip_room_charge_use_adjust": "Las propinas de cuentas cargadas a la habitación se cambian en «Ajustar pago / propina».",
-    "open_adjust": "Abrir «Ajustar pago / propina»"
+    "open_adjust": "Abrir «Ajustar pago / propina»",
+    "on_account_option": "A cuenta",
+    "on_account_panel_title": "Cargar a la cuenta del cliente",
+    "on_account_target": "Cargar a {{customer}} · Disponible {{available}}",
+    "on_account_credit_summary": "Límite {{limit}} · Saldo {{balance}} · Disponible {{available}}",
+    "on_account_over_limit_hint": "Supera el crédito disponible por {{excess}}. Se requiere aprobación del gerente.",
+    "on_account_override_approved": "Exceso de límite aprobado por {{approver}}",
+    "on_account_request_override": "Solicitar aprobación de límite de crédito",
+    "on_account_named_customer_hint": "El pago a cuenta requiere un cliente nominativo. Use «Reabrir cuenta» para asignar un cliente.",
+    "on_account_fx_rate_missing": "El tipo de cambio no está disponible para la moneda de la cuenta del cliente.",
+    "current_tender_on_account": "Pago actual: A cuenta (Pendiente)"
   },
   "floor": {
     "closed": "Fecha de negocio cerrada por la auditoría nocturna",

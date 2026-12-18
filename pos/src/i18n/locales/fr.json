@@ -1665,7 +1665,17 @@
     "room_charge_needs_check": "Vérifiez la chambre avant de valider.",
     "split_tender_use_reopen": "Les paiements fractionnés nécessitent « Rouvrir l'addition ».",
     "tip_room_charge_use_adjust": "Les pourboires des additions imputées à la chambre se modifient dans « Ajuster paiement / pourboire ».",
-    "open_adjust": "Ouvrir « Ajuster paiement / pourboire »"
+    "open_adjust": "Ouvrir « Ajuster paiement / pourboire »",
+    "on_account_option": "Sur compte",
+    "on_account_panel_title": "Imputer sur le compte client",
+    "on_account_target": "Imputer à {{customer}} · Disponible {{available}}",
+    "on_account_credit_summary": "Plafond {{limit}} · Solde {{balance}} · Disponible {{available}}",
+    "on_account_over_limit_hint": "Dépasse le crédit disponible de {{excess}}. Approbation du responsable requise.",
+    "on_account_override_approved": "Dépassement de plafond approuvé par {{approver}}",
+    "on_account_request_override": "Demander un dépassement de plafond",
+    "on_account_named_customer_hint": "Le règlement sur compte nécessite un client nominatif. Utilisez « Rouvrir l'addition » pour associer un compte client.",
+    "on_account_fx_rate_missing": "Le taux de change n'est pas disponible pour la devise de ce compte client.",
+    "current_tender_on_account": "Mode actuel : Sur compte (Impayé)"
   },
   "floor": {
     "closed": "Date d’exploitation clôturée par l’audit de nuit",
