@@ -123,7 +123,7 @@ class ContractOverrideStub(ModuleType):
                 return True
         return False
 
-    def mint_token(self, requester, approver, pos_profile, privilege, reference_name, claim):
+    def mint_token(self, requester, approver, pos_profile, privilege, reference_name, claim, *, expired=False):
         if requester == approver:
             self._h.frappe.throw("Self-approval is not allowed. [POS-AUTH-SELF]", self._h.frappe.PermissionError)
         tok = f"TOK-{len(self._tokens) + 1}"
@@ -135,12 +135,17 @@ class ContractOverrideStub(ModuleType):
             "reference_name": reference_name,
             "claim_hash": _canonical_hash(claim),
             "consumed": False,
+            "expired": bool(expired),
         }
         return tok
 
-    def consume(self, token, privilege, pos_profile, reference_name, claim, *, approval_amount=None, reference_doctype="POS Invoice"):
+    def expire_token(self, token):
+        if token in self._tokens:
+            self._tokens[token]["expired"] = True
+
+    def validate_token(self, token, privilege, pos_profile, reference_name, claim, *, approval_amount=None, reference_doctype="POS Invoice"):
         entry = self._tokens.get(token)
-        if not entry or entry["consumed"]:
+        if not entry or entry["consumed"] or entry.get("expired"):
             self._h.frappe.throw("Approval expired or already used. [POS-AUTH-EXPIRED]", self._h.frappe.ValidationError)
         if entry["requester"] != self._h.frappe.session.user:
             self._h.frappe.throw("Approval requester mismatch. [POS-AUTH-CHANGED]", self._h.frappe.ValidationError)
@@ -151,6 +156,14 @@ class ContractOverrideStub(ModuleType):
             or entry["claim_hash"] != _canonical_hash(claim)
         ):
             self._h.frappe.throw("Action changed after manager approval. [POS-AUTH-CHANGED]", self._h.frappe.ValidationError)
+        return SimpleNamespace(approver=entry["approver"], requester=entry["requester"], claim=claim)
+
+    def consume(self, token, privilege, pos_profile, reference_name, claim, *, approval_amount=None, reference_doctype="POS Invoice"):
+        res = self.validate_token(
+            token, privilege, pos_profile, reference_name, claim,
+            approval_amount=approval_amount, reference_doctype=reference_doctype,
+        )
+        entry = self._tokens[token]
         entry["consumed"] = True
         self._h.auth_logs.append(Doc(
             doctype="POS Authorisation Log",
@@ -162,7 +175,7 @@ class ContractOverrideStub(ModuleType):
             claim_values=json.dumps(claim, sort_keys=True),
             outcome="Consumed",
         ))
-        return SimpleNamespace(approver=entry["approver"], requester=entry["requester"], claim=claim)
+        return res
 
     def require(self, privilege, pos_profile, reference_name, claim, *, token=None, percent=None, amount=None, privilege_group=0):
         if token:
@@ -2650,6 +2663,101 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
             getattr(rep.flags, "pos_verified_on_account_override", None),
             ("Acme Corp", 50000.0, 60000.0, 80000.0),
         )
+
+    def test_r2_p2_1_invalid_on_account_approval_does_not_burn_adjust_token(self):
+        """R2 P2-1: expired/consumed/wrong-claim/wrong-ref/wrong-requester on_account_approval fails BEFORE burning adjust_closed_check."""
+        self.h.frappe.session.user = "cashier@example.test"
+        self._configure_credit_customer("Acme Corp", limit=60000.0, gl_balance=30000.0)
+        inv = self.h.add_closed_check("POS-OA-NOBURN-R2", customer="Acme Corp")
+
+        oa_claim = {
+            "original_invoice": inv.name,
+            "payments": [],
+            "tip_amount": 0.0,
+            "credit_and_rebill": 0,
+            "reason": "REOPEN-TENDER",
+            "note": "",
+            "on_account": 1,
+            "customer": "Acme Corp",
+        }
+        adj_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "adjust_closed_check", inv.name, oa_claim
+        )
+        valid_credit_claim = {
+            "customer": "Acme Corp",
+            "company": "Hotel Co",
+            "proposed": 50000.0,
+            "projected": 80000.0,
+            "limit": 60000.0,
+            "currency": "UGX",
+            "reason": "VIP corporate banquet",
+        }
+
+        expired_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "on_account_over_limit",
+            inv.name, valid_credit_claim, expired=True,
+        )
+        consumed_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "on_account_over_limit",
+            inv.name, valid_credit_claim,
+        )
+        self.h.override._tokens[consumed_tok]["consumed"] = True
+        wrong_claim_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "on_account_over_limit",
+            inv.name, {**valid_credit_claim, "projected": 79999.0},
+        )
+        wrong_ref_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "on_account_over_limit",
+            "POS-OTHER-CHECK", valid_credit_claim,
+        )
+        wrong_req_tok = self.h.override.mint_token(
+            "manager2@example.test", "manager@example.test", "Till A", "on_account_over_limit",
+            inv.name, valid_credit_claim,
+        )
+
+        bad_cases = [
+            ("expired", expired_tok, "POS-AUTH-EXPIRED"),
+            ("consumed", consumed_tok, "POS-AUTH-EXPIRED"),
+            ("wrong_claim", wrong_claim_tok, "POS-AUTH-CHANGED"),
+            ("wrong_reference", wrong_ref_tok, "POS-AUTH-CHANGED"),
+            ("wrong_requester", wrong_req_tok, "POS-AUTH-CHANGED"),
+        ]
+        for label, bad_tok, expected_code in bad_cases:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(self.h.frappe.ValidationError, expected_code):
+                    self.mod.adjust_closed_check(
+                        inv.name,
+                        [],
+                        reason="REOPEN-TENDER",
+                        on_account=1,
+                        approval_token=adj_tok,
+                        on_account_approval=bad_tok,
+                        on_account_reason="VIP corporate banquet",
+                    )
+                self.assertFalse(
+                    self.h.override._tokens[adj_tok]["consumed"],
+                    f"adjust_closed_check token must NOT be burned when on_account_approval fails ({label})",
+                )
+                self.assertEqual(self._inserted_returns(), [])
+                self.assertEqual(self.h.op_log, [])
+
+        # Retry with the EXACT SAME unburned adj_tok + a valid credit token succeeds!
+        good_credit_tok = self.h.override.mint_token(
+            "cashier@example.test", "manager@example.test", "Till A", "on_account_over_limit",
+            inv.name, valid_credit_claim,
+        )
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [],
+            reason="REOPEN-TENDER",
+            on_account=1,
+            approval_token=adj_tok,
+            on_account_approval=good_credit_tok,
+            on_account_reason="VIP corporate banquet",
+        )
+        self.assertEqual(self.h.invoices[res["replacement_invoice"]].status, "Unpaid")
+        self.assertTrue(self.h.override._tokens[adj_tok]["consumed"])
+        self.assertTrue(self.h.override._tokens[good_credit_tok]["consumed"])
 
     def test_adjust_from_on_account_to_cash_reopen_and_on_account_no_double_count(self):
         """Defect 2: Unpaid On Account -> Cash & Reopen handle empty payments cleanly; On Account -> On Account avoids double-counting."""
