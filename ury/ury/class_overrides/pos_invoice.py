@@ -285,8 +285,22 @@ class CustomPOSInvoice(POSInvoice):
 		start = get_datetime(opening.period_start_date)
 		posted = get_datetime(f"{self.posting_date} {self.posting_time or '00:00:00'}")
 		day = opening.get("custom_business_date") or business_day(start, cutoff)
-		audit = done_audit(prop, day) if hotel_date else None
-		window = shift_window(start, day, cutoff, hotel_date, audit_done=bool(audit))
+		from ury.ury_pos.business_date import _effective_shift_hours, profile_shift_policy
+		policy = profile_shift_policy(self.pos_profile)
+		effective_hotel_date = None if policy.get("business_date_source") == "POS Cutoff" else hotel_date
+		max_hours = policy["max_shift_hours"]
+		effective_hours = _effective_shift_hours(max_hours, policy["shift_mode"])
+		untimed = effective_hours is None
+		audit = done_audit(prop, day) if effective_hotel_date else None
+		window = shift_window(
+			start,
+			day,
+			cutoff,
+			effective_hotel_date,
+			audit_done=bool(audit),
+			max_shift_hours=max_hours,
+			shift_mode=policy["shift_mode"],
+		)
 		if posted < start:
 			frappe.throw(_("POS-SHIFT-001: Posting time falls before open shift {0} started ({1}).").format(opening.name, start))
 		if window["closed"]:
@@ -295,19 +309,20 @@ class CustomPOSInvoice(POSInvoice):
 			if (
 				audit and capture and verified_replay(self, capture)
 				and get_datetime(capture) == posted < get_datetime(audit["completed_at"])
-				and posted <= start + timedelta(days=1)
+				and (untimed or posted <= start + timedelta(hours=effective_hours))
 			):
 				if has_late_marker:
 					self.custom_late_after_audit = 1
 				return
-		elif posted < window["deadline"]:
+		elif window["deadline"] is None or posted < window["deadline"]:
 			return
 
 		closed = _("POS-SHIFT-002: Business date {0} is closed. Close this shift to continue; open checks carry over.").format(day)
-		if posted > start + timedelta(days=1):
-			message = _("POS-SHIFT-001: Open shift {0} (opened {1}) has exceeded 24 hours. Close this shift in Sessions → Close Shift and open a new shift.").format(opening.name, start)
+		if not untimed and posted > start + timedelta(hours=effective_hours):
+			hours_label = int(effective_hours) if effective_hours.is_integer() else effective_hours
+			message = _("POS-SHIFT-001: Open shift {0} (opened {1}) has exceeded {2} hours. Close this shift in Sessions → Close Shift and open a new shift.").format(opening.name, start, hours_label)
 		else:
-			posting_day = hotel_date or business_day(posted, cutoff)
+			posting_day = effective_hotel_date or business_day(posted, cutoff)
 			if str(posting_day) == str(day):
 				frappe.throw(closed)
 			message = _("POS-SHIFT-001: Open shift {0} belongs to business date {1}, not {2}. Close this shift in Sessions → Close Shift and open a new shift.").format(opening.name, day, posting_day)

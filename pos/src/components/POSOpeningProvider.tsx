@@ -338,7 +338,11 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       }
       const closeResponse = await validatePOSClose(posProfile.name);
       if (!isCurrent()) return;
-      const businessDayEnd = closeResponse.business_day_end_ms;
+      const businessDayEnd =
+        typeof closeResponse.business_day_end_ms === 'number'
+          ? closeResponse.business_day_end_ms
+          : undefined;
+      const nightAuditControlled = closeResponse.night_audit_controlled === true;
       if (closeResponse.message === 'Failed' || (businessDayEnd !== undefined && businessDayEnd <= Date.now())) {
         invalidate();
         blockDailyClose(closeResponse.message === 'Failed' ? closeResponse.overdue_opening : undefined);
@@ -349,7 +353,8 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         const valid = await writeConfirmedOpening(key, {
           ...matchingEntry,
           business_day_end_ms: businessDayEnd,
-          daily_pos_close: businessDayEnd !== undefined,
+          daily_pos_close: businessDayEnd !== undefined || nightAuditControlled,
+          night_audit_controlled: nightAuditControlled || undefined,
         }, () => isCurrent() && !closed.has(matchingEntry.name), snapshot).catch(() => { if (isCurrent()) invalidate(); });
         if (!isCurrent()) return;
         if (valid === false) {
@@ -376,7 +381,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
       const confirmed = !verifyContinue && isLinkDown(error) && offlineCaptureEnabled(posProfile)
         ? readConfirmedProfileOpening(key, posProfile) : null;
       if (confirmed && !closed.has(confirmed.name)) {
-        if (confirmed.daily_pos_close && confirmed.business_day_end_ms !== undefined) {
+        if (confirmed.daily_pos_close && typeof confirmed.business_day_end_ms === 'number') {
           setActiveCutoff({ deadline: confirmed.business_day_end_ms, offline: true });
         }
         setExistingEntry(confirmed);

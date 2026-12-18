@@ -16,7 +16,32 @@ def _is_pos_invoice_mode():
     return frappe.db.get_single_value("POS Settings", "invoice_type") == "POS Invoice"
 
 
+def stamp_closing_business_date(doc):
+    """Tag POS Closing Entry.custom_business_date from its opening shift without
+    altering statutory ERP posting_date (VAT/EFRIS compliance)."""
+    closing_meta = frappe.get_meta("POS Closing Entry") if doc else None
+    if not closing_meta or not closing_meta.has_field("custom_business_date"):
+        return
+    opening_name = doc.get("pos_opening_entry")
+    if not opening_name:
+        return
+    opening_fields = ["name", "period_start_date"]
+    opening_meta = frappe.get_meta("POS Opening Entry")
+    if opening_meta and opening_meta.has_field("custom_business_date"):
+        opening_fields.append("custom_business_date")
+    opening = frappe.db.get_value("POS Opening Entry", opening_name, opening_fields, as_dict=True)
+    if not opening:
+        return
+    from ury.ury_pos.business_date import opening_business_date, profile_day_cutoff
+
+    cutoff = profile_day_cutoff(doc.get("pos_profile")) if doc.get("pos_profile") else None
+    bdate = opening_business_date(opening, cutoff)
+    if bdate:
+        doc.custom_business_date = bdate
+
+
 def before_validate(doc, method):
+    stamp_closing_business_date(doc)
     if _is_pos_invoice_mode():
         # Native validation assumes the closing user owns every invoice. URY
         # waiters own them, so the server rebuilds the list after validation.
@@ -24,6 +49,7 @@ def before_validate(doc, method):
 
 
 def before_submit(doc, method):
+    stamp_closing_business_date(doc)
     # Either invoice mode: lock opening entry, enforce double-close, close-other,
     # over/short tolerance & blind-close gates, and verify cash movements/Over-Short account.
     validate_closing_controls(doc)

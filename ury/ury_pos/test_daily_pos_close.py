@@ -15,6 +15,9 @@ from ury.ury_pos import api
 class TestDailyPOSClose(unittest.TestCase):
     def setUp(self):
         self.frappe = self.enterContext(patch("ury.ury_pos.api.frappe"))
+        self.enterContext(
+            patch("ury.ury_pos.api._hotel_business_date_for_close", return_value=(None, {}))
+        )
         self.enterContext(patch("ury.ury.api.ury_dashboard.frappe", self.frappe))
         self.enterContext(patch(
             "ury.ury.api.ury_dashboard.get_datetime", side_effect=self._datetime,

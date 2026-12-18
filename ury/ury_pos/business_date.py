@@ -1,4 +1,5 @@
 import logging
+import math
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from functools import partial
@@ -113,27 +114,139 @@ def opening_business_date(opening, cutoff) -> str:
 	return str(business_day(start, cutoff))
 
 
+DEFAULT_SHIFT_MODE = "Multi-Shift (Timed)"
+SINGLE_SHIFT_MODE = "Single Shift per Business Day"
+DEFAULT_MAX_SHIFT_HOURS = 24
+DEFAULT_SHIFT_WARNING_MINUTES = 60
+
+
+def _effective_shift_hours(max_shift_hours, shift_mode=DEFAULT_SHIFT_MODE):
+	"""Return None when untimed (Single Shift + <= 0), else a positive finite hour cap."""
+	try:
+		hours = None if max_shift_hours is None else float(max_shift_hours)
+	except (TypeError, ValueError):
+		hours = None
+	if shift_mode == SINGLE_SHIFT_MODE and (hours is None or not math.isfinite(hours) or hours <= 0):
+		return None
+	if hours is None or not math.isfinite(hours) or hours <= 0:
+		return float(DEFAULT_MAX_SHIFT_HOURS)
+	return hours
+
+
+def profile_shift_policy(pos_profile: str | None) -> dict:
+	"""Read governed shift policy fields from POS Profile (meta-guarded).
+
+	Uses 3-arg frappe.get_cached_value (same pattern as profile_day_cutoff) so
+	cached POS Profile lookups require zero extra DB round trips and stay
+	compatible with 3-arg db.get_value unit test doubles.
+	Defaults match legacy behavior (Multi-Shift Timed, 24h max, 60m warning) so
+	existing profiles without the custom fields remain 100% unchanged.
+	"""
+	policy = {
+		"shift_mode": DEFAULT_SHIFT_MODE,
+		"max_shift_hours": DEFAULT_MAX_SHIFT_HOURS,
+		"warning_minutes": DEFAULT_SHIFT_WARNING_MINUTES,
+		"business_date_source": None,
+	}
+	if not pos_profile:
+		return policy
+	meta = frappe.get_meta("POS Profile")
+	if not meta:
+		return policy
+	row = {}
+	for field in (
+		"custom_shift_mode",
+		"custom_max_shift_hours",
+		"custom_shift_expiry_warning_minutes",
+		"custom_business_date_source",
+	):
+		if meta.has_field(field):
+			row[field] = frappe.get_cached_value("POS Profile", pos_profile, field)
+	if not row:
+		return policy
+	raw_mode = row.get("custom_shift_mode")
+	mode = raw_mode.strip() if isinstance(raw_mode, str) else ""
+	if mode in (DEFAULT_SHIFT_MODE, SINGLE_SHIFT_MODE):
+		policy["shift_mode"] = mode
+	raw_hours = row.get("custom_max_shift_hours")
+	if raw_hours not in (None, ""):
+		try:
+			hours = float(raw_hours)
+			if math.isfinite(hours):
+				if policy["shift_mode"] == SINGLE_SHIFT_MODE and hours >= 0:
+					policy["max_shift_hours"] = int(hours) if hours.is_integer() else hours
+				elif hours > 0:
+					policy["max_shift_hours"] = int(hours) if hours.is_integer() else hours
+		except (TypeError, ValueError):
+			pass
+	raw_warn = row.get("custom_shift_expiry_warning_minutes")
+	if raw_warn not in (None, ""):
+		try:
+			warn_f = float(raw_warn)
+			if math.isfinite(warn_f) and warn_f >= 0:
+				policy["warning_minutes"] = int(warn_f)
+		except (TypeError, ValueError):
+			pass
+	raw_source = row.get("custom_business_date_source")
+	source = raw_source.strip() if isinstance(raw_source, str) else ""
+	if source in ("Hotel Night Audit", "POS Cutoff"):
+		policy["business_date_source"] = source
+	return policy
+
+
 def business_day(moment, cutoff):
 	return moment.date() - timedelta(days=int(cutoff is not None and moment.time() < cutoff))
 
 
-def shift_window(start, pinned, cutoff, hotel_date, audit_done=False):
+def shift_window(
+	start,
+	pinned,
+	cutoff,
+	hotel_date,
+	audit_done=False,
+	*,
+	max_shift_hours=DEFAULT_MAX_SHIFT_HOURS,
+	shift_mode=DEFAULT_SHIFT_MODE,
+):
 	day = str(pinned or business_day(start, cutoff))
-	cap = start + timedelta(days=1, microseconds=1)
+	effective_hours = _effective_shift_hours(max_shift_hours, shift_mode)
+	cap = None if effective_hours is None else start + timedelta(hours=effective_hours, microseconds=1)
 	if hotel_date:
 		closed = None
 		if str(hotel_date) != day:
 			closed = "night_audit"
 		elif audit_done:
 			closed = "audit_stuck"
-		return {"day": day, "closed": closed, "deadline": None if closed else cap, "reason": closed or "max_duration"}
+		if closed:
+			return {"day": day, "closed": closed, "deadline": None, "reason": closed}
+		return {"day": day, "closed": None, "deadline": cap, "reason": None if cap is None else "max_duration"}
 	end = datetime.combine(date.fromisoformat(day) + timedelta(days=1), cutoff or time.min)
+	if cap is None:
+		return {"day": day, "closed": None, "deadline": end, "reason": "business_day_end"}
 	return {"day": day, "closed": None, "deadline": min(end, cap),
 		"reason": "business_day_end" if end <= cap else "max_duration"}
 
 
-def posting_deadline(start, pinned, cutoff, hotel_date):
-	return shift_window(start, pinned, cutoff, hotel_date)["deadline"] or start
+def posting_deadline(
+	start,
+	pinned,
+	cutoff,
+	hotel_date,
+	*,
+	max_shift_hours=DEFAULT_MAX_SHIFT_HOURS,
+	shift_mode=DEFAULT_SHIFT_MODE,
+):
+	window = shift_window(
+		start,
+		pinned,
+		cutoff,
+		hotel_date,
+		max_shift_hours=max_shift_hours,
+		shift_mode=shift_mode,
+	)
+	if window["closed"] is None and window["deadline"] is None:
+		return None
+	return window["deadline"] or start
 
 
 def shift_has_postings(profile, start):
@@ -175,7 +288,9 @@ def _roll(opening, closed_date, business_date):
 	if pinned > str(closed_date) or str(business_date) <= pinned:
 		return False
 	start = frappe.utils.get_datetime(opening.period_start_date)
-	if frappe.utils.now_datetime() >= start + timedelta(days=1) or shift_has_postings(opening.pos_profile, start):
+	policy = profile_shift_policy(opening.pos_profile)
+	effective_hours = _effective_shift_hours(policy["max_shift_hours"], policy["shift_mode"])
+	if (effective_hours is not None and frappe.utils.now_datetime() >= start + timedelta(hours=effective_hours)) or shift_has_postings(opening.pos_profile, start):
 		return False
 	values = {"custom_business_date": business_date}
 	if frappe.get_meta("POS Opening Entry").has_field("custom_business_date_rolled_from"):

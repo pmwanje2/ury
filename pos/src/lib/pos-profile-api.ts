@@ -30,6 +30,9 @@ export interface BusinessDateSnapshot {
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
+  shift_mode?: string | null;
+  shift_max_hours?: number | null;
+  shift_expiry_warning_minutes?: number | null;
   active_business_date?: string | null;
   shift_end_reason?: 'night_audit' | 'audit_stuck' | 'business_day_end' | 'max_duration' | null;
   business_date_closed_by?: {audit: string; completed_at: string} | null;
@@ -459,6 +462,10 @@ function combinePosProfiles(
     business_date_lagging_at: limitedProfile.business_date_lagging_at ?? fullProfile.business_date_lagging_at,
     shift_started_at: limitedProfile.shift_started_at ?? fullProfile.shift_started_at,
     shift_post_until: limitedProfile.shift_post_until ?? fullProfile.shift_post_until,
+    shift_mode: limitedProfile.shift_mode ?? fullProfile.shift_mode,
+    shift_max_hours: limitedProfile.shift_max_hours ?? fullProfile.shift_max_hours,
+    shift_expiry_warning_minutes:
+      limitedProfile.shift_expiry_warning_minutes ?? fullProfile.shift_expiry_warning_minutes,
     shift_clock: limitedProfile.shift_clock ?? fullProfile.shift_clock,
     shift_clock_received_at: Date.now(),
     active_business_date:

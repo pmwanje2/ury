@@ -2691,20 +2691,31 @@ def _to_datetime(value: Any, *, time_part: Any = None) -> _dt.datetime:
 
 
 def _shift_context(profile_name: str) -> dict[str, Any]:
-    """Test seam. Returns {"cutoff", "property", "hotel_date"}."""
-    from ury.ury_pos.business_date import hotel_business_date, profile_day_cutoff, profile_property
+    """Test seam. Returns {"cutoff", "property", "hotel_date", "shift_mode", "max_shift_hours"}."""
+    from ury.ury_pos.business_date import (
+        hotel_business_date,
+        profile_day_cutoff,
+        profile_property,
+        profile_shift_policy,
+    )
 
+    policy = profile_shift_policy(profile_name)
     prop = profile_property(profile_name)
+    hotel_date = None if policy.get("business_date_source") == "POS Cutoff" else hotel_business_date(prop)
     return {
         "cutoff": profile_day_cutoff(profile_name),
         "property": prop,
-        "hotel_date": hotel_business_date(prop),
+        "hotel_date": hotel_date,
+        "shift_mode": policy["shift_mode"],
+        "max_shift_hours": policy["max_shift_hours"],
     }
 
 
 def _assert_check_in_open_business_day(orig, *, codes=REOPEN_CODES) -> dict[str, Any]:
     """R1. Returns {"opening", "day", "window"}. Raises with codes.shift_closed / codes.previous_day."""
     from ury.ury_pos.business_date import (
+        DEFAULT_MAX_SHIFT_HOURS,
+        DEFAULT_SHIFT_MODE,
         check_business_date,
         done_audit,
         opening_business_date,
@@ -2813,6 +2824,8 @@ def _assert_check_in_open_business_day(orig, *, codes=REOPEN_CODES) -> dict[str,
         ctx["cutoff"],
         ctx["hotel_date"],
         audit_done=bool(audit),
+        max_shift_hours=ctx.get("max_shift_hours", DEFAULT_MAX_SHIFT_HOURS),
+        shift_mode=ctx.get("shift_mode", DEFAULT_SHIFT_MODE),
     )
     if window["closed"]:
         # (e) Night audit closed the business date
