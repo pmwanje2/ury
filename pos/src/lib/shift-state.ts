@@ -11,9 +11,12 @@ function microseconds(stamp?: string | null) {
 }
 
 export function isOpeningExpired(profile: BusinessDateSnapshot | null, now: number) {
+  const maxHours = profile?.shift_max_hours;
+  if (maxHours !== undefined && maxHours !== null && maxHours <= 0) return false;
+  const capHours = maxHours ?? 24;
   const ageAtSample = microseconds(profile?.shift_clock) - microseconds(profile?.shift_started_at);
   const elapsed = now - (profile?.shift_clock_received_at ?? NaN);
-  return ageAtSample + elapsed * 1000 > 24 * 60 * 60 * 1_000_000;
+  return ageAtSample + elapsed * 1000 > capHours * 60 * 60 * 1_000_000;
 }
 
 export function useShiftState(profile: BusinessDateSnapshot | null) {
@@ -21,9 +24,16 @@ export function useShiftState(profile: BusinessDateSnapshot | null) {
   const elapsed = Date.now() - (profile?.shift_clock_received_at ?? NaN);
   const clock = microseconds(profile?.shift_clock);
   const until = (stamp?: string | null) => Math.ceil((microseconds(stamp) - clock) / 1000) - elapsed;
-  const remaining = until(profile?.shift_post_until);
+  const hasDeadline = Boolean(profile?.shift_post_until);
+  const remaining = hasDeadline ? until(profile?.shift_post_until) : NaN;
   const untilLagging = until(profile?.business_date_lagging_at);
-  const transitions = [remaining - 3600000 + 1, remaining, untilLagging];
+  const warningMinutes = profile?.shift_expiry_warning_minutes ?? 60;
+  const warningMs = warningMinutes > 0 ? warningMinutes * 60_000 : 0;
+  const transitions = [
+    ...(hasDeadline && warningMs > 0 ? [remaining - warningMs + 1] : []),
+    ...(hasDeadline ? [remaining] : []),
+    untilLagging,
+  ];
   const next = Math.min(...transitions.filter(ms => ms > 0));
   useEffect(() => {
     if (!Number.isFinite(next)) return;
@@ -35,12 +45,12 @@ export function useShiftState(profile: BusinessDateSnapshot | null) {
   if (!state || state === 'unknown') return 'unknown';
   if (profile?.shift_clock_received_at !== undefined || profile?.shift_clock != null) {
     if (!Number.isFinite(clock) || !Number.isFinite(elapsed)) return 'unknown';
-    if (profile.shift_post_until && !Number.isFinite(remaining)) return 'unknown';
+    if (hasDeadline && !Number.isFinite(remaining)) return 'unknown';
   } else if (state === 'current' || state === 'audit_overdue') {
     return 'unknown';
   }
-  if (state === 'expired' || remaining <= 0) return 'expired';
-  if (state === 'expiring' || remaining < 3600000) return 'expiring';
+  if (state === 'expired' || (hasDeadline && remaining <= 0)) return 'expired';
+  if (state === 'expiring' || (hasDeadline && warningMs > 0 && remaining < warningMs)) return 'expiring';
   // Pre-188 cached profiles can carry the retired transition until the first refresh.
   if (untilLagging <= 0) return 'lagging';
   return profile?.audit_overdue ? 'audit_overdue' : state;

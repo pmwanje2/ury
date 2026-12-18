@@ -2266,6 +2266,37 @@ def validate_pos_close(pos_profile, include_business_day_end=False):
     enable_unclosed_pos_check = frappe.db.get_value("POS Profile",pos_profile,"custom_daily_pos_close")
     
     if enable_unclosed_pos_check:
+        from ury.ury_pos.business_date import profile_shift_policy, property_business_date
+        from ury.ury_pos.outlet_context import _opening_entry_has_business_date, shift_state
+
+        policy = profile_shift_policy(pos_profile)
+        hotel_date = None if policy.get("business_date_source") == "POS Cutoff" else property_business_date(pos_profile)
+        if hotel_date:
+            opening_fields = ["name", "pos_profile", "user", "period_start_date", "posting_date"]
+            if _opening_entry_has_business_date():
+                opening_fields.append("custom_business_date")
+            open_rows = frappe.get_all(
+                "POS Opening Entry",
+                filters={"status": "Open", "pos_profile": pos_profile, "docstatus": 1},
+                fields=opening_fields,
+                order_by="period_start_date asc",
+            )
+            overdue_opening = None
+            for row in open_rows or []:
+                st = shift_state(pos_profile, row.get("user"), opening=row)
+                if st.get("business_date_state") in ("closed", "expired"):
+                    overdue_opening = row.get("name")
+                    break
+            if overdue_opening:
+                if include_business_day_end and frappe.has_permission(
+                    "POS Opening Entry", "read", doc=overdue_opening
+                ):
+                    return {"status": "Failed", "overdue_opening": overdue_opening}
+                return "Failed"
+            if include_business_day_end:
+                return {"status": "Success", "business_day_end_ms": None}
+            return "Success"
+
         from ury.ury.api.ury_dashboard import _business_day_bounds
 
         branch = frappe.db.get_value("POS Profile", pos_profile, "branch")

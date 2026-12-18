@@ -635,13 +635,20 @@ def get_business_date_and_report_meta(pos_profile: str, user: str | None = None)
 
 def shift_state(pos_profile, user=None, *, opening=None):
     from ury.ury_pos.business_date import (
-        business_day, done_audit, profile_property, property_business_date, shift_has_postings, shift_window,
+        business_day,
+        done_audit,
+        profile_property,
+        profile_shift_policy,
+        property_business_date,
+        shift_has_postings,
+        shift_window,
     )
 
     active_shift = opening if opening is not None else get_profile_active_shift(pos_profile, user=user)
     business_date = active_shift and active_shift.get("custom_business_date")
     now = frappe.utils.now_datetime()
-    hotel_date = property_business_date(pos_profile)
+    policy = profile_shift_policy(pos_profile)
+    hotel_date = None if policy.get("business_date_source") == "POS Cutoff" else property_business_date(pos_profile)
     cutoff = None
     if frappe.get_meta("POS Profile").has_field("custom_business_day_start"):
         value = frappe.db.get_value("POS Profile", pos_profile, "custom_business_day_start")
@@ -654,17 +661,30 @@ def shift_state(pos_profile, user=None, *, opening=None):
     calendar_day = str(business_day(now, (cutoff or time(4)) if hotel_date else cutoff))
     prop = profile_property(pos_profile) if hotel_date else None
     audit = done_audit(prop, business_date or expected)
-    window = shift_window(start, business_date, cutoff, hotel_date, bool(audit)) if start else {}
+    window = (
+        shift_window(
+            start,
+            business_date,
+            cutoff,
+            hotel_date,
+            bool(audit),
+            max_shift_hours=policy["max_shift_hours"],
+            shift_mode=policy["shift_mode"],
+        )
+        if start
+        else {}
+    )
     deadline = window.get("deadline")
     overdue = bool(hotel_date and str(hotel_date) < calendar_day)
     current_audit = audit if not business_date or business_date == expected else done_audit(prop, expected)
+    warning_minutes = policy["warning_minutes"]
     if window.get("closed") or current_audit:
         state = "closed"
     elif deadline and now >= deadline:
         state = "expired"
     elif overdue:
         state = "audit_overdue"
-    elif deadline and deadline - now < timedelta(hours=1):
+    elif deadline and warning_minutes > 0 and deadline - now < timedelta(minutes=warning_minutes):
         state = "expiring"
     else:
         state = "current"
@@ -682,6 +702,9 @@ def shift_state(pos_profile, user=None, *, opening=None):
         "shift_started_at": str(start) if start else None,
         "shift_post_until": str(deadline) if deadline else None,
         "shift_clock": str(now),
+        "shift_mode": policy["shift_mode"],
+        "shift_max_hours": policy["max_shift_hours"],
+        "shift_expiry_warning_minutes": warning_minutes,
         "active_opening_entry": active_shift.get("name") if active_shift else None,
         "active_business_date": business_date,
     }

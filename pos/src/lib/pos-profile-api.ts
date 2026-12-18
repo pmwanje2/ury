@@ -30,6 +30,9 @@ export interface BusinessDateSnapshot {
   shift_post_until?: string | null;
   shift_clock?: string | null;
   shift_clock_received_at?: number;
+  shift_mode?: string | null;
+  shift_max_hours?: number | null;
+  shift_expiry_warning_minutes?: number | null;
   active_business_date?: string | null;
   shift_end_reason?: 'night_audit' | 'audit_stuck' | 'business_day_end' | 'max_duration' | null;
   business_date_closed_by?: {audit: string; completed_at: string} | null;
