@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PosProfileCombined } from './pos-profile-api';
-import { useShiftState } from './shift-state';
+import { isOpeningExpired, useShiftState } from './shift-state';
 
 afterEach(() => vi.useRealTimers());
 
@@ -40,4 +40,42 @@ it('preserves audit closure after a deadline', () => {
 
 it('treats a failed server clock as unknown', () => {
   expect(shift('invalid', '2026-12-02 00:00:00').current).toBe('unknown');
+});
+
+it('keeps an untimed Single Shift per Business Day current with no shift_post_until and never expires on 24h age', () => {
+  const now = Date.now();
+  const profile = {
+    business_date_state: 'current',
+    shift_mode: 'Single Shift per Business Day',
+    shift_max_hours: 0,
+    shift_expiry_warning_minutes: 0,
+    shift_started_at: '2026-12-01 06:00:00',
+    shift_clock: '2026-12-02 12:00:00',
+    shift_post_until: null,
+    shift_clock_received_at: now,
+  } as PosProfileCombined;
+  expect(isOpeningExpired(profile, now)).toBe(false);
+  expect(renderHook(() => useShiftState(profile)).result.current).toBe('current');
+});
+
+it('honors custom shift_max_hours and shift_expiry_warning_minutes thresholds', () => {
+  const now = Date.now();
+  const timedProfile = {
+    business_date_state: 'current',
+    shift_mode: 'Multi-Shift (Timed)',
+    shift_max_hours: 12,
+    shift_expiry_warning_minutes: 30,
+    shift_started_at: '2026-12-01 06:00:00',
+    shift_clock: '2026-12-01 18:00:01',
+    shift_clock_received_at: now,
+  } as PosProfileCombined;
+  expect(isOpeningExpired(timedProfile, now)).toBe(true);
+
+  // 45 minutes before deadline with 30-min warning -> still current until 15 min later
+  const state = shift('2026-12-01 17:15:00', '2026-12-01 18:00:00', {
+    shift_expiry_warning_minutes: 30,
+  });
+  expect(state.current).toBe('current');
+  act(() => vi.advanceTimersByTime(15 * 60_000 + 1));
+  expect(state.current).toBe('expiring');
 });
