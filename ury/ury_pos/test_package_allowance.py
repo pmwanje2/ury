@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -441,4 +442,101 @@ class TestHotelSettlement(unittest.TestCase):
             self.doc.service_date = "2026-12-10"
             self.doc.posting_date = "2026-12-11"
             self.quote.return_value = {"meal_plan": "Breakfast", "currency": "UGX", "remaining_allowance": 32203}
+            self.api.validate(self.doc)
+
+    def _move_receipt_to_v2_child_table(self, **overrides):
+        """Migrate self.doc from v1 header fields to SiteOps #12779 v2 companion child table."""
+        fields = (
+            "custom_package_allowance_ref",
+            "custom_package_allowance_applied",
+            "custom_package_overage_amount",
+            "custom_package_allowance_mode",
+            "custom_package_allowance_allocations",
+            "custom_package_allowance_policy",
+            "custom_package_allowance_refs",
+            "custom_package_allowance_currency",
+        )
+        row = Record()
+        for field in fields:
+            val = self.doc.pop(field, None)
+            if val is not None:
+                row[field] = val
+        row.update(overrides)
+        self.doc.custom_package_allowance_detail = [row]
+        return row
+
+    def test_v2_child_table_room_context_preview_and_balance(self):
+        line = {"item": "BR-1", "qty": 1, "amount": 38000, "covered": 38000, "reason": "ELIGIBLE"}
+        self.doc["items"] = [Record(item_code="BR-1", item_name="House Breakfast")]
+        self._move_receipt_to_v2_child_table(
+            custom_package_allowance_ref="RPA-001",
+            custom_package_allowance_applied=38000,
+            custom_package_allowance_policy=json.dumps({"line_reasons": [line]}),
+        )
+        stay, remaining = self.api.allowance_balance(self.doc)
+        self.assertEqual((stay, remaining), ("Stay", 32203))
+        self.f.db.get_value.assert_called_with("Reservation Package Allowance", "RPA-001", "reservation")
+
+        ctx = self.context()
+        self.assertEqual(ctx["covered_amount"], 38000)
+        self.assertEqual(ctx["balance_due"], 0)
+        self.assertEqual(ctx["lines"], [{**line, "item_name": "House Breakfast"}])
+
+        prev = self.api.preview(self.doc.name, "101")
+        self.assertEqual(prev["reservation"], "Stay")
+        self.assertEqual(prev["remaining_allowance"], 32203)
+        self.assertEqual(prev["covered_amount"], 38000)
+
+    def test_v2_child_table_validate_accepts_meal_and_tip_split(self):
+        self.doc.docstatus = 1
+        self.doc.custom_charged_tip = 2000
+        self.doc.grand_total = 40000
+        self.doc.payments = [
+            Record(mode_of_payment="Room Charge", amount=38000),
+            Record(mode_of_payment="Cash", amount=2000),
+        ]
+        self._move_receipt_to_v2_child_table(
+            custom_package_allowance_ref="RPA-001",
+            custom_package_allowance_applied=38000,
+            custom_package_allowance_policy='{"tax_breakdown":[{"account_head":"VAT","tax_amount":5797}]}',
+        )
+        self.api.validate(self.doc)
+
+    def test_v2_child_table_validate_rejects_tip_absorbed_in_policy(self):
+        self.doc.docstatus = 1
+        self.doc.custom_charged_tip = 2000
+        self.doc.grand_total = 40000
+        self.doc.payments = [Record(mode_of_payment="Room Charge", amount=40000)]
+        self._move_receipt_to_v2_child_table(
+            custom_package_allowance_ref="RPA-001",
+            custom_package_allowance_applied=38000,
+            custom_package_allowance_policy='{"tax_breakdown":[{"account_head":"Staff Tips","tax_amount":1000}]}',
+        )
+        with self.assertRaisesRegex(ValueError, "tip"):
+            self.api.validate(self.doc)
+
+    def test_v2_child_table_zero_default_legacy_headers_do_not_trigger_mixed_error(self):
+        """Transition sites may still carry 0/empty legacy header columns alongside v2 child rows."""
+        self.doc.docstatus = 1
+        self._move_receipt_to_v2_child_table(
+            custom_package_allowance_ref="RPA-001",
+            custom_package_allowance_applied=38000,
+        )
+        self.doc.custom_package_allowance_applied = 0.0
+        self.doc.custom_package_allowance_ref = ""
+        self.api.validate(self.doc)
+
+    def test_v2_child_table_rejects_multiple_rows_fail_closed(self):
+        self._move_receipt_to_v2_child_table()
+        self.doc.custom_package_allowance_detail.append(Record(custom_package_allowance_ref="RPA-002"))
+        with self.assertRaisesRegex(ValueError, "HSP-PKG-DETAIL"):
+            self.api.validate(self.doc)
+
+    def test_v2_child_table_rejects_mixed_header_and_companion_rows_fail_closed(self):
+        self.doc.custom_package_allowance_detail = [Record(
+            custom_package_allowance_ref="RPA-001",
+            custom_package_allowance_applied=38000,
+        )]
+        # self.doc still retains non-empty v1 header fields from setUp()
+        with self.assertRaisesRegex(ValueError, "HSP-PKG-DETAIL"):
             self.api.validate(self.doc)
