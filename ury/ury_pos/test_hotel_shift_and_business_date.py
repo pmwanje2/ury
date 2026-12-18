@@ -327,6 +327,162 @@ class TestConfigurableShiftModesAndHotelBusinessDate(unittest.TestCase):
 		):
 			self.assertEqual(pos_api.validate_pos_close("Tankhill Grill Room POS"), "Failed")
 
+	def test_r2_p0_validate_pos_close_include_business_day_end_hotel_untimed_and_timed(self):
+		from ury.ury_pos import api as pos_api
+
+		open_shift = frappe._dict(
+			name="POS-OPE-HOTEL-1",
+			pos_profile="Tankhill Grill Room POS",
+			user="cashier@example.com",
+			period_start_date=datetime(2026, 12, 18, 6, 0, 0),
+			posting_date="2026-12-18",
+			custom_business_date="2026-12-18",
+		)
+		# Untimed hotel shift: must NOT emit business_day_end_ms: None (or must emit night_audit_controlled=True with no null deadline)
+		with (
+			patch.object(frappe.db, "get_value", side_effect=lambda dt, name, field=None, **kw: (
+				1 if (dt == "POS Profile" and field == "custom_daily_pos_close") else "Tankhill Muyenga"
+			)),
+			patch.object(frappe, "get_all", return_value=[open_shift]),
+			patch.object(bd, "property_business_date", return_value="2026-12-18"),
+			patch.object(bd, "profile_shift_policy", return_value={
+				"shift_mode": "Single Shift per Business Day",
+				"max_shift_hours": 0,
+				"warning_minutes": 0,
+				"business_date_source": "Hotel Night Audit",
+			}),
+			patch.object(oc, "shift_state", return_value={
+				"business_date_state": "current",
+				"shift_post_until": None,
+			}),
+		):
+			res = pos_api.validate_pos_close("Tankhill Grill Room POS", include_business_day_end=True)
+		self.assertEqual(res["status"], "Success")
+		self.assertTrue(res.get("night_audit_controlled"))
+		self.assertNotIn("business_day_end_ms", res)
+
+		# Timed hotel shift with shift_post_until: returns numeric business_day_end_ms in ms
+		with (
+			patch.object(frappe.db, "get_value", side_effect=lambda dt, name, field=None, **kw: (
+				1 if (dt == "POS Profile" and field == "custom_daily_pos_close") else "Tankhill Muyenga"
+			)),
+			patch.object(frappe, "get_all", return_value=[open_shift]),
+			patch.object(bd, "property_business_date", return_value="2026-12-18"),
+			patch.object(bd, "profile_shift_policy", return_value={
+				"shift_mode": "Multi-Shift (Timed)",
+				"max_shift_hours": 12,
+				"warning_minutes": 60,
+				"business_date_source": "Hotel Night Audit",
+			}),
+			patch.object(oc, "shift_state", return_value={
+				"business_date_state": "current",
+				"shift_post_until": "2026-12-18 18:00:00.000001",
+			}),
+		):
+			res_timed = pos_api.validate_pos_close("Tankhill Grill Room POS", include_business_day_end=True)
+		self.assertEqual(res_timed["status"], "Success")
+		self.assertTrue(res_timed.get("night_audit_controlled"))
+		self.assertIsInstance(res_timed.get("business_day_end_ms"), int)
+
+	def test_r2_p1_multishift_zero_and_nonfinite_max_hours_fall_back_to_24h(self):
+		# MariaDB defaults newly added Int/Float custom fields to 0 on existing POS Profiles!
+		# In Multi-Shift (Timed) mode, max_shift_hours=0 MUST NOT create a 1-microsecond cap.
+		values = {
+			"custom_shift_mode": "Multi-Shift (Timed)",
+			"custom_max_shift_hours": 0,
+			"custom_shift_expiry_warning_minutes": 60,
+			"custom_business_date_source": "",
+		}
+		with (
+			patch.object(frappe, "get_meta", return_value=Mock(has_field=lambda f: True)),
+			patch.object(frappe, "get_cached_value", side_effect=lambda dt, name, field: values.get(field)),
+			patch.object(frappe.db, "get_value", side_effect=AssertionError("profile_shift_policy must not break 3-arg db.get_value mocks with as_dict=True")),
+		):
+			policy = bd.profile_shift_policy("Legacy Multi-Shift POS")
+		self.assertEqual(policy["shift_mode"], "Multi-Shift (Timed)")
+		self.assertEqual(policy["max_shift_hours"], 24)
+
+		# Direct shift_window call with Multi-Shift + max_shift_hours=0 must also fall back to 24h (never 1us!)
+		start = datetime(2026, 12, 18, 6, 0, 0)
+		win = bd.shift_window(
+			start, "2026-12-18", time(4), "2026-12-18", False,
+			max_shift_hours=0, shift_mode="Multi-Shift (Timed)",
+		)
+		self.assertEqual(win["deadline"], start + timedelta(hours=24, microseconds=1))
+
+		# Non-finite custom_max_shift_hours ("inf" / "nan") must fall back to 24h safely
+		for bad in ("inf", "nan", float("inf")):
+			bad_vals = {"custom_shift_mode": "Multi-Shift (Timed)", "custom_max_shift_hours": bad}
+			with (
+				patch.object(frappe, "get_meta", return_value=Mock(has_field=lambda f: True)),
+				patch.object(frappe, "get_cached_value", side_effect=lambda dt, name, field: bad_vals.get(field)),
+			):
+				pol = bd.profile_shift_policy("Bad Float POS")
+			self.assertEqual(pol["max_shift_hours"], 24)
+
+	def test_r2_p2_posting_deadline_roll_and_void_return_reopen_honor_shift_policy_and_pos_cutoff(self):
+		start = datetime(2026, 12, 17, 6, 0, 0)
+		# posting_deadline honors untimed Single Shift (returns None, not start!)
+		self.assertIsNone(
+			bd.posting_deadline(
+				start, "2026-12-18", time(4), "2026-12-18",
+				max_shift_hours=0, shift_mode="Single Shift per Business Day",
+			)
+		)
+
+		# _roll rolls an untimed Single Shift even past 24h when no postings exist
+		opening = frappe._dict(
+			name="POS-OPE-ROLL-1",
+			pos_profile="Tankhill Grill Room POS",
+			docstatus=1,
+			status="Open",
+			period_start_date=start,
+			custom_business_date="2026-12-17",
+		)
+		single_policy = {
+			"shift_mode": "Single Shift per Business Day",
+			"max_shift_hours": 0,
+			"warning_minutes": 0,
+			"business_date_source": "Hotel Night Audit",
+		}
+		with (
+			patch.object(frappe.utils, "now_datetime", return_value=datetime(2026, 12, 18, 12, 0, 0)),
+			patch.object(bd, "profile_shift_policy", return_value=single_policy),
+			patch.object(bd, "shift_has_postings", return_value=False),
+			patch.object(frappe.db, "set_value"),
+			patch.object(frappe, "get_all", return_value=[]),
+			patch.object(frappe, "get_doc", return_value=Mock(insert=Mock())),
+		):
+			self.assertTrue(bd._roll(opening, "2026-12-17", "2026-12-18"))
+
+		# void_return_reopen._shift_context respects business_date_source == "POS Cutoff" and returns shift policy
+		from ury.ury_pos import void_return_reopen as vrr
+
+		cutoff_policy = {
+			"shift_mode": "Single Shift per Business Day",
+			"max_shift_hours": 0,
+			"warning_minutes": 0,
+			"business_date_source": "POS Cutoff",
+		}
+		with (
+			patch.object(bd, "profile_property", return_value="Tankhill Inn By SEB"),
+			patch.object(bd, "profile_day_cutoff", return_value=time(4)),
+			patch.object(bd, "hotel_business_date", return_value="2026-12-18"),
+			patch.object(bd, "profile_shift_policy", return_value=cutoff_policy),
+		):
+			ctx = vrr._shift_context("Tankhill Grill Room POS")
+		self.assertIsNone(ctx["hotel_date"])
+		self.assertEqual(ctx["shift_mode"], "Single Shift per Business Day")
+		self.assertEqual(ctx["max_shift_hours"], 0)
+
+	def test_r2_p3_closing_entry_null_meta_is_safe(self):
+		from ury.ury.hooks import ury_pos_closing_entry as closing_hook
+
+		closing_doc = frappe._dict(pos_opening_entry="POS-OPE-1", custom_business_date=None)
+		with patch.object(frappe, "get_meta", return_value=None):
+			closing_hook.stamp_closing_business_date(closing_doc)
+		self.assertIsNone(closing_doc.custom_business_date)
+
 
 if __name__ == "__main__":
 	unittest.main()

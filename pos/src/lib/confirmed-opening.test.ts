@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { REVOCATIONS, openingRevocationSnapshot, reconcileOnlineOpening, isOpeningRevoked, readConfirmedOpening, revokeConfirmedOpening, writeConfirmedOpening } from './confirmed-opening';
+import { REVOCATIONS, openingRevocationSnapshot, reconcileOnlineOpening, isOpeningRevoked, readConfirmedOpening, readConfirmedProfileOpening, revokeConfirmedOpening, writeConfirmedOpening } from './confirmed-opening';
 
 const key = 'ury_offline_opening:operator';
 const opening = { name: 'A', company: 'Company', pos_profile: 'Profile', period_start_date: '2026-11-30' };
@@ -95,4 +95,25 @@ it.each(['normal', 'compact', 'full'].flatMap(mode => [false, true].map(modern =
   expect(await writeConfirmedOpening('stale', opening, () => true, stale)).toBe(false);
   await writeConfirmedOpening('fresh', opening, () => true, live);
   expect(readConfirmedOpening('fresh')?.revocation_seq).toBe(retiredSeq + 1);
+});
+
+it('admits a Night-Audit-controlled untimed hotel opening offline when custom_daily_pos_close is 1', async () => {
+  await writeConfirmedOpening(
+    key,
+    { ...opening, daily_pos_close: true, night_audit_controlled: true } as any,
+    () => true,
+  );
+  expect(
+    readConfirmedProfileOpening(key, { name: 'Profile', company: 'Company', custom_daily_pos_close: 1 })?.name,
+  ).toBe('A');
+
+  // If a finite business_day_end_ms IS present and has expired, still reject offline even when night_audit_controlled is true
+  await writeConfirmedOpening(
+    key,
+    { ...opening, daily_pos_close: true, night_audit_controlled: true, business_day_end_ms: Date.now() - 1000 } as any,
+    () => true,
+  );
+  expect(
+    readConfirmedProfileOpening(key, { name: 'Profile', company: 'Company', custom_daily_pos_close: 1 }),
+  ).toBeNull();
 });

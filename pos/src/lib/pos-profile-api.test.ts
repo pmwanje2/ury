@@ -39,4 +39,32 @@ describe('getCombinedPosProfile closing fields', () => {
 
     expect(profile.custom_blind_cash_count).toBe(0);
   });
+
+  it('prefers shift policy fields from getPosProfile over stale getPosProfileFull values', async () => {
+    vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
+      if (method === 'ury.ury_pos.api.getPosProfile') {
+        return {
+          message: {
+            pos_profile: 'POS-1',
+            shift_mode: 'Single Shift per Business Day',
+            shift_max_hours: 0,
+            shift_expiry_warning_minutes: 0,
+          },
+        };
+      }
+      return {
+        message: {
+          name: 'POS-1',
+          shift_mode: 'Multi-Shift (Timed)',
+          shift_max_hours: 24,
+          shift_expiry_warning_minutes: 60,
+        },
+      };
+    });
+
+    const profile = await getCombinedPosProfile();
+    expect(profile.shift_mode).toBe('Single Shift per Business Day');
+    expect(profile.shift_max_hours).toBe(0);
+    expect(profile.shift_expiry_warning_minutes).toBe(0);
+  });
 });

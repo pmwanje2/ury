@@ -399,3 +399,27 @@ it('refreshes posProfile and availableOutlets immediately after opening a shift 
   expect(mockFetchPosProfile).toHaveBeenCalledTimes(1);
   expect(mockFetchAvailableOutlets).toHaveBeenCalledTimes(1);
 });
+
+it('does not lock out a hotel profile with custom_daily_pos_close=1 when validatePOSClose returns null business_day_end_ms', async () => {
+  mockPosProfile.custom_daily_pos_close = 1;
+  try {
+    mockCheckPOSOpening.mockResolvedValueOnce({
+      message: [{ name: 'OPEN-HOTEL-1', company: 'Test', pos_profile: 'POS-001', period_start_date: '2026-12-18 06:00:00' }],
+    });
+    mockValidatePOSClose.mockResolvedValueOnce({
+      message: 'Success',
+      business_day_end_ms: null as any,
+      night_audit_controlled: true,
+    });
+
+    render(
+      <POSOpeningProvider>
+        <div>Hotel POS Workspace</div>
+      </POSOpeningProvider>
+    );
+
+    expect(await screen.findByText('Hotel POS Workspace')).toBeInTheDocument();
+  } finally {
+    mockPosProfile.custom_daily_pos_close = 0;
+  }
+});

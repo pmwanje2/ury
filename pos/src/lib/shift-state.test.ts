@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PosProfileCombined } from './pos-profile-api';
-import { isOpeningExpired, useShiftState } from './shift-state';
+import { hasActiveShiftWindow, isOpeningExpired, useShiftState } from './shift-state';
 
 afterEach(() => vi.useRealTimers());
 
@@ -78,4 +78,42 @@ it('honors custom shift_max_hours and shift_expiry_warning_minutes thresholds', 
   expect(state.current).toBe('current');
   act(() => vi.advanceTimersByTime(15 * 60_000 + 1));
   expect(state.current).toBe('expiring');
+});
+
+it('treats shift_max_hours=0 as default 24h in Multi-Shift (Timed) mode instead of untimed', () => {
+  const now = Date.now();
+  const expiredMulti = {
+    business_date_state: 'current',
+    shift_mode: 'Multi-Shift (Timed)',
+    shift_max_hours: 0,
+    shift_started_at: '2026-12-01 06:00:00',
+    shift_clock: '2026-12-02 07:00:00',
+    shift_clock_received_at: now,
+  } as PosProfileCombined;
+  expect(isOpeningExpired(expiredMulti, now)).toBe(true);
+
+  const freshMulti = {
+    ...expiredMulti,
+    shift_clock: '2026-12-01 08:00:00',
+  } as PosProfileCombined;
+  expect(isOpeningExpired(freshMulti, now)).toBe(false);
+});
+
+it('admits an untimed Single Shift per Business Day in hasActiveShiftWindow without shift_post_until', () => {
+  const untimed = {
+    shift_mode: 'Single Shift per Business Day',
+    shift_max_hours: 0,
+    shift_post_until: null,
+  } as PosProfileCombined;
+  expect(hasActiveShiftWindow(untimed, 'current')).toBe(true);
+  expect(hasActiveShiftWindow(untimed, 'audit_overdue')).toBe(true);
+  expect(hasActiveShiftWindow(untimed, 'closed')).toBe(false);
+  expect(hasActiveShiftWindow(untimed, 'expired')).toBe(false);
+
+  const missingDeadlineMulti = {
+    shift_mode: 'Multi-Shift (Timed)',
+    shift_max_hours: 24,
+    shift_post_until: null,
+  } as PosProfileCombined;
+  expect(hasActiveShiftWindow(missingDeadlineMulti, 'current')).toBe(false);
 });
