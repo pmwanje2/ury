@@ -3563,17 +3563,6 @@ def _preflight_on_account(
                 + " [POS-AUTH-REQUIRED]",
                 fr.ValidationError,
             )
-        if not consume_token:
-            return {
-                "customer": customer,
-                "company": company,
-                "proposed": rounded_proposed,
-                "projected": rounded_projected,
-                "limit": rounded_limit,
-                "currency": acct_currency,
-                "over_limit": True,
-                "approval_key": approval_key,
-            }
         ov = _override_module()
         if ov is None:
             _refuse(CODE_AUTH_REQUIRED, "Manager approval service is unavailable.", fr.PermissionError)
@@ -3586,13 +3575,33 @@ def _preflight_on_account(
             "currency": acct_currency,
             "reason": (on_account_reason or "").strip(),
         }
+        approval_excess = max(0.0, rounded_projected - rounded_limit)
+        if not consume_token:
+            ov.validate_token(
+                on_account_approval,
+                "on_account_over_limit",
+                profile_doc.name,
+                orig.name,
+                credit_claim,
+                approval_amount=approval_excess,
+            )
+            return {
+                "customer": customer,
+                "company": company,
+                "proposed": rounded_proposed,
+                "projected": rounded_projected,
+                "limit": rounded_limit,
+                "currency": acct_currency,
+                "over_limit": True,
+                "approval_key": approval_key,
+            }
         consumed = ov.consume(
             on_account_approval,
             "on_account_over_limit",
             profile_doc.name,
             orig.name,
             credit_claim,
-            approval_amount=max(0.0, rounded_projected - rounded_limit),
+            approval_amount=approval_excess,
         )
         approver_name = (
             consumed.get("approver") if isinstance(consumed, dict) else getattr(consumed, "approver", None)

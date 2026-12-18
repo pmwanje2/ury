@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BedDouble, Building2, FileWarning, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { Button, Textarea } from '@ury/ui';
 import { currencyFractionDigits, parseFrappeError } from '@ury/core';
@@ -98,6 +98,8 @@ export default function ReopenAdjustCheckDialog({
   const [showRoomOverrideModal, setShowRoomOverrideModal] = useState(false);
   const [onAccountApproval, setOnAccountApproval] = useState<RoomOverrideGrant | null>(null);
   const [showOnAccountOverrideModal, setShowOnAccountOverrideModal] = useState(false);
+  const [forceOnAccountOverride, setForceOnAccountOverride] = useState(false);
+  const activeRef = useRef(true);
   const [confirmCreditAndRebill, setConfirmCreditAndRebill] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -199,21 +201,24 @@ export default function ReopenAdjustCheckDialog({
     ? Number(hydratedCheck?.conversion_rate ?? bill.conversion_rate ?? onAccountMeta?.conversion_rate ?? 0)
     : 1;
   const missingAccountFxRate = isFxAccount && !(accountConvRate > 0);
-  const proposedInAccountCurrency = roundToPrecision(
-    isFxAccount && accountConvRate > 0 ? adjustedTotal * accountConvRate : adjustedTotal,
-    accountPrecision,
-  );
-  const accountBalance = roundToPrecision(Number(onAccountMeta?.balance || 0), accountPrecision);
-  const accountLimit = roundToPrecision(Number(onAccountMeta?.limit || 0), accountPrecision);
-  const projectedBalance = roundToPrecision(accountBalance + proposedInAccountCurrency, accountPrecision);
-  const accountAvailable = roundToPrecision(accountLimit - accountBalance, accountPrecision);
+  const rawProposed = isFxAccount && accountConvRate > 0 ? adjustedTotal * accountConvRate : adjustedTotal;
+  const rawAccountBalance = Number(onAccountMeta?.balance || 0);
+  const rawAccountLimit = Number(onAccountMeta?.limit || 0);
+  const rawProjected = rawAccountBalance + rawProposed;
+  const proposedInAccountCurrency = roundToPrecision(rawProposed, accountPrecision);
+  const accountBalance = roundToPrecision(rawAccountBalance, accountPrecision);
+  const accountLimit = roundToPrecision(rawAccountLimit, accountPrecision);
+  const projectedBalance = roundToPrecision(rawProjected, accountPrecision);
+  const accountAvailable = roundToPrecision(rawAccountLimit - rawAccountBalance, accountPrecision);
   const accountExcess = roundToPrecision(Math.max(0, projectedBalance - accountLimit), accountPrecision);
-  const accountTolerance = 0.5 * Math.pow(10, -accountPrecision);
+  const thresholdPrecision = Math.max(accountPrecision, 2);
+  const overLimitByBalance =
+    roundToPrecision(rawProjected, thresholdPrecision) > roundToPrecision(rawAccountLimit, thresholdPrecision);
   const onAccountOverLimit =
     isOnAccountSelected &&
     Boolean(onAccountMeta?.eligible) &&
     !missingAccountFxRate &&
-    projectedBalance > accountLimit + accountTolerance;
+    (projectedBalance > accountLimit || overLimitByBalance || forceOnAccountOverride);
 
   const roomCheck = useRoomChargeCheck({
     posProfile: effectiveProfile,
@@ -247,6 +252,13 @@ export default function ReopenAdjustCheckDialog({
   }, [onAccountApproval, adjustedTotal]);
 
   useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) return;
     let active = true;
     setMode(initialMode);
@@ -261,6 +273,7 @@ export default function ReopenAdjustCheckDialog({
     setShowRoomOverrideModal(false);
     setOnAccountApproval(null);
     setShowOnAccountOverrideModal(false);
+    setForceOnAccountOverride(false);
     roomCheck.reset();
     setConfirmCreditAndRebill(false);
     setError(null);
@@ -377,6 +390,11 @@ export default function ReopenAdjustCheckDialog({
 
   const canSubmit = Boolean(reasonValid && fiscalValid && !submitting && tenderValid);
 
+  function handleModeChange(nextMode: 'adjust' | 'reopen') {
+    setMode(nextMode);
+    setError(null);
+  }
+
   function handleTenderChange(nextMode: string) {
     setSelectedTender(nextMode);
     setError(null);
@@ -384,6 +402,7 @@ export default function ReopenAdjustCheckDialog({
     setShowRoomOverrideModal(false);
     setOnAccountApproval(null);
     setShowOnAccountOverrideModal(false);
+    setForceOnAccountOverride(false);
     setCheckedRoomAmount(null);
     const entry = adjustModeEntries.find((m) => m.mode === nextMode);
     if (entry?.kind === 'reference' && !referenceDate) {
@@ -472,8 +491,16 @@ export default function ReopenAdjustCheckDialog({
         challenge?.privilege === 'room_charge_over_limit' ||
         /\b(?:KMR-RC-|POS-RC-)/.test(msg) ||
         (err instanceof Error && /\b(?:KMR-RC-|POS-RC-)/.test(err.message));
-      const isOnAccountAuthError =
+      const isOnAccountHardBlock =
+        /\b[A-Z][A-Z0-9]{1,9}-CREDIT-00[12356]\b/.test(msg) ||
+        (err instanceof Error && /\b[A-Z][A-Z0-9]{1,9}-CREDIT-00[12356]\b/.test(err.message));
+      const isOnAccountOverLimitError =
         challenge?.privilege === 'on_account_over_limit' ||
+        (!isOnAccountHardBlock &&
+          (/\b[A-Z][A-Z0-9]{1,9}-CREDIT-004\b/.test(msg) ||
+            (err instanceof Error && /\b[A-Z][A-Z0-9]{1,9}-CREDIT-004\b/.test(err.message))));
+      const isOnAccountAuthError =
+        isOnAccountOverLimitError ||
         /\b[A-Z][A-Z0-9]{1,9}-CREDIT-\d{3}\b/.test(msg) ||
         (err instanceof Error && /\b[A-Z][A-Z0-9]{1,9}-CREDIT-\d{3}\b/.test(err.message));
       if (isRoomAuthError) {
@@ -482,12 +509,30 @@ export default function ReopenAdjustCheckDialog({
         setCheckedRoomAmount(null);
         roomCheck.reset();
         setError(msg || overrideActionErrorMessage(err) || t('void_return.reopen_failed'));
+      } else if (isOnAccountOverLimitError) {
+        setOnAccountApproval(null);
+        setForceOnAccountOverride(true);
+        let refreshedEligible = Boolean(onAccountMeta?.eligible);
+        try {
+          const fresh = await getReturnableCheck(bill.name);
+          if (activeRef.current && fresh && typeof fresh === 'object' && 'invoice' in fresh) {
+            setHydratedCheck(fresh);
+            refreshedEligible = Boolean(fresh.on_account?.eligible);
+          }
+        } catch {
+          // Keep existing metadata and still reveal the override flow.
+        }
+        if (activeRef.current) {
+          setShowOnAccountOverrideModal(refreshedEligible);
+          setError(msg || overrideActionErrorMessage(err) || t('void_return.reopen_failed'));
+        }
       } else if (isOnAccountAuthError) {
         setOnAccountApproval(null);
+        setForceOnAccountOverride(false);
         setShowOnAccountOverrideModal(false);
         void getReturnableCheck(bill.name)
           .then((fresh) => {
-            if (fresh && typeof fresh === 'object' && 'invoice' in fresh) {
+            if (activeRef.current && fresh && typeof fresh === 'object' && 'invoice' in fresh) {
               setHydratedCheck(fresh);
             }
           })
@@ -581,7 +626,7 @@ export default function ReopenAdjustCheckDialog({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'adjust'}
-                onClick={() => setMode('adjust')}
+                onClick={() => handleModeChange('adjust')}
                 className={`min-h-[44px] rounded-lg border px-3 py-2 text-sm font-medium ${
                   mode === 'adjust'
                     ? 'border-blue-600 bg-blue-50 text-blue-900'
@@ -594,7 +639,7 @@ export default function ReopenAdjustCheckDialog({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'reopen'}
-                onClick={() => setMode('reopen')}
+                onClick={() => handleModeChange('reopen')}
                 className={`min-h-[44px] rounded-lg border px-3 py-2 text-sm font-medium ${
                   mode === 'reopen'
                     ? 'border-blue-600 bg-blue-50 text-blue-900'
@@ -655,7 +700,7 @@ export default function ReopenAdjustCheckDialog({
                       variant="outline"
                       size="sm"
                       className="min-h-[36px] bg-white"
-                      onClick={() => setMode('reopen')}
+                      onClick={() => handleModeChange('reopen')}
                       disabled={submitting}
                     >
                       {t('void_return.switch_to_reopen')}
@@ -922,7 +967,10 @@ export default function ReopenAdjustCheckDialog({
                     min="0"
                     step="any"
                     value={tipInput}
-                    onChange={(e) => setTipInput(e.target.value)}
+                    onChange={(e) => {
+                      setTipInput(e.target.value);
+                      setForceOnAccountOverride(false);
+                    }}
                     disabled={submitting}
                     className="w-full min-h-[44px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
                   />
@@ -1115,6 +1163,7 @@ export default function ReopenAdjustCheckDialog({
               amount: adjustedTotal,
             });
             setShowOnAccountOverrideModal(false);
+            setError(null);
           }}
           onCancel={() => setShowOnAccountOverrideModal(false)}
         />

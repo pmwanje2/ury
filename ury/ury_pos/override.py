@@ -2289,7 +2289,7 @@ def _read_approved_and_consumed(token_hash: str) -> tuple[Any, bool]:
     return _with_isolated_db(_query, commit=False)
 
 
-def consume(
+def _validate_token_for_consume(
     token: str,
     privilege: str,
     pos_profile: str,
@@ -2302,12 +2302,7 @@ def consume(
     excluded_approvers=(),
     reference_doctype: str = "POS Invoice",
 ):
-    """Atomically consume a single-use approval token bound to session, check, and claim.
-
-    Re-checks both approver and requester eligibility (enabled, outlet, role, rule, caps,
-    clock-in, check-owner) at consumption time and commits the Consumed log row on an
-    isolated DB connection so caller rollbacks never allow replay and caller work is never leaked.
-    """
+    """Run every consume() authorization and claim-binding check WITHOUT writing Consumed."""
     _validate_privilege(privilege)
     current_user = frappe.session.user or ""
     if not current_user or current_user == "Guest" or _is_non_interactive_or_agent_session(current_user):
@@ -2433,6 +2428,110 @@ def consume(
 
     # P1 #7: Re-validate reason at consumption time.
     validated_reason = _validate_reason(profile.name, privilege, parsed_claim)
+    return (
+        current_user,
+        token_hash,
+        parsed_claim,
+        claim_json,
+        expected_claim_hash,
+        approved,
+        profile,
+        approver_user,
+        pct,
+        amt,
+        validated_reason,
+    )
+
+
+def validate_token(
+    token: str,
+    privilege: str,
+    pos_profile: str,
+    reference_name: str,
+    claim: dict[str, Any] | str,
+    *,
+    approval_amount: float | None = None,
+    approval_variances=None,
+    require_second_person=False,
+    excluded_approvers=(),
+    reference_doctype: str = "POS Invoice",
+):
+    """Non-consuming preflight check matching consume() validation without writing Consumed."""
+    (
+        _current_user,
+        _token_hash,
+        parsed_claim,
+        _claim_json,
+        _expected_claim_hash,
+        _approved,
+        _profile,
+        approver_user,
+        pct,
+        amt,
+        _validated_reason,
+    ) = _validate_token_for_consume(
+        token,
+        privilege,
+        pos_profile,
+        reference_name,
+        claim,
+        approval_amount=approval_amount,
+        approval_variances=approval_variances,
+        require_second_person=require_second_person,
+        excluded_approvers=excluded_approvers,
+        reference_doctype=reference_doctype,
+    )
+    return frappe._dict(
+        approver=approver_user,
+        percent=pct,
+        amount=amt,
+        claim=parsed_claim,
+    )
+
+
+def consume(
+    token: str,
+    privilege: str,
+    pos_profile: str,
+    reference_name: str,
+    claim: dict[str, Any] | str,
+    *,
+    approval_amount: float | None = None,
+    approval_variances=None,
+    require_second_person=False,
+    excluded_approvers=(),
+    reference_doctype: str = "POS Invoice",
+):
+    """Atomically consume a single-use approval token bound to session, check, and claim.
+
+    Re-checks both approver and requester eligibility (enabled, outlet, role, rule, caps,
+    clock-in, check-owner) at consumption time and commits the Consumed log row on an
+    isolated DB connection so caller rollbacks never allow replay and caller work is never leaked.
+    """
+    (
+        current_user,
+        token_hash,
+        parsed_claim,
+        claim_json,
+        expected_claim_hash,
+        approved,
+        profile,
+        approver_user,
+        pct,
+        amt,
+        validated_reason,
+    ) = _validate_token_for_consume(
+        token,
+        privilege,
+        pos_profile,
+        reference_name,
+        claim,
+        approval_amount=approval_amount,
+        approval_variances=approval_variances,
+        require_second_person=require_second_person,
+        excluded_approvers=excluded_approvers,
+        reference_doctype=reference_doctype,
+    )
 
     duplicate_exc = getattr(frappe, "DuplicateEntryError", None)
     try:

@@ -119,7 +119,11 @@ def check_business_date(doc, cutoff=None) -> str | None:
 				)
 				posted = datetime.combine(base_day, time.min) + posting_time
 			else:
-				posted = frappe.utils.get_datetime(f"{str(posting_date)[:10]} {posting_time or '00:00:00'}")
+				t_part = str(posting_time or "00:00:00").strip()
+				h_part = t_part.split(":", 1)[0]
+				if len(h_part) == 1 and h_part.isdigit():
+					t_part = f"0{t_part}"
+				posted = frappe.utils.get_datetime(f"{str(posting_date)[:10]} {t_part}")
 			return str(business_day(posted, cutoff))
 	return None
 
