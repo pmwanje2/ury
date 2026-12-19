@@ -145,6 +145,13 @@ export async function retryTillClose(posOpeningEntry: string, posClosingEntry: s
   });
 }
 
+export interface ConsolidationIssue {
+  code: string;
+  severity: 'error' | 'warning';
+  message: string;
+  remediation?: string;
+}
+
 export interface TillClosePreview {
   require_tip_declaration?: number;
   payment_rows?: Array<{
@@ -172,6 +179,7 @@ export interface TillClosePreview {
   open_checks: Array<{ name: string; restaurant_table?: string; grand_total?: number | null }>;
   pending_movements_count: number;
   pending_movements: Array<{ name: string; movement_type?: string; amount?: number }>;
+  consolidation_issues?: ConsolidationIssue[];
 }
 
 export interface ShiftXReport {

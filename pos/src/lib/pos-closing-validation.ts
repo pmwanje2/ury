@@ -10,6 +10,7 @@ export interface ClosingBlockingIssue {
 }
 export interface ClosingValidationInput {
   rowsCount: number;
+  invoiceCount?: number;
   soloCloseOther: boolean;
   closeOtherReason: string | null;
   cashierLabel: string;
@@ -59,8 +60,9 @@ export function validateClosing(input: ClosingValidationInput): ClosingValidatio
       fieldMessage: t('pos_closing.field_required'), actionLabel,
     });
   }
+  const hasActivity = input.rowsCount > 0 || (input.invoiceCount ?? 0) > 0;
   return {
-    isValid: input.rowsCount > 0 && blockingIssues.length === 0, blockingIssues,
+    isValid: hasActivity && blockingIssues.length === 0, blockingIssues,
     warningMessage: input.zeroRowsWithActivity ? t('pos_closing.validation_zero_row_warning') : null,
   };
 }
