@@ -3218,6 +3218,27 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.assertEqual(len(rep_mixed.taxes), 1)
         self.assertEqual(float(rep_mixed.taxes[0].tax_amount), 9000.0)
 
+        # (e) R2 P3: Non-split check with TWO identical-description Actual rows preserves BOTH (never collapses non-split Actual)
+        inv_same_actual = self.h.add_closed_check(
+            "THI-NONSPLIT-SAME-ACTUAL",
+            grand_total=50000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 58000.0}],
+        )
+        inv_same_actual.taxes = [
+            Doc(idx=1, charge_type="Actual", account_head="Fees - THI", description="Flat Fee", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
+            Doc(idx=2, charge_type="Actual", account_head="Fees - THI", description="Flat Fee", rate=0.0, tax_amount=3000.0, included_in_print_rate=0),
+        ]
+        inv_same_actual.grand_total = inv_same_actual.rounded_total = 58000.0
+        res_same_actual = self.mod.adjust_closed_check(
+            inv_same_actual.name,
+            [{"mode_of_payment": "Card", "amount": 58000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev_sa = self.h.invoices[res_same_actual["reversal_return"]]
+        rep_sa = self.h.invoices[res_same_actual["replacement_invoice"]]
+        self.assertEqual([(t.description, float(t.tax_amount)) for t in rev_sa.taxes], [("Flat Fee", -5000.0), ("Flat Fee", -3000.0)])
+        self.assertEqual([(t.description, float(t.tax_amount)) for t in rep_sa.taxes], [("Flat Fee", 5000.0), ("Flat Fee", 3000.0)])
+
 
 if __name__ == "__main__":
     unittest.main()

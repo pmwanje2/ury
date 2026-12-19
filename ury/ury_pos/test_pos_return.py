@@ -1543,6 +1543,83 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         self.assertEqual(int(ret_excl.taxes[0].included_in_print_rate), 0)
         self.assertAlmostEqual(float(ret_excl.taxes[0].tax_amount), -3.60, places=2)
 
+    def test_r2_partial_split_return_evaluates_item_tax_rate_on_returned_subset_and_guards_null_and_dangling_row_id(self):
+        """R2 P2-1 / P2-2 / P3-1: returned-subset item_tax_rate coverage, JSON null rejection, and dangling row_id coercion."""
+        self.h.frappe.session.user = "manager2@example.test"
+
+        # P2-1: Returned line A has item_tax_rate {"VAT - THI": 18.0}, unreturned sibling B has {}.
+        # Coverage MUST evaluate over returned lines only, collapsing the 18% and 0% VAT rows to 1 row.
+        with self.subTest("P2-1_returned_subset_item_tax_rate"):
+            inv_sub = self.h.add_closed_check(
+                "THI-R2-SUBSET",
+                currency="UGX",
+                items=[
+                    {"name": "A1", "item_code": "FOOD", "item_name": "Food", "qty": 1, "rate": 59000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+                    {"name": "B1", "item_code": "EXEMPT", "item_name": "Exempt", "qty": 1, "rate": 10000.0, "item_tax_rate": "{}"},
+                ],
+                taxes=[
+                    {"idx": 1, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 9000.0},
+                    {"idx": 2, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 0%", "rate": 0.0, "included_in_print_rate": 1, "tax_amount": 0.0},
+                ],
+                payments=[{"mode_of_payment": "Cash", "amount": 69000.0}],
+            )
+            inv_sub.items[0].item_tax_rate = '{"VAT - THI": 18.0}'
+            inv_sub.items[1].item_tax_rate = "{}"
+            inv_sub.custom_split_balance = json.dumps({
+                "items": {"A1": {"qty": 1, "amount": 59000.0}, "B1": {"qty": 1, "amount": 10000.0}},
+                "taxes": [
+                    {"account_head": "VAT - THI", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1},
+                    {"account_head": "VAT - THI", "charge_type": "On Net Total", "rate": 0.0, "included_in_print_rate": 1},
+                ],
+                "details": [{"item": "A1", "tax": 0, "amount": 9000.0}, {"item": "B1", "tax": 1, "amount": 0.0}],
+            })
+            inv_sub.grand_total = inv_sub.rounded_total = 69000.0
+            res_sub = self.mod.create_pos_return(inv_sub.name, [{"item_row_name": "A1", "qty": 1}], reason="RET-QUALITY")
+            ret_sub = self.h.invoices[res_sub["return_invoice"]]
+            self.assertEqual(len(ret_sub.taxes), 1)
+            self.assertEqual(float(ret_sub.taxes[0].tax_amount), -9000.0)
+
+        # P3-1: JSON null in item_tax_rate is NOT a concrete rate override -> must NOT collapse distinct rates
+        with self.subTest("P3-1_reject_json_null_item_tax_rate"):
+            inv_null = Doc(
+                custom_split_balance='{"items":{}}',
+                items=[Doc(qty=1.0, item_tax_rate='{"VAT - THI": null}')],
+            )
+            self.assertFalse(self.mod._all_items_have_account_tax_rate(inv_null, "VAT - THI"))
+            # Numeric rate and "N/A" remain valid explicit overrides
+            inv_na = Doc(
+                custom_split_balance='{"items":{}}',
+                items=[
+                    Doc(qty=1.0, item_tax_rate='{"VAT - THI": 18.0}'),
+                    Doc(qty=1.0, item_tax_rate='{"VAT - THI": "N/A"}'),
+                ],
+            )
+            self.assertTrue(self.mod._all_items_have_account_tax_rate(inv_na, "VAT - THI"))
+
+        # P2-2: Dangling row_id (referencing skipped idx=1 or out-of-range idx=10) must coerce to Actual with no row_id,
+        # and falsy row_id=0 must NOT emit row_id="0".
+        with self.subTest("P2-2_dangling_and_zero_row_id"):
+            from decimal import Decimal
+
+            src_dummy = Doc(items=[], custom_split_balance=None)
+            dangling_rows = [
+                (2, Doc(idx=2, charge_type="On Previous Row Amount", row_id="1", account_head="VAT - THI", description="VAT on skipped", rate=18.0, included_in_print_rate=1), Decimal("-540")),
+                (30, Doc(idx=30, charge_type="On Previous Row Total", row_id="10", account_head="Levy - THI", description="Levy on missing", rate=2.0, included_in_print_rate=0), Decimal("-100")),
+                (40, Doc(idx=40, charge_type="On Net Total", row_id=0, account_head="VAT - THI", description="VAT 18%", rate=18.0, included_in_print_rate=1), Decimal("-900")),
+            ]
+            out = self.mod._clone_collapsed_tax_rows(src_dummy, dangling_rows)
+            self.assertEqual(len(out), 3)
+            self.assertEqual(out[0]["charge_type"], "Actual")
+            self.assertNotIn("row_id", out[0])
+            self.assertEqual(out[0]["included_in_print_rate"], 0)
+            self.assertEqual(out[0]["dont_recompute_tax"], 1)
+            self.assertEqual(out[0]["tax_amount"], -540.0)
+            self.assertEqual(out[1]["charge_type"], "Actual")
+            self.assertNotIn("row_id", out[1])
+            self.assertEqual(out[1]["dont_recompute_tax"], 1)
+            self.assertEqual(out[1]["tax_amount"], -100.0)
+            self.assertNotIn("row_id", out[2])
+
 
 if __name__ == "__main__":
     unittest.main()
