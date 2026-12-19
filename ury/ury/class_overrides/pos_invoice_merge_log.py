@@ -2,9 +2,10 @@ import frappe
 from erpnext.accounts.doctype.pos_invoice_merge_log.pos_invoice_merge_log import POSInvoiceMergeLog
 from erpnext.accounts.party import get_party_gle_currency
 from frappe import _
-from frappe.utils import cint, get_time, getdate
+from frappe.utils import get_time, getdate
 
 from ury.brand import coded_message
+from ury.ury_pos.consolidation_readiness import resolve_consolidated_receivable_account
 
 
 class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
@@ -36,7 +37,8 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 	def _resolve_consolidated_receivable_account(self, sales_invoice, data):
 		"""Respect ERPNext multi-currency receivable accounting when consolidating foreign-currency tills.
 
-		If the consolidated Sales Invoice's currency differs from Company default currency:
+		Delegates read-only resolution to ``resolve_consolidated_receivable_account`` (shared with
+		``get_till_close_preview`` so pre-close readiness diagnostics stay 100% in sync):
 		1. Keep a matching-currency Receivable ``debit_to`` already on the Sales Invoice or source POS Invoices.
 		2. Otherwise resolve a matching-currency Receivable ``Party Account`` from Customer or Customer Group.
 		3. Otherwise, if neither ``Accounts Settings.allow_multi_currency_invoices_against_single_party_account``
@@ -51,79 +53,29 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 		)
 		if not company or not invoice_currency:
 			return
-		company_currency = frappe.get_cached_value("Company", company, "default_currency")
-		if not company_currency or invoice_currency == company_currency:
-			return
-
-		def _is_matching_receivable(account):
-			if not account:
-				return False
-			acct = frappe.db.get_value(
-				"Account",
-				account,
-				["company", "account_type", "account_currency", "is_group", "disabled"],
-				as_dict=True,
-			)
-			return bool(
-				acct
-				and acct.get("company") == company
-				and acct.get("account_type") == "Receivable"
-				and acct.get("account_currency") == invoice_currency
-				and not cint(acct.get("is_group"))
-				and not cint(acct.get("disabled"))
-			)
-
-		if _is_matching_receivable(sales_invoice.get("debit_to")):
-			sales_invoice.party_account_currency = invoice_currency
-			return
-
-		for pos_inv in data:
-			candidate = pos_inv.get("debit_to")
-			if _is_matching_receivable(candidate):
-				sales_invoice.debit_to = candidate
-				sales_invoice.party_account_currency = invoice_currency
-				return
-
 		customer = sales_invoice.get("customer") or self.get("customer")
-		if customer:
-			for acct in frappe.get_all(
-				"Party Account",
-				filters={"parenttype": "Customer", "parent": customer, "company": company},
-				pluck="account",
+		result = resolve_consolidated_receivable_account(
+			company=company,
+			invoice_currency=invoice_currency,
+			customer=customer,
+			debit_to=sales_invoice.get("debit_to"),
+			party_account_currency=sales_invoice.get("party_account_currency"),
+			source_invoices=data,
+			get_party_gle_currency_fn=get_party_gle_currency,
+			_frappe=frappe,
+		)
+		if result["ok"]:
+			if result["reason"] in (
+				"sales_invoice_debit_to",
+				"source_invoice_debit_to",
+				"customer_party_account",
+				"customer_group_party_account",
 			):
-				if _is_matching_receivable(acct):
-					sales_invoice.debit_to = acct
-					sales_invoice.party_account_currency = invoice_currency
-					return
-			customer_group = frappe.db.get_value("Customer", customer, "customer_group")
-			if customer_group:
-				for acct in frappe.get_all(
-					"Party Account",
-					filters={"parenttype": "Customer Group", "parent": customer_group, "company": company},
-					pluck="account",
-				):
-					if _is_matching_receivable(acct):
-						sales_invoice.debit_to = acct
-						sales_invoice.party_account_currency = invoice_currency
-						return
-
-		allow_single_party = cint(
-			frappe.db.get_single_value(
-				"Accounts Settings", "allow_multi_currency_invoices_against_single_party_account"
-			)
-		)
-		if allow_single_party:
-			return
-		party_gle_currency = get_party_gle_currency("Customer", customer, company) if customer else None
-		if party_gle_currency:
+				if result["debit_to"]:
+					sales_invoice.debit_to = result["debit_to"]
+				sales_invoice.party_account_currency = result["party_account_currency"]
 			return
 
-		debit_to = sales_invoice.get("debit_to")
-		party_acct_currency = (
-			(frappe.db.get_value("Account", debit_to, "account_currency") if debit_to else None)
-			or sales_invoice.get("party_account_currency")
-			or company_currency
-		)
 		frappe.throw(
 			coded_message(
 				"CLOSE-FOREIGN-RECEIVABLE",
@@ -132,10 +84,10 @@ class CustomPOSInvoiceMergeLog(POSInvoiceMergeLog):
 					"Configure a {0} Receivable Party Account for {1} (or its Customer Group) in {4}, "
 					"or enable 'Allow Multi-Currency Invoices against Single Party Account' in Accounts Settings."
 				).format(
-					invoice_currency,
+					result["invoice_currency"],
 					customer or _("Customer"),
-					party_acct_currency,
-					debit_to or _("default Debtors"),
+					result["party_account_currency"],
+					result["debit_to"] or _("default Debtors"),
 					company,
 				),
 			)

@@ -1,6 +1,6 @@
 """POS till cash controls & supervisor authorisation gates (B5b — Simphony / SAP parity).
 
-Covers matrix rows 23–29 and 32 (tracker G23, G24, G34):
+Covers matrix rows 23-29 and 32 (tracker G23, G24, G34):
 - Paid Out / Paid In above the till's limit with Manager PIN in place (never Desk),
   mandatory reason & reference, posting through #145's native Cash Entry Journal Entry path.
 - Pickup (cash pull / safe drop) & Loan (float), with Cash Pull threshold prompt and
@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime
+import re
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -39,11 +40,6 @@ def get_datetime(val=None):
 def get_time(val=None):
 	return frappe.utils.get_time(val)
 
-from ury.ury_pos.approval_currency import (
-	company_approval_amount,
-	invoice_approval_currency,
-	profile_approval_currency,
-)
 from ury.brand import coded_message
 from ury.ury.hooks.ury_cash_movement import (
 	LEAVES_DRAWER,
@@ -56,6 +52,12 @@ from ury.ury.hooks.ury_cash_movement import (
 	till_cash_movements,
 )
 from ury.ury_pos.api import getBranch
+from ury.ury_pos.approval_currency import (
+	company_approval_amount,
+	invoice_approval_currency,
+	profile_approval_currency,
+)
+from ury.ury_pos.consolidation_readiness import resolve_consolidated_receivable_account
 
 TILL_OPERATOR_ROLES = frozenset(
 	{"URY Cashier", "URY Manager", "URY Admin", "POS Manager", "Accounts Manager", "System Manager"}
@@ -1627,8 +1629,97 @@ def _may_retry_till_close(user: str | None, profile, closing) -> bool:
 	return _may_perform_till_privilege(user, profile, "close_other_till")
 
 
-def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
+_CONSOLIDATION_ERROR_RULES: tuple[tuple[str, tuple[re.Pattern[str], ...], str, str], ...] = (
+	(
+		"CLOSE-UNPAID-CONSOLIDATION",
+		(
+			re.compile(r"\bCLOSE-UNPAID-CONSOLIDATION\b", re.IGNORECASE),
+			re.compile(r"at\s+least\s+one\s+mode\s+of\s+payment\s+is\s+required", re.IGNORECASE),
+		),
+		"On-account or zero-payment checks could not be consolidated because an invoice with no payment row was rejected. Ask a manager or administrator to verify POS consolidation settlement configuration and retry.",
+		"Shift consolidation could not complete because of a payment-settlement configuration error. Ask a manager to review the details and retry.",
+	),
+	(
+		"CLOSE-FOREIGN-RECEIVABLE",
+		(
+			re.compile(r"\bCLOSE-FOREIGN-RECEIVABLE\b", re.IGNORECASE),
+			re.compile(r"party\s+account\s+currency\s+should\s+be\s+same\s+as", re.IGNORECASE),
+			re.compile(r"accounting\s+entry\s+for\s+customer\b.*?\bcan\s+only\s+be\s+made\s+in\s+currency", re.IGNORECASE | re.DOTALL),
+			re.compile(r"please\s+set\s+default\s+receivable\s+account", re.IGNORECASE),
+			re.compile(r"not\s+a\s+receivable\s+account", re.IGNORECASE),
+			re.compile(r"(?:receivable\s+account|debit\s+to)\b.*?\b(?:missing|mandatory|not\s+found|disabled|currency|different\s+company|must\s+be)", re.IGNORECASE | re.DOTALL),
+		),
+		"Missing or mismatched Receivable account for consolidated customer invoices. Configure a matching Receivable Party Account (or enable single-party multi-currency invoices in Accounts Settings) and retry.",
+		"Shift consolidation is blocked by a receivable account configuration error. Ask a manager to review the accounting setup and retry.",
+	),
+	(
+		"CLOSE-CHANGE-ACCOUNT",
+		(
+			re.compile(r"\bCLOSE-CHANGE-ACCOUNT\b", re.IGNORECASE),
+			re.compile(r"\bHOSP-POS-TIP-NO-CASH-MODE\b", re.IGNORECASE),
+			re.compile(r"please\s+set\s+account\s+for\s+change\s+amount", re.IGNORECASE),
+			re.compile(r"account\s+for\s+change\s+amount\b.*?\b(?:required|missing|mandatory|not\s+found|disabled|does\s+not\s+belong|company|invalid)", re.IGNORECASE | re.DOTALL),
+		),
+		"Cash change account configuration is incomplete or invalid for this till. Configure a valid company Account for Change Amount on the POS Profile (and matching Cash Mode of Payment if required) and retry.",
+		"Shift consolidation is blocked by a till change-account configuration error. Ask a manager to review the till setup and retry.",
+	),
+	(
+		"CLOSE-MOP-ACCOUNT",
+		(
+			re.compile(r"\bCLOSE-MOP-ACCOUNT\b", re.IGNORECASE),
+			re.compile(r"please\s+set\s+default\s+(?:cash\s+or\s+bank\s+)?account\s+in\s+mode\s+of\s+payment", re.IGNORECASE),
+			re.compile(r"default\s+account\s+not\s+found\s+for\s+mode\s+of\s+payment", re.IGNORECASE),
+			re.compile(r"mode\s+of\s+payment\b.*?\b(?:default\s+account|no\s+(?:default\s+)?account|missing\s+account)", re.IGNORECASE | re.DOTALL),
+		),
+		"A payment mode used in this shift is missing its company default account. Configure the company Mode of Payment Account and retry.",
+		"Shift consolidation is blocked by a payment-mode account configuration error. Ask a manager to review the payment setup and retry.",
+	),
+	(
+		"CLOSE-INSUFFICIENT-STOCK",
+		(
+			re.compile(r"\bCLOSE-INSUFFICIENT-STOCK\b", re.IGNORECASE),
+			re.compile(r"\bNegativeStockError\b", re.IGNORECASE),
+			re.compile(r"(?:insufficient|not\s+enough|negative)\s+stock", re.IGNORECASE),
+			re.compile(r"stock\s+(?:qty\s+)?cannot\s+be\s+negative", re.IGNORECASE),
+			re.compile(r"valuation\s+rate\b.*?\b(?:missing|required|mandatory|not\s+found|cannot\s+be\s+zero|is\s+missing|needed)", re.IGNORECASE | re.DOTALL),
+			re.compile(r"(?:missing|no|mention|set|enter)\s+valuation\s+rate", re.IGNORECASE),
+		),
+		"A stock availability or item valuation error blocked consolidation. Ask a manager or inventory controller to verify stock levels and item valuation rates, then retry.",
+		"Shift consolidation is blocked by an inventory or valuation error. Ask a manager to review the details and retry.",
+	),
+	(
+		"CLOSE-PERIOD-LOCKED",
+		(
+			re.compile(r"\bCLOSE-PERIOD-LOCKED\b", re.IGNORECASE),
+			re.compile(r"\bClosedAccountingPeriod\b", re.IGNORECASE),
+			re.compile(r"\baccounting\s+period\b", re.IGNORECASE),
+			re.compile(r"not\s+authorized\s+to\s+add\s+or\s+update\s+entries\s+before", re.IGNORECASE),
+			re.compile(r"accounts?\s+(?:are|is)\s+frozen", re.IGNORECASE),
+			re.compile(r"\bperiod\s+closing\s+voucher\b", re.IGNORECASE),
+			re.compile(r"\bPERIOD_LOCKED\b", re.IGNORECASE),
+		),
+		"An accounting period covering this shift is closed or frozen for Sales Invoice posting. Ask finance or a manager to reopen the period or grant the exempted role, then retry.",
+		"Shift consolidation is blocked because an accounting period is closed or frozen. Ask a manager to review the details and retry.",
+	),
+	(
+		"CLOSE-CREDIT-LIMIT",
+		(
+			re.compile(r"\bCLOSE-CREDIT-LIMIT\b", re.IGNORECASE),
+			re.compile(r"\bcredit\s+limit\b", re.IGNORECASE),
+			re.compile(r"\boverdue\s+(?:limit|billing|threshold)\b", re.IGNORECASE),
+			re.compile(r"\bon\s+credit\s+hold\b", re.IGNORECASE),
+			re.compile(r"\bcredit_controller\b", re.IGNORECASE),
+		),
+		"Customer credit limit or overdue billing threshold blocked consolidation of an on-account invoice. Ask a manager or credit controller to review the customer limit or approve bypass, then retry.",
+		"Shift consolidation is blocked by a customer credit-limit or overdue control. Ask a manager to review the details and retry.",
+	),
+)
+
+
+def _normalize_close_error_text(message: str | None) -> str:
 	text = (message or "").strip()
+	if not text:
+		return ""
 	if text.startswith("["):
 		try:
 			decoded = json.loads(text)
@@ -1636,10 +1727,88 @@ def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
 			pass
 		else:
 			if isinstance(decoded, list):
-				text = "\n".join(str(item.get("message", "") if isinstance(item, dict) else item) for item in decoded)
-	text = frappe.utils.strip_html(text).strip()
+				parts: list[str] = []
+				for item in decoded:
+					if isinstance(item, str):
+						stripped = item.strip()
+						if stripped.startswith("{"):
+							try:
+								inner = json.loads(stripped)
+							except ValueError:
+								parts.append(item)
+							else:
+								parts.append(str(inner.get("message", item)) if isinstance(inner, dict) else item)
+						else:
+							parts.append(item)
+					elif isinstance(item, dict):
+						parts.append(str(item.get("message", "")))
+					else:
+						parts.append(str(item))
+				text = "\n".join(p for p in parts if p)
+	strip_html = getattr(getattr(frappe, "utils", None), "strip_html", None)
+	if callable(strip_html):
+		text = strip_html(text)
+	if "<" in text and ">" in text:
+		text = re.sub(r"<[^>]+>", "", text)
+	return str(text).strip()
+
+
+def _classify_consolidation_error(raw_message: str | None, *, blind: bool) -> str | None:
+	"""Translate known consolidation exceptions into deterministic white-label [POS-CLOSE-*] codes.
+
+	Returns None for unrecognized errors so callers preserve their existing fallback path.
+	Never echoes raw tracebacks, monetary figures, customer names, or vendor branding.
+	"""
+	text = _normalize_close_error_text(raw_message)
 	if not text:
 		return None
+	for code_key, patterns, normal_msg, blind_msg in _CONSOLIDATION_ERROR_RULES:
+		if any(pat.search(text) for pat in patterns):
+			return coded_message(code_key, _(blind_msg if blind else normal_msg))
+	return None
+
+
+def _log_consolidation_failure(closing, detail: str, exc: Exception) -> None:
+	"""Preserve the full raw consolidation failure and traceback in server-side Error Log."""
+	log_fn = getattr(frappe, "log_error", None)
+	if not callable(log_fn):
+		return
+	closing_name = closing.get("name") if isinstance(closing, dict) else getattr(closing, "name", None)
+	title = f"POS Close Consolidation Failure ({closing_name or 'unsaved'})"
+	tb = ""
+	get_tb = getattr(frappe, "get_traceback", None)
+	if callable(get_tb):
+		try:
+			val = get_tb()
+			if isinstance(val, str):
+				tb = val.strip()
+		except Exception:
+			tb = ""
+	seen: set[str] = set()
+	parts: list[str] = []
+	for part in (str(detail or "").strip(), str(exc or "").strip(), tb):
+		if part and part not in seen:
+			seen.add(part)
+			parts.append(part)
+	message = "\n\n".join(parts) or title
+	try:
+		log_fn(title=title, message=message)
+	except TypeError:
+		try:
+			log_fn(message, title)
+		except Exception:
+			pass
+	except Exception:
+		pass
+
+
+def _blind_safe_close_error(message: str | None, *, blind: bool) -> str | None:
+	text = _normalize_close_error_text(message)
+	if not text:
+		return None
+	classified = _classify_consolidation_error(text, blind=blind)
+	if classified:
+		return classified
 	if not blind:
 		return text[:500]
 	return _("Consolidation failed. A manager can review the details.")
@@ -1651,6 +1820,10 @@ def _posting_failure_message(closing, exc: Exception, *, blind: bool, previous_e
 		"POS Closing Entry", closing.name, "error_message", for_update=True,
 	) if closing.name else None
 	detail = stored_error if stored_error and stored_error != previous_error else str(exc)
+	_log_consolidation_failure(closing, detail, exc)
+	classified = _classify_consolidation_error(detail, blind=blind)
+	if classified:
+		return classified
 	text = _blind_safe_close_error(detail, blind=blind)
 	return coded_message("CLOSE-POSTING-FAILED", text or _("Posting failed."))
 
@@ -1662,17 +1835,23 @@ _BLIND_VALIDATION_CODES = frozenset({
 	"CLOSE-ALREADY-CLOSED", "CLOSE-VARIANCE-APPROVAL", "CLOSE-NEGATIVE-AMOUNT",
 	"CLOSE-CHANGE-NO-TILL-MODE", "CLOSE-MOVEMENT-NO-TILL-MODE", "CLOSE-OVER-SHORT-ACCOUNT",
 	"CLOSE-OVER-SHORT-REASON", "CLOSE-PENDING-MOVEMENT", "CLOSE-OTHER-REASON", "CLOSE-INVALID-COUNT",
+	"CLOSE-FOREIGN-RECEIVABLE", "CLOSE-CHANGE-ACCOUNT", "CLOSE-PERIOD-LOCKED", "CLOSE-MOP-ACCOUNT",
+	"CLOSE-UNPAID-CONSOLIDATION", "CLOSE-INSUFFICIENT-STOCK", "CLOSE-CREDIT-LIMIT",
 	"CASH-PRECISION", "REOPEN-LOCKED",
 })
 
 
 def _blind_validation_failure(exc):
 	frappe.clear_messages()
-	reported_code, delimiter, _detail = str(exc).partition("]")
+	raw = str(exc)
+	reported_code, delimiter, _detail = raw.partition("]")
 	text = _("Closing validation failed. A manager can review the details.")
 	for key in _BLIND_VALIDATION_CODES:
 		if reported_code + delimiter == coded_message(key):
 			return coded_message(key, text)
+	classified = _classify_consolidation_error(raw, blind=True)
+	if classified:
+		return classified
 	return coded_message("CLOSE-VALIDATION-FAILED", text)
 
 
@@ -1828,6 +2007,411 @@ def _retry_existing_closing(pos_opening_entry, *, closing_name=None):
 	return _close_status_payload(opening.name, profile, closing_name=requested_closing)
 
 
+def _coerce_preflight_date(value: Any) -> date | None:
+	if isinstance(value, datetime):
+		return value.date()
+	if isinstance(value, date):
+		return value
+	if not isinstance(value, str):
+		return None
+	text = value.strip()
+	if not text:
+		return None
+	if re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[T\s])", text):
+		try:
+			return date.fromisoformat(text[:10])
+		except ValueError:
+			return None
+	getdate_fn = getattr(getattr(frappe, "utils", None), "getdate", None)
+	if callable(getdate_fn):
+		try:
+			parsed = getdate_fn(text)
+			if isinstance(parsed, datetime):
+				return parsed.date()
+			if isinstance(parsed, date):
+				return parsed
+			if isinstance(parsed, str) and len(parsed) >= 10:
+				return date.fromisoformat(parsed[:10])
+		except Exception:
+			return None
+	return None
+
+
+def _is_valid_company_account(account: str | None, company: str | None) -> bool:
+	if not account or not isinstance(account, str) or not company:
+		return False
+	acct = frappe.db.get_value(
+		"Account",
+		account,
+		["company", "is_group", "disabled"],
+		as_dict=True,
+	)
+	return bool(
+		acct
+		and acct.get("company") == company
+		and not cint(acct.get("is_group"))
+		and not cint(acct.get("disabled"))
+	)
+
+
+def _preflight_issue(code_key: str, severity: str, message: str, remediation: str) -> dict[str, str]:
+	return {
+		"code": coded_message(code_key).strip("[]"),
+		"severity": severity,
+		"message": coded_message(code_key, message),
+		"remediation": remediation,
+	}
+
+
+def _collect_shift_tender_modes(invoices: list[Any]) -> set[str]:
+	modes: set[str] = set()
+	remaining: list[Any] = []
+	for inv in invoices:
+		embedded = inv.get("payments") if isinstance(inv, dict) else getattr(inv, "payments", None)
+		if isinstance(embedded, (list, tuple)):
+			for row in embedded:
+				mode = (row.get("mode_of_payment") or "").strip() if isinstance(row, dict) else (getattr(row, "mode_of_payment", None) or "").strip()
+				if mode and flt(row.get("amount") if isinstance(row, dict) else getattr(row, "amount", 0)) != 0:
+					modes.add(mode)
+		elif inv.get("name"):
+			remaining.append(inv)
+	if not remaining:
+		return modes
+
+	try:
+		from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import (
+			get_payment_rows_by_invoice,
+		)
+	except ImportError:
+		get_payment_rows_by_invoice = None
+
+	if callable(get_payment_rows_by_invoice):
+		normalized = [
+			frappe._dict(name=inv.get("name"), doctype="POS Invoice")
+			for inv in remaining
+		]
+		rows_by_invoice = get_payment_rows_by_invoice(normalized) or {}
+		for inv_rows in rows_by_invoice.values():
+			for row in inv_rows or ():
+				mode = (row.get("mode_of_payment") or "").strip()
+				if mode and flt(row.get("amount")) != 0:
+					modes.add(mode)
+		return modes
+
+	inv_names = [inv.get("name") for inv in remaining if inv.get("name")]
+	if inv_names:
+		pay_rows = frappe.get_all(
+			"Sales Invoice Payment",
+			filters={"parenttype": "POS Invoice", "parent": ["in", inv_names]},
+			fields=["mode_of_payment", "amount"],
+			limit_page_length=0,
+		)
+		for row in pay_rows or ():
+			mode = (row.get("mode_of_payment") or "").strip()
+			if mode and flt(row.get("amount")) != 0:
+				modes.add(mode)
+	return modes
+
+
+def _preflight_period_lock_issue(company: str, invoices: list[Any], *, blind: bool) -> dict[str, str] | None:
+	invoice_dates = sorted({
+		parsed
+		for inv in invoices
+		if (parsed := _coerce_preflight_date(inv.get("posting_date"))) is not None
+	})
+	if not invoice_dates:
+		return None
+
+	user_roles = set(frappe.get_roles(frappe.session.user))
+	locked_periods: list[str] = []
+	locked_dates: set[str] = set()
+
+	periods = frappe.get_all(
+		"Accounting Period",
+		filters={"company": company, "disabled": 0},
+		fields=["name", "start_date", "end_date"],
+		limit_page_length=0,
+	)
+	for period in periods or ():
+		start_d = _coerce_preflight_date(period.get("start_date"))
+		end_d = _coerce_preflight_date(period.get("end_date"))
+		if not start_d or not end_d:
+			continue
+		overlapping = [d for d in invoice_dates if start_d <= d <= end_d]
+		if not overlapping:
+			continue
+		closed_rows = period.get("closed_documents")
+		period_doc = period
+		if closed_rows is None and period.get("name"):
+			try:
+				period_doc = frappe.get_doc("Accounting Period", period.get("name"))
+			except Exception:
+				continue
+			closed_rows = period_doc.get("closed_documents") or []
+		exempted_role = (period_doc.get("exempted_role") or "").strip()
+		if exempted_role and exempted_role in user_roles:
+			continue
+		if any(
+			row.get("document_type") == "Sales Invoice" and cint(row.get("closed"))
+			for row in (closed_rows or ())
+		):
+			if period.get("name"):
+				locked_periods.append(str(period.get("name")))
+			locked_dates.update(d.isoformat() for d in overlapping)
+
+	frozen_upto = _coerce_preflight_date(
+		frappe.db.get_single_value("Accounts Settings", "acc_frozen_upto")
+	)
+	frozen_dates: list[str] = []
+	if frozen_upto:
+		raw_modifier = frappe.db.get_single_value("Accounts Settings", "frozen_accounts_modifier")
+		modifier_role = raw_modifier.strip() if isinstance(raw_modifier, str) else ""
+		if not modifier_role or modifier_role not in user_roles:
+			frozen_dates = [d.isoformat() for d in invoice_dates if d <= frozen_upto]
+
+	if not locked_periods and not frozen_dates:
+		return None
+
+	remediation = _(
+		"Ask finance or a manager to reopen the closed accounting period (or grant the exempted role) before closing this shift."
+	)
+	if blind:
+		return _preflight_issue(
+			"CLOSE-PERIOD-LOCKED",
+			"error",
+			_(
+				"An accounting period covering this shift is closed or frozen for Sales Invoice posting. "
+				"Ask a manager to review the period status before closing."
+			),
+			remediation,
+		)
+	if locked_periods:
+		periods_label = ", ".join(sorted(set(locked_periods))[:3])
+		dates_label = ", ".join(sorted(locked_dates)[:3])
+		return _preflight_issue(
+			"CLOSE-PERIOD-LOCKED",
+			"error",
+			_(
+				"Accounting Period {0} is closed for Sales Invoice posting on {1}. "
+				"Reopen the period or grant the exempted role before closing."
+			).format(periods_label, dates_label),
+			remediation,
+		)
+	return _preflight_issue(
+		"CLOSE-PERIOD-LOCKED",
+		"error",
+		_(
+			"Accounts are frozen through {0}, covering shift invoice date(s) {1}. "
+			"Unfreeze accounts or close with the authorized modifier role."
+		).format(frozen_upto.isoformat(), ", ".join(frozen_dates[:3])),
+		remediation,
+	)
+
+
+def _preflight_foreign_receivable_issue(profile, invoices: list[Any], *, blind: bool) -> dict[str, str] | None:
+	if not invoices:
+		return None
+	buckets: dict[tuple[str, str, str, int, str], list[Any]] = {}
+	for inv in invoices:
+		inv_curr = (inv.get("currency") or profile.get("currency") or "").strip()
+		if not inv_curr:
+			continue
+		customer = (inv.get("customer") or "").strip()
+		posting_day = str(inv.get("posting_date") or "")[:10]
+		is_return = cint(inv.get("is_return"))
+		return_against = str(inv.get("return_against") or "").strip() if is_return else ""
+		buckets.setdefault((customer, inv_curr, posting_day, is_return, return_against), []).append(inv)
+
+	missing_currencies: set[str] = set()
+	missing_customers: set[str] = set()
+	for (customer, inv_curr, _posting_day, _is_return, _return_against), bucket in sorted(buckets.items()):
+		result = resolve_consolidated_receivable_account(
+			company=profile.company,
+			invoice_currency=inv_curr,
+			customer=customer or None,
+			debit_to=None,
+			source_invoices=bucket,
+			_frappe=frappe,
+		)
+		if not result["ok"]:
+			missing_currencies.add(inv_curr)
+			if customer:
+				missing_customers.add(customer)
+
+	if not missing_currencies:
+		return None
+
+	remediation = _(
+		"Configure a matching-currency Receivable Party Account on the Customer or Customer Group, "
+		"or enable 'Allow Multi-Currency Invoices against Single Party Account' in Accounts Settings."
+	)
+	if blind:
+		return _preflight_issue(
+			"CLOSE-FOREIGN-RECEIVABLE",
+			"error",
+			_(
+				"A foreign-currency receivable account configuration is required before this shift can consolidate. "
+				"Ask a manager to review the accounting setup before closing."
+			),
+			remediation,
+		)
+	curr_label = ", ".join(sorted(missing_currencies))
+	cust_list = sorted(missing_customers)
+	cust_label = ", ".join(cust_list[:3]) + (f" (+{len(cust_list) - 3})" if len(cust_list) > 3 else "")
+	return _preflight_issue(
+		"CLOSE-FOREIGN-RECEIVABLE",
+		"error",
+		_(
+			"Missing {0} Receivable account for consolidated invoice customer(s): {1}. "
+			"Configure a {0} Receivable Party Account or enable single-party multi-currency invoices in Accounts Settings."
+		).format(curr_label, cust_label or _("Customer")),
+		remediation,
+	)
+
+
+def _preflight_change_account_issue(profile, invoices: list[Any], *, blind: bool) -> dict[str, str] | None:
+	missing_account = False
+	invalid_accounts: set[str] = set()
+	profile_change_acct = (profile.get("account_for_change_amount") or "").strip()
+
+	for inv in invoices:
+		if cint(inv.get("is_return")):
+			continue
+		if flt(inv.get("change_amount")) <= 0:
+			continue
+		inv_change_acct = (inv.get("account_for_change_amount") or "").strip()
+		if not inv_change_acct:
+			missing_account = True
+		elif not _is_valid_company_account(inv_change_acct, profile.company):
+			invalid_accounts.add(inv_change_acct)
+		if profile_change_acct and not _is_valid_company_account(profile_change_acct, profile.company):
+			invalid_accounts.add(profile_change_acct)
+
+	if not missing_account and not invalid_accounts:
+		return None
+
+	remediation = _(
+		"Configure an active company Account for Change Amount on the POS Profile before closing."
+	)
+	if blind:
+		return _preflight_issue(
+			"CLOSE-CHANGE-ACCOUNT",
+			"error",
+			_(
+				"Cash change account configuration is incomplete or invalid for this till. "
+				"Ask a manager to verify Account for Change Amount before closing."
+			),
+			remediation,
+		)
+	if invalid_accounts:
+		return _preflight_issue(
+			"CLOSE-CHANGE-ACCOUNT",
+			"error",
+			_(
+				"Change account {0} is missing, disabled, a group account, or does not belong to {1}. "
+				"Update Account for Change Amount before closing."
+			).format(", ".join(sorted(invalid_accounts)[:3]), profile.company),
+			remediation,
+		)
+	return _preflight_issue(
+		"CLOSE-CHANGE-ACCOUNT",
+		"error",
+		_(
+			"Account for Change Amount is missing on invoices with cash change for {0}. "
+			"Configure an active {1} change account before closing."
+		).format(profile.name, profile.company),
+		remediation,
+	)
+
+
+def _preflight_mop_account_issue(profile, opening, invoices: list[Any], *, blind: bool) -> dict[str, str] | None:
+	used_modes = _collect_shift_tender_modes(invoices)
+	for row in (opening.get("balance_details") or () if opening else ()):
+		mode = (row.get("mode_of_payment") or "").strip()
+		if mode and flt(row.get("opening_amount")) > 0:
+			used_modes.add(mode)
+
+	profile_modes = {
+		(row.get("mode_of_payment") or "").strip()
+		for row in (profile.get("payments") or ())
+		if (row.get("mode_of_payment") or "").strip()
+	}
+
+	def _has_valid_mop_account(mode: str) -> bool:
+		acct = frappe.db.get_value(
+			"Mode of Payment Account",
+			{"parent": mode, "company": profile.company},
+			"default_account",
+		)
+		return _is_valid_company_account(acct, profile.company)
+
+	broken_used = sorted(m for m in used_modes if not _has_valid_mop_account(m))
+	broken_unused = sorted(m for m in (profile_modes - used_modes) if not _has_valid_mop_account(m))
+	if not broken_used and not broken_unused:
+		return None
+
+	severity = "error" if broken_used else "warning"
+	remediation = _(
+		"Configure an active company default account on each Mode of Payment used by this till."
+	)
+	if blind:
+		return _preflight_issue(
+			"CLOSE-MOP-ACCOUNT",
+			severity,
+			_(
+				"A payment mode on this till is missing a valid company default account. "
+				"Ask a manager to review the payment mode configuration before closing."
+			),
+			remediation,
+		)
+	if broken_used:
+		return _preflight_issue(
+			"CLOSE-MOP-ACCOUNT",
+			"error",
+			_(
+				"Mode of Payment {0} used in this shift is missing an active default account for {1}. "
+				"Configure its company account before closing."
+			).format(", ".join(broken_used[:3]), profile.company),
+			remediation,
+		)
+	return _preflight_issue(
+		"CLOSE-MOP-ACCOUNT",
+		"warning",
+		_(
+			"Configured Mode of Payment {0} on {1} is missing an active default account for {2}."
+		).format(", ".join(broken_unused[:3]), profile.name, profile.company),
+		remediation,
+	)
+
+
+def _preflight_consolidation_issues(
+	profile,
+	opening,
+	invoices: list[Any],
+	*,
+	blind: bool,
+) -> list[dict[str, str]]:
+	"""Run lightweight read-only consolidation readiness checks before cash count/submit.
+
+	Returns deterministic, deduplicated issues in canonical order. In blind mode, strictly
+	withholds all amounts, invoice counts, invoice IDs, customer names, and dates.
+	"""
+	invoice_type = frappe.db.get_single_value("POS Settings", "invoice_type")
+	if isinstance(invoice_type, str) and invoice_type.strip() == "Sales Invoice":
+		return []
+
+	issues: list[dict[str, str]] = []
+	for issue in (
+		_preflight_period_lock_issue(profile.company, invoices, blind=blind),
+		_preflight_foreign_receivable_issue(profile, invoices, blind=blind),
+		_preflight_change_account_issue(profile, invoices, blind=blind),
+		_preflight_mop_account_issue(profile, opening, invoices, blind=blind),
+	):
+		if issue is not None:
+			issues.append(issue)
+	return issues
+
+
 @frappe.whitelist(methods=["GET"])
 def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = None) -> dict[str, Any]:
 	"""Return shift close metadata & rows; strictly strips expected cash & sales totals in blind mode."""
@@ -1879,15 +2463,32 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 			}
 		)
 
-	grand_total = None
-	if not blind:
-		invs = frappe.get_all(
-			"POS Invoice",
-			filters={"pos_profile": profile.name, "docstatus": 1, "consolidated_invoice": ["is", "not set"]},
-			fields=["grand_total"],
-			limit_page_length=0,
-		)
-		grand_total = flt(sum(flt(i.grand_total) for i in invs), precision)
+	invs = frappe.get_all(
+		"POS Invoice",
+		filters={"pos_profile": profile.name, "docstatus": 1, "consolidated_invoice": ["is", "not set"]},
+		fields=[
+			"name",
+			"customer",
+			"currency",
+			"debit_to",
+			"party_account_currency",
+			"posting_date",
+			"posting_time",
+			"grand_total",
+			"change_amount",
+			"account_for_change_amount",
+			"is_return",
+			"return_against",
+		],
+		limit_page_length=0,
+	)
+	grand_total = None if blind else flt(sum(flt(i.grand_total) for i in invs), precision)
+	consolidation_issues = _preflight_consolidation_issues(
+		profile,
+		opening_doc,
+		invs,
+		blind=blind,
+	)
 
 	existing = _blocking_closing(opening.name)
 	return {
@@ -1919,6 +2520,7 @@ def get_till_close_preview(pos_profile: str, pos_opening_entry: str | None = Non
 		"pending_movements_count": pending_count,
 		"pending_movements": pending_movements,
 		"payment_rows": payment_rows,
+		"consolidation_issues": consolidation_issues,
 	}
 
 
@@ -2507,19 +3109,28 @@ def force_close_till(
 	}
 	closing.flags.ignore_permissions = True
 	prev_ignore = bool(getattr(frappe.flags, "ignore_permissions", False))
+	posting_failure = None
 	deadlocked = False
 	try:
 		frappe.flags.ignore_permissions = True
 		closing.submit()
+	except frappe.PermissionError:
+		raise
 	except Exception as exc:
 		if _is_concurrent_row_change_error(exc):
 			deadlocked = True
+		elif getattr(closing.flags, "pos_posting_started", False):
+			posting_failure = _posting_failure_message(closing, exc, blind=_is_blind_masked_for_user(profile))
+		elif _is_blind_masked_for_user(profile):
+			posting_failure = _blind_validation_failure(exc)
 		else:
 			raise
 	finally:
 		frappe.flags.ignore_permissions = prev_ignore
 	if deadlocked:
 		_raise_already_closed_on_deadlock(opening.name)
+	if posting_failure:
+		frappe.throw(posting_failure)
 	closing.reload()
 	from ury.ury_pos.business_date import publish_shift_close
 
