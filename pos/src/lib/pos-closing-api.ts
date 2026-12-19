@@ -47,6 +47,10 @@ export interface POSClosingPayment {
  */
 export interface POSClosingInvoice {
   outstanding_amount?: number;
+  rounded_total?: number;
+  paid_amount?: number;
+  write_off_amount?: number;
+  is_return?: number | boolean;
   name: string;
   grand_total: number;
   net_total: number;
