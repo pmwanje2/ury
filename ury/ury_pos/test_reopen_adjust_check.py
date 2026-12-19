@@ -3006,6 +3006,218 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
                 if lang != "en":
                     self.assertNotEqual(rows[src].strip(), src, f"untranslated in {lang}.csv: {src}")
 
+    # ------------------------------------------------------------------
+    # Tankhill Inn Incident (THI00254 -> THI00265):
+    # Split checks carry multiple identical-signature scoped tax rows under
+    # custom_split_balance. Reversal returns and replacement checks do NOT
+    # carry custom_split_balance / ury_split_tax_scopes, so cloning those
+    # rows verbatim multiplies VAT (e.g. 4 x 18% = 72%).
+    # ------------------------------------------------------------------
+
+    def test_reopen_split_check_with_duplicate_scoped_vat_rows_collapses_reversal_and_reopened_taxes(self):
+        """Reopening a split check with 4 scoped VAT 18% inclusive rows collapses both rev & reopened to 1 VAT row."""
+        self.h.frappe.session.user = "manager2@example.test"
+        items = [
+            {"name": "R1", "item_code": "EX0001", "item_name": "Water", "qty": 1, "rate": 6000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R2", "item_code": "MN0032", "item_name": "Main", "qty": 1, "rate": 47000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R3", "item_code": "THI-FOOD-017", "item_name": "Platter", "qty": 1, "rate": 49000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R4", "item_code": "SH0002", "item_name": "Fries", "qty": 1, "rate": 10000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R5", "item_code": "TT0001", "item_name": "Tea 1", "qty": 1, "rate": 13000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R6", "item_code": "TT0002", "item_name": "Tea 2", "qty": 1, "rate": 10000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R7", "item_code": "SD0001", "item_name": "Soda", "qty": 1, "rate": 5000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+        ]
+        inv = self.h.add_closed_check(
+            "THI00254",
+            grand_total=140000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 140000.0}],
+            naming_series="THI",
+            restaurant="Tankhill Inn",
+        )
+        inv.items = [
+            Doc(
+                name=r["name"], item_code=r["item_code"], item_name=r["item_name"],
+                qty=float(r["qty"]), rate=float(r["rate"]), amount=float(r["rate"]),
+                uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC",
+                cost_center="Restaurant - HC", ury_held=0, item_tax_rate=r["item_tax_rate"],
+            )
+            for r in items
+        ]
+        inv.taxes = [
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=8085.0, included_in_print_rate=1, cost_center="Main - THI"),
+            Doc(idx=2, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=7475.0, included_in_print_rate=1, cost_center="Main - THI"),
+            Doc(idx=3, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=1525.0, included_in_print_rate=1, cost_center="Main - THI"),
+            Doc(idx=4, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=4271.0, included_in_print_rate=1, cost_center="Main - THI"),
+        ]
+        inv.net_total = 118644.0
+        inv.total_taxes_and_charges = 21356.0
+        inv.grand_total = inv.rounded_total = 140000.0
+        inv.custom_split_balance = json.dumps({
+            "items": {r["name"]: {"qty": 1, "amount": r["rate"]} for r in items},
+            "taxes": [{"account_head": "VAT - THI", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1} for _ in range(4)],
+            "details": [
+                {"item": "R1", "tax": 0, "amount": 915.0},
+                {"item": "R2", "tax": 0, "amount": 7170.0},
+                {"item": "R3", "tax": 1, "amount": 7475.0},
+                {"item": "R4", "tax": 2, "amount": 1525.0},
+                {"item": "R5", "tax": 3, "amount": 1983.0},
+                {"item": "R6", "tax": 3, "amount": 1525.0},
+                {"item": "R7", "tax": 3, "amount": 763.0},
+            ],
+        })
+
+        res = self.mod.reopen_closed_check(inv.name, reason="REOPEN-TENDER")
+        rev = self.h.invoices[res["reversal_return"]]
+        reopened = self.h.invoices[res["reopened_invoice"]]
+
+        self.assertEqual(len(rev.taxes), 1)
+        self.assertEqual(rev.taxes[0].account_head, "VAT - THI")
+        self.assertEqual(rev.taxes[0].charge_type, "On Net Total")
+        self.assertEqual(float(rev.taxes[0].rate), 18.0)
+        self.assertEqual(int(rev.taxes[0].included_in_print_rate), 1)
+        self.assertEqual(float(rev.taxes[0].tax_amount), -21356.0)
+        # Effective inclusive VAT rate on the unsplit reversal must remain 18%, never 72%
+        self.assertEqual(sum(float(t.rate) for t in rev.taxes if int(t.included_in_print_rate) == 1), 18.0)
+
+        self.assertEqual(len(reopened.taxes), 1)
+        self.assertEqual(reopened.taxes[0].account_head, "VAT - THI")
+        self.assertEqual(float(reopened.taxes[0].rate), 18.0)
+        self.assertEqual(int(reopened.taxes[0].included_in_print_rate), 1)
+        self.assertEqual(float(reopened.taxes[0].tax_amount), 21356.0)
+
+    def test_adjust_split_check_collapses_duplicate_vat_and_chained_service_charge_while_preserving_distinct_taxes(self):
+        """Adjusting a split check collapses duplicate VAT + Actual Service Charge + remaps row_id, while keeping distinct taxes & tips intact."""
+        self.h.custom_fields_present.discard(("POS Invoice", "tip_amount"))
+        self.h.custom_fields_present.add(("POS Invoice", "custom_charged_tip"))
+        self.h.custom_fields_present.add(("POS Invoice", "custom_tip_server"))
+        self.h.profiles["Till A"].custom_tips_payable_account = "Tips Payable - HC"
+        self.h.frappe.session.user = "manager2@example.test"
+
+        # (a) 4x duplicate VAT + Charged Tip -> 1 VAT + 1 Tip on both rev and rep
+        inv = self.h.add_closed_check(
+            "THI-SPLIT-TIP",
+            grand_total=140000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 145000.0}],
+            tip_amount=5000.0,
+        )
+        inv._d.pop("tip_amount", None)
+        inv.custom_charged_tip = 5000.0
+        inv.taxes = [
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=8085.0, included_in_print_rate=1),
+            Doc(idx=2, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=7475.0, included_in_print_rate=1),
+            Doc(idx=3, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=5796.0, included_in_print_rate=1),
+            Doc(idx=4, charge_type="Actual", account_head="Tips Payable - HC", description="Charged Tip", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
+        ]
+        inv.grand_total = inv.rounded_total = 145000.0
+        inv.custom_split_balance = '{"items":{},"taxes":[],"details":[]}'
+
+        res = self.mod.adjust_closed_check(
+            inv.name,
+            [{"mode_of_payment": "Card", "amount": 147000.0}],
+            reason="REOPEN-TENDER",
+            tip_amount=7000.0,
+        )
+        rev = self.h.invoices[res["reversal_return"]]
+        rep = self.h.invoices[res["replacement_invoice"]]
+        self.assertEqual(len(rev.taxes), 2)
+        self.assertEqual([(t.account_head, float(t.tax_amount)) for t in rev.taxes], [("VAT - THI", -21356.0), ("Tips Payable - HC", -5000.0)])
+        self.assertEqual(len(rep.taxes), 2)
+        self.assertEqual([(t.account_head, float(t.tax_amount)) for t in rep.taxes], [("VAT - THI", 21356.0), ("Tips Payable - HC", 7000.0)])
+
+        # (b) Split check with duplicate Actual Service Charge + dependent On Previous Row Amount VAT -> remaps row_id cleanly!
+        inv_sc = self.h.add_closed_check(
+            "THI-SPLIT-SC-CHAIN",
+            grand_total=50000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 55900.0}],
+        )
+        inv_sc.taxes = [
+            Doc(idx=1, charge_type="Actual", account_head="Service Charge - THI", description="Service Charge", rate=0.0, tax_amount=3000.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge"),
+            Doc(idx=2, charge_type="On Previous Row Amount", row_id="1", account_head="VAT - THI", description="VAT on SC", rate=18.0, tax_amount=540.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge Tax"),
+            Doc(idx=3, charge_type="Actual", account_head="Service Charge - THI", description="Service Charge", rate=0.0, tax_amount=2000.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge"),
+            Doc(idx=4, charge_type="On Previous Row Amount", row_id="3", account_head="VAT - THI", description="VAT on SC", rate=18.0, tax_amount=360.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge Tax"),
+        ]
+        inv_sc.grand_total = inv_sc.rounded_total = 55900.0
+        inv_sc.custom_split_balance = '{"items":{},"taxes":[],"details":[]}'
+
+        res_sc = self.mod.adjust_closed_check(
+            inv_sc.name,
+            [{"mode_of_payment": "Card", "amount": 55900.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev_sc = self.h.invoices[res_sc["reversal_return"]]
+        rep_sc = self.h.invoices[res_sc["replacement_invoice"]]
+        self.assertEqual(len(rev_sc.taxes), 2)
+        self.assertEqual(rev_sc.taxes[0].charge_type, "Actual")
+        self.assertEqual(float(rev_sc.taxes[0].tax_amount), -5000.0)
+        self.assertEqual(rev_sc.taxes[1].charge_type, "On Previous Row Amount")
+        self.assertEqual(str(rev_sc.taxes[1].row_id), "1")
+        self.assertEqual(float(rev_sc.taxes[1].tax_amount), -900.0)
+        self.assertEqual(len(rep_sc.taxes), 2)
+        self.assertEqual(float(rep_sc.taxes[0].tax_amount), 5000.0)
+        self.assertEqual(str(rep_sc.taxes[1].row_id), "1")
+        self.assertEqual(float(rep_sc.taxes[1].tax_amount), 900.0)
+
+        # (c) Legitimate non-split multi-tax check (distinct accounts + two distinct Actual fees on same account) stays intact!
+        inv_multi = self.h.add_closed_check(
+            "THI-MULTI-DISTINCT",
+            grand_total=50000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 66000.0}],
+        )
+        inv_multi.taxes = [
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=7627.0, included_in_print_rate=1),
+            Doc(idx=2, charge_type="On Net Total", account_head="Catering Levy - THI", description="Catering Levy 2%", rate=2.0, tax_amount=1000.0, included_in_print_rate=0),
+            Doc(idx=3, charge_type="Actual", account_head="Fees - THI", description="Corkage Fee", rate=0.0, tax_amount=10000.0, included_in_print_rate=0),
+            Doc(idx=4, charge_type="Actual", account_head="Fees - THI", description="Delivery Fee", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
+        ]
+        inv_multi.grand_total = inv_multi.rounded_total = 66000.0
+
+        res_multi = self.mod.adjust_closed_check(
+            inv_multi.name,
+            [{"mode_of_payment": "Card", "amount": 66000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev_multi = self.h.invoices[res_multi["reversal_return"]]
+        rep_multi = self.h.invoices[res_multi["replacement_invoice"]]
+        self.assertEqual(len(rev_multi.taxes), 4)
+        self.assertEqual(
+            [(t.account_head, t.description, float(t.tax_amount)) for t in rev_multi.taxes],
+            [
+                ("VAT - THI", "VAT 18%", -7627.0),
+                ("Catering Levy - THI", "Catering Levy 2%", -1000.0),
+                ("Fees - THI", "Corkage Fee", -10000.0),
+                ("Fees - THI", "Delivery Fee", -5000.0),
+            ],
+        )
+        self.assertEqual(len(rep_multi.taxes), 4)
+
+        # (d) Split check merging two rate rows on the same account where every item carries item_tax_rate -> collapses to 1 row
+        inv_mixed = self.h.add_closed_check(
+            "THI-SPLIT-MIXED-RATE",
+            grand_total=69000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 69000.0}],
+        )
+        inv_mixed.items = [
+            Doc(name="R1", item_code="FOOD", item_name="Food", qty=1.0, rate=59000.0, amount=59000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0, item_tax_rate='{"VAT - THI": 18.0}'),
+            Doc(name="R2", item_code="BOOK", item_name="Book", qty=1.0, rate=10000.0, amount=10000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0, item_tax_rate='{"VAT - THI": 0.0}'),
+        ]
+        inv_mixed.taxes = [
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=9000.0, included_in_print_rate=1),
+            Doc(idx=2, charge_type="On Net Total", account_head="VAT - THI", description="VAT 0%", rate=0.0, tax_amount=0.0, included_in_print_rate=1),
+        ]
+        inv_mixed.grand_total = inv_mixed.rounded_total = 69000.0
+        inv_mixed.custom_split_balance = '{"items":{},"taxes":[],"details":[]}'
+
+        res_mixed = self.mod.adjust_closed_check(
+            inv_mixed.name,
+            [{"mode_of_payment": "Card", "amount": 69000.0}],
+            reason="REOPEN-TENDER",
+        )
+        rev_mixed = self.h.invoices[res_mixed["reversal_return"]]
+        rep_mixed = self.h.invoices[res_mixed["replacement_invoice"]]
+        self.assertEqual(len(rev_mixed.taxes), 1)
+        self.assertEqual(float(rev_mixed.taxes[0].tax_amount), -9000.0)
+        self.assertEqual(len(rep_mixed.taxes), 1)
+        self.assertEqual(float(rep_mixed.taxes[0].tax_amount), 9000.0)
+
 
 if __name__ == "__main__":
     unittest.main()
