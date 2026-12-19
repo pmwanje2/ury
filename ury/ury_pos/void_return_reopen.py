@@ -1297,13 +1297,174 @@ def _clone_tax_row_dict(row: Any, *, tax_amount: float) -> dict[str, Any]:
     }
     if _field(row, "cost_center"):
         out["cost_center"] = _field(row, "cost_center")
-    if _field(row, "row_id"):
-        out["row_id"] = _field(row, "row_id")
+    if cint(_field(row, "row_id", 0)) > 0:
+        out["row_id"] = str(cint(_field(row, "row_id", 0)))
     if _field(row, "included_in_paid_amount") is not None:
         out["included_in_paid_amount"] = cint(_field(row, "included_in_paid_amount", 0))
     if _field(row, "branch"):
         out["branch"] = _field(row, "branch")
+    if _field(row, "add_deduct_tax"):
+        out["add_deduct_tax"] = _field(row, "add_deduct_tax")
+    if _field(row, "custom_pos_charge_kind"):
+        out["custom_pos_charge_kind"] = _field(row, "custom_pos_charge_kind")
     return out
+
+
+_RATE_BASED_TAX_CHARGE_TYPES = {
+    "On Net Total",
+    "On Item Quantity",
+    "On Previous Row Amount",
+    "On Previous Row Total",
+}
+_PREVIOUS_ROW_TAX_CHARGE_TYPES = {
+    "On Previous Row Amount",
+    "On Previous Row Total",
+}
+
+
+def _all_items_have_account_tax_rate(doc: Any, account_head: str | None, *, items: Any = None) -> bool:
+    """Return True when every positive-qty item explicitly declares a concrete rate or 'N/A' for `account_head`."""
+    if not account_head:
+        return False
+    source_items = _field(doc, "items") if items is None else items
+    positive_items = [r for r in (source_items or []) if flt(_field(r, "qty", 0)) > 0]
+    if not positive_items:
+        return False
+    for row in positive_items:
+        raw = _field(row, "item_tax_rate")
+        if not raw:
+            return False
+        if isinstance(raw, str):
+            try:
+                parsed = json.loads(raw)
+            except (TypeError, ValueError):
+                return False
+        elif isinstance(raw, dict):
+            parsed = raw
+        else:
+            return False
+        if not isinstance(parsed, dict) or account_head not in parsed:
+            return False
+        val = parsed[account_head]
+        if not ((isinstance(val, (int, float)) and not isinstance(val, bool)) or val == "N/A"):
+            return False
+    return True
+
+
+def _clone_collapsed_tax_rows(
+    src: Any,
+    rows_with_amounts: list[tuple[int, Any, Decimal]],
+    *,
+    items: Any = None,
+) -> list[dict[str, Any]]:
+    """Clone tax rows onto an unsplit return/replacement check, collapsing duplicate scoped split rows.
+
+    Checks carrying `custom_split_balance` (from split rounds or Add Check merges) can hold
+    multiple identical-signature tax rows partitioned across disjoint subsets of items via
+    `ScopedSplitTaxes`. Reversal returns, partial returns, and replacement checks do not carry
+    `custom_split_balance` / `ury_split_tax_scopes`, so cloning duplicate rate-based rows
+    verbatim causes ERPNext to apply every row to every item (multiplying VAT).
+
+    Preserves order, collapses duplicate scoped rows while summing `tax_amount`, remaps
+    `row_id` references on `On Previous Row Amount` / `On Previous Row Total` rows, and coerces
+    dangling previous-row references (whose base row was skipped/omitted) to non-recomputed `Actual`.
+    """
+    has_split_balance = bool(_field(src, "custom_split_balance"))
+    collapsed: list[dict[str, Any]] = []
+    collapsed_decimals: list[Decimal] = []
+    key_to_out_idx: dict[tuple[Any, ...], int] = {}
+    old_to_new_idx: dict[int, int] = {}
+    acct_rate_coverage_cache: dict[str | None, bool] = {}
+
+    for orig_idx, row, amt_dec in rows_with_amounts:
+        charge_type = _field(row, "charge_type") or "Actual"
+        account_head = _field(row, "account_head")
+        rate = float(_field(row, "rate") or 0)
+        incl_print = cint(_field(row, "included_in_print_rate", 0))
+        incl_paid = cint(_field(row, "included_in_paid_amount", 0))
+        cost_center = _field(row, "cost_center") or ""
+        branch = _field(row, "branch") or ""
+        add_deduct = _field(row, "add_deduct_tax") or "Add"
+        charge_kind = _field(row, "custom_pos_charge_kind") or ""
+        raw_row_id = _field(row, "row_id")
+
+        mapped_row_id: str | None = None
+        coerced_to_actual = False
+        if charge_type in _PREVIOUS_ROW_TAX_CHARGE_TYPES:
+            ref_idx = cint(raw_row_id)
+            if ref_idx > 0 and ref_idx in old_to_new_idx:
+                mapped_row_id = str(old_to_new_idx[ref_idx])
+            else:
+                coerced_to_actual = True
+                charge_type = "Actual"
+                rate = 0.0
+                incl_print = 0
+                incl_paid = 0
+
+        collapse_key: tuple[Any, ...] | None = None
+        use_item_rates = False
+        if charge_type in _RATE_BASED_TAX_CHARGE_TYPES:
+            if has_split_balance and charge_type in ("On Net Total", "On Item Quantity"):
+                if account_head not in acct_rate_coverage_cache:
+                    acct_rate_coverage_cache[account_head] = _all_items_have_account_tax_rate(
+                        src, account_head, items=items
+                    )
+                use_item_rates = acct_rate_coverage_cache[account_head]
+            rate_key = None if use_item_rates else round(rate, 9)
+            row_id_key = mapped_row_id if charge_type in _PREVIOUS_ROW_TAX_CHARGE_TYPES else None
+            collapse_key = (
+                charge_type,
+                account_head,
+                rate_key,
+                incl_print,
+                incl_paid,
+                cost_center,
+                branch,
+                add_deduct,
+                charge_kind,
+                row_id_key,
+            )
+        elif has_split_balance and charge_type == "Actual":
+            description = _field(row, "description") or account_head or ""
+            collapse_key = (
+                "Actual",
+                account_head,
+                description,
+                incl_print,
+                incl_paid,
+                cost_center,
+                branch,
+                add_deduct,
+                charge_kind,
+            )
+
+        if collapse_key is not None and collapse_key in key_to_out_idx:
+            out_pos = key_to_out_idx[collapse_key]
+            collapsed_decimals[out_pos] += amt_dec
+            collapsed[out_pos]["tax_amount"] = float(collapsed_decimals[out_pos])
+            if use_item_rates and float(collapsed[out_pos].get("rate") or 0) == 0 and rate != 0:
+                collapsed[out_pos]["rate"] = rate
+            old_to_new_idx[orig_idx] = out_pos + 1
+            continue
+
+        cloned = _clone_tax_row_dict(row, tax_amount=float(amt_dec))
+        if coerced_to_actual:
+            cloned["charge_type"] = "Actual"
+            cloned["rate"] = 0.0
+            cloned["included_in_print_rate"] = 0
+            cloned["included_in_paid_amount"] = 0
+            cloned["dont_recompute_tax"] = 1
+            cloned.pop("row_id", None)
+        elif charge_type in _PREVIOUS_ROW_TAX_CHARGE_TYPES and mapped_row_id:
+            cloned["row_id"] = mapped_row_id
+        out_pos = len(collapsed)
+        collapsed.append(cloned)
+        collapsed_decimals.append(amt_dec)
+        old_to_new_idx[orig_idx] = out_pos + 1
+        if collapse_key is not None:
+            key_to_out_idx[collapse_key] = out_pos
+
+    return collapsed
 
 
 def _copy_item_tax_fields(src_row: Any, dst_row: dict[str, Any]) -> None:
@@ -1966,14 +2127,24 @@ def _compute_return_plan(
             incl_alloc[id(t)] = amt
 
         incl_alloc.update(_allocated_split_return_vat(orig, req_by_row, prior_qty, precision))
-    tax_rows_out: list[dict[str, Any]] = []
+    orig_idx_by_id = {
+        id(t): cint(_field(t, "idx", 0)) or pos
+        for pos, t in enumerate(_field(orig, "taxes") or [], start=1)
+    }
+    selected_tax_rows: list[tuple[int, Any, Decimal]] = []
     for t in non_tip_taxes:
+        orig_idx = orig_idx_by_id.get(id(t), 0)
         if cint(_field(t, "included_in_print_rate", 0)) == 1:
             amt = incl_alloc.get(id(t), Decimal("0"))
-            tax_rows_out.append(_clone_tax_row_dict(t, tax_amount=-float(amt)))
+            selected_tax_rows.append((orig_idx, t, -amt))
         elif id(t) in excl_alloc:
             amt = excl_alloc[id(t)]
-            tax_rows_out.append(_clone_tax_row_dict(t, tax_amount=-float(amt)))
+            selected_tax_rows.append((orig_idx, t, -amt))
+    tax_rows_out = _clone_collapsed_tax_rows(
+        orig,
+        selected_tax_rows,
+        items=[ln["orig_row"] for ln in selected_lines],
+    )
 
     # Refund payment cap: never hand back more cash/tender than was actually paid!
     orig_net_payments = _net_original_payments(orig, precision)
@@ -3205,10 +3376,14 @@ def _build_full_reversal_return(
         rev.apply_discount_on = _field(orig, "apply_discount_on") or "Grand Total"
         rev.discount_amount = -disc
 
-    for t in _field(orig, "taxes") or []:
+    reversal_tax_rows: list[tuple[int, Any, Decimal]] = []
+    for pos, t in enumerate(_field(orig, "taxes") or [], start=1):
         if _is_tip_tax_row(t, tips_account):
             continue
-        rev.append("taxes", _clone_tax_row_dict(t, tax_amount=-abs(flt(_field(t, "tax_amount", 0)))))
+        orig_idx = cint(_field(t, "idx", 0)) or pos
+        reversal_tax_rows.append((orig_idx, t, -abs(_dec(_field(t, "tax_amount", 0)))))
+    for cloned_tax in _clone_collapsed_tax_rows(orig, reversal_tax_rows):
+        rev.append("taxes", cloned_tax)
 
     if orig_tip > 0:
         if _has_field("POS Invoice", "custom_charged_tip"):
@@ -3355,10 +3530,14 @@ def _clone_check_lines_and_taxes(src, dst, *, pos_profile_doc=None) -> dict[tupl
             if val is not None and _has_field("POS Invoice", disc_field):
                 setattr(dst, disc_field, val)
 
-    for t in _field(src, "taxes") or []:
+    cloned_src_taxes: list[tuple[int, Any, Decimal]] = []
+    for pos, t in enumerate(_field(src, "taxes") or [], start=1):
         if _is_tip_tax_row(t, tips_account):
             continue
-        dst.append("taxes", _clone_tax_row_dict(t, tax_amount=flt(_field(t, "tax_amount", 0))))
+        orig_idx = cint(_field(t, "idx", 0)) or pos
+        cloned_src_taxes.append((orig_idx, t, _dec(_field(t, "tax_amount", 0))))
+    for cloned_tax in _clone_collapsed_tax_rows(src, cloned_src_taxes):
+        dst.append("taxes", cloned_tax)
 
     return verified_priv_child_rates
 
