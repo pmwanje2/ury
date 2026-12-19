@@ -1061,7 +1061,22 @@
     "declared_cash_tips_for": "Pourboires espèces déclarés pour {{name}}",
     "tip_declaration_required": "Saisissez les pourboires en espèces déclarés (0 si aucun) pour chaque serveur avant de clôturer.",
     "fx_native_count": "Compter en {{currency}}",
-    "fx_base_equivalent": "Équivalent de base : {{amount}}"
+    "fx_base_equivalent": "Équivalent de base : {{amount}}",
+    "tieout_title": "Rapprochement des règlements",
+    "tieout_tenders_value": "Encaissé : {{amount}}",
+    "tieout_on_account_value": "À crédit : {{amount}}",
+    "tieout_return_ar_value": "Retours / Avoirs clients : {{amount}}",
+    "tieout_write_off_value": "Ajustement / Arrondi : {{amount}}",
+    "tieout_sales_value": "Ventes totales : {{amount}}",
+    "tieout_balanced": "Équilibré",
+    "tieout_unbalanced": "Vérifier le rapprochement ({{delta}})",
+    "tieout_on_account_hint": "{{count}} note(s) à crédit imputée(s) aux comptes clients (non comptées en caisse)",
+    "tieout_zero_value_checks": "Inclut {{count}} note(s) offerte(s) ou à montant nul",
+    "no_tenders_on_account_notice": "Aucun paiement en espèces ou par carte n'a été encaissé sur cette session. Toutes les notes ont été réglées à crédit ou offertes et seront consolidées à la clôture.",
+    "no_tenders_blind_notice": "Aucun tiroir de paiement à compter pour cette session. Vous pouvez procéder à la clôture.",
+    "preflight_blocker_title": "Blocage avant clôture",
+    "preflight_warning_title": "Avertissement avant clôture",
+    "preflight_blocked_hint": "Résolvez les blocages ci-dessus avant de clôturer la session, ou utilisez la clôture forcée autorisée par un responsable."
   },
   "checklist": {
     "pass": "PASS",

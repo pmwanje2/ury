@@ -39,6 +39,9 @@ export interface POSClosingPayment {
   mode_of_payment: string;
   amount: number;
   account: string;
+  custom_tender_currency?: string | null;
+  custom_tender_amount?: number | null;
+  custom_exchange_rate?: number | null;
 }
 
 /**
@@ -46,6 +49,11 @@ export interface POSClosingPayment {
  * This matches the .as_dict() shape of a POS Invoice doctype with all relevant closing fields
  */
 export interface POSClosingInvoice {
+  outstanding_amount?: number;
+  rounded_total?: number;
+  paid_amount?: number;
+  write_off_amount?: number;
+  is_return?: number | boolean;
   name: string;
   grand_total: number;
   net_total: number;

@@ -73,6 +73,7 @@ export interface PosProfileFull extends CoversProfile {
   role_restricted_for_table_order?: RolePermission[];
   /** Roles that must not see grand/net total and expected amounts (POS Profile config). */
   role_masked_for_amounts?: RolePermission[];
+  custom_blind_cash_count?: number;
   transfer_role_permissions?: RolePermission[];
   paid_limit?: number;
   /** Per-order-type default customer (POS Profile "Order Type Default Customers"), keyed by order type. */
@@ -144,7 +145,7 @@ export async function getCombinedPosProfile(): Promise<PosProfileCombined> {
 
   const enablePaymentWithoutPrinting = Number(
     limitedProfile.enable_payment_without_printing ??
-    (limitedProfile as any).custom_enable_payment_without_printing ??
+    limitedProfile.custom_enable_payment_without_printing ??
     fullProfile.enable_payment_without_printing ??
     fullProfile.custom_enable_payment_without_printing ??
     0

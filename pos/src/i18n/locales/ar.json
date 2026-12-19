@@ -644,7 +644,22 @@
     "declared_cash_tips_for": "الإكراميات النقدية المصرَّح بها لـ {{name}}",
     "tip_declaration_required": "أدخل الإكراميات النقدية المصرَّح بها (أدخل 0 إذا لم توجد) لكل نادل قبل إغلاق الوردية.",
     "fx_native_count": "الجرد بعملة {{currency}}",
-    "fx_base_equivalent": "المعادل الأساسي: {{amount}}"
+    "fx_base_equivalent": "المعادل الأساسي: {{amount}}",
+    "tieout_title": "مطابقة التسوية",
+    "tieout_tenders_value": "المحصّل: {{amount}}",
+    "tieout_on_account_value": "على الحساب: {{amount}}",
+    "tieout_return_ar_value": "المرتجعات / إشعارات دائنة: {{amount}}",
+    "tieout_write_off_value": "الشطب / التقريب: {{amount}}",
+    "tieout_sales_value": "إجمالي المبيعات: {{amount}}",
+    "tieout_balanced": "متطابق",
+    "tieout_unbalanced": "راجع المطابقة ({{delta}})",
+    "tieout_on_account_hint": "تم ترحيل {{count}} فاتورة على الحساب إلى ذمم العملاء (لا تُعدّ في الدرج)",
+    "tieout_zero_value_checks": "يشمل {{count}} فاتورة مجانية أو بقيمة صفر",
+    "no_tenders_on_account_notice": "لم يتم تحصيل أي مدفوعات نقدية أو بالبطاقة في هذه الوردية. تمت تسوية جميع الفواتير على الحساب أو كمجانية وسيتم تجميعها عند الإغلاق.",
+    "no_tenders_blind_notice": "لا توجد أدراج دفع للعدّ في هذه الوردية. يمكنك المتابعة لإغلاق الوردية.",
+    "preflight_blocker_title": "مانع قبل الإغلاق",
+    "preflight_warning_title": "تنبيه قبل الإغلاق",
+    "preflight_blocked_hint": "عالج موانع ما قبل الإغلاق أعلاه قبل إغلاق الوردية، أو استخدم الإغلاق القسري المعتمد من المدير."
   },
   "checklist": {
     "title_opening": "قائمة التحقق عند الفتح",

@@ -58,35 +58,20 @@ import {
   submitSubPosClosing,
   createPosClosingEntry,
   submitPosClosingEntry,
-  type POSClosingInvoice,
-  type POSClosingPayment,
   type ClosingPaymentSummary,
 } from '../lib/pos-closing-api';
+import {
+  aggregateClosingInvoices,
+  computeTieOutSummary,
+  currencyDecimalPlaces,
+  EMPTY_TIEOUT_TOTALS,
+  formatConsolidationIssue,
+  parseCodedCloseError,
+  roundToCurrencyPrecision,
+  type SettlementTieOutTotals,
+} from '../lib/pos-closing-tieout';
 
-const ZERO_DECIMAL_CURRENCIES = new Set([
-  'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'TZS', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
-]);
-const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
-
-export function currencyDecimalPlaces(code?: string | null): number {
-  const norm = (code || '').trim().toUpperCase();
-  if (!norm) return 2;
-  if (ZERO_DECIMAL_CURRENCIES.has(norm)) return 0;
-  if (THREE_DECIMAL_CURRENCIES.has(norm)) return 3;
-  try {
-    return new Intl.NumberFormat('en', { style: 'currency', currency: norm }).resolvedOptions()
-      .maximumFractionDigits ?? 2;
-  } catch {
-    return 2;
-  }
-}
-
-export function roundToCurrencyPrecision(amount: number, code?: string | null): number {
-  const digits = currencyDecimalPlaces(code);
-  const factor = Math.pow(10, digits);
-  const rounded = Math.round((amount + Math.sign(amount) * 1e-12) * factor) / factor;
-  return Object.is(rounded, -0) ? 0 : rounded;
-}
+export { currencyDecimalPlaces, roundToCurrencyPrecision };
 
 type ClosingProfile = Pick<NonNullable<ReturnType<typeof usePOSStore.getState>['posProfile']>,
   'name' | 'company' | 'owner' | 'currency' | 'multiple_cashier' | 'custom_blind_cash_count' |
@@ -273,101 +258,6 @@ function extractServerErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-interface AggregatedTotals {
-  onAccount: number;
-  grandTotal: number;
-  netTotal: number;
-  totalQty: number;
-}
-
-/**
- * Aggregates raw POS Invoice dicts into closing totals and per-mode expected
- * amounts. When `paymentsByMode` is provided (pre-aggregated shape), those
- * payments already have change_amount deducted and are summed verbatim.
- * Otherwise expected amounts are accumulated per invoice, subtracting the
- * invoice's change_amount when the payment account matches
- * account_for_change_amount (mirroring sub_pos_closing.js). A card-only
- * invoice that paid change has no row on the change account, so its change
- * comes out of the profile mode the server maps to that account.
- */
-function aggregateInvoices(
-  invoices: POSClosingInvoice[],
-  paymentsByMode?: POSClosingPayment[],
-  paymentModes: string[] = [],
-  paymentModeAccounts: Record<string, string | null> = {},
-): {
-  totals: AggregatedTotals;
-  expectedByMode: Record<string, number>;
-  expectedForeignByMode: Record<string, number>;
-  fxCurrencyByMode: Record<string, string>;
-} {
-  const totals: AggregatedTotals = { grandTotal: 0, netTotal: 0, totalQty: 0, onAccount: 0 };
-  const expectedByMode: Record<string, number> = {};
-  const expectedForeignByMode: Record<string, number> = {};
-  const fxCurrencyByMode: Record<string, string> = {};
-
-  invoices.forEach((invoice) => {
-    totals.onAccount += Number(invoice.outstanding_amount) || 0;
-    totals.grandTotal += Number(invoice.grand_total) || 0;
-    totals.netTotal += Number(invoice.net_total) || 0;
-    totals.totalQty += Number(invoice.total_qty) || 0;
-
-    if (!paymentsByMode) {
-      const payments = invoice.payments || [];
-      const hasChangePayment = payments.some(
-        (payment) => payment.account === invoice.account_for_change_amount,
-      );
-      if (Number(invoice.change_amount) > 0 && !hasChangePayment) {
-        const changeMode = paymentModes.find(
-          (mode) => paymentModeAccounts[mode] === invoice.account_for_change_amount,
-        );
-        if (changeMode) {
-          expectedByMode[changeMode] =
-            (expectedByMode[changeMode] || 0) - Number(invoice.change_amount);
-        }
-      }
-      payments.forEach((payment) => {
-        let amount = Number(payment.amount) || 0;
-        if (payment.account === invoice.account_for_change_amount) {
-          amount -= Number(invoice.change_amount) || 0;
-        }
-        expectedByMode[payment.mode_of_payment] =
-          (expectedByMode[payment.mode_of_payment] || 0) + amount;
-        if (payment.custom_tender_currency) {
-          fxCurrencyByMode[payment.mode_of_payment] = payment.custom_tender_currency;
-          expectedForeignByMode[payment.mode_of_payment] =
-            (expectedForeignByMode[payment.mode_of_payment] || 0) +
-            (Number(payment.custom_tender_amount) || 0);
-        }
-      });
-    } else {
-      (invoice.payments || []).forEach((payment) => {
-        if (payment.custom_tender_currency) {
-          fxCurrencyByMode[payment.mode_of_payment] = payment.custom_tender_currency;
-          expectedForeignByMode[payment.mode_of_payment] =
-            (expectedForeignByMode[payment.mode_of_payment] || 0) +
-            (Number(payment.custom_tender_amount) || 0);
-        }
-      });
-    }
-  });
-
-  if (paymentsByMode) {
-    paymentsByMode.forEach((payment) => {
-      expectedByMode[payment.mode_of_payment] =
-        (expectedByMode[payment.mode_of_payment] || 0) + (Number(payment.amount) || 0);
-      if (payment.custom_tender_currency) {
-        fxCurrencyByMode[payment.mode_of_payment] = payment.custom_tender_currency;
-        expectedForeignByMode[payment.mode_of_payment] =
-          (expectedForeignByMode[payment.mode_of_payment] || 0) +
-          (Number(payment.custom_tender_amount) || 0);
-      }
-    });
-  }
-
-  return { totals, expectedByMode, expectedForeignByMode, fxCurrencyByMode };
-}
-
 /**
  * Blind count seeds rows only from the opening and the profile's cached
  * payment modes, so which rows appear never reveals sales activity.
@@ -475,7 +365,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const [isSubCashier, setIsSubCashier] = useState(false);
   const [periodEndDate, setPeriodEndDate] = useState<Date>(new Date());
   const [invoiceCount, setInvoiceCount] = useState(0);
-  const [totals, setTotals] = useState<AggregatedTotals>({ grandTotal: 0, netTotal: 0, totalQty: 0, onAccount: 0 });
+  const [totals, setTotals] = useState<SettlementTieOutTotals>(EMPTY_TIEOUT_TOTALS);
   const [rows, setRows] = useState<ClosingPaymentSummary[]>([]);
   // Sales-only tenders hidden by blind count; reconciled at zero count on submit.
   const [hiddenRows, setHiddenRows] = useState<ClosingPaymentSummary[]>([]);
@@ -635,7 +525,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         expectedByMode,
         expectedForeignByMode,
         fxCurrencyByMode,
-      } = aggregateInvoices(
+      } = aggregateClosingInvoices(
         invoices,
         payments,
         paymentModes,
@@ -934,12 +824,36 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     );
   }, [requireOverShortReason, blindCashCount, maskAmounts, rows, posProfile?.payment_mode_meta, overShortTolerance, tillCurrency]);
 
+  const consolidationIssues = useMemo(
+    () =>
+      (closePreview?.consolidation_issues ?? []).map((issue) =>
+        formatConsolidationIssue(issue, messageToPlainText),
+      ),
+    [closePreview?.consolidation_issues],
+  );
+  const hasConsolidationBlocker = consolidationIssues.some((issue) => issue.severity === 'error');
+  const tieOut = useMemo(() => computeTieOutSummary(totals, tillCurrency), [totals, tillCurrency]);
+  const parsedSubmitError = useMemo(
+    () =>
+      submitError
+        ? parseCodedCloseError(messageToPlainText(submitError), t('pos_closing.submit_failed'))
+        : null,
+    [submitError],
+  );
+
   const hasRows = rows.length > 0;
-  const closeUnavailable = isSubmitting || isLoading || !!loadError || !openingEntry || !hasRows;
+  const hasActivity = hasRows || invoiceCount > 0;
+  const closeUnavailable =
+    isSubmitting ||
+    isLoading ||
+    !!loadError ||
+    !openingEntry ||
+    !hasActivity ||
+    hasConsolidationBlocker;
   const cashierLabel = openingEntry?.user_name || openingEntry?.user || '';
   const overShortRequired = !!blindVarianceMessage || needsOverShortReason || cashVarianceInfo.exceeds;
   const validation = validateClosing({
-    rowsCount: rows.length, soloCloseOther, closeOtherReason, cashierLabel, overShortRequired, overShortReason,
+    rowsCount: rows.length, invoiceCount, soloCloseOther, closeOtherReason, cashierLabel, overShortRequired, overShortReason,
     overShortToleranceLabel: blindVarianceMessage ? null : formatCurrency(cashVarianceInfo.exceeds ? effectiveTolerance ?? 0 : overShortTolerance, tillCurrency),
     requireTipDeclaration, tipUsers: tipRows.map(row => row.user), touchedTipUsers,
     zeroRowsWithActivity: rows.some(row => touchedModes.has(row.mode_of_payment) && row.closing_amount === 0 &&
@@ -1638,7 +1552,9 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
               <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
                 <div className="rounded-lg border border-border p-3">
                   <p className="text-xs text-gray-500">{t('pos_closing.on_account')}</p>
-                  <p>{maskAmounts ? MASKED : formatCurrency(totals.onAccount, tillCurrency)}</p>
+                  <p className="text-lg font-semibold text-gray-900">
+                    {maskAmounts ? MASKED : formatCurrency(totals.onAccount, tillCurrency)}
+                  </p>
                 </div>
                 <div className="rounded-lg border border-border p-3">
                   <p className="text-xs text-gray-500">{t('pos_closing.grand_total')}</p>
@@ -1663,6 +1579,145 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
               </div>
               )}
 
+              {!blindCashCount && !maskAmounts && invoiceCount > 0 && (
+                <section
+                  data-testid="pos-closing-tieout-strip"
+                  aria-label={t('pos_closing.tieout_title')}
+                  className="mb-4 rounded-lg border border-border bg-gray-50/80 px-3.5 py-2.5 text-sm"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-gray-600">
+                      {t('pos_closing.tieout_title')}
+                    </span>
+                    <span
+                      data-testid="pos-closing-tieout-status"
+                      data-balanced={tieOut.isBalanced ? 'true' : 'false'}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold',
+                        tieOut.isBalanced
+                          ? 'border-green-200 bg-green-100 text-green-800'
+                          : 'border-amber-300 bg-amber-100 text-amber-900',
+                      )}
+                    >
+                      {tieOut.isBalanced
+                        ? t('pos_closing.tieout_balanced')
+                        : t('pos_closing.tieout_unbalanced', {
+                            delta: formatCurrency(tieOut.delta, tillCurrency),
+                          })}
+                    </span>
+                  </div>
+                  <div
+                    data-testid="pos-closing-tieout-equation"
+                    className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm tabular-nums text-gray-800"
+                  >
+                    <span data-testid="pos-closing-tieout-tenders" className="font-medium text-gray-900">
+                      {t('pos_closing.tieout_tenders_value', {
+                        amount: formatCurrency(tieOut.expectedTenders, tillCurrency),
+                      })}
+                    </span>
+                    <span aria-hidden="true" className="text-gray-400">+</span>
+                    <span data-testid="pos-closing-tieout-on-account" className="font-medium text-gray-900">
+                      {t('pos_closing.tieout_on_account_value', {
+                        amount: formatCurrency(
+                          tieOut.hasReturnArOffset ? tieOut.grossOnAccount : tieOut.onAccount,
+                          tillCurrency,
+                        ),
+                      })}
+                    </span>
+                    {tieOut.hasReturnArOffset && (
+                      <>
+                        <span aria-hidden="true" className="text-gray-400">+</span>
+                        <span data-testid="pos-closing-tieout-return-ar" className="font-medium text-gray-900">
+                          {t('pos_closing.tieout_return_ar_value', {
+                            amount: formatCurrency(tieOut.returnArOffset, tillCurrency),
+                          })}
+                        </span>
+                      </>
+                    )}
+                    {tieOut.hasWriteOff && (
+                      <>
+                        <span aria-hidden="true" className="text-gray-400">+</span>
+                        <span data-testid="pos-closing-tieout-write-off" className="font-medium text-gray-900">
+                          {t('pos_closing.tieout_write_off_value', {
+                            amount: formatCurrency(tieOut.writeOff, tillCurrency),
+                          })}
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-gray-400">=</span>
+                    <span data-testid="pos-closing-tieout-grand-total" className="font-semibold text-gray-950">
+                      {t('pos_closing.tieout_sales_value', {
+                        amount: formatCurrency(tieOut.grandTotal, tillCurrency),
+                      })}
+                    </span>
+                  </div>
+                  {((totals.onAccountCount > 0 && tieOut.onAccount > 0) || totals.zeroValueCount > 0) && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600">
+                      {totals.onAccountCount > 0 && tieOut.onAccount > 0 && (
+                        <span data-testid="pos-closing-tieout-on-account-hint">
+                          {t('pos_closing.tieout_on_account_hint', { count: totals.onAccountCount })}
+                        </span>
+                      )}
+                      {totals.zeroValueCount > 0 && (
+                        <span
+                          data-testid="pos-closing-tieout-zero-value"
+                          className="inline-flex items-center rounded bg-gray-200/70 px-1.5 py-0.5 font-medium text-gray-700"
+                        >
+                          {t('pos_closing.tieout_zero_value_checks', { count: totals.zeroValueCount })}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {consolidationIssues.length > 0 && (
+                <div
+                  id="pos-closing-consolidation-issues"
+                  data-testid="pos-closing-consolidation-issues"
+                  className="mb-4 space-y-2"
+                >
+                  {consolidationIssues.map((issue, idx) => (
+                    <MessageStrip
+                      key={`${issue.code || 'issue'}-${idx}`}
+                      testId={
+                        issue.code
+                          ? `pos-closing-consolidation-issue-${issue.code}`
+                          : `pos-closing-consolidation-issue-${idx}`
+                      }
+                      severity={issue.severity}
+                      role={issue.severity === 'error' ? 'alert' : 'status'}
+                      title={
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {t(
+                              issue.severity === 'error'
+                                ? 'pos_closing.preflight_blocker_title'
+                                : 'pos_closing.preflight_warning_title',
+                            )}
+                          </span>
+                          {issue.code && (
+                            <code className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs font-semibold">
+                              [{issue.code}]
+                            </code>
+                          )}
+                        </span>
+                      }
+                    >
+                      <p className="mt-0.5 text-sm">{issue.message}</p>
+                      {issue.remediation && (
+                        <p className="mt-1 text-xs opacity-90">{issue.remediation}</p>
+                      )}
+                    </MessageStrip>
+                  ))}
+                  {hasConsolidationBlocker && (
+                    <p className="text-xs font-medium text-red-700">
+                      {t('pos_closing.preflight_blocked_hint')}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {hasRows ? (
                 <ClosingPaymentTable
                   currency={tillCurrency}
@@ -1673,6 +1728,18 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                   hideExpected={maskAmounts}
                   blindCashCount={blindCashCount}
                 />
+              ) : invoiceCount > 0 ? (
+                <MessageStrip
+                  testId="pos-closing-non-tender-notice"
+                  severity="information"
+                  role="status"
+                >
+                  {t(
+                    blindCashCount || maskAmounts
+                      ? 'pos_closing.no_tenders_blind_notice'
+                      : 'pos_closing.no_tenders_on_account_notice',
+                  )}
+                </MessageStrip>
               ) : (
                 <p className="py-8 text-center text-sm text-gray-500">
                   {t('pos_closing.no_invoices')}
@@ -1703,7 +1770,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 </div>
               )}
 
-              {hasRows && tipRows.length > 0 && (
+              {hasActivity && tipRows.length > 0 && (
                 <div className="mt-5 rounded-lg border border-border bg-white p-4">
                   <div className="mb-3">
                     <h3 className="text-sm font-semibold text-gray-900">
@@ -1801,12 +1868,12 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 </div>
               )}
 
-              {hasRows && pendingCashMovements > 0 && (
+              {hasActivity && pendingCashMovements > 0 && (
                 <p className="mt-3 text-sm font-medium text-amber-700">
                   {t('pos_closing.pending_cash_movements', { count: pendingCashMovements })}
                 </p>
               )}
-              {hasRows && validation.warningMessage && (
+              {hasActivity && validation.warningMessage && (
                 <p className="mt-3 text-sm font-medium text-amber-700">
                   {validation.warningMessage}
                 </p>
@@ -1965,8 +2032,33 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
         </div>
 
         <div className="shrink-0 space-y-2 px-4 sm:px-6 pb-2">
-          {submitError && <MessageStrip testId="pos-closing-submit-error" role="alert" severity="error">{submitError}</MessageStrip>}
-          {!existingClosing && hasRows && issues[0] && <MessageStrip id="pos-closing-issues-strip" testId="pos-closing-issues-strip"
+          {parsedSubmitError && (
+            <MessageStrip
+              testId="pos-closing-submit-error"
+              role="alert"
+              severity="error"
+              title={
+                parsedSubmitError.code ? (
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    <span>{t('pos_closing.submit_failed')}</span>
+                    <code
+                      data-testid="pos-closing-error-code"
+                      className="rounded bg-red-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-red-900"
+                    >
+                      [{parsedSubmitError.code}]
+                    </code>
+                  </span>
+                ) : undefined
+              }
+            >
+              {parsedSubmitError.code ? (
+                <p className="mt-0.5 text-sm">{parsedSubmitError.detailText}</p>
+              ) : (
+                parsedSubmitError.plainText
+              )}
+            </MessageStrip>
+          )}
+          {!existingClosing && hasActivity && issues[0] && <MessageStrip id="pos-closing-issues-strip" testId="pos-closing-issues-strip"
             severity={showValidation ? 'error' : 'information'} role="status"
             action={{ label: issues[0].actionLabel, onClick: () => setRevealRequest({ id: issues[0].fieldId, seq: Date.now() }) }}>
             {issues[0].message}
@@ -2002,7 +2094,13 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
             ) : <Button
               onClick={handleRequestSubmit}
               className="min-h-11"
-              aria-describedby={issues.length ? 'pos-closing-issues-strip' : undefined}
+              aria-describedby={
+                issues.length
+                  ? 'pos-closing-issues-strip'
+                  : hasConsolidationBlocker
+                    ? 'pos-closing-consolidation-issues'
+                    : undefined
+              }
               disabled={closeUnavailable}
             >
               {isSubmitting ? t('pos_closing.submitting') : t(carrying ? 'floor.close_carry' : 'pos_closing.submit')}
