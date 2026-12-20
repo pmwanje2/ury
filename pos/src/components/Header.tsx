@@ -1,7 +1,9 @@
+import { tabletAccess } from '../lib/tablet-access';
+import { refreshPosProfileReadiness } from '../lib/tablet-signin-api';
 import UnpairDeviceButton from './UnpairDeviceButton';
 import { useBusinessDateRefresh } from '../lib/business-date-refresh';
 import { ShiftRecovery, tillCloseBlocked } from './ShiftRecovery';
-import { getFloorPad, floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-session';
+import { floorSignOut, isFloorPadActive, isStaySignedIn } from '../lib/floor-session';
 import { useTillLogout } from './TillLogout';
 import { useState, useEffect, useRef } from 'react';
 import { t, tUser } from '../i18n';
@@ -73,10 +75,11 @@ const Header = () => {
   const [showTillCash, setShowTillCash] = useState(false);
   const { openDialog, canManagePins } = useApprovalPin();
   const [showShiftReport, setShowShiftReport] = useState(false);
-  const floorPad = getFloorPad();
+  const { pad: floorPad, writer, isPinSession, canAdminister, disabledHint, readiness } =
+    tabletAccess(posProfile, canManagePins);
   const floorPinEnabled = posProfile?.floor_pin_login === true;
-  const pairingAvailable = canManagePins && floorPinEnabled;
-  const staffPinsAvailable = canManagePins && floorPinEnabled;
+  const pairingAvailable = canAdminister && floorPinEnabled;
+  const staffPinsAvailable = pairingAvailable;
   const posProfileName = posProfile?.name;
   const cashMovementsEnabled = Number(posProfile?.enable_cash_movements) === 1;
   const {data} = useBusinessDateRefresh(posProfileName, posProfile?.branch, true, applyShiftSnapshot);
@@ -418,7 +421,7 @@ const Header = () => {
                     <RefreshCw className="w-4 h-4 me-3" />
                     {t('header.clear_cache')}
                   </Button>
-                  {canManagePins && floorPad.has_paired_cookie && user && <UnpairDeviceButton user={user.name} />}
+                  {canAdminister && floorPad.has_paired_cookie && user && <UnpairDeviceButton user={user.name} />}
                   {pairingAvailable && (
                     <Button
                       variant="ghost"
@@ -429,13 +432,16 @@ const Header = () => {
                       {t('header.pair_tablet')}
                     </Button>
                   )}
-                  {canManagePins && (
+                  {writer && isPinSession && (
+                    <p role="status" className="px-4 py-2 text-sm">{t('tablet_signin.full_account')}</p>
+                  )}
+                  {canAdminister && (
                     <div>
                       <Button
                         variant="ghost"
                         className="flex justify-start items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
                         disabled={!floorPinEnabled}
-                        title={!floorPinEnabled ? t('staff_pins.login_disabled') : undefined}
+                        title={!floorPinEnabled ? t(disabledHint) : undefined}
                         onClick={() => {
                           if (!floorPinEnabled) return;
                           setShowUserMenu(false);
@@ -447,7 +453,7 @@ const Header = () => {
                       </Button>
                       {!floorPinEnabled && (
                         <p className="px-4 pb-1 text-xs text-muted-foreground">
-                          {t('header.staff_pins_disabled_hint')}
+                          {t(disabledHint)}
                         </p>
                       )}
                     </div>
@@ -479,10 +485,15 @@ const Header = () => {
         posOpeningEntry={posProfile?.active_opening_entry}
       />
     )}
-    {canManagePins && posProfileName && (
+    {canAdminister && posProfileName && (
       <>
-        {showStaffPins && staffPinsAvailable && <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open onOpenChange={setShowStaffPins} />}
-        <PairTabletDialog pairingAvailable={pairingAvailable} open={showPairTablet} onOpenChange={setShowPairTablet} posProfile={posProfileName} />
+        {showStaffPins && staffPinsAvailable && <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open
+          managerRoleEligible={readiness?.manager_role_eligible}
+          onPinsChanged={() => void refreshPosProfileReadiness(posProfileName)}
+          onOpenChange={setShowStaffPins} />}
+        <PairTabletDialog key={`pair-${posProfileName}`} readiness={readiness}
+          onEnrollOwnPin={() => { setShowPairTablet(false); setShowStaffPins(true); }}
+          pairingAvailable={pairingAvailable} open={showPairTablet} onOpenChange={setShowPairTablet} posProfile={posProfileName} />
       </>
     )}
     </>

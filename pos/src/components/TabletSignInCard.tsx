@@ -1,8 +1,9 @@
 import { useEffect, useId, useState } from 'react';
-import { Button, Card, CardContent, ConfirmDialog, Switch } from '@ury/ui';
+import { Badge, Button, Card, CardContent, ConfirmDialog, Switch } from '@ury/ui';
 import { t } from '../i18n';
 import {
   applyFloorConfigToStores,
+  refreshPosProfileReadiness,
   saveTabletSignInSettings,
   TabletSignInApiError,
   unpairAllFloorTablets,
@@ -25,6 +26,7 @@ function isPresetIdleSeconds(value: number): value is (typeof FLOOR_IDLE_PRESETS
 
 export interface TabletSignInCardProps {
   posProfileName: string;
+  isPinSession?: boolean;
   initialFloorPinLogin: boolean;
   initialIdleSeconds: number;
   initialSignoutAfterSend: boolean;
@@ -39,6 +41,7 @@ type StatusFeedback = { kind: 'saved' | 'owner_only' | 'error' | 'unpaired'; tex
 
 export default function TabletSignInCard({
   posProfileName,
+  isPinSession,
   initialFloorPinLogin,
   initialIdleSeconds,
   initialSignoutAfterSend,
@@ -140,6 +143,7 @@ export default function TabletSignInCard({
     try {
       const result = await saveTabletSignInSettings(posProfileName, requested);
       syncFromActual(result.actual);
+      void refreshPosProfileReadiness(posProfileName);
       if (result.matched) {
         setFeedback({ kind: 'saved', text: t('tablet_signin.saved') });
       } else if (requested.floor_pin_login !== undefined && result.actual.raw_floor_pin_login !== requested.floor_pin_login) {
@@ -171,13 +175,19 @@ export default function TabletSignInCard({
     try {
       const result = await unpairAllFloorTablets(posProfileName);
       if (result.incremented) {
-        setSaved((prev) => ({ ...prev, deviceEpoch: result.actual.floor_device_epoch }));
+        setSaved((prev) => ({
+          ...prev,
+          deviceEpoch: result.actual.floor_device_epoch,
+          floorPinLogin: result.actual.floor_pin_login,
+        }));
+        if (draftPinLogin === saved.floorPinLogin) setDraftPinLogin(result.actual.floor_pin_login);
         applyFloorConfigToStores(posProfileName, result.actual);
         onFloorConfigApplied?.(result.actual);
+        void refreshPosProfileReadiness(posProfileName);
         setConfirmUnpairAll(false);
         setFeedback({
           kind: 'unpaired',
-          text: t(saved.floorPinLogin ? 'tablet_signin.unpair_all_done' : 'tablet_signin.unpair_all_done_off'),
+          text: t(result.actual.floor_pin_login ? 'tablet_signin.unpair_all_done' : 'tablet_signin.unpair_all_done_off'),
         });
       } else {
         setConfirmUnpairAll(false);
@@ -191,6 +201,8 @@ export default function TabletSignInCard({
     }
   };
 
+  if (isPinSession) return <p role="status">{t('tablet_signin.full_account')}</p>;
+
   return (
     <Card>
       <CardContent className="space-y-4 p-4">
@@ -199,7 +211,14 @@ export default function TabletSignInCard({
           <p className="text-sm text-muted-foreground">{t('tablet_signin.description')}</p>
         </div>
 
-        <div className="space-y-3">
+        <section className="space-y-3 border-t border-border pt-3">
+          <div className="flex items-center justify-between">
+            <h4 className="font-semibold">{t('tablet_signin.policy')}</h4>
+            <Badge variant="outline" className={saved.floorPinLogin ? 'bg-emerald-50 text-emerald-800' : 'text-muted-foreground'}>
+              {t(saved.floorPinLogin ? 'tablet_signin.on' : 'tablet_signin.idle_off')}
+            </Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">{t('tablet_signin.policy_owner')}</p>
           <div className="flex items-center justify-between gap-4">
             <label htmlFor={pinSwitchId} className="text-sm font-medium text-foreground">
               {t('tablet_signin.pin_login_label')}
@@ -220,7 +239,11 @@ export default function TabletSignInCard({
               {t('tablet_signin.owner_only')}
             </p>
           )}
+        </section>
 
+        <section className="space-y-3 border-t border-border pt-3">
+          <h4 className="font-semibold">{t('tablet_signin.locks')}</h4>
+          <p className="text-xs text-muted-foreground">{t('tablet_signin.manager')}</p>
           <div className="flex items-center justify-between gap-4">
             <label htmlFor={idleSelectId} className="text-sm font-medium text-foreground">
               {t('tablet_signin.idle_label')}
@@ -263,7 +286,7 @@ export default function TabletSignInCard({
               }}
             />
           </div>
-        </div>
+        </section>
 
         {canSaveAny && (
           <div className="flex items-center gap-3">
@@ -293,7 +316,9 @@ export default function TabletSignInCard({
         )}
 
         {canUnpairAllTablets && (
-          <div className="border-t border-border pt-3 space-y-2">
+          <section className="border-t border-border pt-3 space-y-2">
+            <h4 className="font-semibold">{t('tablet_signin.reset')}</h4>
+            <p className="text-xs text-muted-foreground">{t('tablet_signin.manager')}</p>
             <p className="text-sm text-muted-foreground">
               {t(saved.floorPinLogin ? 'tablet_signin.unpair_all_hint' : 'tablet_signin.unpair_all_hint_off')}
             </p>
@@ -319,7 +344,7 @@ export default function TabletSignInCard({
               isSubmitting={unpairing}
               onConfirm={handleConfirmUnpairAll}
             />
-          </div>
+          </section>
         )}
       </CardContent>
     </Card>

@@ -146,6 +146,21 @@ interface RolePermission {
 }
 
 // Full POS Profile response
+export interface FloorPairingReadiness {
+  ready: boolean;
+  policy_enabled: boolean;
+  profile_pairable: boolean;
+  floor_roles_configured: boolean;
+  manager_role_eligible: boolean;
+  manager_pin_count: number;
+  staff_pin_count: number;
+  caller_is_manager: boolean;
+  caller_can_enroll_self: boolean;
+  caller_has_floor_pin: boolean;
+  blocking_reasons: Array<'POLICY_DISABLED' | 'PROFILE_NOT_PAIRABLE' | 'NO_FLOOR_ROLES' |
+    'MANAGER_ROLE_NOT_ELIGIBLE' | 'NO_MANAGER_PIN'>;
+}
+
 export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   ury_enable_hold_fire?: number;
   default_fire_delay_minutes?: number;
@@ -188,6 +203,8 @@ export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   custom_workstation_layout?: string | null;
   custom_void_reasons?: string | null;
   floor_pin_login?: boolean;
+  floor_pairing_readiness?: FloorPairingReadiness | null;
+  is_pin_session?: boolean;
   floor_idle_signout_seconds?: number;
   floor_signout_after_send?: boolean | number;
   floor_device_epoch?: number;
@@ -371,6 +388,8 @@ function combinePosProfiles(
 
   return {
     ...fullProfile,
+    floor_pairing_readiness: fullProfile.floor_pairing_readiness ?? null,
+    is_pin_session: fullProfile.is_pin_session === true,
     pos_profile: limitedProfile.pos_profile || fullProfile.name,
     currency: fullProfile.currency || limitedProfile.currency || '',
     country: fullProfile.country || limitedProfile.country || '',

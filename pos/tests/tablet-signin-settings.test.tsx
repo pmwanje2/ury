@@ -4,7 +4,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { ApprovalPinProvider } from '../src/components/ApprovalPinProvider';
 import Header from '../src/components/Header';
 import Settings from '../src/pages/Settings';
-import { initI18n } from '../src/i18n';
+import { ownedSessionKey } from '@ury/core';
+import { floorPinError } from '../src/lib/floor-pin-errors';
+import { initI18n, t } from '../src/i18n';
 import en from '../src/i18n/locales/en.json';
 import fr from '../src/i18n/locales/fr.json';
 import es from '../src/i18n/locales/es.json';
@@ -136,6 +138,114 @@ describe('POS Settings — Tablet sign-in (URY-3)', () => {
     usePOSStore.setState({ posProfile: null, lastConfirmedOutlet: null });
     useRootStore.setState({ user: null, posProfile: null });
     vi.unstubAllGlobals();
+  });
+
+  const notReady = {
+    ready: false, policy_enabled: true, profile_pairable: true, floor_roles_configured: true,
+    manager_role_eligible: true, manager_pin_count: 0, staff_pin_count: 4, caller_is_manager: true,
+    caller_can_enroll_self: true, caller_has_floor_pin: false, blocking_reasons: ['NO_MANAGER_PIN' as const],
+  };
+
+  it('guides a new outlet from the checklist to the caller, then refreshes both stores and cache', async () => {
+    const profile = makeProfile({ floor_pin_login: true, floor_pairing_readiness: notReady });
+    seedStores(profile);
+    const key = ownedSessionKey('posProfile')!;
+    sessionStorage.setItem(key, JSON.stringify(profile));
+    const ready = { ...notReady, ready: true, blocking_reasons: [], manager_pin_count: 1,
+      caller_has_floor_pin: true, caller_can_enroll_self: false };
+    callGet.mockImplementation(async (method: string) => {
+      if (method.endsWith('pin_staff')) return { message: [
+        { user: 'a', full_name: 'Amy', has_pin: false, can_issue: true },
+        { user: 'owner@example.test', full_name: 'Zoe', has_pin: false, can_issue: true, is_self: true, is_manager: true },
+      ] };
+      if (method.endsWith('getPosProfileFull')) return { message: { ...profile, floor_pairing_readiness: ready } };
+      return { message: { has_permission: true } };
+    });
+    callPost.mockResolvedValue({ message: { pin: '5283' } });
+    renderSettings();
+    const steps = await screen.findAllByRole('listitem');
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toHaveTextContent(/waiter PIN sign-in/i);
+    expect(steps[1]).toHaveTextContent(/floor and manager roles/i);
+    expect(steps[2]).toHaveTextContent(/manager floor PIN/i);
+    for (const name of ['Sign-In Policy', 'Shift Lock Rules', 'Emergency Device Reset']) {
+      expect(screen.getByRole('heading', { name })).toBeVisible();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Enroll my Floor PIN' }));
+    const staff = within(await screen.findByRole('dialog'));
+    expect(await staff.findByText(/personal Approval PIN/i)).toBeVisible();
+    expect(staff.getByText('Zoe').compareDocumentPosition(staff.getByText('Amy')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(staff.getAllByRole('button', { name: 'Give PIN' })[0]);
+    expect(await staff.findByText('5283')).toBeVisible();
+    expect(callPost).toHaveBeenCalledWith('ury.ury_pos.floor_pin.issue_pin', { pos_profile: PROFILE_NAME, user: 'owner@example.test' });
+    await waitFor(() => expect(usePOSStore.getState().posProfile?.floor_pairing_readiness).toEqual(ready));
+    expect(useRootStore.getState().posProfile?.floor_pairing_readiness).toEqual(ready);
+    expect(JSON.parse(sessionStorage.getItem(key)!).floor_pairing_readiness).toEqual(ready);
+    fireEvent.click(staff.getByText('Done'));
+    fireEvent.click(staff.getByText('Close'));
+    fireEvent.click(screen.getByText('Pair this tablet'));
+    expect(screen.getByRole('button', { name: 'Pair tablet' })).toBeEnabled();
+  });
+
+  it.each(['NO_FLOOR_ROLES', 'MANAGER_ROLE_NOT_ELIGIBLE', 'NO_MANAGER_PIN'] as const)(
+    'explains %s without offering ineligible self-enrollment', async reason => {
+      seedStores(makeProfile({ floor_pin_login: true, floor_pairing_readiness: {
+        ...notReady, caller_can_enroll_self: false, floor_roles_configured: reason !== 'NO_FLOOR_ROLES',
+        manager_role_eligible: reason === 'NO_MANAGER_PIN', blocking_reasons: [reason],
+      } }));
+      renderSettings();
+      expect(await screen.findByText(reason === 'NO_MANAGER_PIN' ? /active outlet manager/i : /owner or Accounts Manager.*role/i)).toBeVisible();
+      expect(screen.queryByText(/Enroll my Floor PIN/i)).toBeNull();
+    },
+  );
+
+  it('distinguishes unavailable readiness from a ready outlet', async () => {
+    seedStores(makeProfile({ floor_pin_login: true, floor_pairing_readiness: null }));
+    renderSettings();
+    expect(await screen.findByText(/readiness is unavailable/i)).toBeVisible();
+    fireEvent.click(screen.getByText('Pair this tablet'));
+    expect(screen.getByRole('button', { name: 'Pair tablet' })).toBeDisabled();
+  });
+
+  it.each([true, false])('requires full sign-in for tablet administration (server flag %s)', async flag => {
+    seedStores(makeProfile({ floor_pin_login: true, is_pin_session: flag }));
+    if (!flag) vi.stubGlobal('floor_pad', { paired: true, auth_method: 'pin' });
+    renderSettings();
+    expect(await screen.findByText(/full account to manage tablet settings/i)).toBeVisible();
+    expect(screen.queryByRole('switch', { name: en.tablet_signin.pin_login_label })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Staff PINs' })).toBeNull();
+    expect(screen.queryByText('Pair this tablet')).toBeNull();
+  });
+
+  it('uses the post-unpair policy when another owner switched it off', async () => {
+    seedStores(makeProfile({ floor_pin_login: true }));
+    const after = { custom_floor_pin_login: 0, custom_floor_device_epoch: 4 };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: { custom_floor_pin_login: 1, custom_floor_device_epoch: 3 } }))
+      .mockResolvedValueOnce(jsonResponse({ data: after })).mockResolvedValueOnce(jsonResponse({ data: after }));
+    renderSettings();
+    fireEvent.click(await screen.findByText('Unpair all tablets'));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByText('Unpair all tablets'));
+    expect(await screen.findByText(en.tablet_signin.unpair_all_done_off)).toBeVisible();
+    expect(screen.getByRole('switch', { name: en.tablet_signin.pin_login_label })).not.toBeChecked();
+  });
+
+  it('retires stale readiness when the post-save profile refresh fails', async () => {
+    seedStores(makeProfile({ floor_pin_login: true, floor_pairing_readiness: {
+      ...notReady, manager_pin_count: 1, ready: true, blocking_reasons: [],
+    } }));
+    callGet.mockImplementation(async (method: string) => {
+      if (method.endsWith('getPosProfileFull')) throw new Error('offline');
+      return { message: { has_permission: true } };
+    });
+    fetchMock.mockImplementation(async () => jsonResponse({ data: {
+      custom_floor_pin_login: 1, custom_floor_idle_signout_seconds: 60,
+    } }));
+    renderSettings();
+    fireEvent.change(await screen.findByLabelText('Lock after inactivity'), { target: { value: '60' } });
+    fireEvent.click(screen.getByText('Save'));
+    expect(await screen.findByText('Saved')).toBeVisible();
+    expect(await screen.findByText(/readiness is unavailable/i)).toBeVisible();
+    expect(usePOSStore.getState().posProfile?.floor_pairing_readiness).toBeNull();
   });
 
   it('lets an owner save Tablet sign-in settings via native REST PUT + readback and immediately enables Staff PINs & Pair this tablet', async () => {
@@ -550,6 +660,26 @@ describe('Floor & Tablet sign-in locale parity and jargon-free copy (P3-4)', () 
   // Forbid Desk/DocType jargon ("POS Profile" and localized equivalents) in floor-staff copy.
   const POS_PROFILE_JARGON =
     /\b(?:Frappe|ERPNext|URY|Desk|permlevel)\b|pos\s*profile|profil\s+(?:de\s+)?(?:pos|pdv|point de vente)|perfil\s+(?:de\s+)?(?:pos|pdv|punto de venta)|ملف(?:ات)?\s+(?:تعريف\s+)?نقط(?:ة|ات)\s+البيع|ملفات\s+نقاط\s+البيع/i;
+
+  it.each(locales)('localizes readiness and both manager refusals in %s', async (lang, catalog) => {
+    await initI18n(lang);
+    for (const [code, key] of [
+      ['URY_FLOOR_PAIR_NO_MANAGER_PIN', 'tablet_signin.need_manager'],
+      ['URY_FLOOR_ADMIN_REQUIRES_FULL_SIGNIN', 'tablet_signin.full_account'],
+    ]) {
+      expect(t(key)).not.toBe(key);
+      expect(floorPinError(code, 'pair_tablet')).toBe(t(key));
+      expect(floorPinError(code, 'staff_pins')).toBe(t(key));
+    }
+    for (const section of ['tablet_signin', 'staff_pins', 'pair_tablet'] as const) {
+      const strings: Record<string, string> = catalog[section];
+      for (const [key, value] of Object.entries(en[section])) {
+        expect(strings[key]?.trim()).toBeTruthy();
+        expect(placeholders(strings[key])).toEqual(placeholders(value));
+        expect(strings[key]).not.toMatch(/System Manager/i);
+      }
+    }
+  });
 
   it.each(locales)('ships complete tablet_signin and header hint keys with matching placeholders in %s', (_lang, catalog) => {
     const enTablet = (en as Record<string, Record<string, string>>).tablet_signin;

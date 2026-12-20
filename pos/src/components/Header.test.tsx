@@ -300,13 +300,32 @@ describe("Header", () => {
     expect(screen.getAllByTestId("printer-status-button")).toHaveLength(1);
   });
 
+  it("directs managers to the owner and suppresses tablet actions in PIN sessions", async () => {
+    const get = vi.spyOn(call, "get").mockResolvedValue({ message: { has_permission: true } });
+    try {
+      mockPosProfile.value = { name: "Main Grill POS", floor_pin_login: false, can_configure_floor_login: false };
+      const view = () => <BrowserRouter><ApprovalPinProvider><Header /></ApprovalPinProvider></BrowserRouter>;
+      const { rerender } = render(view());
+      await userEvent.click(screen.getByRole("button", { name: /Test User/i }));
+      expect(await screen.findByText("tablet_signin.owner_only")).toBeVisible();
+      expect(screen.queryByText("header.staff_pins_disabled_hint")).toBeNull();
+      mockPosProfile.value = { name: "Main Grill POS", floor_pin_login: true, is_pin_session: true };
+      rerender(view());
+      expect(screen.queryByText("header.staff_pins")).toBeNull();
+      expect(screen.queryByText("header.pair_tablet")).toBeNull();
+      expect(screen.getByText("tablet_signin.full_account")).toBeVisible();
+    } finally {
+      get.mockRestore();
+    }
+  });
+
   it("disables Staff PINs in the avatar menu when floor PIN sign-in is off and enables it when on", async () => {
     const getSpy = vi.spyOn(call, "get").mockImplementation(async (method: string) => {
       if (method === "frappe.client.has_permission") return { message: { has_permission: true } };
       return { message: [] };
     });
     try {
-      mockPosProfile.value = { name: "Main Grill POS", floor_pin_login: false };
+      mockPosProfile.value = { name: "Main Grill POS", floor_pin_login: false, can_configure_floor_login: true };
       const { rerender } = render(
         <BrowserRouter>
           <ApprovalPinProvider>
