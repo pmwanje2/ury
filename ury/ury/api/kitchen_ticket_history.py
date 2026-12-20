@@ -72,7 +72,8 @@ def ticket_owner_query(frappe, query, filters=None, *, invoices=None):
             {cancelled} AS wholly_cancelled
         FROM `tabURY KOT` k
         LEFT JOIN JSON_TABLE(%(kitchen_receipts)s, '$[*]' COLUMNS(
-            ticket VARCHAR(140) PATH '$[0]', invoice VARCHAR(140) PATH '$[1]'
+            ticket VARCHAR(140) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$[0]',
+            invoice VARCHAR(140) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$[1]'
         )) r ON r.ticket = k.name)""".format(cancelled=WHOLE_COMPENSATION.format(ticket="k.name"))
     return query.replace("{ticket_owners}", relation), params
 
