@@ -30,6 +30,7 @@ export interface TabletSignInCardProps {
   initialSignoutAfterSend: boolean;
   initialDeviceEpoch: number;
   canConfigureFloorLogin: boolean;
+  canConfigureFloorLocks?: boolean;
   canUnpairAllTablets: boolean;
   onFloorConfigApplied?: (config: FloorConfigSnapshot) => void;
 }
@@ -43,6 +44,7 @@ export default function TabletSignInCard({
   initialSignoutAfterSend,
   initialDeviceEpoch,
   canConfigureFloorLogin,
+  canConfigureFloorLocks = canConfigureFloorLogin,
   canUnpairAllTablets,
   onFloorConfigApplied,
 }: TabletSignInCardProps) {
@@ -69,9 +71,9 @@ export default function TabletSignInCard({
   const [feedback, setFeedback] = useState<StatusFeedback>(null);
 
   const isDirty =
-    draftPinLogin !== saved.floorPinLogin ||
-    draftIdleSeconds !== saved.idleSeconds ||
-    draftSignoutAfterSend !== saved.signoutAfterSend;
+    (canConfigureFloorLogin && draftPinLogin !== saved.floorPinLogin) ||
+    (canConfigureFloorLocks &&
+      (draftIdleSeconds !== saved.idleSeconds || draftSignoutAfterSend !== saved.signoutAfterSend));
 
   useEffect(() => {
     if (saving || unpairing || isDirty) return;
@@ -106,7 +108,9 @@ export default function TabletSignInCard({
         ? saved.idleSeconds
         : null;
 
-  const controlsDisabled = !canConfigureFloorLogin || saving || unpairing;
+  const pinControlDisabled = !canConfigureFloorLogin || saving || unpairing;
+  const lockControlsDisabled = !canConfigureFloorLocks || saving || unpairing;
+  const canSaveAny = canConfigureFloorLogin || canConfigureFloorLocks;
 
   const syncFromActual = (actual: FloorConfigSnapshot) => {
     setSaved({
@@ -123,26 +127,34 @@ export default function TabletSignInCard({
   };
 
   const handleSave = async () => {
-    if (!canConfigureFloorLogin || saving || unpairing) return;
+    if (!canSaveAny || !isDirty || saving || unpairing) return;
+    const requested = {
+      ...(canConfigureFloorLogin && { floor_pin_login: draftPinLogin }),
+      ...(canConfigureFloorLocks && {
+        floor_idle_signout_seconds: draftIdleSeconds,
+        floor_signout_after_send: draftSignoutAfterSend,
+      }),
+    };
     setSaving(true);
     setFeedback(null);
     try {
-      const result = await saveTabletSignInSettings(posProfileName, {
-        floor_pin_login: draftPinLogin,
-        floor_idle_signout_seconds: draftIdleSeconds,
-        floor_signout_after_send: draftSignoutAfterSend,
-      });
+      const result = await saveTabletSignInSettings(posProfileName, requested);
       syncFromActual(result.actual);
       if (result.matched) {
         setFeedback({ kind: 'saved', text: t('tablet_signin.saved') });
-      } else {
+      } else if (requested.floor_pin_login !== undefined && result.actual.raw_floor_pin_login !== requested.floor_pin_login) {
         setFeedback({ kind: 'owner_only', text: t('tablet_signin.owner_only') });
+      } else {
+        setFeedback({ kind: 'error', text: t('tablet_signin.save_failed') });
       }
     } catch (error) {
-      if (error instanceof TabletSignInApiError && error.isPermissionError) {
+      const denied = error instanceof TabletSignInApiError && error.isPermissionError;
+      if (denied) {
         setDraftPinLogin(saved.floorPinLogin);
         setDraftIdleSeconds(saved.idleSeconds);
         setDraftSignoutAfterSend(saved.signoutAfterSend);
+      }
+      if (denied && canConfigureFloorLogin && draftPinLogin !== saved.floorPinLogin) {
         setFeedback({ kind: 'owner_only', text: t('tablet_signin.owner_only') });
       } else {
         setFeedback({ kind: 'error', text: t('tablet_signin.save_failed') });
@@ -163,7 +175,10 @@ export default function TabletSignInCard({
         applyFloorConfigToStores(posProfileName, result.actual);
         onFloorConfigApplied?.(result.actual);
         setConfirmUnpairAll(false);
-        setFeedback({ kind: 'unpaired', text: t('tablet_signin.unpair_all_done') });
+        setFeedback({
+          kind: 'unpaired',
+          text: t(saved.floorPinLogin ? 'tablet_signin.unpair_all_done' : 'tablet_signin.unpair_all_done_off'),
+        });
       } else {
         setConfirmUnpairAll(false);
         setFeedback({ kind: 'error', text: t('tablet_signin.unpair_all_failed') });
@@ -192,13 +207,19 @@ export default function TabletSignInCard({
             <Switch
               id={pinSwitchId}
               checked={draftPinLogin}
-              disabled={controlsDisabled}
+              disabled={pinControlDisabled}
               onCheckedChange={(checked) => {
                 setDraftPinLogin(checked);
                 setFeedback(null);
               }}
             />
           </div>
+
+          {!canConfigureFloorLogin && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t('tablet_signin.owner_only')}
+            </p>
+          )}
 
           <div className="flex items-center justify-between gap-4">
             <label htmlFor={idleSelectId} className="text-sm font-medium text-foreground">
@@ -208,7 +229,7 @@ export default function TabletSignInCard({
               id={idleSelectId}
               className="rounded border border-input bg-background px-2 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
               value={String(draftIdleSeconds)}
-              disabled={controlsDisabled}
+              disabled={lockControlsDisabled}
               onChange={(event) => {
                 const next = Number(event.target.value);
                 setDraftIdleSeconds(Number.isFinite(next) && next >= 0 ? Math.trunc(next) : 0);
@@ -235,7 +256,7 @@ export default function TabletSignInCard({
             <Switch
               id={sendSwitchId}
               checked={draftSignoutAfterSend}
-              disabled={controlsDisabled}
+              disabled={lockControlsDisabled}
               onCheckedChange={(checked) => {
                 setDraftSignoutAfterSend(checked);
                 setFeedback(null);
@@ -244,11 +265,7 @@ export default function TabletSignInCard({
           </div>
         </div>
 
-        {!canConfigureFloorLogin ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {t('tablet_signin.owner_only')}
-          </p>
-        ) : (
+        {canSaveAny && (
           <div className="flex items-center gap-3">
             <Button
               type="button"
@@ -277,7 +294,9 @@ export default function TabletSignInCard({
 
         {canUnpairAllTablets && (
           <div className="border-t border-border pt-3 space-y-2">
-            <p className="text-sm text-muted-foreground">{t('tablet_signin.unpair_all_hint')}</p>
+            <p className="text-sm text-muted-foreground">
+              {t(saved.floorPinLogin ? 'tablet_signin.unpair_all_hint' : 'tablet_signin.unpair_all_hint_off')}
+            </p>
             <Button
               type="button"
               variant="outline"
@@ -290,7 +309,9 @@ export default function TabletSignInCard({
               open={confirmUnpairAll}
               onOpenChange={setConfirmUnpairAll}
               title={t('tablet_signin.unpair_all_confirm_title')}
-              description={t('tablet_signin.unpair_all_confirm_description')}
+              description={t(saved.floorPinLogin
+                ? 'tablet_signin.unpair_all_confirm_description'
+                : 'tablet_signin.unpair_all_confirm_description_off')}
               cancelLabel={t('common.cancel')}
               confirmLabel={t('tablet_signin.unpair_all_confirm_action')}
               loadingLabel={t('common.loading')}

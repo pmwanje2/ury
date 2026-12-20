@@ -1554,6 +1554,21 @@ def _can_configure_floor_login(profile, *, can_write_profile: bool) -> bool:
         return False
 
 
+def _can_configure_floor_locks(profile, *, can_write_profile: bool) -> bool:
+    if not can_write_profile:
+        return False
+    checker = getattr(profile, "has_permlevel_access_to", None)
+    if not callable(checker):
+        return False
+    try:
+        return all(
+            _bool_permission(checker(field, permission_type="write"))
+            for field in ("custom_floor_idle_signout_seconds", "custom_floor_signout_after_send")
+        )
+    except Exception:
+        return False
+
+
 def _can_unpair_all_tablets(profile, *, can_write_profile: bool) -> bool:
     if not can_write_profile:
         return False
@@ -1603,6 +1618,9 @@ def getPosProfileFull(pos_profile):
     can_configure_floor_login = _can_configure_floor_login(
         profile, can_write_profile=can_write_pos_profile
     )
+    can_configure_floor_locks = _can_configure_floor_locks(
+        profile, can_write_profile=can_write_pos_profile
+    )
     can_unpair_all_tablets = _can_unpair_all_tablets(
         profile, can_write_profile=can_write_pos_profile
     )
@@ -1614,6 +1632,7 @@ def getPosProfileFull(pos_profile):
         "floor_signout_after_send": bool(_safe_int_value(profile.get("custom_floor_signout_after_send"), 0)),
         "floor_device_epoch": max(0, _safe_int_value(profile.get("custom_floor_device_epoch"), 0)),
         "can_configure_floor_login": can_configure_floor_login,
+        "can_configure_floor_locks": can_configure_floor_locks,
         "can_write_pos_profile": can_write_pos_profile,
         "can_unpair_all_tablets": can_unpair_all_tablets,
         **profile_fields(resolve_thermal_print_config(pos_profile=profile)),
