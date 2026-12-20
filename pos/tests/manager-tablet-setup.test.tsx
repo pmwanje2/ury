@@ -424,3 +424,34 @@ it('offers Switch waiter for a PIN-authenticated manager with a stay role', asyn
     expect(button(t('header.switch_waiter'))).toBeDefined();
   } finally { delete window.floor_pad; }
 });
+
+it('explains central login and bridges from a blocked pair dialog to Staff PINs before labeling', async () => {
+  vi.stubGlobal('floor_pad', { central_login: true });
+  fixtures.pos.posProfile!.floor_pairing_readiness = {
+    ready: false, policy_enabled: true, profile_pairable: true, floor_roles_configured: true,
+    manager_role_eligible: true, manager_pin_count: 0, staff_pin_count: 4, caller_is_manager: true,
+    caller_can_enroll_self: true, caller_has_floor_pin: false, blocking_reasons: ['NO_MANAGER_PIN'],
+  };
+  await openManagerMenu();
+  await act(async () => button('Pair this tablet').click());
+  expect(container.textContent).not.toContain('disables Sign in with Maximus');
+  expect(container.textContent).toContain('Sign in with Maximus');
+  expect(button('Pair tablet').disabled).toBe(true);
+  expect(container.textContent).toMatch(/manager Floor PIN/i);
+  await act(async () => button('Enroll my Floor PIN first').click());
+  expect(fixtures.callGet).toHaveBeenCalledWith('ury.ury_pos.floor_pin.pin_staff', { pos_profile: 'POS-1' });
+});
+
+it('reports a PIN change after revocation', async () => {
+  const StaffPinsDialog = await dialog('StaffPinsDialog');
+  fixtures.callGet.mockResolvedValue({ message: [{ user: 'waiter', full_name: 'Waiter', has_pin: true }] });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const changed = vi.fn();
+  try {
+    await render(<StaffPinsDialog posProfile="POS-1" open onOpenChange={vi.fn()} onPinsChanged={changed} />);
+    await act(async () => button('Revoke PIN').click());
+    expect(changed).toHaveBeenCalledOnce();
+  } finally {
+    confirm.mockRestore();
+  }
+});
