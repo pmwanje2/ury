@@ -905,7 +905,7 @@
     "security": "Sécurité et accès",
     "personal_pin_note": "Votre code d’approbation est personnel. Ne le partagez jamais.",
     "manage_my_pin": "Gérer mon code d’approbation",
-    "floor_devices": "Tablettes de salle et codes des serveurs",
+    "floor_devices": "Préparation de l’association et codes PIN de salle du personnel",
     "waiter_pin_note": "Les serveurs utilisent un code de salle (4 chiffres par défaut) pour changer de compte sur une tablette associée. Les dérogations en caisse nécessitent un code d’approbation distinct.",
     "end_of_day": "Fin de journée",
     "close_pos_title": "Clôturer la session POS",
@@ -1233,11 +1233,12 @@
     "profile_not_pairable": "Ce nom de point de vente ne peut pas être utilisé pour une tablette de salle.",
     "submit": "Appairer la tablette",
     "failed": "Impossible d’appairer cette tablette. Vérifiez que la connexion par PIN est activée.",
-    "login_disabled": "La connexion sur tablette est désactivée pour ce point de vente. Activez d’abord Connexion sur tablette dans Paramètres."
+    "login_disabled": "La connexion sur tablette est désactivée pour ce point de vente."
   },
   "staff_pins": {
-    "admin_signin": "Les administrateurs système utilisent la connexion complète.",
-    "admin_sso": "Les administrateurs système se connectent avec {{name}}.",
+    "close_dialog": "Fermer les PIN du personnel",
+    "admin_signin": "Les administrateurs utilisent la connexion complète.",
+    "admin_sso": "Les administrateurs se connectent avec {{name}}.",
     "policy_conflict": "Avant de délivrer un code PIN, harmonisez la longueur du code PIN de salle dans les points de vente auxquels cet employé a accès.",
     "title": "PIN du personnel",
     "description": "Attribuez un PIN de salle à un membre du personnel éligible.",
@@ -1255,7 +1256,7 @@
     "no_staff": "Aucun membre du personnel éligible trouvé.",
     "load_failed": "Impossible de charger le personnel.",
     "issue_failed": "Impossible d’attribuer un PIN. Vérifiez que cette personne peut utiliser un PIN de salle.",
-    "login_disabled": "La connexion sur tablette est désactivée pour ce point de vente. Activez d’abord Connexion sur tablette dans Paramètres.",
+    "login_disabled": "La connexion sur tablette est désactivée pour ce point de vente.",
     "target_ineligible": "Ce membre du personnel ne peut pas recevoir de PIN de salle. Vérifiez son rôle, sa branche et l’état de son compte."
   },
   "unsent_items": {
@@ -1780,6 +1781,29 @@
     "clean_failed": "Impossible de marquer la table comme propre."
   },
   "tablet_signin": {
+    "policy": "Règles de connexion",
+    "policy_owner": "Propriétaire ou responsable comptable",
+    "manager": "Responsable du point de vente",
+    "locks": "Verrouillage pendant le service",
+    "reset": "Réinitialisation d’urgence des appareils",
+    "on": "Activé",
+    "policy_step": "Connexion des serveurs par code PIN activée",
+    "roles_step": "Rôles du personnel de salle et des responsables configurés",
+    "manager_step": "Au moins un responsable dispose d’un code PIN de salle",
+    "complete": "Terminé",
+    "pending": "En attente",
+    "ready": "Cette tablette peut être associée.",
+    "unavailable": "Impossible de vérifier si l’association est possible. Rechargez la page pour réessayer.",
+    "full_account": "Connectez-vous avec votre compte complet pour gérer les paramètres de la tablette.",
+    "ask_owner": "Demandez au propriétaire ou au responsable comptable d’activer la connexion des serveurs par code PIN.",
+    "no_roles": "Demandez au propriétaire ou au responsable comptable de choisir les rôles en salle autorisés à utiliser un code PIN.",
+    "manager_role": "Demandez au propriétaire ou au responsable comptable d’autoriser le rôle de responsable du point de vente à utiliser un code PIN de salle.",
+    "need_manager": "Un code PIN de salle est requis pour un responsable. Un responsable actif du point de vente doit créer son propre code dans « PIN du personnel ».",
+    "enroll": "Créer mon code PIN de salle",
+    "enroll_first": "Créer d’abord mon code PIN de salle",
+    "your_pin": "Votre code PIN de salle est distinct de votre code PIN d’approbation personnel.",
+    "central_warning": "La connexion avec Maximus reste disponible après l’association. Utilisez une tablette de salle partagée.",
+
     "title": "Connexion sur tablette",
     "description": "Choisissez comment les serveurs se connectent sur les tablettes associées et quand les tablettes partagées se verrouillent.",
     "pin_login_label": "Les serveurs se connectent par code PIN sur les tablettes associées",

@@ -1,5 +1,7 @@
 import UnpairDeviceButton from '../components/UnpairDeviceButton';
-import { getFloorPad } from '../lib/floor-session';
+import { tabletAccess } from '../lib/tablet-access';
+import { refreshPosProfileReadiness } from '../lib/tablet-signin-api';
+import PairingReadiness from '../components/PairingReadiness';
 import { useEffect, useState } from 'react';
 import { Badge, Button, Card, CardContent } from '@ury/ui';
 import { t } from '../i18n';
@@ -18,7 +20,8 @@ import type { PosProfileCombined } from '../lib/pos-profile-api';
 function SecurityControls({ userName, posProfile }: { userName: string; posProfile: PosProfileCombined | null }) {
   const [dialog, setDialog] = useState<'staff' | 'pair' | null>(null);
   const { status, loadFailed, canManagePins, openDialog } = useApprovalPin();
-  const floorPad = getFloorPad();
+  const { pad: floorPad, writer, canAdminister, canConfigureFloorLogin, isPinSession, readiness } =
+    tabletAccess(posProfile, canManagePins);
   const external = status && isPinManagedExternally(status);
   const namedStaff = userName !== 'Administrator';
   const posProfileName = posProfile?.name;
@@ -29,15 +32,12 @@ function SecurityControls({ userName, posProfile }: { userName: string; posProfi
     setEffectiveFloorPinLogin(profileFloorPinLogin);
   }, [profileFloorPinLogin]);
 
-  const canConfigureFloorLogin = canManagePins && posProfile?.can_configure_floor_login === true;
   const canConfigureFloorLocks =
     canManagePins &&
     (posProfile?.can_configure_floor_locks === true ||
       (posProfile?.can_configure_floor_locks === undefined && canConfigureFloorLogin));
-  const canUnpairAllTablets =
-    canManagePins &&
-    posProfile?.can_unpair_all_tablets !== false &&
-    posProfile?.can_write_pos_profile !== false;
+  const canUnpairAllTablets = canAdminister && posProfile?.can_unpair_all_tablets !== false;
+  const enroll = () => setDialog('staff');
   const close = (open: boolean) => { if (!open) setDialog(null); };
   return (
     <>
@@ -55,10 +55,12 @@ function SecurityControls({ userName, posProfile }: { userName: string; posProfi
           </CardContent>
         </Card>
       )}
-      {canManagePins && floorPad.has_paired_cookie && <UnpairDeviceButton user={userName} />}
-      {canManagePins && posProfileName && (
+      {canAdminister && floorPad.has_paired_cookie && <UnpairDeviceButton user={userName} />}
+      {canManagePins && !writer && <p role="status">{t('errors.floor_pin_not_permitted')}</p>}
+      {writer && posProfileName && (
         <TabletSignInCard
           posProfileName={posProfileName}
+          isPinSession={isPinSession}
           initialFloorPinLogin={effectiveFloorPinLogin}
           initialIdleSeconds={Number(posProfile?.floor_idle_signout_seconds ?? 0)}
           initialSignoutAfterSend={Boolean(posProfile?.floor_signout_after_send)}
@@ -69,13 +71,15 @@ function SecurityControls({ userName, posProfile }: { userName: string; posProfi
           onFloorConfigApplied={(actual) => setEffectiveFloorPinLogin(actual.floor_pin_login)}
         />
       )}
-      {canManagePins && posProfileName && (
+      {canAdminister && posProfileName && (
         <Card>
           <CardContent className="space-y-3 p-4">
             <h3 className="font-semibold">{t('settings.floor_devices')}</h3>
             <p className="text-sm text-muted-foreground">{t('settings.waiter_pin_note')}</p>
+            <PairingReadiness checklist readiness={readiness} canConfigureFloorLogin={canConfigureFloorLogin}
+              onEnrollOwnPin={effectiveFloorPinLogin ? enroll : undefined} />
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" disabled={!effectiveFloorPinLogin} onClick={() => setDialog('staff')}>
+              <Button variant="outline" disabled={!effectiveFloorPinLogin} onClick={enroll}>
                 {t('header.staff_pins')}
               </Button>
               <Button variant="outline" disabled={!effectiveFloorPinLogin} onClick={() => setDialog('pair')}>
@@ -85,9 +89,13 @@ function SecurityControls({ userName, posProfile }: { userName: string; posProfi
             {!effectiveFloorPinLogin && <p className="text-sm text-muted-foreground">{t('pair_tablet.login_disabled')}</p>}
           </CardContent>
           {dialog === 'staff' && effectiveFloorPinLogin && (
-            <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open onOpenChange={close} />
+            <StaffPinsDialog key={posProfileName} posProfile={posProfileName} open onOpenChange={close}
+              managerRoleEligible={readiness?.manager_role_eligible}
+              onPinsChanged={() => void refreshPosProfileReadiness(posProfileName)} />
           )}
           <PairTabletDialog
+            readiness={readiness}
+            onEnrollOwnPin={enroll}
             pairingAvailable={effectiveFloorPinLogin}
             open={dialog === 'pair'}
             onOpenChange={close}

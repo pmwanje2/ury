@@ -1078,7 +1078,7 @@
     "security": "Security & Access",
     "personal_pin_note": "Your approval PIN is personal. Never share it.",
     "manage_my_pin": "Manage my approval PIN",
-    "floor_devices": "Floor devices & waiter PINs",
+    "floor_devices": "Pairing readiness & staff Floor PINs",
     "waiter_pin_note": "Waiters use floor PINs (4 digits by default) to switch users on paired tablets. Till overrides require a separate approval PIN.",
     "end_of_day": "End of Day",
     "close_pos_title": "Close POS Session",
@@ -1431,11 +1431,12 @@
     "profile_not_pairable": "This outlet name cannot be used for a floor tablet.",
     "submit": "Pair tablet",
     "failed": "This tablet could not be paired. Check that floor PIN sign-in is enabled.",
-    "login_disabled": "Tablet sign-in is off for this outlet. Turn on Tablet sign-in in Settings first."
+    "login_disabled": "Tablet sign-in is off for this outlet."
   },
   "staff_pins": {
-    "admin_signin": "System Managers use full sign-in.",
-    "admin_sso": "System Managers use single sign-on with {{name}}.",
+    "close_dialog": "Close Staff PINs",
+    "admin_signin": "Administrators use full sign-in.",
+    "admin_sso": "Administrators use single sign-on with {{name}}.",
     "title": "Staff PINs",
     "description": "Issue a floor PIN to an eligible staff member.",
     "shown_once": "This PIN is shown only once. Give it to the staff member privately.",
@@ -1453,7 +1454,7 @@
     "load_failed": "Staff could not be loaded.",
     "policy_conflict": "Align the floor PIN length settings across this staff member’s eligible outlets before issuing a PIN.",
     "issue_failed": "A PIN could not be issued. Check that this person is eligible for floor PIN sign-in.",
-    "login_disabled": "Tablet sign-in is off for this outlet. Turn on Tablet sign-in in Settings first.",
+    "login_disabled": "Tablet sign-in is off for this outlet.",
     "target_ineligible": "This staff member cannot get a floor PIN. Check their role, branch and account status."
   },
   "unsent_items": {
@@ -1974,6 +1975,29 @@
     "clean_failed": "Could not mark the table clean."
   },
   "tablet_signin": {
+    "policy": "Sign-In Policy",
+    "policy_owner": "Owner or Accounts Manager",
+    "manager": "Outlet Manager",
+    "locks": "Shift Lock Rules",
+    "reset": "Emergency Device Reset",
+    "on": "On",
+    "policy_step": "Waiter PIN sign-in is on",
+    "roles_step": "Floor and manager roles configured",
+    "manager_step": "At least one manager Floor PIN enrolled",
+    "complete": "Complete",
+    "pending": "Pending",
+    "ready": "Ready to pair this tablet.",
+    "unavailable": "Pairing readiness is unavailable. Reload to try again.",
+    "full_account": "Sign in with your full account to manage tablet settings.",
+    "ask_owner": "Ask the owner or Accounts Manager to turn on waiter PIN sign-in.",
+    "no_roles": "Ask the owner or Accounts Manager to choose which floor roles can sign in with a PIN.",
+    "manager_role": "Ask the owner or Accounts Manager to allow the outlet manager role to sign in with a Floor PIN.",
+    "need_manager": "A manager Floor PIN is required. An active outlet manager must enroll their own Floor PIN under Staff PINs.",
+    "enroll": "Enroll my Floor PIN",
+    "enroll_first": "Enroll my Floor PIN first",
+    "your_pin": "Your Floor PIN is separate from your personal Approval PIN.",
+    "central_warning": "Sign in with Maximus remains available after pairing. Use a shared floor tablet.",
+
     "title": "Tablet sign-in",
     "description": "Choose how waiters sign in on paired tablets and when shared tablets lock.",
     "pin_login_label": "Waiters sign in with a PIN on paired tablets",

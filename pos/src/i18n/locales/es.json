@@ -1025,7 +1025,7 @@
     "security": "Seguridad y acceso",
     "personal_pin_note": "Tu PIN de aprobación es personal. Nunca lo compartas.",
     "manage_my_pin": "Gestionar mi PIN de aprobación",
-    "floor_devices": "Tabletas de sala y PIN de camareros",
+    "floor_devices": "Preparación para la vinculación y PIN de sala del personal",
     "waiter_pin_note": "Los camareros usan un PIN de sala (4 dígitos por defecto) para cambiar de usuario en las tabletas vinculadas. Las autorizaciones de caja requieren un PIN de aprobación distinto.",
     "end_of_day": "Cierre del día",
     "close_pos_title": "Cerrar sesión de POS",
@@ -1219,11 +1219,12 @@
     "profile_not_pairable": "Este nombre de punto de venta no se puede usar para una tableta de sala.",
     "submit": "Vincular tableta",
     "failed": "No se pudo vincular esta tableta. Comprueba que el acceso con PIN esté activado.",
-    "login_disabled": "El inicio de sesión en tableta está desactivado para este punto de venta. Activa primero Inicio de sesión en tableta en Ajustes."
+    "login_disabled": "El inicio de sesión en tableta está desactivado para este punto de venta."
   },
   "staff_pins": {
-    "admin_signin": "Los administradores del sistema usan el inicio de sesión completo.",
-    "admin_sso": "Los administradores del sistema inician sesión con {{name}}.",
+    "close_dialog": "Cerrar PIN del personal",
+    "admin_signin": "Los administradores usan el inicio de sesión completo.",
+    "admin_sso": "Los administradores inician sesión con {{name}}.",
     "policy_conflict": "Antes de emitir el PIN, unifica la longitud del PIN de sala en los puntos de venta que puede usar este empleado.",
     "title": "PIN del personal",
     "description": "Asigna un PIN de sala a un miembro del personal autorizado.",
@@ -1241,7 +1242,7 @@
     "no_staff": "No hay personal autorizado.",
     "load_failed": "No se pudo cargar el personal.",
     "issue_failed": "No se pudo asignar un PIN. Comprueba que esta persona pueda usar un PIN de sala.",
-    "login_disabled": "El inicio de sesión en tableta está desactivado para este punto de venta. Activa primero Inicio de sesión en tableta en Ajustes.",
+    "login_disabled": "El inicio de sesión en tableta está desactivado para este punto de venta.",
     "target_ineligible": "Este empleado no puede recibir un PIN de sala. Revisa su rol, sucursal y estado de cuenta."
   },
   "unsent_items": {
@@ -1749,6 +1750,29 @@
     "clean_failed": "No se pudo marcar la mesa como limpia."
   },
   "tablet_signin": {
+    "policy": "Política de acceso",
+    "policy_owner": "Propietario o responsable de contabilidad",
+    "manager": "Responsable del punto de venta",
+    "locks": "Bloqueo durante el turno",
+    "reset": "Restablecimiento de emergencia de dispositivos",
+    "on": "Activado",
+    "policy_step": "Acceso con PIN de camareros activado",
+    "roles_step": "Funciones del personal de sala y de los responsables configuradas",
+    "manager_step": "Al menos un responsable tiene un PIN de sala",
+    "complete": "Completado",
+    "pending": "Pendiente",
+    "ready": "Ya puedes vincular esta tableta.",
+    "unavailable": "No se puede comprobar si la tableta está lista para vincularse. Recarga la página para volver a intentarlo.",
+    "full_account": "Inicia sesión con tu cuenta completa para gestionar los ajustes de la tableta.",
+    "ask_owner": "Pide al propietario o al responsable de contabilidad que active el acceso con PIN de los camareros.",
+    "no_roles": "Pide al propietario o al responsable de contabilidad que elija qué funciones de sala permiten el acceso con PIN.",
+    "manager_role": "Pide al propietario o al responsable de contabilidad que permita el acceso con PIN de sala a los responsables del punto de venta.",
+    "need_manager": "Se requiere un PIN de sala de responsable. Un responsable activo del punto de venta debe crear su propio PIN de sala en «PIN del personal».",
+    "enroll": "Crear mi PIN de sala",
+    "enroll_first": "Crear primero mi PIN de sala",
+    "your_pin": "Tu PIN de sala es distinto de tu PIN personal de aprobación.",
+    "central_warning": "El inicio de sesión con Maximus seguirá disponible después de vincular el dispositivo. Usa una tableta de sala compartida.",
+
     "title": "Inicio de sesión en tableta",
     "description": "Elige cómo inician sesión los camareros en las tabletas vinculadas y cuándo se bloquean las tabletas compartidas.",
     "pin_login_label": "Los camareros inician sesión con un PIN en tabletas vinculadas",
