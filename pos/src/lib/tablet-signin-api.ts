@@ -15,9 +15,9 @@ export interface FloorConfigSnapshot {
 }
 
 export interface TabletSignInSettingsInput {
-  floor_pin_login: boolean;
-  floor_idle_signout_seconds: number;
-  floor_signout_after_send: boolean;
+  floor_pin_login?: boolean;
+  floor_idle_signout_seconds?: number;
+  floor_signout_after_send?: boolean;
 }
 
 export interface SaveTabletSignInResult {
@@ -113,12 +113,19 @@ export async function saveTabletSignInSettings(
   profileName: string,
   requested: TabletSignInSettingsInput,
 ): Promise<SaveTabletSignInResult> {
-  const idleSeconds = parseNonNegativeInt(requested.floor_idle_signout_seconds, 0);
-  const payload = {
-    custom_floor_pin_login: requested.floor_pin_login ? 1 : 0,
-    custom_floor_idle_signout_seconds: idleSeconds,
-    custom_floor_signout_after_send: requested.floor_signout_after_send ? 1 : 0,
-  };
+  const payload: Record<string, number> = {};
+  if (requested.floor_pin_login !== undefined) {
+    payload.custom_floor_pin_login = requested.floor_pin_login ? 1 : 0;
+  }
+  if (requested.floor_idle_signout_seconds !== undefined) {
+    payload.custom_floor_idle_signout_seconds = parseNonNegativeInt(requested.floor_idle_signout_seconds);
+  }
+  if (requested.floor_signout_after_send !== undefined) {
+    payload.custom_floor_signout_after_send = requested.floor_signout_after_send ? 1 : 0;
+  }
+  if (Object.keys(payload).length === 0) {
+    throw new Error('No tablet sign-in settings to save');
+  }
   const putResponse = await floorFetch(posProfileResourceUrl(profileName), {
     method: 'PUT',
     cache: 'no-store',
@@ -131,9 +138,11 @@ export async function saveTabletSignInSettings(
   }
   const actual = await readPosProfileFloorConfig(profileName);
   const matched =
-    actual.raw_floor_pin_login === requested.floor_pin_login &&
-    actual.floor_idle_signout_seconds === idleSeconds &&
-    actual.floor_signout_after_send === requested.floor_signout_after_send;
+    (requested.floor_pin_login === undefined || actual.raw_floor_pin_login === requested.floor_pin_login) &&
+    (requested.floor_idle_signout_seconds === undefined ||
+      actual.floor_idle_signout_seconds === payload.custom_floor_idle_signout_seconds) &&
+    (requested.floor_signout_after_send === undefined ||
+      actual.floor_signout_after_send === requested.floor_signout_after_send);
   return { matched, actual };
 }
 

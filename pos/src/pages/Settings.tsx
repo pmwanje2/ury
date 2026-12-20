@@ -30,6 +30,10 @@ function SecurityControls({ userName, posProfile }: { userName: string; posProfi
   }, [profileFloorPinLogin]);
 
   const canConfigureFloorLogin = canManagePins && posProfile?.can_configure_floor_login === true;
+  const canConfigureFloorLocks =
+    canManagePins &&
+    (posProfile?.can_configure_floor_locks === true ||
+      (posProfile?.can_configure_floor_locks === undefined && canConfigureFloorLogin));
   const canUnpairAllTablets =
     canManagePins &&
     posProfile?.can_unpair_all_tablets !== false &&
@@ -60,6 +64,7 @@ function SecurityControls({ userName, posProfile }: { userName: string; posProfi
           initialSignoutAfterSend={Boolean(posProfile?.floor_signout_after_send)}
           initialDeviceEpoch={Number(posProfile?.floor_device_epoch ?? 0)}
           canConfigureFloorLogin={canConfigureFloorLogin}
+          canConfigureFloorLocks={canConfigureFloorLocks}
           canUnpairAllTablets={canUnpairAllTablets}
           onFloorConfigApplied={(actual) => setEffectiveFloorPinLogin(actual.floor_pin_login)}
         />
