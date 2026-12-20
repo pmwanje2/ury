@@ -40,6 +40,17 @@ class TestCancelledKotReport(TestCase):
         self.assertEqual((str(params["start_date"]), str(params["end_date"])), (START, END))
         return [["Branch"], [[branch] for branch in params["branches"]]]
 
+    def test_ticket_owner_json_columns_match_kot_and_invoice_collation(self):
+        self.branches.return_value = [SimpleNamespace(name="West", company="Co")]
+        self.execute({"from_date": START, "to_date": END, "branch": "West"})
+        sql = " ".join(self.report.query.split())
+        for index, field in enumerate(("ticket", "invoice")):
+            with self.subTest(field=field):
+                self.assertIn(
+                    f"{field} VARCHAR(140) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$[{index}]'",
+                    sql,
+                )
+
     def test_standard_dates_without_branch(self):
         self.branches.return_value = [SimpleNamespace(name=b, company="Co") for b in ("East", "West")]
         _, rows = self.execute({"from_date": START, "to_date": END, "branches": ["Elsewhere"]})
