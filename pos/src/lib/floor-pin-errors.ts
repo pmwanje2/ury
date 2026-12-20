@@ -4,6 +4,8 @@ export type FloorPinSurface = 'pair_tablet' | 'staff_pins';
 
 // Stable manager-side refusal ids (ury/ury_pos/floor_pin.py) -> localized copy.
 const managerRefusalCopy = (surface: FloorPinSurface): Array<[string, string]> => [
+  ['URY_FLOOR_PAIR_NO_MANAGER_PIN', 'tablet_signin.need_manager'],
+  ['URY_FLOOR_ADMIN_REQUIRES_FULL_SIGNIN', 'tablet_signin.full_account'],
   ['URY_FLOOR_PIN_NOT_PERMITTED', 'errors.floor_pin_not_permitted'],
   ['URY_FLOOR_PIN_LOGIN_DISABLED', `${surface}.login_disabled`],
   ['URY_FLOOR_PIN_TARGET_INELIGIBLE', 'staff_pins.target_ineligible'],

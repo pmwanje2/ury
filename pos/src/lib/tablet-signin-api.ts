@@ -3,7 +3,7 @@ import { ownedSessionKey, parseFrappeError } from '@ury/core';
 import { usePOSStore } from '../store/pos-store';
 import { useRootStore } from '../store/root-store';
 import { syncProfilePairing } from '../store/profile-pairing';
-import type { PosProfileCombined } from './pos-profile-api';
+import { getPosProfileFull, type PosProfileCombined } from './pos-profile-api';
 
 export interface FloorConfigSnapshot {
   floor_pin_login: boolean;
@@ -167,28 +167,58 @@ export async function unpairAllFloorTablets(profileName: string): Promise<Unpair
   };
 }
 
-function mergeFloorPatch(
-  profile: PosProfileCombined | null | undefined,
-  profileName: string,
-  actual: FloorConfigSnapshot,
-): PosProfileCombined | null {
-  if (!profile || profile.name !== profileName) return null;
-  return {
-    ...profile,
+export function applyFloorConfigToStores(profileName: string, actual: FloorConfigSnapshot): void {
+  patchProfile(profileName, {
     floor_pin_login: actual.floor_pin_login,
     floor_idle_signout_seconds: actual.floor_idle_signout_seconds,
     floor_signout_after_send: actual.floor_signout_after_send ? 1 : 0,
     floor_device_epoch: actual.floor_device_epoch,
     ...(actual.modified ? { modified: actual.modified } : {}),
-  };
+  });
 }
 
-export function applyFloorConfigToStores(profileName: string, actual: FloorConfigSnapshot): void {
+const pending = new Map<string, symbol>();
+
+export async function refreshPosProfileReadiness(profileName: string): Promise<void> {
+  const request = Symbol();
+  const owner = useRootStore.getState?.().user?.name;
+  const sessionKey = ownedSessionKey('posProfile');
+  const current = () => pending.get(profileName) === request &&
+    useRootStore.getState?.().user?.name === owner && sessionKey === ownedSessionKey('posProfile');
+  pending.set(profileName, request);
+  // A mutation invalidates the previous answer, even if the follow-up read fails.
+  patchProfile(profileName, { floor_pairing_readiness: null });
+  try {
+    const full = await getPosProfileFull(profileName);
+    if (!current() || full?.name !== profileName) return;
+    patchProfile(profileName, {
+      floor_pairing_readiness: full.floor_pairing_readiness ?? null,
+      is_pin_session: full.is_pin_session === true,
+      can_write_pos_profile: full.can_write_pos_profile === true,
+      can_configure_floor_login: full.can_configure_floor_login === true,
+      can_configure_floor_locks: full.can_configure_floor_locks === true,
+      can_unpair_all_tablets: full.can_unpair_all_tablets === true,
+      floor_pin_login: full.floor_pin_login === true,
+    });
+  } catch (error) {
+    // A denied refresh removes admin access. A transport failure leaves readiness unavailable.
+    const status = (error as { httpStatus?: number } | null)?.httpStatus;
+    if (current() && (status === 401 || status === 403)) {
+      patchProfile(profileName, { can_write_pos_profile: false });
+    }
+  } finally {
+    if (pending.get(profileName) === request) pending.delete(profileName);
+  }
+}
+
+function patchProfile(profileName: string, patch: Partial<PosProfileCombined>): void {
+  const merge = (profile?: PosProfileCombined | null) =>
+    profile?.name === profileName ? { ...profile, ...patch } : null;
   let updatedProfile: PosProfileCombined | null = null;
 
   if (typeof usePOSStore?.getState === 'function' && typeof usePOSStore?.setState === 'function') {
     const posState = usePOSStore.getState();
-    const nextPos = mergeFloorPatch(posState?.posProfile, profileName, actual);
+    const nextPos = merge(posState?.posProfile);
     if (nextPos) {
       updatedProfile = nextPos;
       usePOSStore.setState({ posProfile: nextPos });
@@ -197,7 +227,7 @@ export function applyFloorConfigToStores(profileName: string, actual: FloorConfi
 
   if (typeof useRootStore?.getState === 'function' && typeof useRootStore?.setState === 'function') {
     const rootState = useRootStore.getState();
-    const nextRoot = mergeFloorPatch(rootState?.posProfile, profileName, actual);
+    const nextRoot = merge(rootState?.posProfile);
     if (nextRoot) {
       updatedProfile ??= nextRoot;
       useRootStore.setState({ posProfile: nextRoot });
@@ -209,7 +239,7 @@ export function applyFloorConfigToStores(profileName: string, actual: FloorConfi
     const raw = key && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
     if (key && raw) {
       const cached = JSON.parse(raw) as PosProfileCombined;
-      const nextCached = mergeFloorPatch(cached, profileName, actual);
+      const nextCached = merge(cached);
       if (nextCached) {
         sessionStorage.setItem(key, JSON.stringify(nextCached));
       }
