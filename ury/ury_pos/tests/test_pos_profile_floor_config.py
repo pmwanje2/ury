@@ -67,7 +67,7 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 		self.frappe.whitelist.side_effect = lambda *args, **kwargs: (lambda fn: fn)
 		self.frappe._ = lambda text, *args, **kwargs: text
 		self.frappe.PermissionError = Denied
-		self.frappe.session = SimpleNamespace(user="owner@example.test")
+		self.frappe.session = SimpleNamespace(user="owner@example.test", data={})
 		self.frappe.utils.flt.side_effect = lambda value=0, precision=None: (
 			round(float(value or 0), precision) if precision is not None else float(value or 0)
 		)
@@ -85,13 +85,15 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 
 		self.frappe.has_permission.side_effect = has_permission
 
-		fake_floor_pin = SimpleNamespace(
+		self.floor_pin = SimpleNamespace(
+			_is_pin_session=MagicMock(side_effect=lambda: self.frappe.session.data.get("floor_auth_method") == "pin"),
+			floor_pairing_readiness=MagicMock(return_value={"ready": False, "staff_pin_count": 4}),
 			floor_pin_available=lambda prof: not prof.get("disabled") and bool(prof.get("custom_floor_pin_login")),
 		)
 		modules = {
 			"frappe": self.frappe,
 			"frappe.utils": self.frappe.utils,
-			"ury.ury_pos.floor_pin": fake_floor_pin,
+			"ury.ury_pos.floor_pin": self.floor_pin,
 		}
 		self.enterContext(patch.dict(sys.modules, modules))
 		self.api = importlib.import_module("ury.ury_pos.api")
@@ -131,6 +133,38 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 		self.enterContext(patch.object(self.api, "getBranch", return_value="Example Grill"))
 		self.enterContext(patch.object(self.api, "_profile_business_date_meta", return_value={}))
 		self.enterContext(patch.object(self.api, "get_default_customer_config", return_value={}))
+
+	def test_profile_writers_get_readiness_and_current_session_method(self):
+		self.current_roles = ["URY Manager"]
+		for method in (None, "floor_sso", "pin"):
+			with self.subTest(method=method):
+				self.frappe.session.data = {"floor_auth_method": method}
+				self.floor_pin.floor_pairing_readiness.reset_mock()
+				result = self.api.getPosProfileFull(self.profile.name)
+				self.assertIs(result.get("is_pin_session"), method == "pin")
+				self.assertEqual(result.get("floor_pairing_readiness"), {"ready": False, "staff_pin_count": 4})
+				self.floor_pin.floor_pairing_readiness.assert_called_once_with(self.profile, user=self.frappe.session.user)
+
+	def test_nonwriters_skip_readiness_and_session_metadata(self):
+		self.frappe.session.data = {"floor_auth_method": "pin"}
+		for role in ("URY Captain", "URY Cashier", "URY Manager"):
+			with self.subTest(role=role):
+				self.current_roles = [role]
+				self.doc_write_allowed = False if role == "URY Manager" else None
+				result = self.api.getPosProfileFull(self.profile.name)
+				self.assertIsNone(result.get("floor_pairing_readiness"))
+				self.assertNotIn("is_pin_session", result)
+				self.floor_pin.floor_pairing_readiness.assert_not_called()
+				self.floor_pin._is_pin_session.assert_not_called()
+				self.frappe.get_all.assert_not_called()
+
+	def test_readiness_failure_keeps_profile_and_pin_session_guard(self):
+		self.frappe.session.data = {"floor_auth_method": "pin"}
+		self.floor_pin.floor_pairing_readiness.side_effect = RuntimeError("unavailable")
+		result = self.api.getPosProfileFull(self.profile.name)
+		self.assertEqual(result["name"], self.profile.name)
+		self.assertIs(result.get("is_pin_session"), True)
+		self.assertIsNone(result.get("floor_pairing_readiness"))
 
 	def test_can_configure_floor_login_locks_and_unpair_by_role(self):
 		matrix = [
