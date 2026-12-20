@@ -1615,6 +1615,17 @@ def getPosProfileFull(pos_profile):
         floor_pin_login = floor_pin_available(profile)
 
     can_write_pos_profile = _can_write_pos_profile(profile)
+    floor_admin = {}
+    if can_write_pos_profile:
+        try:
+            from ury.ury_pos.floor_pin import _is_pin_session, floor_pairing_readiness
+
+            floor_admin["is_pin_session"] = _is_pin_session()
+            floor_admin["floor_pairing_readiness"] = floor_pairing_readiness(profile, user=current_user)
+        except Exception:
+            # Keep the profile usable but never advertise admin access on a failed lookup.
+            floor_admin.setdefault("is_pin_session", True)
+            floor_admin["floor_pairing_readiness"] = None
     can_configure_floor_login = _can_configure_floor_login(
         profile, can_write_profile=can_write_pos_profile
     )
@@ -1634,6 +1645,7 @@ def getPosProfileFull(pos_profile):
         "can_configure_floor_login": can_configure_floor_login,
         "can_configure_floor_locks": can_configure_floor_locks,
         "can_write_pos_profile": can_write_pos_profile,
+        **floor_admin,
         "can_unpair_all_tablets": can_unpair_all_tablets,
         **profile_fields(resolve_thermal_print_config(pos_profile=profile)),
         **covers_config(profile),

@@ -2,6 +2,7 @@
 
 Refusal ids (closed, append-only):
 - URY_FLOOR_PIN_CENTRAL: the site requires MAX\\MUS sign-in.
+- URY_FLOOR_ADMIN_REQUIRES_FULL_SIGNIN (PermissionError): PIN sessions cannot administer floor access.
 - URY_FLOOR_PIN_NOT_PERMITTED (PermissionError): caller lacks POS Profile write permission.
 - URY_FLOOR_TABLET_LABEL_INVALID (ValidationError): tablet label is blank, too long or has
   a reserved character.
@@ -93,6 +94,20 @@ def _refuse(code, message, exc):
 	frappe.throw(f"{code}: {frappe._(message)}", exc)
 
 
+def _is_pin_session() -> bool:
+	data = getattr(frappe.session, "data", None) or {}
+	return data.get("floor_auth_method") == "pin"
+
+
+def _require_non_pin_session():
+	if _is_pin_session():
+		_refuse(
+			"URY_FLOOR_ADMIN_REQUIRES_FULL_SIGNIN",
+			"Sign in with your full account to manage floor PINs or pair a tablet.",
+			frappe.PermissionError,
+		)
+
+
 def _not_permitted(message):
 	_refuse("URY_FLOOR_PIN_NOT_PERMITTED", message, frappe.PermissionError)
 
@@ -144,29 +159,85 @@ def _eligible(user, profile):
 
 
 def _can_unpair_with_pin(user, profile):
+	return _eligible(user, profile) and _is_profile_manager(user, profile)
+
+
+def _is_profile_manager(user, profile):
 	return (
-		_eligible(user, profile)
-		and "URY Manager" in frappe.get_roles(user)
+		"URY Manager" in frappe.get_roles(user)
 		and bool(frappe.has_permission("POS Profile", "write", profile, user=user))
 	)
 
 
-def _has_manager_pin_holder(profile):
-	pin_roles = {r.role for r in profile.get("custom_floor_pin_roles", [])}
-	if "URY Manager" not in pin_roles:
-		return False
-	holders = frappe.get_all(
+def _pin_roles(profile):
+	return {row.role for row in profile.get("custom_floor_pin_roles") or [] if row.role}
+
+
+def _profile_pairable(profile):
+	return not any(c in profile.name for c in RESERVED_CHARACTERS)
+
+
+def _active_pin_holders():
+	return frappe.get_all(
 		"User",
 		filters={"enabled": 1, "custom_floor_pin_hash": ["is", "set"]},
 		pluck="name",
 		limit_page_length=0,
 	)
-	return any(_can_unpair_with_pin(user, profile) for user in holders)
+
+
+def _has_manager_pin_holder(profile):
+	return "URY Manager" in _pin_roles(profile) and any(
+		_can_unpair_with_pin(user, profile) for user in _active_pin_holders()
+	)
+
+
+def floor_pairing_readiness(profile, *, user=None) -> dict:
+	"""Summarize outlet readiness for a profile writer without exposing the roster."""
+	user = user or frappe.session.user
+	enabled = _enabled(profile)
+	pairable = _profile_pairable(profile)
+	roles = _pin_roles(profile)
+	manager_role_eligible = "URY Manager" in roles
+	reasons = []
+	if not enabled:
+		reasons.append("POLICY_DISABLED")
+	if not pairable:
+		reasons.append("PROFILE_NOT_PAIRABLE")
+	if not roles:
+		reasons.append("NO_FLOOR_ROLES")
+	elif not manager_role_eligible:
+		reasons.append("MANAGER_ROLE_NOT_ELIGIBLE")
+
+	manager_count = staff_count = 0
+	if roles:
+		for holder in _active_pin_holders():
+			if "URY Manager" in frappe.get_roles(holder):
+				if _can_unpair_with_pin(holder, profile):
+					manager_count += 1
+			elif _eligible(holder, profile):
+				staff_count += 1
+	if not reasons and not manager_count:
+		reasons.append("NO_MANAGER_PIN")
+
+	return {
+		"ready": not reasons,
+		"policy_enabled": enabled,
+		"profile_pairable": pairable,
+		"floor_roles_configured": bool(roles),
+		"manager_role_eligible": manager_role_eligible,
+		"manager_pin_count": manager_count,
+		"staff_pin_count": staff_count,
+		"caller_is_manager": "URY Manager" in frappe.get_roles(user),
+		"caller_can_enroll_self": bool(enabled and not _is_pin_session() and _can_unpair_with_pin(user, profile)),
+		"caller_has_floor_pin": bool(frappe.db.get_value("User", user, "custom_floor_pin_hash")),
+		"blocking_reasons": reasons,
+	}
 
 
 def _can_hold_pin(user, profile):
 	roles = set(frappe.get_roles(user))
-	pin_roles = {r.role for r in profile.get("custom_floor_pin_roles", [])}
+	pin_roles = _pin_roles(profile)
 	privileged_roles = roles & ({"URY Manager"} | {r.role for r in profile.get("custom_floor_stay_signed_in_roles", [])})
 	return (
 		user not in ("Administrator", "Guest")
@@ -494,6 +565,7 @@ def get_floor_pad():
 
 @frappe.whitelist(methods=["POST"])
 def pair_device(pos_profile, label):
+	_require_non_pin_session()
 	profile = frappe.get_doc("POS Profile", pos_profile)
 	if not frappe.has_permission("POS Profile", "write", profile):
 		_not_permitted("This tablet cannot be paired.")
@@ -502,7 +574,7 @@ def pair_device(pos_profile, label):
 	label = (label or "").strip()
 	if not label or len(label) > MAX_LABEL_LENGTH or any(c in label for c in RESERVED_CHARACTERS):
 		_refuse("URY_FLOOR_TABLET_LABEL_INVALID", "Enter a tablet label of up to 80 characters.", frappe.ValidationError)
-	if any(c in profile.name for c in RESERVED_CHARACTERS):
+	if not _profile_pairable(profile):
 		_refuse("URY_FLOOR_PROFILE_NOT_PAIRABLE", "This POS Profile name cannot be used for a floor tablet.", frappe.ValidationError)
 	if not _has_manager_pin_holder(profile):
 		_refuse("URY_FLOOR_PAIR_NO_MANAGER_PIN", NO_MANAGER_PIN_MESSAGE, frappe.ValidationError)
@@ -595,6 +667,7 @@ def _require_eligible(user, profile):
 
 @frappe.whitelist(methods=["POST"])
 def revoke_pin(user, pos_profile):
+	_require_non_pin_session()
 	profile = _managed_profile(pos_profile, require_enabled=not _central_login_enabled())
 	# A disabled or promoted waiter may still hold a previously issued PIN.
 	if not _in_outlet_scope(user, profile):
@@ -606,6 +679,7 @@ def revoke_pin(user, pos_profile):
 
 @frappe.whitelist(methods=["POST"])
 def issue_pin(user, pos_profile):
+	_require_non_pin_session()
 	profile = _managed_profile(pos_profile)
 	_require_eligible(user, profile)
 	eligible = [profile]
@@ -648,16 +722,26 @@ def issue_pin(user, pos_profile):
 
 @frappe.whitelist(methods=["GET"])
 def pin_staff(pos_profile):
+	_require_non_pin_session()
 	profile = _managed_profile(pos_profile)
 	roster = []
 	candidates = frappe.get_all("User", or_filters={"enabled": 1, "custom_floor_pin_hash": ["is", "set"]}, pluck="name")
 	for user in candidates:
 		if not _in_outlet_scope(user, profile):
 			continue
-		can_issue = _can_hold_pin(user, profile) and _issuer_allowed(user, profile)
+		can_hold = _can_hold_pin(user, profile)
+		can_issue = can_hold and _issuer_allowed(user, profile)
 		has_pin = bool(frappe.db.get_value("User", user, "custom_floor_pin_hash"))
 		if can_issue or has_pin:
-			roster.append({"user": user, "full_name": get_fullname(user), "has_pin": has_pin, "can_issue": can_issue})
+			roster.append({
+				"user": user, "full_name": get_fullname(user), "has_pin": has_pin, "can_issue": can_issue,
+				"is_self": user == frappe.session.user,
+				"is_manager": can_hold and _is_profile_manager(user, profile),
+			})
+	roster.sort(key=lambda row: (
+		not row["is_self"], not row["is_manager"],
+		(row["full_name"] or row["user"]).casefold(), row["user"].casefold(),
+	))
 	return roster
 
 
