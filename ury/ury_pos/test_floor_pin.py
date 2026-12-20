@@ -232,6 +232,149 @@ class TestFloorPin(FloorPinTestCase):
 
 	# Pairing
 
+	def _floor_users(self, managers, holders):
+		self.profile.custom_floor_pin_roles = [Doc(role="URY Captain"), Doc(role="URY Manager")]
+		self.frappe.get_roles.side_effect = lambda user=None: (
+			["URY Manager"] if (user or self.frappe.session.user) in managers else ["URY Captain"]
+		)
+		self.frappe.has_permission.side_effect = lambda *args, user=None: (user or self.frappe.session.user) in managers
+		self.frappe.get_all.side_effect = lambda dt, **kw: list(holders) if dt == "User" else [self.profile]
+		self.frappe.db.get_value.side_effect = lambda dt, user, field: (
+			1 if field == "enabled" else "digest" if user in holders else None
+		)
+
+	def test_readiness_lists_configuration_blockers_in_order(self):
+		api = self.api()
+		manager = self.frappe.session.user
+		self._floor_users([manager], [manager])
+		for field in ("custom_floor_pin_login", "disabled"):
+			with self.subTest(field=field), patch.dict(self.profile, {field: int(field == "disabled")}):
+				state = api.floor_pairing_readiness(self.profile)
+				self.assertIs(state["policy_enabled"], False)
+				self.assertIs(state["caller_can_enroll_self"], False)
+				self.assertIs(state["ready"], False)
+				self.assertEqual(state["blocking_reasons"], ["POLICY_DISABLED"])
+		for reserved in ("|", "\r", "\n"):
+			with self.subTest(reserved=reserved):
+				self.profile.name = f"Floor{reserved}POS"
+				state = api.floor_pairing_readiness(self.profile)
+				self.assertIs(state["profile_pairable"], False)
+				self.assertIs(state["ready"], False)
+				self.assertEqual(state["blocking_reasons"], ["PROFILE_NOT_PAIRABLE"])
+				self.refused("URY_FLOOR_PROFILE_NOT_PAIRABLE", Invalid, lambda: api.pair_device(self.profile.name, "A"))
+		self.profile.update(disabled=1, custom_floor_pin_roles=[])
+		state = api.floor_pairing_readiness(self.profile)
+		self.assertIs(state["floor_roles_configured"], False)
+		self.assertIs(state["manager_role_eligible"], False)
+		self.assertEqual(state["blocking_reasons"], ["POLICY_DISABLED", "PROFILE_NOT_PAIRABLE", "NO_FLOOR_ROLES"])
+
+	def test_readiness_distinguishes_empty_roles_from_missing_manager_role(self):
+		manager = self.frappe.session.user
+		self._floor_users([manager], [])
+		for roles, reason in (([], "NO_FLOOR_ROLES"), ([Doc(role="URY Captain")], "MANAGER_ROLE_NOT_ELIGIBLE")):
+			with self.subTest(reason=reason):
+				self.profile.custom_floor_pin_roles = roles
+				state = self.api().floor_pairing_readiness(self.profile, user=manager)
+				self.assertEqual(state["blocking_reasons"], [reason])
+				self.assertIs(state["ready"], False)
+				self.assertIs(state["floor_roles_configured"], bool(roles))
+				self.assertIs(state["manager_role_eligible"], False)
+				self.assertIs(state["caller_is_manager"], True)
+				self.assertIs(state["caller_can_enroll_self"], False)
+
+	def test_tankhill_readiness_before_and_after_first_manager_pin(self):
+		api = self.api()
+		manager = self.frappe.session.user
+		holders = [f"waiter{i}@example.test" for i in range(4)]
+		self._floor_users([manager], holders)
+		expected = {
+			"ready": False, "policy_enabled": True, "profile_pairable": True,
+			"floor_roles_configured": True, "manager_role_eligible": True,
+			"manager_pin_count": 0, "staff_pin_count": 4,
+			"caller_is_manager": True, "caller_can_enroll_self": True,
+			"caller_has_floor_pin": False, "blocking_reasons": ["NO_MANAGER_PIN"],
+		}
+		self.assertEqual(api.floor_pairing_readiness(self.profile, user=manager), expected)
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device(self.profile.name, "A"))
+		waiter = api.floor_pairing_readiness(self.profile, user=holders[0])
+		self.assertIs(waiter["caller_is_manager"], False)
+		self.assertIs(waiter["caller_can_enroll_self"], False)
+		self.assertIs(waiter["caller_has_floor_pin"], True)
+		holders.append(manager)
+		expected.update(ready=True, manager_pin_count=1, caller_has_floor_pin=True, blocking_reasons=[])
+		self.assertEqual(api.floor_pairing_readiness(self.profile), expected)
+		api.pair_device(self.profile.name, "A")
+		self.frappe.local.cookie_manager.set_cookie.assert_called_once()
+		self.frappe.session.data = Doc(floor_auth_method="pin")
+		self.assertIs(api.floor_pairing_readiness(self.profile)["caller_can_enroll_self"], False)
+
+	def test_readiness_excludes_holders_who_cannot_unpair(self):
+		api = self.api()
+		managers = ["off-branch", "wrong-profile", "disabled", "system", "no-write"]
+		self._floor_users(managers, managers)
+		self.profile.applicable_for_users = [Doc(user=u) for u in managers if u != "wrong-profile"]
+		self.frappe.db.exists.side_effect = lambda dt, filters: filters["user"] != "off-branch"
+		self.frappe.db.get_value.side_effect = lambda dt, u, field: int(u != "disabled") if field == "enabled" else "digest"
+		self.frappe.has_permission.side_effect = lambda *args, user=None: user != "no-write"
+		self.frappe.get_roles.side_effect = lambda u: ["URY Manager", "System Manager"] if u == "system" else ["URY Manager"]
+		state = api.floor_pairing_readiness(self.profile, user="off-branch")
+		self.assertEqual(state["blocking_reasons"], ["NO_MANAGER_PIN"])
+		self.assertEqual(state["manager_pin_count"], 0)
+		self.assertIs(state["caller_can_enroll_self"], False)
+		self.refused("URY_FLOOR_PAIR_NO_MANAGER_PIN", Invalid, lambda: api.pair_device(self.profile.name, "A"))
+
+	def test_pin_session_refuses_admin_before_profile_lookup_or_side_effects(self):
+		api = self.api()
+		manager = self.frappe.session.user
+		self._floor_users([manager], [manager, self.user])
+		self.frappe.session.data = Doc(floor_auth_method="pin")
+		for action, args in (
+			(api.pair_device, (self.profile.name, "Tablet A")),
+			(api.issue_pin, (self.user, self.profile.name)),
+			(api.revoke_pin, (self.user, self.profile.name)),
+			(api.pin_staff, (self.profile.name,)),
+		):
+			with self.subTest(action=action.__name__):
+				self.refused("URY_FLOOR_ADMIN_REQUIRES_FULL_SIGNIN", Denied, lambda: action(*args))
+		self.frappe.get_doc.assert_not_called()
+		self.frappe.get_all.assert_not_called()
+		self.frappe.db.set_value.assert_not_called()
+		self.frappe.local.cookie_manager.set_cookie.assert_not_called()
+		self.audit.assert_not_called()
+
+	def test_full_signin_and_floor_sso_allow_floor_admin(self):
+		api = self.api()
+		manager = self.frappe.session.user
+		self._floor_users([manager], [manager, self.user])
+		for data in (Doc(), Doc(floor_auth_method="floor_sso")):
+			with self.subTest(data=data):
+				self.frappe.session.data = data
+				self.assertIs(api._is_pin_session(), False)
+				api.pair_device(self.profile.name, "Tablet A")
+				self.assertTrue(api.pin_staff(self.profile.name))
+				self.assertIn("pin", api.issue_pin(self.user, self.profile.name))
+				self.assertTrue(api.revoke_pin(self.user, self.profile.name)["revoked"])
+
+	def test_guest_manager_pin_unpair_is_exempt_from_admin_guard(self):
+		api = self.manager_unpair_fixture()
+		self.frappe.session.data = Doc(floor_auth_method="pin")
+		api.unpair_device(expected_user="Guest", pin="0527")
+		self.frappe.local.cookie_manager.set_cookie.assert_called_once()
+		self.frappe.local.login_manager.login_as.assert_not_called()
+
+	def test_pin_staff_sorts_self_then_managers_then_staff_with_stable_ties(self):
+		manager = self.frappe.session.user
+		names = {"bob": None, "peer": "Zora", "z": "Alex", "a": "alex", manager: "Zuri", "other": "mira"}
+		self._floor_users([manager, "peer", "other"], names)
+		self.frappe.utils.get_fullname.side_effect = names.get
+		rows = self.api().pin_staff(self.profile.name)
+		self.assertEqual([row["user"] for row in rows], [manager, "other", "peer", "a", "z", "bob"])
+		for row in rows:
+			self.assertIs(row["is_self"], row["user"] == manager)
+			self.assertIs(row["is_manager"], row["user"] in (manager, "peer", "other"))
+		self.assertIs(rows[0]["can_issue"], True)
+		self.assertIs(rows[1]["can_issue"], False)
+
 	def test_pair_device_requires_pos_profile_write(self):
 		api = self.api()
 		self.frappe.has_permission.side_effect = lambda *args, **kw: False
@@ -399,6 +542,12 @@ class TestFloorPin(FloorPinTestCase):
 				self.frappe.get_system_settings.return_value = central
 				result = api.getPosProfileFull(self.profile.name)
 				self.assertIs(result.get("floor_pin_login"), expected)
+
+		for method in (None, "pin", "floor_sso"):
+			with self.subTest(method=method):
+				self.frappe.session.data = Doc(floor_auth_method=method)
+				result = api.getPosProfileFull(self.profile.name)
+				self.assertIs(result.get("is_pin_session"), method == "pin")
 
 	def test_get_floor_pad_is_paired_and_till_open_with_no_providers(self):
 		self.frappe.get_all.return_value = []
@@ -862,15 +1011,18 @@ class TestFloorPin(FloorPinTestCase):
 		result = self.api().pin_staff(self.profile.name)
 
 		self.assertEqual(result, [
-			{"user": "waiter@example.test", "full_name": "Amina Waiter", "has_pin": True, "can_issue": True},
-			{"user": "second-waiter@example.test", "full_name": "Brian Waiter", "has_pin": False, "can_issue": True},
+			{"user": "waiter@example.test", "full_name": "Amina Waiter", "has_pin": True, "can_issue": True,
+			 "is_self": False, "is_manager": False},
+			{"user": "second-waiter@example.test", "full_name": "Brian Waiter", "has_pin": False, "can_issue": True,
+			 "is_self": False, "is_manager": False},
 		])
 
 	def test_pin_staff_includes_disabled_branch_member_only_with_a_stored_pin(self):
 		self.frappe.get_all.side_effect = lambda dt, filters=None, **kw: [] if (filters or {}).get("enabled") else [self.user]
 		self.frappe.db.get_value.side_effect = lambda dt, user, field: 0 if field == "enabled" else "digest"
 		self.assertEqual(self.api().pin_staff(self.profile.name), [
-			{"user": self.user, "full_name": "Waiter", "can_issue": False, "has_pin": True},
+			{"user": self.user, "full_name": "Waiter", "can_issue": False, "has_pin": True,
+			 "is_self": False, "is_manager": False},
 		])
 
 	def test_pin_staff_has_pin_flag_never_returns_hash(self):
