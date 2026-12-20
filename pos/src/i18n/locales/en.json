@@ -1985,16 +1985,19 @@
     "idle_5m": "5 min",
     "idle_custom_seconds": "{{seconds}} s (custom)",
     "signout_after_send_label": "Sign out after sending an order",
-    "owner_only": "Only the owner can change this. Ask them, or ask MAX\\MUS chat.",
+    "owner_only": "Only an owner or Accounts Manager can change waiter PIN sign-in.",
     "saved": "Saved",
     "saving": "Saving...",
     "save_failed": "Could not save tablet sign-in settings. Try again.",
     "unpair_all": "Unpair all tablets",
     "unpair_all_hint": "Signs out every paired tablet for this outlet so it must be paired again. Waiter PIN sign-in stays on.",
+    "unpair_all_hint_off": "Signs out every paired tablet for this outlet so it must be paired again. Waiter PIN sign-in stays off.",
     "unpair_all_confirm_title": "Unpair all tablets?",
     "unpair_all_confirm_description": "Every paired floor tablet for this outlet will be unpaired and will need to be paired again. Waiter PIN sign-in stays on.",
+    "unpair_all_confirm_description_off": "Every paired floor tablet for this outlet will be unpaired and will need to be paired again. Waiter PIN sign-in stays off.",
     "unpair_all_confirm_action": "Unpair all tablets",
     "unpair_all_done": "All paired tablets have been unpaired. Waiter PIN sign-in stays on.",
+    "unpair_all_done_off": "All paired tablets have been unpaired. Waiter PIN sign-in stays off.",
     "unpair_all_failed": "Could not unpair all tablets. Try again."
   }
 }

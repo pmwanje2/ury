@@ -1760,16 +1760,19 @@
     "idle_5m": "5 min",
     "idle_custom_seconds": "{{seconds}} s (personalizado)",
     "signout_after_send_label": "Cerrar sesión después de enviar un pedido",
-    "owner_only": "Solo el propietario puede cambiar esto. Pídeselo o pregunta en el chat de MAX\\MUS.",
+    "owner_only": "Solo el propietario o el responsable de contabilidad pueden cambiar el acceso con PIN de los camareros.",
     "saved": "Guardado",
     "saving": "Guardando...",
     "save_failed": "No se pudieron guardar los ajustes de inicio de sesión en tableta. Inténtalo de nuevo.",
     "unpair_all": "Desvincular todas las tabletas",
     "unpair_all_hint": "Cierra sesión en todas las tabletas vinculadas a este punto de venta para volver a vincularlas. El acceso con PIN para camareros sigue activado.",
+    "unpair_all_hint_off": "Cierra sesión en todas las tabletas vinculadas a este punto de venta para volver a vincularlas. El acceso con PIN para camareros sigue desactivado.",
     "unpair_all_confirm_title": "¿Desvincular todas las tabletas?",
     "unpair_all_confirm_description": "Todas las tabletas de sala vinculadas a este punto de venta se desvincularán y tendrán que vincularse de nuevo. El acceso con PIN para camareros sigue activado.",
+    "unpair_all_confirm_description_off": "Todas las tabletas de sala vinculadas a este punto de venta se desvincularán y tendrán que vincularse de nuevo. El acceso con PIN para camareros sigue desactivado.",
     "unpair_all_confirm_action": "Desvincular todas las tabletas",
     "unpair_all_done": "Se han desvinculado todas las tabletas. El acceso con PIN para camareros sigue activado.",
+    "unpair_all_done_off": "Se han desvinculado todas las tabletas. El acceso con PIN para camareros sigue desactivado.",
     "unpair_all_failed": "No se pudieron desvincular todas las tabletas. Inténtalo de nuevo."
   }
 }

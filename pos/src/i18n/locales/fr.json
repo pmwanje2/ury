@@ -1791,16 +1791,19 @@
     "idle_5m": "5 min",
     "idle_custom_seconds": "{{seconds}} s (personnalisé)",
     "signout_after_send_label": "Déconnecter après l’envoi d’une commande",
-    "owner_only": "Seul le propriétaire peut modifier ce réglage. Demandez-lui, ou demandez au chat MAX\\MUS.",
+    "owner_only": "Seuls le propriétaire ou le responsable comptable peuvent modifier la connexion des serveurs par code PIN.",
     "saved": "Enregistré",
     "saving": "Enregistrement...",
     "save_failed": "Impossible d’enregistrer les réglages de connexion sur tablette. Réessayez.",
     "unpair_all": "Dissocier toutes les tablettes",
     "unpair_all_hint": "Déconnecte toutes les tablettes associées à ce point de vente afin qu’elles soient de nouveau associées. La connexion par code PIN des serveurs reste activée.",
+    "unpair_all_hint_off": "Déconnecte toutes les tablettes associées à ce point de vente afin qu’elles soient de nouveau associées. La connexion par code PIN des serveurs reste désactivée.",
     "unpair_all_confirm_title": "Dissocier toutes les tablettes ?",
     "unpair_all_confirm_description": "Toutes les tablettes de salle associées à ce point de vente seront dissociées et devront être associées à nouveau. La connexion par code PIN des serveurs reste activée.",
+    "unpair_all_confirm_description_off": "Toutes les tablettes de salle associées à ce point de vente seront dissociées et devront être associées à nouveau. La connexion par code PIN des serveurs reste désactivée.",
     "unpair_all_confirm_action": "Dissocier toutes les tablettes",
     "unpair_all_done": "Toutes les tablettes associées ont été dissociées. La connexion par code PIN des serveurs reste activée.",
+    "unpair_all_done_off": "Toutes les tablettes associées ont été dissociées. La connexion par code PIN des serveurs reste désactivée.",
     "unpair_all_failed": "Impossible de dissocier toutes les tablettes. Réessayez."
   }
 }

@@ -3,6 +3,7 @@
 Verifies that getPosProfileFull returns:
 - `can_configure_floor_login` gated by native permlevel-1 write access on `custom_floor_pin_login`
   (True for Accounts Manager / URY Admin / System Manager; False for URY Manager / URY Captain / URY Cashier),
+- `can_configure_floor_locks` requires document write and write access to both lock fields,
 - `can_write_pos_profile` and `can_unpair_all_tablets` gated by permlevel-0 write permission on POS Profile
   (so URY Manager can still bump `custom_floor_device_epoch` while unable to toggle `custom_floor_pin_login`),
 - current native floor field values (`floor_pin_login`, `floor_idle_signout_seconds`,
@@ -131,7 +132,7 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 		self.enterContext(patch.object(self.api, "_profile_business_date_meta", return_value={}))
 		self.enterContext(patch.object(self.api, "get_default_customer_config", return_value={}))
 
-	def test_can_configure_floor_login_and_unpair_by_role(self):
+	def test_can_configure_floor_login_locks_and_unpair_by_role(self):
 		matrix = [
 			(["Accounts Manager"], True, True, True),
 			(["URY Admin"], True, True, True),
@@ -148,7 +149,10 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 				self.assertIs(result.get("can_configure_floor_login"), can_configure)
 				self.assertIs(result.get("can_write_pos_profile"), can_write)
 				self.assertIs(result.get("can_unpair_all_tablets"), can_unpair)
+				self.assertIs(result.get("can_configure_floor_locks"), can_write)
 				if can_write:
+					self.assertIn(("custom_floor_idle_signout_seconds", "write"), self.profile.permlevel_calls)
+					self.assertIn(("custom_floor_signout_after_send", "write"), self.profile.permlevel_calls)
 					self.assertIn(("custom_floor_pin_login", "write"), self.profile.permlevel_calls)
 
 	def test_doc_level_write_denial_fails_closed_even_with_permlevel_role(self):
@@ -157,6 +161,7 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 		result = self.api.getPosProfileFull(self.profile.name)
 		self.assertIs(result.get("can_write_pos_profile"), False)
 		self.assertIs(result.get("can_configure_floor_login"), False)
+		self.assertIs(result.get("can_configure_floor_locks"), False)
 		self.assertIs(result.get("can_unpair_all_tablets"), False)
 
 	def test_profile_without_permlevel_method_fails_closed_without_raising(self):
@@ -165,8 +170,22 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 		self.current_roles = ["Accounts Manager"]
 		result = self.api.getPosProfileFull(bare_profile.name)
 		self.assertIs(result.get("can_configure_floor_login"), False)
+		self.assertIs(result.get("can_configure_floor_locks"), False)
 		self.assertIs(result.get("can_write_pos_profile"), True)
 		self.assertIs(result.get("can_unpair_all_tablets"), True)
+
+	def test_locks_require_write_access_to_both_fields(self):
+		self.current_roles = ["URY Manager"]
+		for field in ("custom_floor_idle_signout_seconds", "custom_floor_signout_after_send"):
+			with self.subTest(field=field), patch.dict(_FIELD_PERMLEVELS, {field: 1}):
+				result = self.api.getPosProfileFull(self.profile.name)
+				self.assertIs(result.get("can_write_pos_profile"), True)
+				self.assertIs(result.get("can_configure_floor_locks"), False)
+
+	def test_lock_permission_exception_fails_closed(self):
+		with patch.object(_PermAwareProfile, "has_permlevel_access_to", side_effect=RuntimeError):
+			result = self.api.getPosProfileFull(self.profile.name)
+		self.assertIs(result.get("can_configure_floor_locks"), False)
 
 	def test_returns_native_floor_configuration_field_values(self):
 		cases = [

@@ -192,6 +192,7 @@ export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   floor_signout_after_send?: boolean | number;
   floor_device_epoch?: number;
   can_configure_floor_login?: boolean;
+  can_configure_floor_locks?: boolean;
   can_write_pos_profile?: boolean;
   can_unpair_all_tablets?: boolean;
   /** Roles exempt from floor-tablet sign-out (POS Profile.custom_floor_stay_signed_in_roles). */
@@ -271,6 +272,7 @@ export interface PosProfileCombined extends PosProfileFull {
   floor_signout_after_send?: number;
   floor_device_epoch?: number;
   can_configure_floor_login?: boolean;
+  can_configure_floor_locks?: boolean;
   can_write_pos_profile?: boolean;
   can_unpair_all_tablets?: boolean;
   room_lookup_method?: string;
@@ -414,6 +416,7 @@ function combinePosProfiles(
     ),
     floor_device_epoch: Number(fullProfile.floor_device_epoch ?? 0),
     can_configure_floor_login: fullProfile.can_configure_floor_login === true,
+    can_configure_floor_locks: fullProfile.can_configure_floor_locks === true,
     can_write_pos_profile: fullProfile.can_write_pos_profile === true,
     can_unpair_all_tablets: fullProfile.can_unpair_all_tablets === true,
     package_allowance_mode: limitedProfile.package_allowance_mode,

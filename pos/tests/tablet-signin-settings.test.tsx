@@ -11,6 +11,7 @@ import es from '../src/i18n/locales/es.json';
 import ar from '../src/i18n/locales/ar.json';
 import { usePOSStore } from '../src/store/pos-store';
 import { useRootStore } from '../src/store/root-store';
+import { saveTabletSignInSettings } from '../src/lib/tablet-signin-api';
 import type { PosProfileCombined } from '../src/lib/pos-profile-api';
 
 const { callGet, callPost, pinStatus } = vi.hoisted(() => ({
@@ -36,6 +37,7 @@ vi.mock('../src/offline/use-outbox', () => ({
   useOutbox: () => ({ offline: false, replaying: false, rows: [] }),
 }));
 
+const OWNER_NOTICE = 'Only an owner or Accounts Manager can change waiter PIN sign-in.';
 const PROFILE_NAME = 'Example Grill Room POS';
 const PROFILE_URL = `/api/resource/POS%20Profile/${encodeURIComponent(PROFILE_NAME)}`;
 
@@ -293,7 +295,7 @@ describe('POS Settings — Tablet sign-in (URY-3)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() =>
-      expect(screen.getByText('Only the owner can change this. Ask them, or ask MAX\\MUS chat.')).toBeVisible(),
+      expect(screen.getByText(OWNER_NOTICE)).toBeVisible(),
     );
     expect(screen.queryByText('Saved')).toBeNull();
     expect(pinSwitch).toHaveAttribute('aria-checked', 'false');
@@ -302,53 +304,126 @@ describe('POS Settings — Tablet sign-in (URY-3)', () => {
     expect(screen.getByRole('button', { name: 'Pair this tablet' })).toBeDisabled();
   });
 
-  it('shows read-only Tablet sign-in for URY Manager while allowing Unpair all tablets epoch bump with confirmation', async () => {
-    seedStores(
-      makeProfile({
-        floor_pin_login: true,
-        floor_idle_signout_seconds: 60,
-        floor_signout_after_send: 1,
-        floor_device_epoch: 3,
-        can_configure_floor_login: false,
-        can_write_pos_profile: true,
-        can_unpair_all_tablets: true,
-      }),
-      { name: 'manager@example.test', full_name: 'Simon Manager', roles: ['URY Manager'] },
-    );
+  function seedManager(canConfigureLocks = true, pinLogin = true) {
+    seedStores(makeProfile({
+      floor_pin_login: pinLogin,
+      can_configure_floor_login: false,
+      can_configure_floor_locks: canConfigureLocks,
+      can_write_pos_profile: true,
+      can_unpair_all_tablets: true,
+    }), { name: 'manager@example.test', full_name: 'Simon Manager', roles: ['URY Manager'] });
+  }
 
+  it('places the policy notice immediately below the disabled PIN switch for a manager', async () => {
+    seedManager();
+    renderSettings();
+    const pin = await screen.findByRole('switch', { name: en.tablet_signin.pin_login_label });
+    expect(pin).toBeDisabled();
+    const notice = screen.getByText(OWNER_NOTICE);
+    expect(notice).toBeVisible();
+    expect(pin.parentElement?.nextElementSibling).toBe(notice);
+    expect(screen.queryByText(/ask MAX\\MUS chat/i)).toBeNull();
+  });
+
+  it('lets a manager save only locks, verifies readback and updates both stores', async () => {
+    seedManager();
+    const locks = { custom_floor_idle_signout_seconds: 60, custom_floor_signout_after_send: 1 };
     fetchMock
-      // Fresh read before epoch bump
-      .mockResolvedValueOnce(jsonResponse({
-        data: {
-          custom_floor_pin_login: 1,
-          custom_floor_idle_signout_seconds: 60,
-          custom_floor_signout_after_send: 1,
-          custom_floor_device_epoch: 3,
-        },
-      }))
-      // PUT epoch + 1 ONLY
-      .mockResolvedValueOnce(jsonResponse({
-        data: {
-          custom_floor_pin_login: 1,
-          custom_floor_idle_signout_seconds: 60,
-          custom_floor_signout_after_send: 1,
-          custom_floor_device_epoch: 4,
-        },
-      }))
-      // Post-write readback verifying epoch incremented
-      .mockResolvedValueOnce(jsonResponse({
-        data: {
-          custom_floor_pin_login: 1,
-          custom_floor_idle_signout_seconds: 60,
-          custom_floor_signout_after_send: 1,
-          custom_floor_device_epoch: 4,
-        },
-      }));
+      .mockResolvedValueOnce(jsonResponse({ data: locks }))
+      .mockResolvedValueOnce(jsonResponse({ data: {
+        ...locks, custom_floor_pin_login: 1, custom_floor_device_epoch: 3,
+      } }));
+    renderSettings();
+    const idle = await screen.findByLabelText('Lock after inactivity');
+    const send = screen.getByRole('switch', { name: 'Sign out after sending an order' });
+    expect(idle).toBeEnabled();
+    expect(send).toBeEnabled();
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    fireEvent.change(idle, { target: { value: '60' } });
+    fireEvent.click(send);
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+
+    expect(await screen.findByText('Saved')).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, PROFILE_URL, expect.objectContaining({ method: 'PUT' }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(locks);
+    expect(fetchMock).toHaveBeenNthCalledWith(2, PROFILE_URL, expect.objectContaining({ method: 'GET' }));
+    for (const profile of [usePOSStore.getState().posProfile, useRootStore.getState().posProfile]) {
+      expect(profile).toMatchObject({
+        floor_pin_login: true, floor_idle_signout_seconds: 60, floor_signout_after_send: 1,
+      });
+    }
+    expect(save).toBeDisabled();
+  });
+
+  it.each([[0, 1], [60, 0]])('rejects mismatched lock readback (%i seconds, after send %i)', async (idle, send) => {
+    seedManager();
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: {} }))
+      .mockResolvedValueOnce(jsonResponse({ data: {
+        custom_floor_pin_login: 1,
+        custom_floor_idle_signout_seconds: idle,
+        custom_floor_signout_after_send: send,
+      } }));
+    renderSettings();
+    fireEvent.change(await screen.findByLabelText('Lock after inactivity'), { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('switch', { name: 'Sign out after sending an order' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(en.tablet_signin.save_failed)).toBeVisible();
+    expect(screen.queryByText('Saved')).toBeNull();
+    expect(screen.getByLabelText('Lock after inactivity')).toHaveValue(String(idle));
+    expect(screen.getByLabelText('Sign out after sending an order')).toHaveAttribute('aria-checked', String(Boolean(send)));
+  });
+
+  it('keeps saved PIN sign-in on and reports a lock save error after a manager gets a 403', async () => {
+    seedManager();
+    fetchMock.mockResolvedValueOnce(jsonResponse({}, 403));
+    renderSettings();
+    fireEvent.change(await screen.findByLabelText('Lock after inactivity'), { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(en.tablet_signin.save_failed)).toBeVisible();
+    expect(screen.getByLabelText(en.tablet_signin.pin_login_label)).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByLabelText('Lock after inactivity')).toHaveValue('0');
+    expect(usePOSStore.getState().posProfile?.floor_pin_login).toBe(true);
+  });
+
+  it('omits explicitly denied locks even if the PIN policy is editable', async () => {
+    seedStores(makeProfile({ can_configure_floor_locks: false }));
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: {} }))
+      .mockResolvedValueOnce(jsonResponse({ data: {
+        custom_floor_pin_login: 1, custom_floor_idle_signout_seconds: 120, custom_floor_signout_after_send: 1,
+      } }));
+    renderSettings();
+    expect(await screen.findByLabelText('Lock after inactivity')).toBeDisabled();
+    expect(screen.getByLabelText('Sign out after sending an order')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(en.tablet_signin.pin_login_label));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved')).toBeVisible();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ custom_floor_pin_login: 1 });
+  });
+
+  it('rejects an empty save without issuing a PUT', async () => {
+    await expect(saveTabletSignInSettings(PROFILE_NAME, {})).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('allows unpairing without edit rights and reflects saved PIN sign-in (%s)', async (pinLogin) => {
+    seedManager(false, pinLogin);
+    const state = pinLogin ? 'Waiter PIN sign-in stays on.' : 'Waiter PIN sign-in stays off.';
+    const device = { custom_floor_pin_login: Number(pinLogin), custom_floor_device_epoch: 3 };
+    const unpaired = { ...device, custom_floor_device_epoch: 4 };
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: device }))
+      .mockResolvedValueOnce(jsonResponse({ data: unpaired }))
+      .mockResolvedValueOnce(jsonResponse({ data: unpaired }));
 
     renderSettings();
-
     expect(await screen.findByRole('heading', { name: 'Tablet sign-in' })).toBeVisible();
-    expect(screen.getByText('Only the owner can change this. Ask them, or ask MAX\\MUS chat.')).toBeVisible();
+    expect(screen.getByText(/Signs out every paired tablet/i)).toHaveTextContent(state);
+    if (!pinLogin) expect(screen.queryByText(/stays on/i)).toBeNull();
 
     expect(screen.getByRole('switch', { name: 'Waiters sign in with a PIN on paired tablets' })).toBeDisabled();
     expect(screen.getByLabelText('Lock after inactivity')).toBeDisabled();
@@ -361,7 +436,8 @@ describe('POS Settings — Tablet sign-in (URY-3)', () => {
     // Opening and cancelling sends zero requests.
     fireEvent.click(unpairAllBtn);
     const cancelDialog = await screen.findByRole('dialog');
-    expect(cancelDialog).toHaveTextContent(/waiter PIN sign-in stays on/i);
+    expect(cancelDialog).toHaveTextContent(state);
+    if (!pinLogin) expect(cancelDialog).not.toHaveTextContent(/stays on/i);
     fireEvent.click(within(cancelDialog).getByRole('button', { name: 'Cancel' }));
     expect(fetchMock).not.toHaveBeenCalled();
 
@@ -370,9 +446,10 @@ describe('POS Settings — Tablet sign-in (URY-3)', () => {
     const confirmDialog = await screen.findByRole('dialog');
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Unpair all tablets' }));
 
-    await waitFor(() =>
-      expect(screen.getByText(/all paired tablets have been unpaired/i)).toBeVisible(),
-    );
+    const done = await screen.findByText(/all paired tablets have been unpaired/i);
+    expect(done).toBeVisible();
+    expect(done).toHaveTextContent(state);
+    if (!pinLogin) expect(screen.queryByText(/stays on/i)).toBeNull();
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[0][0]).toBe(PROFILE_URL);
@@ -391,7 +468,7 @@ describe('POS Settings — Tablet sign-in (URY-3)', () => {
 
     expect(usePOSStore.getState().posProfile).toMatchObject({
       floor_device_epoch: 4,
-      floor_pin_login: true,
+      floor_pin_login: pinLogin,
     });
   });
 
@@ -472,13 +549,18 @@ describe('Floor & Tablet sign-in locale parity and jargon-free copy (P3-4)', () 
 
   // Forbid Desk/DocType jargon ("POS Profile" and localized equivalents) in floor-staff copy.
   const POS_PROFILE_JARGON =
-    /pos\s*profile|profil\s+(?:de\s+)?(?:pos|pdv|point de vente)|perfil\s+(?:de\s+)?(?:pos|pdv|punto de venta)|ملف(?:ات)?\s+(?:تعريف\s+)?نقط(?:ة|ات)\s+البيع|ملفات\s+نقاط\s+البيع/i;
+    /\b(?:Frappe|ERPNext|URY|Desk|permlevel)\b|pos\s*profile|profil\s+(?:de\s+)?(?:pos|pdv|point de vente)|perfil\s+(?:de\s+)?(?:pos|pdv|punto de venta)|ملف(?:ات)?\s+(?:تعريف\s+)?نقط(?:ة|ات)\s+البيع|ملفات\s+نقاط\s+البيع/i;
 
   it.each(locales)('ships complete tablet_signin and header hint keys with matching placeholders in %s', (_lang, catalog) => {
     const enTablet = (en as Record<string, Record<string, string>>).tablet_signin;
     const catTablet = (catalog as Record<string, Record<string, string>>).tablet_signin;
     expect(enTablet).toBeDefined();
     expect(catTablet).toBeDefined();
+    for (const key of ['unpair_all_hint', 'unpair_all_confirm_description', 'unpair_all_done']) {
+      expect(catTablet[key + '_off']?.trim()).toBeTruthy();
+      expect(catTablet[key + '_off']).not.toBe(catTablet[key]);
+    }
+    expect(catTablet.owner_only).not.toMatch(/MAX\\MUS/i);
     expect(Object.keys(catTablet).sort()).toEqual(Object.keys(enTablet).sort());
     for (const [key, enVal] of Object.entries(enTablet)) {
       expect(catTablet[key]?.trim(), `tablet_signin.${key}`).toBeTruthy();
