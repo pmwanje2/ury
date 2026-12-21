@@ -275,6 +275,7 @@
     "all_items": "Todos los artículos"
   },
   "cart": {
+    "sent_split": "{{sent}} enviado · +{{added}} nuevo",
     "empty_title": "Tu carrito está vacío",
     "empty_subtitle": "Agrega artículos para comenzar el pedido",
     "click_to_add": "Haz clic en los artículos para agregarlos",

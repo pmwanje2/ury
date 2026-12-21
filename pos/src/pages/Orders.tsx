@@ -18,6 +18,7 @@ import PaymentDialog from '../components/PaymentDialog';
 import DiscountPanel from '../components/DiscountPanel';
 import BillSplitDialog, { type MultiSplitRequest } from '../components/BillSplitDialog';
 import { checkStatus, formatShareQty, groupSplitChecks, isSharedLine, recombinePlan, type RecombinePlan } from '../lib/check-display';
+import { consolidateOrderPreviewItems } from '../lib/cart-merge';
 import BillMergeDialog from '../components/BillMergeDialog';
 import OrderActionsMenu from '../components/OrderActionsMenu';
 import SplitGroupPanel from '../components/SplitGroupPanel';
@@ -681,6 +682,16 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
         bundleOverrides: parseJsonArray<BundleOverride>(item.custom_bundle_overrides_json),
         inheritParentRouting: item.custom_inherit_parent_routing !== 0,
         hideUnpricedOnReceipt: Number(item.custom_hide_unpriced_on_receipt || 0) === 1,
+        // Authoritative line state that keeps discounted/comped/shared rows out of round consolidation.
+        uom: item.uom,
+        stock_uom: item.stock_uom,
+        discount_percentage: item.discount_percentage,
+        discount_amount: item.discount_amount,
+        custom_price_overridden: item.custom_price_overridden,
+        custom_is_complimentary: item.custom_is_complimentary,
+        custom_is_open_item: item.custom_is_open_item,
+        custom_kitchen_anchor: item.custom_kitchen_anchor,
+        is_free_item: item.is_free_item,
       }));
       for (const cartItem of items) {
         await posStore.addToOrder(cartItem);
@@ -1185,7 +1196,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                         </p>
                       )}
                       {order.items_preview?.length ? <div className="mt-2 text-sm text-gray-700">
-                        {order.items_preview.filter(item => !item.is_disposable && item.qty > 0).map((item,i) => {
+                        {consolidateOrderPreviewItems(order.items_preview.filter(item => !item.is_disposable && item.qty > 0),
+                          item => isSharedLine(item, order)).map((item,i) => {
                           const shared = isSharedLine(item, order);
                           const qty = formatShareQty(item.qty, shared);
                           return <div key={i} className={item.custom_is_modifier ? 'ms-3 text-xs' : ''}>

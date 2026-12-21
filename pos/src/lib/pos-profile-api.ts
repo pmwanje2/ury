@@ -163,6 +163,8 @@ export interface FloorPairingReadiness {
 
 export interface PosProfileFull extends CoversProfile, BusinessDateSnapshot {
   ury_enable_hold_fire?: number;
+  /** URY Restaurant venue setting; resolve with `resolveItemConsolidationMode`. */
+  item_consolidation_mode?: string;
   default_fire_delay_minutes?: number;
   fire_time_zone?: string;
   name: string;

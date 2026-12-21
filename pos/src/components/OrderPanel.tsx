@@ -27,6 +27,7 @@ import { useOrderPreview } from '../lib/use-order-preview';
 import { isReasonRequiredError, listReasons, type OverrideReason, isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
 import { extractAuthChallenge } from '../lib/privileged-actions-api';
 import VoidItemDialog from './VoidItemDialog';
+import { isMergeEligible, resolveItemConsolidationMode, sentQtyFor } from '../lib/cart-merge';
 import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 import { useRootStore } from '../store/root-store';
 import type { RootState } from '../store/root-store';
@@ -98,10 +99,13 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   const [reasonChoices, setReasonChoices] = useState<OverrideReason[]>([]);
   const [reason, setReason] = useState('');
   const [reasonNote, setReasonNote] = useState('');
+  const sentQtyOf = (row: OrderItem) => sentQtyFor(row, originalSentItems);
   const unsent = activeOrders.filter(row => !row.invoiceItemName);
+  // Sent lines that grew this round: only the units above the sent floor are unsent.
+  const unsentDelta = activeOrders.filter(row => row.invoiceItemName && !row.isModifier && row.quantity > sentQtyOf(row));
   const [actionPending, setActionPending] = useState(false);
   const loaded = tableOrder?.message?.name === orderId ? tableOrder?.message : null;
-  const dirty = unsent.length > 0 || activeOrders.length !== originalSentItems.length ||
+  const dirty = unsent.length > 0 || unsentDelta.length > 0 || activeOrders.length !== originalSentItems.length ||
     originalSentItems.some(sent => {
       const row = activeOrders.find(item => item.invoiceItemName === sent.invoice_item_name);
       return !row || row.quantity !== sent.qty || row.price !== sent.rate || (row.comment || '') !== sent.comment;
@@ -116,6 +120,13 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
     const key = item.reservationLineKey || item.uniqueId;
     const children = activeOrders.filter(row => key && row.parentLineKey === key);
     void addConfiguredItems(fresh(item, 1), children.map(row => fresh(row, row.quantity / item.quantity)));
+  }
+  // Round-aware consolidation: a clean sent line grows in place online; the KOT engine fires only the delta.
+  function canGrowSent(item: OrderItem) {
+    const key = item.reservationLineKey || item.uniqueId;
+    return resolveItemConsolidationMode(posProfile?.item_consolidation_mode) === 'Consolidate Matching Lines'
+      && !outbox.offline && navigator.onLine !== false && !item.ury_held && !item.fireAt && isMergeEligible(item)
+      && activeOrders.every(row => !key || row.parentLineKey !== key || isMergeEligible({ ...row, isModifier: false }));
   }
   const shift = latestShift && latestShift.profile === posProfile ? latestShift.data : posProfile;
   const shiftState = useShiftState(shift);
@@ -903,6 +914,11 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="font-medium text-foreground text-sm leading-snug">{item.name}</h3>
                         {item.seatNo ? <Badge size="sm">{t('floor.seat_short', { seat: item.seatNo })}{seatNames[item.seatNo]?.trim() && ` · ${seatNames[item.seatNo].trim()}`}</Badge> : null}
+                        {item.invoiceItemName && item.quantity > sentQtyOf(item) && (
+                          <Badge size="sm" variant="outline" data-testid="sent-split-badge">
+                            {t('cart.sent_split', { sent: sentQtyOf(item), added: Math.round((item.quantity - sentQtyOf(item)) * 1000) / 1000 })}
+                          </Badge>
+                        )}
                         {item.invoiceItemName && !item.ury_held && orderId && kotState[item.item] && (
                           <Badge
                             size="sm"
@@ -960,9 +976,10 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
 
                   <div className="mt-1.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      {!item.invoiceItemName && <Button
+                      {item.quantity > sentQtyOf(item) && <Button
                         onClick={() => {
-                          const newQuantity = Math.max(0, Math.round((item.quantity - 1) * 1000) / 1000);
+                          // Unsent units come off freely; the sent floor needs Void + Manager PIN.
+                          const newQuantity = Math.max(sentQtyOf(item), Math.round((item.quantity - 1) * 1000) / 1000);
                           if (newQuantity <= 0) {
                             removeFromOrder(item.uniqueId!);
                           } else {
@@ -985,7 +1002,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                         const atCapacity = headroom !== undefined && headroom <= 0;
                         return (
                           <Button
-                            onClick={() => item.invoiceItemName ? repeatSent(item) : updateQuantity(item.uniqueId!, Math.round((item.quantity + 1) * 1000) / 1000)}
+                            onClick={() => item.invoiceItemName && !canGrowSent(item) ? repeatSent(item) : updateQuantity(item.uniqueId!, Math.round((item.quantity + 1) * 1000) / 1000)}
                             variant="outline"
                             size="icon"
                             className="w-7 h-7 rounded-full"
@@ -1014,7 +1031,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                     </div>
 
                     <div className="flex items-center gap-0.5">
-                      {item.invoiceItemName ? <Button disabled={isInteractionDisabled} onClick={() => setVoidLine(item)}>{t('floor.void_item')}</Button> : <>
+                      {item.invoiceItemName ? item.quantity <= sentQtyOf(item) && <Button disabled={isInteractionDisabled} onClick={() => setVoidLine(item)}>{t('floor.void_item')}</Button> : <>
                       <Button
                         onClick={() => handleEdit(item)}
                         variant="ghost"
@@ -1073,9 +1090,12 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
               );
             })}
             {!!activeOrders.length && orderId && <OpenVoidLines invoice={orderId} revision={lastModifiedTime} currency={posProfile?.currency} />}
-            {unsent.length > 0 && (
+            {(unsent.length > 0 || unsentDelta.length > 0) && (
               <Button
-                onClick={() => unsent.forEach(row => removeFromOrder(row.uniqueId!))}
+                onClick={() => {
+                  unsentDelta.forEach(row => updateQuantity(row.uniqueId!, sentQtyOf(row)));
+                  unsent.forEach(row => removeFromOrder(row.uniqueId!));
+                }}
                 variant="ghost"
                 size="sm"
                 className="w-full text-gray-600 hover:text-gray-800 my-2"
