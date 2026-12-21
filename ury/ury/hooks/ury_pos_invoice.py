@@ -342,7 +342,9 @@ def _period_usage(policy, doc, employee, *, lock=True):
 def _staff_requested(doc):
     if doc.get("custom_staff_beneficiary"):
         return True
-    reason = doc.get("custom_discount_reason")
+    from ury.ury_pos.commercial_detail import read_discount_field
+
+    reason = read_discount_field(doc, "custom_discount_reason")
     if not reason and doc.get("ury_discount_meta"):
         from ury.ury_pos.discount import _read_meta
         reason = _read_meta(doc).get("reason")
