@@ -49,6 +49,14 @@ describe('open checks on the Draft and Unbilled queues', () => {
     );
   });
 
+  it('reads the complimentary flag so a comped round never merges into a paid one on the card', async () => {
+    const spy = serve(rows);
+    await getPOSInvoices({ status: 'Draft', limit: 10, limit_start: 0 });
+    const itemList = spy.mock.calls.find(([method, args]) =>
+      method === 'frappe.client.get_list' && (args as { doctype?: string } | undefined)?.doctype === 'POS Invoice Item');
+    expect((itemList![1] as { fields: string[] }).fields).toContain('custom_is_complimentary');
+  });
+
   it('gives searched Draft checks their age too', async () => {
     serve(rows);
     const { data } = await searchPosInvoice('INV', 'Draft');

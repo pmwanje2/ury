@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderHook } from '@testing-library/react';
+import { IDBFactory } from 'fake-indexeddb';
 import { call } from '@ury/core';
 import { usePOSStore, type OrderItem } from './pos-store';
+import { cashierOutbox } from '../offline/cashier';
+import { useOutbox } from '../offline/use-outbox';
 
 // Round-aware item consolidation (SAP CCO `aggregateItems` / Oracle Simphony):
 // unfired lines merge on the full merge key, and a matching sent line grows in
@@ -52,11 +56,17 @@ const rows = () => usePOSStore.getState().activeOrders;
 const add = (item: OrderItem) => usePOSStore.getState().addToOrder(item);
 
 beforeEach(() => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
   vi.mocked(call.get).mockReset();
   seed([]);
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+  usePOSStore.setState(usePOSStore.getInitialState(), true);
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('unfired consolidation (priority 1)', () => {
   it('keeps a kitchen note on its own line and merges the next plain tap into the plain line', async () => {
@@ -87,6 +97,20 @@ describe('unfired consolidation (priority 1)', () => {
 
     await usePOSStore.getState().addConfiguredItems(steak('P3', 'WELL'), [pepper('P3')]);
     expect(rows().filter((row) => !row.isModifier).map((row) => row.quantity)).toEqual([2, 1]);
+  });
+
+  it('rounds a fractional merge to 3 decimals instead of accumulating float drift', async () => {
+    await add(menuJuice({ quantity: 0.1 }));
+    await add(menuJuice({ quantity: 0.2 }));
+    expect(rows().map((row) => row.quantity)).toEqual([0.3]);
+
+    const soup = (key: string, quantity: number) => ({
+      id: 'SOUP', item: 'SOUP', name: 'Soup', item_name: 'Soup', image: null, price: 3000, quantity,
+      course: 'Starters', uniqueId: key, reservationLineKey: key, isModifier: false, lineRole: 'Standard',
+    }) as unknown as OrderItem;
+    await usePOSStore.getState().addConfiguredItems(soup('S1', 0.1), []);
+    await usePOSStore.getState().addConfiguredItems(soup('S2', 0.2), []);
+    expect(rows().map((row) => [row.id, row.quantity])).toEqual([['WJ', 0.3], ['SOUP', 0.3]]);
   });
 
   it('never merges hydrated invoice rows into each other (editOrder replays them one by one)', async () => {
@@ -168,6 +192,20 @@ describe('post-KOT round consolidation (priority 2)', () => {
     ]);
   });
 
+  it('never grows a sent line that carries a scheduled fire time, but still merges the unfired round', async () => {
+    const fireAt = '2026-12-21 20:00:00';
+    seed([sentRow('ROW-1', 'K1', menuJuice(), 2, { fireAt })]);
+    await add(menuJuice({ fireAt }));
+    expect(rows().map((row) => [row.invoiceItemName ?? null, row.quantity])).toEqual([['ROW-1', 2], [null, 1]]);
+
+    await add(menuJuice({ fireAt }));
+    expect(rows().map((row) => [row.invoiceItemName ?? null, row.quantity])).toEqual([['ROW-1', 2], [null, 2]]);
+
+    usePOSStore.setState({ activeOrders: [sentRow('ROW-1', 'K1', menuJuice(), 2, { fireAt })] });
+    await usePOSStore.getState().addConfiguredItems(menuJuice({ fireAt, uniqueId: 'NEW', reservationLineKey: 'NEW' }), []);
+    expect(rows().map((row) => [row.invoiceItemName ?? null, row.quantity])).toEqual([['ROW-1', 2], [null, 1]]);
+  });
+
   it('records a free pre-send error correct when delta units come back off a sent line', async () => {
     seed([sentRow('ROW-1', 'K1', menuJuice(), 2)]);
     await add(menuJuice());
@@ -197,6 +235,31 @@ describe('offline append=1 safety', () => {
     await add(menuJuice());
     await add(menuJuice());
     expect(rows().map((row) => [row.invoiceItemName ?? null, row.quantity])).toEqual([['ROW-1', 3], [null, 2]]);
+    expect(rows()[1].reservationLineKey).not.toBe('K1');
+  });
+
+  // The browser still reports onLine while the gateway is down, or while a
+  // provisional (offline-admitted) session waits to be verified. The outbox
+  // is offline either way, so the next send is an append=1 capture.
+  it.each([
+    ['the gateway is unreachable', false],
+    ['the session is provisional', true],
+  ] as const)('never grows a sent row while the outbox is offline because %s', async (_label, provisional) => {
+    seed([sentRow('ROW-1', 'K1', menuJuice(), 2)]);
+    const profile = usePOSStore.getState().posProfile!;
+    const user = { name: 'cashier@example.test', roles: ['Cashier'], ...(provisional ? { provisional: true } : {}) };
+    if (!provisional) cashierOutbox(profile as never, user).reachable = false;
+    const { result } = renderHook(() => useOutbox(profile as never, user));
+    expect(navigator.onLine).toBe(true);
+    expect(result.current.offline).toBe(true);
+
+    await add(menuJuice());
+    expect(rows().map((row) => [row.invoiceItemName ?? null, row.quantity])).toEqual([['ROW-1', 2], [null, 1]]);
+    expect(rows()[1].reservationLineKey).not.toBe('K1');
+
+    usePOSStore.setState({ activeOrders: [sentRow('ROW-1', 'K1', menuJuice(), 2)] });
+    await usePOSStore.getState().addConfiguredItems(menuJuice({ uniqueId: 'NEW', reservationLineKey: 'NEW' }), []);
+    expect(rows().map((row) => [row.invoiceItemName ?? null, row.quantity])).toEqual([['ROW-1', 2], [null, 1]]);
     expect(rows()[1].reservationLineKey).not.toBe('K1');
   });
 });
