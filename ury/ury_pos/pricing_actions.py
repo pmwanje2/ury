@@ -111,6 +111,7 @@ def _getdate(val=None):
 from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from ury.ury_pos.complimentary import check_is_comped_for_room_charge
+from ury.ury_pos.commercial_detail import read_commercial_receipt, write_discount_commercial_fields
 from ury.ury_pos.approval_currency import (
     company_approval_amount,
     invoice_approval_currency,
@@ -698,6 +699,42 @@ def _set_line_comp(row, comp_type, reason, approver):
     row.custom_comp_approver = approver
 
 
+_POS_DISCOUNT_REASON_SCOPES = ("POS", "Both")
+
+
+def _active_pos_discount_reason(name) -> str | None:
+    if not name or not isinstance(name, str):
+        return None
+    row = frappe.db.get_value("Discount Reason", name, ["disabled", "applies_to"], as_dict=True)
+    if row and not cint(row.get("disabled")) and row.get("applies_to") in _POS_DISCOUNT_REASON_SCOPES:
+        return name
+    return None
+
+
+def _comp_discount_reason(doc, scope: str, comp_reason: str | None) -> str | None:
+    """Active POS Discount Reason for a comp's discount receipt (SiteOps SITEOPS-DISC-001).
+
+    An item comp keeps the check's active receipt reason; otherwise the comp reason when it is
+    itself an active POS Discount Reason, then `Other`, then the first active POS reason.
+    Without the Discount Reason DocType (upstream URY) the comp reason is recorded as is.
+    """
+    if not frappe.db.exists("DocType", "Discount Reason"):
+        return comp_reason or None
+    existing = read_commercial_receipt(doc).get("custom_discount_reason") if scope == "item" else None
+    for candidate in (existing, comp_reason, "Other"):
+        if resolved := _active_pos_discount_reason(candidate):
+            return resolved
+    first = frappe.get_all(
+        "Discount Reason",
+        filters={"disabled": 0, "applies_to": ["in", list(_POS_DISCOUNT_REASON_SCOPES)]},
+        fields=["name"],
+        order_by="sort_order asc, name asc",
+        limit=1,
+    )
+    name = first[0].get("name") if first else None
+    return name if isinstance(name, str) else None
+
+
 @frappe.whitelist(methods=["POST"])
 def apply_complimentary(
     invoice: str,
@@ -801,6 +838,16 @@ def apply_complimentary(
         doc.custom_comp_reason = full_reason
         doc.custom_comp_approver = auth["approver"]
         doc.remarks = f"{comp_type}: {full_reason}"
+
+    # The comp is a till discount: SiteOps SITEOPS-DISC-001 reads this receipt.
+    receipt = {
+        "custom_discount_reason": _comp_discount_reason(doc, scope, auth["reason"]),
+        "custom_discount_note": full_reason,
+        "custom_discount_approver": auth["approver"],
+    }
+    if becomes_full_comp:
+        receipt["custom_discount_approved_percent"] = 100.0
+    write_discount_commercial_fields(doc, receipt)
 
     if doc.get("custom_split_balance"):
         from ury.ury.doctype.ury_order.ury_order import _split_discount_pricing
