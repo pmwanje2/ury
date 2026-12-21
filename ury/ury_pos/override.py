@@ -992,6 +992,7 @@ class _DiscountPolicy(NamedTuple):
     approver_role: str | None
     active: bool
     tiers: dict[str, float]
+    override_roles: frozenset[str] = frozenset()
 
 
 def _discount_policy_for_user(company: str, user_roles: set[str], *, for_override=False) -> _DiscountPolicy:
@@ -999,13 +1000,15 @@ def _discount_policy_for_user(company: str, user_roles: set[str], *, for_overrid
     if not al:
         return _DiscountPolicy(0.0, None, False, {})
     tiers = _parse_role_limits(al.get("discount_limits_by_role"))
+    overrides = {}
     if for_override:
-        for role, pct in _parse_role_limits(al.get("pos_discount_override_limits_by_role")).items():
-            tiers[role] = max(pct, tiers.get(role, 0.0))
+        # A configured PIN cap takes precedence over that role's solo allowance.
+        overrides = _parse_role_limits(al.get("pos_discount_override_limits_by_role"))
+        tiers.update(overrides)
     matched = {role: tiers[role] for role in user_roles if role in tiers}
     base = 0.0 if for_override else _parse_base_discount_limit(al.get("max_document_discount_percent"))
     approver_role = (al.get("discount_approver_role") or "").strip() or None
-    return _DiscountPolicy(max(matched.values(), default=base), approver_role, True, matched)
+    return _DiscountPolicy(max(matched.values(), default=base), approver_role, True, matched, frozenset(overrides))
 
 
 def _discount_limit_for_user(company: str, user_roles: set[str], *, for_override=False) -> tuple[float, str | None, bool]:
@@ -1304,6 +1307,29 @@ def may_perform(
     )
 
 
+def _eligible_approval_roles(roles) -> set[str]:
+    """Exclude bypass and security administration roles from all PIN grants (DOA-002)."""
+    reserved = {"administrator", "system manager", "script manager", "all", "guest", "desk user",
+                "read-agent", "maximus tenant admin", "employee", "employee self service", "website manager"}
+    reserved.update(role.casefold() for role in frappe.get_hooks("pos_bypass_roles") or () if isinstance(role, str))
+    candidates = [role for role in roles if role.casefold() not in reserved]
+    if not candidates:
+        return set()
+    security_doctypes = [
+        "User", "User Permission", "Role", "Role Profile", "DocType", "Custom DocPerm", "Server Script",
+        "Approval Limit", "POS Privilege Rule",
+    ]
+    for doctype in ("DocPerm", "Custom DocPerm"):
+        writers = frappe.get_all(
+            doctype,
+            filters={"parent": ["in", security_doctypes], "role": ["in", candidates]},
+            or_filters={"create": 1, "write": 1, "delete": 1},
+            pluck="role",
+        )
+        reserved.update(role.casefold() for role in writers)
+    return {role for role in candidates if role.casefold() not in reserved}
+
+
 def _matching_authorise_rules(
     approver: str,
     profile,
@@ -1318,7 +1344,10 @@ def _matching_authorise_rules(
         return []
 
     roles = set(frappe.get_roles(approver))
-    if not roles or (AGENT_ROLES & roles):
+    if AGENT_ROLES & roles:
+        return []
+    roles = _eligible_approval_roles(roles)
+    if not roles:
         return []
 
     pct = _parse_optional_number(percent)
@@ -1332,32 +1361,37 @@ def _matching_authorise_rules(
                 role=role, may_authorise=1, allow_self_approval=0, max_percent=0, max_amount=0,
             )
 
-    # Preserve the legacy manager fallback, subject to the same company ceilings.
-    if not effective and not is_policy_active(profile.company):
+    discount = privilege in ("discount", "complimentary")
+    policy = _discount_policy_for_user(profile.company, roles, for_override=True) if discount else None
+    if not effective and not (policy and policy.active) and not is_policy_active(profile.company):
         for role in roles.intersection(_MGR_ROLES):
             grant_unless_configured(role)
 
-    if privilege in ("discount", "complimentary"):
+    if policy:
         comp = privilege == "complimentary"
         capability = _COMP_APPROVE if comp else _DISCOUNT_APPROVE
-        policy = _discount_policy_for_user(profile.company, roles, for_override=True)
         if comp:
             pct = 100.0
         if policy.active:
-            top = policy.approver_role
-            if comp and top in (None, "All", "Guest", "Desk User", "Administrator", "System Manager"):
-                top = "Owner Approver"
-            is_top = top in roles
-            # Company authority and each positive rule cap must both cover the request.
-            if not is_top and (policy.limit <= 0 or (pct is not None and pct > policy.limit + 1e-9)):
-                return []
-            if is_top and not effective:
-                grant_unless_configured(top)
-            if capability in roles:
-                grant_unless_configured(capability)
-            for role, limit in policy.tiers.items():
-                if limit > 0 and (pct is None or pct <= limit + 1e-9):
-                    grant_unless_configured(role)
+            top = policy.approver_role or ("Owner Approver" if comp else None)
+            # Check each grant against its own ceiling. A solo tier cannot raise
+            # another role's PIN cap or acquire approval rights by itself.
+            covered = {
+                role for role, limit in policy.tiers.items()
+                if limit > 0 and (pct is None or pct <= limit + 1e-9)
+            }
+            if top in roles:
+                covered.add(top)
+            effective = {role: rule for role, rule in effective.items() if role in covered}
+            implicit = covered - effective.keys()
+            floor_roles = None
+            for role in implicit:
+                if role not in policy.override_roles and role not in (capability, top):
+                    if floor_roles is None:
+                        floor_roles = _floor_roles_for_amount(profile.company, amount)
+                    if role.casefold() not in floor_roles:
+                        continue
+                grant_unless_configured(role)
         else:
             effective.pop(capability, None)
     elif _FLOOR_APPROVE in roles:
@@ -1534,29 +1568,15 @@ def _floor_roles_for_amount(company, amount):
         return set()
     requested = _parse_optional_number(amount or 0)
     cap = _parse_optional_number(limit.get("custom_floor_override_max_amount"))
+    if cap is None or cap <= 0 or requested is None:
+        return set()
     precision = currency_precision(company_currency_for(company, frappe), frappe.db)
-    if requested is None or round(abs(requested), precision) > round(cap or 0, precision):
+    if round(abs(requested), precision) > round(cap, precision):
         return set()
     raw = limit.get("custom_floor_override_approver_roles") or ""
     configured = [role.strip() for role in re.split(r"[,\n]", raw) if role.strip()]
-    reserved = {"administrator", "system manager", "script manager", "all", "guest", "desk user",
-                "read-agent", "maximus tenant admin", "employee", "employee self service", "website manager"}
-    reserved.update(role.casefold() for role in frappe.get_hooks("pos_bypass_roles") or () if isinstance(role, str))
     active = frappe.get_all("Role", filters={"name": ["in", configured], "disabled": 0}, pluck="name")
-    eligible = {role.casefold() for role in active} - reserved
-    if not eligible:
-        return set()
-    # DOA-002 excludes roles that can administer identities, permissions or scripts.
-    security_doctypes = ["User", "User Permission", "Role", "Role Profile", "DocType", "Custom DocPerm", "Server Script"]
-    for doctype in ("DocPerm", "Custom DocPerm"):
-        security_roles = frappe.get_all(
-            doctype,
-            filters={"parent": ["in", security_doctypes], "role": ["in", active]},
-            or_filters={"create": 1, "write": 1, "delete": 1},
-            pluck="role",
-        )
-        eligible.difference_update(role.casefold() for role in security_roles)
-    return eligible
+    return {role.casefold() for role in _eligible_approval_roles(active)}
 
 
 @frappe.whitelist(methods=["GET"])

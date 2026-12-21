@@ -26,11 +26,16 @@ function resolveBackupTarget(settings) {
   return null;
 }
 
-function dispatchFailureCode(error) {
+export function isPrintPermissionDenied(error) {
   const status = error?.httpStatus ?? error?.response?.status ?? error?.status;
   const detail = error?.response?.data ?? error;
-  if (status === 403 || [detail?.exc_type, detail?.exception, error?.name, error?.message]
-    .some(value => /\bPermissionError\b/.test(value))) return "DISPATCH_CHECK_PERMISSION";
+  return status === 403 || [detail?.exc_type, detail?.exception, error?.name, error?.message]
+    .some(value => /\bPermissionError\b/.test(value));
+}
+
+function dispatchFailureCode(error) {
+  if (isPrintPermissionDenied(error)) return "DISPATCH_CHECK_PERMISSION";
+  const status = error?.httpStatus ?? error?.response?.status ?? error?.status;
   if (status === 0 || (status >= 500 && status < 600) ||
       ["ERR_NETWORK", "ETIMEDOUT", "ECONNABORTED"].includes(error?.code) ||
       /network error|failed to fetch|networkerror|load failed/i.test(error?.message)) return "DISPATCH_CHECK_OFFLINE";

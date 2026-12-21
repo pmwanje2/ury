@@ -82,7 +82,10 @@
       <span>{{ __("{0} tickets not printed — Retry", failedPrints.length) }}</span>
       <button @click="retryFailedPrints" class="rounded px-4 py-2 font-semibold" style="background: var(--rd); color: #fff">{{ __("Retry") }}</button>
     </div>
-    <p v-if="printError" role="alert" class="mb-4 rounded p-3" style="background: var(--rd-t); border: 1px solid var(--rd); color: var(--rd)">{{ printError }}</p>
+    <div v-if="dispatchPermissionDenied || printError" role="alert" class="mb-4 rounded p-3" style="background: var(--rd-t); border: 1px solid var(--rd); color: var(--rd)">
+      <p v-if="dispatchPermissionDenied">{{ __("No permission to check print dispatch. Ask a manager to restore access, then retry.") }}</p>
+      <p v-if="printError">{{ printError }}</p>
+    </div>
     <button v-if="branch" @click="openPrintSettings" class="mb-4 rounded border px-4 py-2 font-semibold" style="border-color: var(--ac); color: var(--ac)">{{ __("Manager settings") }}</button>
     <AvailabilityDrawer :branch="availabilityBranch" :roles="availabilityRoles" :call="call" :socket="availabilitySocket" />
 
@@ -610,7 +613,7 @@ import Masonry from "masonry-layout";
 import io from "socket.io-client";
 import { t, isRTL } from "../i18n";
 import { canRecallKot, isKotLate, kitchenErrorMessage, rememberKot } from "./kitchen-actions.js";
-import { createStationPrinter } from "./station-print.js";
+import { createStationPrinter, isPrintPermissionDenied } from "./station-print.js";
 import AvailabilityDrawer from "./AvailabilityDrawer.vue";
 
 let host = window.location.hostname;
@@ -733,6 +736,7 @@ export default {
       failedPrints: [],
       printingKots: [],
       printedKots: [],
+      dispatchPermissionDenied: false,
       printError: "",
       canManagePrintSettings: false,
       showPrintSettings: false,
@@ -764,9 +768,8 @@ export default {
             this.failedPrints = state.failed;
             this.printingKots = state.pending;
             this.printedKots = state.printed;
-            const denied = t("No permission to check print dispatch. Ask a manager to restore access, then retry.");
-            if (state.permissionDenied) this.printError = denied;
-            else if (state.error || this.printError === denied) this.printError = state.error;
+            this.dispatchPermissionDenied = state.permissionDenied;
+            if (state.error) this.printError = state.error;
           },
         });
       } else if (this.serverDeviceConfig && typeof this.stationPrinter.hydrateFromServer === "function") {
@@ -792,8 +795,9 @@ export default {
           if (this.queueStatus) this.queueStatusUnavailable = false;
           this.deliveryByKot = this.queueStatus?.delivery_by_kot || {};
         }
-      } catch {
+      } catch (error) {
         if (current()) {
+          if (isPrintPermissionDenied(error)) this.queueStatusUnavailable = true;
           this.queueStatus = null;
           this.deliveryByKot = {};
         }
