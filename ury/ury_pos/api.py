@@ -1581,6 +1581,19 @@ def _can_unpair_all_tablets(profile, *, can_write_profile: bool) -> bool:
     return True
 
 
+ITEM_CONSOLIDATION_MODES = ("Consolidate Matching Lines", "Unfired Only", "Separate Per Round")
+DEFAULT_ITEM_CONSOLIDATION_MODE = ITEM_CONSOLIDATION_MODES[0]
+
+
+def _item_consolidation_mode(restaurant):
+    """Venue line-consolidation policy, read from URY Restaurant so neither
+    POS Profile nor POS Invoice gains a column (ADR-0056 row budget)."""
+    if not restaurant or not frappe.get_meta("URY Restaurant").has_field("item_consolidation_mode"):
+        return DEFAULT_ITEM_CONSOLIDATION_MODE
+    mode = frappe.db.get_value("URY Restaurant", restaurant, "item_consolidation_mode")
+    return mode if mode in ITEM_CONSOLIDATION_MODES else DEFAULT_ITEM_CONSOLIDATION_MODE
+
+
 @frappe.whitelist()
 def getPosProfileFull(pos_profile):
     """Return the subset of POS Profile fields the POS frontend needs beyond
@@ -1663,6 +1676,7 @@ def getPosProfileFull(pos_profile):
         "campaign": profile.get("campaign"),
         "company_address": profile.company_address,
         "restaurant": profile.restaurant,
+        "item_consolidation_mode": _item_consolidation_mode(profile.restaurant),
         "branch": profile.branch,
         "currency": profile.currency,
         "paid_limit": profile.paid_limit,

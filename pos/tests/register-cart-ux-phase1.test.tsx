@@ -269,8 +269,10 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     expect(list.queryByRole('button', { name: '-' })).toBeNull();
     expect(list.queryByRole('button', { name: 'Discard unsent' })).toBeNull();
     expect(list.getByRole('button', { name: 'Void…' })).toBeVisible();
+    // A clean sent line grows in place (round-aware consolidation); the server fires only the +1 delta.
     fireEvent.click(list.getByRole('button', { name: '+' }));
-    expect(posState.updateQuantity).not.toHaveBeenCalled();
+    expect(posState.updateQuantity).toHaveBeenCalledWith('ROW-1', 2);
+    expect(posState.addConfiguredItems).not.toHaveBeenCalled();
     posState.activeOrders = [sent, { ...sent, invoiceItemName: undefined, uniqueId: 'NEW' }];
     rerender(<OrderPanel />);
     fireEvent.click(list.getByRole('button', { name: 'Discard unsent' }));

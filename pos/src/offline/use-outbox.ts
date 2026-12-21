@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { isFloorSessionConfirmedForTab } from '../lib/floor-tab';
 import { cashierOutbox } from './cashier';
+import { publishOutboxOffline } from './outbox-status';
 import { assertOutboxEmpty, recheckOutboxMembership, canRecoverOfflineOrder, offlineCaptureEnabled, OUTBOX_CHANGED, type OfflineEntry, type OfflineProfile, type OfflineUser } from './outbox';
 
 export function useOutbox(profile?: OfflineProfile | null, user?: OfflineUser | null, replay = false) {
@@ -61,9 +62,13 @@ export function useOutbox(profile?: OfflineProfile | null, user?: OfflineUser | 
   const rows = isFloorSessionConfirmedForTab(user?.name)
     ? state.rows.filter((row) => row.owner === user?.name && row.profile === profile?.name)
     : [];
+  const offline = !queue?.sessionBlocked && (state.offline || provisionalOffline);
+  useEffect(() => {
+    if (queue && profile) publishOutboxOffline(profile, offline);
+  }, [queue, profile, offline]);
   return {
     ...state,
-    offline: !queue?.sessionBlocked && (state.offline || provisionalOffline),
+    offline,
     rows,
     queue: isFloorSessionConfirmedForTab(user?.name) && (captureEnabled || rows.length) ? queue : null,
   };

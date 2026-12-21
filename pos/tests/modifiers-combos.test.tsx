@@ -328,7 +328,9 @@ describe('POS-PR-8 G3 Modifiers & G4 Combo Meals UI', () => {
     const parent = { ...STEAK_ITEM, quantity: 2, uniqueId: 'parent', invoiceItemName: 'parent' };
     const child = { ...parent, uniqueId: 'cheese', invoiceItemName: 'cheese', item: 'CHEESE',
       parentLineKey: 'parent', isModifier: true, modifierPrefix: 'Extra', quantity: 4 };
-    usePOSStore.setState({ activeOrders: [parent, child] });
+    // A venue that keeps rounds apart repeats the sent line; Consolidate Matching Lines grows it in place instead.
+    usePOSStore.setState({ activeOrders: [parent, child],
+      posProfile: { ...(usePOSStore.getState().posProfile as any), item_consolidation_mode: 'Unfired Only' } });
     render(<OrderPanel />);
     await userEvent.click(screen.getByRole('button', { name: '+' }));
     const fresh = usePOSStore.getState().activeOrders.filter(row => !row.invoiceItemName);

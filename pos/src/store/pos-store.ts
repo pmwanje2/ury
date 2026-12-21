@@ -18,12 +18,14 @@ import { type BusinessDateSnapshot, type PosProfileLimited, getLiveOutletSelecti
 import { extractOutletError, getAvailableOutlets, setActiveOutlet, type AvailableOutlet, type SetActiveOutletResponse } from '../lib/outlet-api';
 import { getMenuCourses } from '../lib/menu-course-api';
 import { t } from '../i18n';
+import { cartMergeKey, isMergeEligible, resolveItemConsolidationMode, sentQtyFor } from '../lib/cart-merge';
 import { getCustomerGroups, getCustomerTerritories } from '../lib/customer-api';
 import { DEFAULT_ORDER_TYPE, OrderType } from '../data/order-types';
 import { getCheckSeatNames, parseSeatNames } from '../lib/seat-names';
 import { getTableOrder, TableOrder } from '../lib/order-api';
 import { fetchStartupPayments, getPaymentModes, getPaymentModeDetails, type PaymentModeConfig, type StartupPayments } from '../lib/payment-api';
 import { beginOpenTableRead, openTableReadCurrent, rememberOpenTableCheck, forgetOpenTableCheck } from '../offline/open-table-checks';
+import { isOutboxOffline } from '../offline/outbox-status';
 import { clearUnscopedProfileRead, offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { bindOfflineUser, cachedOfflineProfile, syncOfflineCapture } from '../pwa/register-offline';
 
@@ -123,6 +125,16 @@ export interface OrderItem extends MenuItem {
   bundleOverrides?: BundleOverride[];
   inheritParentRouting?: boolean;
   hideUnpricedOnReceipt?: boolean;
+  // Authoritative POS Invoice Item state that gates round consolidation.
+  uom?: string;
+  stock_uom?: string;
+  discount_percentage?: number;
+  discount_amount?: number;
+  custom_price_overridden?: number;
+  custom_is_complimentary?: number;
+  custom_is_open_item?: number;
+  custom_kitchen_anchor?: string | null;
+  is_free_item?: number;
 }
 
 export interface PaymentMode {
@@ -193,13 +205,61 @@ interface Aggregator {
 }
 
 export type ErrorCorrect = {item_code:string;qty:number;rate:number};
-function cartCorrections(pending:ErrorCorrect[], before:OrderItem[], after:OrderItem[]) {
+// Only unsent units come off as a free error correct; the sent floor is a void.
+function cartCorrections(pending:ErrorCorrect[], before:OrderItem[], after:OrderItem[], sent:POSState['originalSentItems']) {
   const kept = new Map(after.map(row=>[row.uniqueId,row.quantity]));
   const removed = before.flatMap(row=>{
-    const qty = row.quantity - (kept.get(row.uniqueId) ?? 0);
-    return !row.invoiceItemName && qty>0 ? [{item_code:row.item || row.name, qty, rate:row.price}] : [];
+    const qty = row.quantity - Math.max(kept.get(row.uniqueId) ?? 0, sentQtyFor(row, sent));
+    return qty>0 ? [{item_code:row.item || row.name, qty, rate:row.price}] : [];
   });
   return [...pending,...removed].slice(0,50);
+}
+
+const childrenOf = (rows: OrderItem[], row: OrderItem) => {
+  const key = row.reservationLineKey || row.uniqueId;
+  return key ? rows.filter((child) => child.parentLineKey === key) : [];
+};
+
+/**
+ * Index of the cart line an incoming tap should grow, or -1 for a new line.
+ * Priority 1: a matching unfired line. Priority 2 (Consolidate Matching Lines,
+ * online only, so offline append=1 never names a sent row; never held or
+ * scheduled-fire): a matching sent line, which keeps its line key so the KOT
+ * engine fires only the delta. "Online" is the outbox's view (gateway
+ * reachable, session verified), with navigator.onLine as the fallback.
+ */
+function findMergeTarget(state: Pick<POSState, 'activeOrders' | 'originalSentItems' | 'posProfile'>,
+  incoming: OrderItem, incomingChildren: OrderItem[]): number {
+  const mode = resolveItemConsolidationMode(state.posProfile?.item_consolidation_mode);
+  if (mode === 'Separate Per Round' || incoming.invoiceItemName || !isMergeEligible(incoming)) return -1;
+  const rows = state.activeOrders;
+  const key = cartMergeKey(incoming, incomingChildren);
+  const matches = (row: OrderItem) => {
+    const children = childrenOf(rows, row);
+    return !row.parentLineKey && isMergeEligible(row)
+      && children.every((child) => isMergeEligible({ ...child, isModifier: false }))
+      && cartMergeKey(row, children) === key;
+  };
+  const isSent = (row: OrderItem) => sentQtyFor(row, state.originalSentItems) > 0;
+  const unfired = rows.findIndex((row) => !isSent(row) && matches(row));
+  if (unfired !== -1 || mode !== 'Consolidate Matching Lines' || isOutboxOffline(state.posProfile) || navigator.onLine === false
+    || incoming.ury_held || incoming.fireAt) {
+    return unfired;
+  }
+  return rows.findIndex((row) => isSent(row) && matches(row));
+}
+
+function growLine(rows: OrderItem[], index: number, quantity: number): OrderItem[] {
+  const target = rows[index];
+  const key = target.reservationLineKey || target.uniqueId;
+  const ratio = target.quantity > 0 ? quantity / target.quantity : 1;
+  return rows.map((row, i) => {
+    if (i === index) return { ...row, quantity };
+    if (key && row.parentLineKey === key) {
+      return { ...row, quantity: Math.min(MAX_QUANTITY, Math.round(row.quantity * ratio * 1000) / 1000) };
+    }
+    return row;
+  });
 }
 
 interface OutletTarget {
@@ -1165,26 +1225,17 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       }
 
       const uniqueId = generateUniqueId(item);
-      const existingItemIndex = get().activeOrders.findIndex(orderItem => !item.invoiceItemName && !orderItem.invoiceItemName
-        && generateUniqueId(orderItem) === uniqueId && !!orderItem.ury_held === !!item.ury_held);
+      const existingItemIndex = findMergeTarget(get(), item, []);
 
       if (existingItemIndex !== -1) {
         const existingItem = get().activeOrders[existingItemIndex];
-        const newQuantity = existingItem.quantity + item.quantity;
-        const newComment = item.comment !== undefined ? item.comment : existingItem?.comment || "";
+        const newQuantity = Math.round((existingItem.quantity + item.quantity) * 1000) / 1000;
 
         if (!get().validateQuantity(newQuantity)) {
           throw new CartError(`Cannot add item. Total quantity would exceed ${MAX_QUANTITY}`);
         }
 
-        const newOrders = [...get().activeOrders];
-        newOrders[existingItemIndex] = {
-          ...existingItem,
-          quantity: newQuantity,
-          comment: newComment
-        };
-        
-        set({ activeOrders: newOrders });
+        set({ activeOrders: growLine(get().activeOrders, existingItemIndex, newQuantity) });
       } else {
         const rowId = item.invoiceItemName || (get().activeOrders.some(row => row.uniqueId === uniqueId || row.reservationLineKey === uniqueId) ? uuidv4() : uniqueId);
         const newOrders = [
@@ -1211,6 +1262,18 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         throw new CartError(`Quantity must be between ${MIN_QUANTITY} and ${MAX_QUANTITY}`);
       }
       const current = get().activeOrders;
+      if (!replaceParentUniqueId) {
+        const seat = parent.seatNo ?? (get().selectedOrderType === 'Dine In' ? get().activeSeat : 0);
+        const mergeIndex = findMergeTarget(get(), { ...parent, seatNo: seat }, children);
+        if (mergeIndex !== -1) {
+          const newQuantity = Math.round((current[mergeIndex].quantity + parent.quantity) * 1000) / 1000;
+          if (!get().validateQuantity(newQuantity)) {
+            throw new CartError(`Cannot add item. Total quantity would exceed ${MAX_QUANTITY}`);
+          }
+          set({ activeOrders: growLine(current, mergeIndex, newQuantity) });
+          return;
+        }
+      }
       let parentKey = parent.reservationLineKey || parent.uniqueId || uuidv4();
       let parentUniqueId = parent.uniqueId || parentKey;
       let parentInvoiceItemName = parent.invoiceItemName;
@@ -1315,7 +1378,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       const newOrders = current.filter(
         (item) => item.uniqueId !== uniqueId && (!targetKey || item.parentLineKey !== targetKey)
       );
-      set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
+      set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders,get().originalSentItems) });
     } catch (error) {
       set({ error: get().profileLoadError ?? 'Failed to remove item from cart' });
     }
@@ -1342,7 +1405,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         }
         return item;
       });
-      set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders) });
+      set({ activeOrders: newOrders, pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,current,newOrders,get().originalSentItems) });
     } catch (error) {
       if (error instanceof CartError) {
         set({ error: get().profileLoadError ?? error.message });
@@ -1374,7 +1437,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
   clearOrder: async () => {
     try {
-      set({ activeOrders: [], pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,get().activeOrders,[]) });
+      set({ activeOrders: [], pendingErrorCorrects: cartCorrections(get().pendingErrorCorrects,get().activeOrders,[],get().originalSentItems) });
     } catch (error) {
       set({ error: get().profileLoadError ?? 'Failed to clear cart' });
     }
@@ -1608,6 +1671,15 @@ export const usePOSStore = create<POSStore>((set, get) => ({
             bundleOverrides: parseJsonArray<BundleOverride>(item.custom_bundle_overrides_json),
             inheritParentRouting: item.custom_inherit_parent_routing !== 0,
             hideUnpricedOnReceipt: Number(item.custom_hide_unpriced_on_receipt || 0) === 1,
+            uom: item.uom,
+            stock_uom: item.stock_uom,
+            discount_percentage: item.discount_percentage,
+            discount_amount: item.discount_amount,
+            custom_price_overridden: item.custom_price_overridden,
+            custom_is_complimentary: item.custom_is_complimentary,
+            custom_is_open_item: item.custom_is_open_item,
+            custom_kitchen_anchor: item.custom_kitchen_anchor,
+            is_free_item: item.is_free_item,
           };
           const uniqueId = item.name || generateUniqueId(orderItem as OrderItem);
           return {
