@@ -24,6 +24,11 @@ import frappe as _default_frappe
 from ury.ury.api.seating_membership import set_table_seating
 from ury.ury_pos.approval_currency import company_approval_amount, company_currency_for, profile_approval_currency
 from ury.ury_pos.auth_challenge import attach_auth_challenge
+from ury.ury_pos.commercial_detail import (
+    DISCOUNT_COMMERCIAL_FIELDS,
+    read_commercial_receipt,
+    write_discount_commercial_fields,
+)
 try:
     from frappe.utils import cint as _frappe_cint
 except Exception:
@@ -3513,22 +3518,24 @@ def _clone_check_lines_and_taxes(src, dst, *, pos_profile_doc=None) -> dict[tupl
         if coupon and (_has_field("POS Invoice", "coupon_code") or hasattr(dst, "coupon_code")):
             dst.coupon_code = coupon
 
+    src_receipt = read_commercial_receipt(src)
     if (
         has_header_discount
         or has_line_discount
         or _field(src, "ury_discount_meta", None) is not None
-        or _field(src, "custom_discount_approver", None) is not None
+        or _field(src_receipt, "custom_discount_approver", None) is not None
     ):
-        for disc_field in (
-            "custom_discount_reason",
-            "custom_discount_note",
-            "custom_discount_approver",
-            "custom_discount_approved_percent",
-            "ury_discount_meta",
-        ):
-            val = _field(src, disc_field, None)
-            if val is not None and _has_field("POS Invoice", disc_field):
-                setattr(dst, disc_field, val)
+        write_discount_commercial_fields(
+            dst,
+            {
+                disc_field: _field(src_receipt, disc_field, None)
+                for disc_field in DISCOUNT_COMMERCIAL_FIELDS
+                if _field(src_receipt, disc_field, None) is not None
+            },
+        )
+        meta_val = _field(src, "ury_discount_meta", None)
+        if meta_val is not None and _has_field("POS Invoice", "ury_discount_meta"):
+            dst.ury_discount_meta = meta_val
 
     cloned_src_taxes: list[tuple[int, Any, Decimal]] = []
     for pos, t in enumerate(_field(src, "taxes") or [], start=1):

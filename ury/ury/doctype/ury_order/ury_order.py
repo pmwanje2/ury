@@ -20,6 +20,12 @@ from ury.ury.api.seating_membership import set_table_seating
 from ury.brand import coded_message
 from ury.ury_pos.api import getBranch, getBranchRoom, getRoom, posOpening
 from ury.ury_pos.checkout_pricing import missing_item_price_rate
+from ury.ury_pos.commercial_detail import (
+    DISCOUNT_COMMERCIAL_FIELDS,
+    read_commercial_receipt,
+    read_discount_field,
+    write_discount_commercial_fields,
+)
 from ury.ury_pos.complimentary import check_is_comped_for_room_charge, set_split_comp_headers
 from ury.ury_pos.default_customer import get_default_customer_config, resolve_default_customer
 from ury.ury_pos import void_return_reopen as _void_ops
@@ -1392,27 +1398,25 @@ def _apply_check_split(
                 new_invoice.coupon_code = None
 
     src_meta = _read_discount_meta(source)
-    carry_approver = source.get("custom_discount_approver") or src_meta.get("approver")
-    carry_approved_pct = flt(source.get("custom_discount_approved_percent")) or flt(src_meta.get("approved_percent"))
-    source_had_db_approver = bool(source.get("custom_discount_approver"))
+    src_receipt = read_commercial_receipt(source)
+    carry_approver = src_receipt.get("custom_discount_approver") or src_meta.get("approver")
+    carry_approved_pct = flt(src_receipt.get("custom_discount_approved_percent")) or flt(src_meta.get("approved_percent"))
+    source_had_db_approver = bool(src_receipt.get("custom_discount_approver"))
 
     if has_header_discount or has_moved_line_discount:
-        for field in (
-            "custom_discount_reason",
-            "custom_discount_note",
-            "custom_discount_approver",
-            "custom_discount_approved_percent",
-            "ury_discount_meta",
-        ):
-            val = source.get(field)
-            if val not in (None, "", 0, 0.0):
-                new_invoice.set(field, val)
-        if not new_invoice.get("custom_discount_reason") and src_meta.get("reason"):
-            if frappe.get_meta("POS Invoice").has_field("custom_discount_reason"):
-                new_invoice.set("custom_discount_reason", src_meta.get("reason"))
-        if not new_invoice.get("custom_discount_note") and src_meta.get("note"):
-            if frappe.get_meta("POS Invoice").has_field("custom_discount_note"):
-                new_invoice.set("custom_discount_note", src_meta.get("note"))
+        carried = {
+            field: src_receipt.get(field)
+            for field in DISCOUNT_COMMERCIAL_FIELDS
+            if src_receipt.get(field) not in (None, "", 0, 0.0)
+        }
+        src_meta_raw = source.get("ury_discount_meta")
+        if src_meta_raw not in (None, "", 0, 0.0):
+            new_invoice.set("ury_discount_meta", src_meta_raw)
+        if not carried.get("custom_discount_reason") and src_meta.get("reason"):
+            carried["custom_discount_reason"] = src_meta.get("reason")
+        if not carried.get("custom_discount_note") and src_meta.get("note"):
+            carried["custom_discount_note"] = src_meta.get("note")
+        write_discount_commercial_fields(new_invoice, carried)
         if carry_approver:
             approval_payload = frappe._dict(
                 approver=carry_approver,
@@ -1507,7 +1511,7 @@ def _apply_check_split(
             child_post_summary = _compute_manual_discount_summary(new_invoice, split_prec)
             caller_limit_pct = user_discount_limit(frappe.session.user, company, source.get("pos_profile"))
             prior_approved_pct = carry_approved_pct if carry_approver else 0.0
-            reason_code_for_split = source.get("custom_discount_reason") or src_meta.get("reason")
+            reason_code_for_split = read_discount_field(source, "custom_discount_reason") or src_meta.get("reason")
             reason_requires_sup = False
             if reason_code_for_split and (
                 source_post_summary["discount_total"] > 0 or child_post_summary["discount_total"] > 0
@@ -1595,12 +1599,13 @@ def _apply_check_split(
                     if not half_needs:
                         continue
                     h_meta = _read_discount_meta(half_doc)
+                    h_receipt = read_commercial_receipt(half_doc)
                     half_doc.flags.discount_approval = reauth_payload
                     _write_discount_audit_fields(
                         half_doc,
-                        reason=half_doc.get("custom_discount_reason") or h_meta.get("reason") or reason_code_for_split,
+                        reason=h_receipt.get("custom_discount_reason") or h_meta.get("reason") or reason_code_for_split,
                         reason_description=h_meta.get("reason_description") or reason_code_for_split,
-                        note=half_doc.get("custom_discount_note") or h_meta.get("note") or src_meta.get("note"),
+                        note=h_receipt.get("custom_discount_note") or h_meta.get("note") or src_meta.get("note"),
                         coupon=half_doc.get("coupon_code") if hasattr(half_doc, "coupon_code") else None,
                         approver=new_approver,
                         approved_percent=new_approved_pct,
@@ -1613,12 +1618,13 @@ def _apply_check_split(
                     if not half_over:
                         continue
                     h_meta = _read_discount_meta(half_doc)
+                    h_receipt = read_commercial_receipt(half_doc)
                     half_doc.flags.discount_approval = None
                     _write_discount_audit_fields(
                         half_doc,
-                        reason=half_doc.get("custom_discount_reason") or h_meta.get("reason") or reason_code_for_split,
+                        reason=h_receipt.get("custom_discount_reason") or h_meta.get("reason") or reason_code_for_split,
                         reason_description=h_meta.get("reason_description") or reason_code_for_split,
-                        note=half_doc.get("custom_discount_note") or h_meta.get("note") or src_meta.get("note"),
+                        note=h_receipt.get("custom_discount_note") or h_meta.get("note") or src_meta.get("note"),
                         coupon=half_doc.get("coupon_code") if hasattr(half_doc, "coupon_code") else None,
                         approver=None,
                         approved_percent=0.0,
@@ -2076,16 +2082,17 @@ def _prepare_consolidated_discount(destination, sources):
     merged_line_reasons = {}
     for bill in metadata_bills:
         bmeta = _read_discount_meta(bill)
-        r = bill.get("custom_discount_reason") or bmeta.get("reason")
+        breceipt = read_commercial_receipt(bill)
+        r = breceipt.get("custom_discount_reason") or bmeta.get("reason")
         if r:
             reasons.append(r)
             reason_descriptions.append(bmeta.get("reason_description") or r)
-        n = bill.get("custom_discount_note") or bmeta.get("note")
+        n = breceipt.get("custom_discount_note") or bmeta.get("note")
         if n:
             notes.append(n)
-        ap = bill.get("custom_discount_approver") or bmeta.get("approver")
+        ap = breceipt.get("custom_discount_approver") or bmeta.get("approver")
         if ap:
-            ap_pct = flt(bill.get("custom_discount_approved_percent")) or flt(bmeta.get("approved_percent"))
+            ap_pct = flt(breceipt.get("custom_discount_approved_percent")) or flt(bmeta.get("approved_percent"))
             if ap_pct <= 0:
                 ap_pct = _compute_manual_discount_summary(bill, currency_precision(bill))["effective_percent"]
             approvers.append((ap, ap_pct))
@@ -7008,16 +7015,17 @@ def remove_check_discount(invoice, pos_profile, row=None, approval=None):
 
                 prec = currency_precision(bill, bill.get("currency") or profile.get("currency"))
                 meta_data = _read_meta(bill)
+                receipt = read_commercial_receipt(bill)
                 line_reasons = dict(meta_data.get("line_reasons") or {})
                 line_reasons.pop(str(row), None)
                 _write_discount_audit_fields(
                     bill,
-                    reason=bill.get("custom_discount_reason") or meta_data.get("reason"),
+                    reason=receipt.get("custom_discount_reason") or meta_data.get("reason"),
                     reason_description=meta_data.get("reason_description"),
-                    note=bill.get("custom_discount_note") or meta_data.get("note"),
+                    note=receipt.get("custom_discount_note") or meta_data.get("note"),
                     coupon=bill.get("coupon_code") or meta_data.get("coupon_code"),
-                    approver=bill.get("custom_discount_approver") or meta_data.get("approver"),
-                    approved_percent=bill.get("custom_discount_approved_percent") or meta_data.get("approved_percent"),
+                    approver=receipt.get("custom_discount_approver") or meta_data.get("approver"),
+                    approved_percent=receipt.get("custom_discount_approved_percent") or meta_data.get("approved_percent"),
                     line_reasons=line_reasons,
                     c_hash=meta_data.get("claim_hash"),
                 )
