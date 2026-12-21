@@ -97,6 +97,11 @@ describe('cartMergeKey', () => {
   it('never matches a different item code', () => {
     expect(cartMergeKey(juice({ id: 'RIBS', item: 'RIBS' }))).not.toBe(cartMergeKey(juice()));
   });
+
+  it('never merges lines whose item fields disagree, and treats a missing item as the id', () => {
+    expect(cartMergeKey(juice({ item: 'CAKE' }))).not.toBe(cartMergeKey(juice()));
+    expect(cartMergeKey(juice({ item: undefined }))).toBe(cartMergeKey(juice()));
+  });
 });
 
 describe('isMergeEligible', () => {
