@@ -165,6 +165,32 @@ class TestStationOutput(TestCase):
             self.assertEqual(item["reprint_allowed"], state in {"UNCONFIRMED", "FAILED", "DEAD_LETTER", "PRINTED"})
             self.assertNotIn("private", str(result))
 
+    def test_board_reports_denied_queue_status_only_for_configured_stations(self):
+        self.api.get_doc.side_effect = None
+        self.api.get_doc.return_value = self.station
+        config = {"output_queue": "Q"}
+        with (
+            patch.object(display, "authorized_kitchen_branches", return_value=None),
+            patch.object(display, "_require_station_scope"),
+            patch.object(display, "_can_read_station", return_value=True),
+            patch.object(display, "_extract_station_device_config", return_value=config),
+            patch.object(display, "_read_kds_tickets", return_value=[]),
+            patch.object(display, "_has_output_tables", return_value=True),
+            patch.object(display, "_queue_projection", side_effect=frappe.PermissionError) as project,
+        ):
+            config["output_queue"] = ""
+            board = display.kot_list("Kitchen")
+            self.assertNotIn("queue_status_unavailable", board)
+            self.assertNotIn("queue_status_reason", board)
+            project.assert_not_called()
+            config["output_queue"] = "Q"
+            board = display.kot_list("Kitchen")
+            self.assertEqual(board["KOT"], [])
+            self.assertIs(board.get("queue_status_unavailable"), True)
+            self.assertEqual(board["queue_status_reason"], "permission_denied")
+            self.assertNotIn("queue_status", board)
+            self.assertNotIn("delivery_by_kot", board)
+
     def test_missing_queue_and_permission_denial(self):
         self.api.db.exists.side_effect = lambda dt, name: dt == "DocType"
         self.assertEqual(display.get_station_output_queue_status("Kitchen")["queue_status"], "Missing")

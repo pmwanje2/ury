@@ -1809,7 +1809,8 @@ def kot_list(production_unit=None):
         try:
             projection = _queue_projection(queue, [k["name"] for k in KOT if k.get("production") == production_unit])
         except frappe.PermissionError:
-            pass  # Station access still permits the kitchen board.
+            # Keep the board readable without exposing queue or ticket details.
+            cloud.update(queue_status_unavailable=True, queue_status_reason="permission_denied")
         else:
             cloud["delivery_by_kot"] = projection.pop("delivery_by_kot")
             cloud["queue_status"] = projection

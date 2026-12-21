@@ -356,14 +356,14 @@ function componentDefinition() {
   const module = stationModule || {};
   return new Function(
     "FrappeApp", "window", "navigator", "localStorage", "fetch", "io", "console",
-    "createStationPrinter", "kitchenErrorMessage", "t", "isRTL", "AvailabilityDrawer",
+    "createStationPrinter", "isPrintPermissionDenied", "kitchenErrorMessage", "t", "isRTL", "AvailabilityDrawer",
     componentSource.replace(/^import .*;\s*$/gm, "").replace("export default", "return"),
   )(
     class { call() { return callDouble(); } auth() { return { getLoggedInUser: async () => "chef@example.test" }; } },
     { location: { hostname: "synthetic.test", protocol: "https:", port: "", origin: "https://synthetic.test" }, addEventListener() {}, removeEventListener() {} },
     { onLine: true }, storage(), async () => ({ json: async () => ({ message: { site_name: "synthetic.test" } }) }),
     () => ({ connected: true, on() {}, off() {} }), { log() {}, error() {} },
-    module.createStationPrinter, kitchenActions.kitchenErrorMessage, translate, isRTL, AvailabilityDrawer,
+    module.createStationPrinter, module.isPrintPermissionDenied, kitchenActions.kitchenErrorMessage, translate, isRTL, AvailabilityDrawer,
   );
 }
 
@@ -793,24 +793,33 @@ test("a cloud takeover after a primary failure fences the backup printer", async
 
 const dispatchMethod = "ury.ury.api.ury_kot_display.is_cloud_output_dispatched";
 test.each([
-  ["HTTP 417", Error("Failed to get method for command maximus_core.output.api.is_dispatched")],
-  ["HTTP 404", Error("App maximus_core is not installed")],
-  ["HTTP 500", Error("cannot import name 'boom' from 'other_pkg'")],
-  ["missing installed flag", { dispatched: false }],
-  ["missing dispatch flag", { cloud_output_installed: false }],
-  ["non-boolean installed flag", { cloud_output_installed: 1, dispatched: false }],
-  ["non-boolean dispatch flag", { cloud_output_installed: true, dispatched: 0 }],
-  ["inconsistent legacy status", { cloud_output_installed: false, dispatched: true }],
-])("%s from the URY probe keeps the ticket retryable", async (label, response) => {
+  ["HTTP 417", { httpStatus: 417 }, "FAILED"],
+  ["HTTP 404", { httpStatus: 404 }, "FAILED"],
+  ["HTTP 500", { httpStatus: 500 }, "OFFLINE"],
+  ["SDK network error", { httpStatus: 0 }, "OFFLINE"],
+  ["fetch failure", TypeError("Failed to fetch"), "OFFLINE"],
+  ["HTTP 403", { httpStatus: 403 }, "PERMISSION"],
+  ["axios forbidden", { response: { status: 403 } }, "PERMISSION"],
+  ["Frappe exception", { exception: "frappe.exceptions.PermissionError: denied" }, "PERMISSION"],
+  ["Frappe type", { exc_type: "PermissionError" }, "PERMISSION"],
+  ["missing response", null, "INVALID"],
+  ["missing installed flag", { dispatched: false }, "INVALID"],
+  ["missing dispatch flag", { cloud_output_installed: false }, "INVALID"],
+  ["non-boolean installed flag", { cloud_output_installed: 1, dispatched: false }, "INVALID"],
+  ["non-boolean dispatch flag", { cloud_output_installed: true, dispatched: 0 }, "INVALID"],
+  ["inconsistent legacy status", { cloud_output_installed: false, dispatched: true }, "INVALID"],
+])("%s from the URY probe keeps the ticket retryable", async (label, response, expected) => {
   const call = callDouble();
   const get = call.get;
   call.get = (method, args) => {
     if (method !== dispatchMethod) return get(method, args);
-    if (response instanceof Error) throw Object.assign(response, { httpStatus: Number(label.slice(5)) });
-    return { message: response };
+    if (expected !== "INVALID") throw response;
+    return response && { message: response };
   };
   const { printer, qz } = await makePrinter({ call });
-  assert.deepEqual(await printer.process(ticket("LOOKUP")), { printed: false, code: "DISPATCH_CHECK_FAILED" });
+  const code = `DISPATCH_CHECK_${expected}`;
+  assert.deepEqual(await printer.process(ticket("LOOKUP")), { printed: false, code });
+  assert.ok(call.calls.some(({ args }) => args.content === `[KOT-PRINT-FAILED] ${code}`));
   assert.equal(qz.calls.prints.length, 0);
   assert.deepEqual(printer.failed(), ["LOOKUP"]);
 });
@@ -845,6 +854,115 @@ function managerStation(printer, serverDeviceConfig, call) {
   for (const [name, method] of Object.entries(component.methods)) vm[name] = method.bind(vm);
   return vm;
 }
+
+async function printAlerts(vm) {
+  const component = componentDefinition();
+  const app = Vue.createSSRApp({
+    ...component, props: [], data: () => ({ ...component.data(), loadingKots: false,
+      printError: vm.printError, dispatchPermissionDenied: vm.dispatchPermissionDenied }), render,
+  }).use(i18n);
+  const board = document.createElement("div");
+  board.innerHTML = await renderToString(app);
+  return [...board.querySelectorAll('[role="alert"]')].map(node => node.textContent).join(" ");
+}
+
+test("dispatch permission denial explains how to recover and clears after retry", async () => {
+  const call = callDouble();
+  const get = call.get;
+  call.get = (method, args) => {
+    if (method === dispatchMethod) throw { httpStatus: 403 };
+    return get(method, args);
+  };
+  const vm = managerStation(null, settings(), call);
+  await vm.printKot(ticket("DENIED"));
+  const alerts = await printAlerts(vm);
+  assert.match(alerts, /permission/i);
+  assert.match(alerts, /manager|administrator/i);
+  call.get = (method, args) => method === dispatchMethod
+    ? { message: { cloud_output_installed: true, dispatched: true } } : get(method, args);
+  await vm.retryFailedPrints();
+  assert.doesNotMatch(await printAlerts(vm), /permission/i);
+});
+
+test("dispatch denial and a different ticket's recording failure are both visible", async () => {
+  const call = callDouble();
+  const get = call.get;
+  call.get = (method, args) => {
+    if (method === dispatchMethod) throw { httpStatus: 403 };
+    return get(method, args);
+  };
+  call.post = async (method, args) => {
+    if (args.reference_name === "SECOND") throw Error("offline");
+  };
+  const vm = managerStation(null, settings(), call);
+  await vm.printKot(ticket("FIRST"));
+  await vm.printKot(ticket("SECOND"));
+  const alerts = await printAlerts(vm);
+  assert.match(alerts, /permission/i);
+  assert.match(alerts, /Could not record the print outcome for SECOND/);
+  call.get = (method, args) => method === dispatchMethod
+    ? { message: { cloud_output_installed: true, dispatched: true } } : get(method, args);
+  await vm.retryFailedPrints();
+  const remaining = await printAlerts(vm);
+  assert.doesNotMatch(remaining, /permission/i);
+  assert.match(remaining, /Could not record the print outcome for SECOND/);
+});
+
+test.each([
+  ["HTTP 403", { httpStatus: 403 }],
+  ["axios forbidden", { response: { status: 403 } }],
+  ["Frappe exception", { exception: "frappe.exceptions.PermissionError: denied" }],
+  ["Frappe type", { exc_type: "PermissionError" }],
+])("queue polling shows %s until the next successful refresh", async (_, error) => {
+  const vm = managerStation(null, settings({ output_queue: "Q" }), {
+    get: async () => { throw error; },
+  });
+  vm.visibleKots = [];
+  vm.queueStatus = { queue: "Q", queue_status: "Active" };
+  vm.deliveryByKot = { OLD: { status: "PRINTED" } };
+  await vm.refreshQueueStatus();
+  assert.equal(vm.queueStatusUnavailable, true);
+  assert.equal(vm.queueStatus, null);
+  assert.deepEqual(vm.deliveryByKot, {});
+  vm.call.get = async () => ({ message: { queue: "Q", queue_status: "Active" } });
+  await vm.refreshQueueStatus();
+  assert.equal(vm.queueStatusUnavailable, false);
+});
+
+test("unrelated network errors and stale denials do not flag the current queue", async () => {
+  const vm = managerStation(null, settings({ output_queue: "Q" }), {
+    get: async () => { throw { httpStatus: 503 }; },
+  });
+  vm.visibleKots = [];
+  await vm.refreshQueueStatus();
+  assert.equal(vm.queueStatusUnavailable, false);
+  vm.call.get = async () => {
+    vm.applyStationDeviceConfig(settings({ output_queue: "NEW" }));
+    throw { httpStatus: 403 };
+  };
+  await vm.refreshQueueStatus();
+  assert.equal(vm.queueStatusUnavailable, false);
+});
+
+test("board shows an amber queue warning until status becomes readable", async () => {
+  const config = settings({ output_queue: "Q" });
+  const message = { KOT: [], station_device_config: config, queue_status_unavailable: true,
+    queue_status_reason: "permission_denied" };
+  const vm = managerStation(null, config, { get: async () => ({ message }) });
+  vm.masonryLoading = () => {};
+  await vm.fetchKOT();
+  const component = componentDefinition();
+  const board = () => renderToString(Vue.createSSRApp({
+    ...component, props: [], data: () => ({ ...component.data(), queueStatusUnavailable: vm.queueStatusUnavailable,
+      serverDeviceConfig: vm.serverDeviceConfig, loadingKots: false }), render,
+  }).use(i18n));
+  const html = await board();
+  assert.match(html, /var\(--am-t\)[^>]*>[^<]*queue status[^<]*permission/i);
+  vm.visibleKots = [];
+  vm.call.get = async () => ({ message: { queue: "Q", queue_status: "Active" } });
+  await vm.refreshQueueStatus();
+  assert.doesNotMatch(await board(), /queue status unavailable/i);
+});
 
 test("a settings save disables the active printer and the next ticket without a snapshot", async () => {
   const saved = settings({ enabled: false, output_queue: "KITCHEN-Q" });

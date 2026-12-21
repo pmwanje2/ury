@@ -26,6 +26,22 @@ function resolveBackupTarget(settings) {
   return null;
 }
 
+export function isPrintPermissionDenied(error) {
+  const status = error?.httpStatus ?? error?.response?.status ?? error?.status;
+  const detail = error?.response?.data ?? error;
+  return status === 403 || [detail?.exc_type, detail?.exception, error?.name, error?.message]
+    .some(value => /\bPermissionError\b/.test(value));
+}
+
+function dispatchFailureCode(error) {
+  if (isPrintPermissionDenied(error)) return "DISPATCH_CHECK_PERMISSION";
+  const status = error?.httpStatus ?? error?.response?.status ?? error?.status;
+  if (status === 0 || (status >= 500 && status < 600) ||
+      ["ERR_NETWORK", "ETIMEDOUT", "ECONNABORTED"].includes(error?.code) ||
+      /network error|failed to fetch|networkerror|load failed/i.test(error?.message)) return "DISPATCH_CHECK_OFFLINE";
+  return "DISPATCH_CHECK_FAILED";
+}
+
 function printFailureCode(error, fallback) {
   if (error instanceof QzSigningRefusedError) return "QZ_SIGNING_REFUSED";
   if (["QZ_CERT_ERROR", "QZ_TRUST_TIMEOUT", "PRINTER_TIMEOUT", "QZ_NOT_RUNNING"].includes(error?.message)) return error.message;
@@ -110,7 +126,8 @@ export function createStationPrinter({
   const postSignature = (method, args) => call.post(method, args);
 
   function notify(error = "") {
-    onChange({ failed: [...failures.keys()], pending: [...pending], printed: [...printed], error });
+    const permissionDenied = [...failures.values()].some(failure => failure.code === "DISPATCH_CHECK_PERMISSION");
+    onChange({ failed: [...failures.keys()], pending: [...pending], printed: [...printed], error, permissionDenied });
   }
 
   async function comment(kot, content) {
@@ -166,17 +183,22 @@ export function createStationPrinter({
     let primaryConnected = false;
 
     async function checkDispatched() {
+      let response;
       try {
-        const { message } = await call.get("ury.ury.api.ury_kot_display.is_cloud_output_dispatched", {
+        response = await call.get("ury.ury.api.ury_kot_display.is_cloud_output_dispatched", {
           name: kot.name, production_unit: production,
         });
-        if (typeof message?.cloud_output_installed !== "boolean" || typeof message.dispatched !== "boolean" ||
-            (!message.cloud_output_installed && message.dispatched)) throw Error("Invalid dispatch status");
-        return message.dispatched;
       } catch (error) {
-        code = "DISPATCH_CHECK_FAILED";
+        code = dispatchFailureCode(error);
         throw error;
       }
+      const message = response?.message;
+      if (typeof message?.cloud_output_installed !== "boolean" || typeof message.dispatched !== "boolean" ||
+          (!message.cloud_output_installed && message.dispatched)) {
+        code = "DISPATCH_CHECK_INVALID";
+        throw Error("Invalid dispatch status");
+      }
+      return message.dispatched;
     }
 
     async function attempt(target, signal, startPrinting) {
@@ -218,11 +240,9 @@ export function createStationPrinter({
             outcome = { printed: true, failoverUsed: true, backupTarget: backup.label };
           }
         } catch (backupError) {
-          failures.set(kot.name, kot);
           outcome = { printed: false, code: printFailureCode(backupError, code) };
         }
       } else {
-        failures.set(kot.name, kot);
         outcome = { printed: false, code };
       }
     } finally {
@@ -231,7 +251,8 @@ export function createStationPrinter({
         try { storage.setItem(`${prefix}:printed`, JSON.stringify([...printed])); }
         catch { /* The in-memory set still fences repeats for this session. */ }
       }
-      if (!outcome?.code) failures.delete(kot.name);
+      if (outcome?.code) failures.set(kot.name, { kot, code: outcome.code });
+      else failures.delete(kot.name);
       pending.delete(kot.name);
       notify();
     }
@@ -299,6 +320,6 @@ export function createStationPrinter({
     },
     process,
     failed: () => [...failures.keys()],
-    retry: () => Promise.all([...failures.values()].map(kot => process(kot, { retry: true }))),
+    retry: () => Promise.all([...failures.values()].map(({ kot }) => process(kot, { retry: true }))),
   };
 }

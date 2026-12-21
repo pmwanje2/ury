@@ -42,11 +42,13 @@ class TestOverrideIntegration(unittest.TestCase):
         cls.company_b = cls._ensure_company(f"AuthCoB-{cls.suffix}", f"AB{cls.suffix[:3].upper()}")
 
         cls.cashier = cls._make_user(f"cashier-{cls.suffix}@example.test", "Cashier A", ["URY Cashier"])
-        cls.manager_a = cls._make_user(f"mgr-a-{cls.suffix}@example.test", "Manager A", ["URY Manager"])
-        cls.manager_b = cls._make_user(f"mgr-b-{cls.suffix}@example.test", "Manager B", ["URY Manager"])
-        cls.manager_other_outlet = cls._make_user(f"mgr-pool-{cls.suffix}@example.test", "Pool Manager", ["URY Manager"])
-        cls.manager_other_co = cls._make_user(f"mgr-cob-{cls.suffix}@example.test", "OtherCo Manager", ["URY Manager"])
-        cls.disabled_mgr = cls._make_user(f"mgr-off-{cls.suffix}@example.test", "Disabled Manager", ["URY Manager"], enabled=0)
+        # URY Manager administers users and rules. Accounts Manager supplies the independent PIN grant.
+        manager_roles = ["URY Manager", "Accounts Manager"]
+        cls.manager_a = cls._make_user(f"mgr-a-{cls.suffix}@example.test", "Manager A", manager_roles)
+        cls.manager_b = cls._make_user(f"mgr-b-{cls.suffix}@example.test", "Manager B", manager_roles)
+        cls.manager_other_outlet = cls._make_user(f"mgr-pool-{cls.suffix}@example.test", "Pool Manager", manager_roles)
+        cls.manager_other_co = cls._make_user(f"mgr-cob-{cls.suffix}@example.test", "OtherCo Manager", manager_roles)
+        cls.disabled_mgr = cls._make_user(f"mgr-off-{cls.suffix}@example.test", "Disabled Manager", manager_roles, enabled=0)
         cls.sysmgr = cls._make_user(f"sysmgr-{cls.suffix}@example.test", "Sys Manager", ["System Manager"])
 
         cls.branch_a = cls._make_branch(f"MainBranch-{cls.suffix}", cls.company_a, [
@@ -404,10 +406,10 @@ class TestOverrideIntegration(unittest.TestCase):
             "POS Invoice", "CHK-REV-1", claim,
         )
 
-        # Revoke manager_a's URY Manager role mid-flow -> consume MUST refuse!
+        # Revoking the PIN role must block consume even while the user retains URY Manager.
         frappe.set_user("Administrator")
         mgr_doc = frappe.get_doc("User", self.manager_a)
-        mgr_doc.roles = [r for r in mgr_doc.roles if r.role != "URY Manager"]
+        mgr_doc.roles = [r for r in mgr_doc.roles if r.role != "Accounts Manager"]
         mgr_doc.save(ignore_permissions=True)
         frappe.db.commit()
 
@@ -418,7 +420,7 @@ class TestOverrideIntegration(unittest.TestCase):
         finally:
             frappe.set_user("Administrator")
             mgr_doc = frappe.get_doc("User", self.manager_a)
-            mgr_doc.append("roles", {"role": "URY Manager"})
+            mgr_doc.append("roles", {"role": "Accounts Manager"})
             mgr_doc.save(ignore_permissions=True)
             frappe.db.commit()
 
