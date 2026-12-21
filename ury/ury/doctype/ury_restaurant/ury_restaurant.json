@@ -26,7 +26,9 @@
   "order_type_wise_menu",
   "order_type_menu",
   "serving_periods_section",
-  "custom_serving_periods"
+  "custom_serving_periods",
+  "pos_order_lines_section",
+  "item_consolidation_mode"
  ],
  "fields": [
   {
@@ -143,11 +145,24 @@
    "fieldtype": "Table",
    "label": "Serving Periods",
    "options": "URY Restaurant Serving Period"
+  },
+  {
+   "fieldname": "pos_order_lines_section",
+   "fieldtype": "Section Break",
+   "label": "POS Order Lines"
+  },
+  {
+   "default": "Consolidate Matching Lines",
+   "description": "Consolidate Matching Lines: a repeat of an identical sent item grows its line and the kitchen gets only the new units. Unfired Only: identical items merge only before they are sent. Separate Per Round: every tap is its own line.",
+   "fieldname": "item_consolidation_mode",
+   "fieldtype": "Select",
+   "label": "Item Consolidation Mode",
+   "options": "Consolidate Matching Lines\nUnfired Only\nSeparate Per Round"
   }
  ],
  "image_field": "image",
  "links": [],
- "modified": "2025-03-06 10:39:17.307700",
+ "modified": "2026-12-21 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "URY",
  "name": "URY Restaurant",

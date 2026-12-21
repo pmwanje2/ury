@@ -39,6 +39,13 @@ export interface POSInvoiceItem {
   amount: number;
   discount_percentage: number;
   discount_amount: number;
+  uom?: string;
+  stock_uom?: string;
+  custom_price_overridden?: number;
+  custom_is_complimentary?: number;
+  custom_is_open_item?: number;
+  custom_kitchen_anchor?: string | null;
+  is_free_item?: number;
 }
 
 export interface POSInvoice {

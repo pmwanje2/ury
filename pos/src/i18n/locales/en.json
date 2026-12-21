@@ -338,6 +338,7 @@
     "all_items": "All Items"
   },
   "cart": {
+    "sent_split": "{{sent}} sent · +{{added}} new",
     "empty_title": "Your cart is empty",
     "empty_subtitle": "Add items to get started with your order",
     "click_to_add": "Click items to add them",

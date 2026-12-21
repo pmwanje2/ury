@@ -199,7 +199,7 @@ async function enrichOpenChecks<T extends POSInvoice>(invoices: T[]): Promise<T[
   }
   const [items, clock, metadata] = await Promise.allSettled([
     call.get<{ message: (CheckPreviewItem & {parent: string})[] }>('frappe.client.get_list', {
-      doctype: 'POS Invoice Item', parent: 'POS Invoice', fields: ['parent', 'item_name', 'qty', 'uom', 'stock_uom', 'comment', 'custom_is_modifier', 'custom_modifier_prefix', 'custom_parent_line_key', 'custom_origin_invoice_item', 'custom_seat_no', 'is_disposable'],
+      doctype: 'POS Invoice Item', parent: 'POS Invoice', fields: ['parent', 'item_code', 'item_name', 'qty', 'rate', 'uom', 'stock_uom', 'comment', 'reservation_line_key', 'custom_is_modifier', 'custom_modifier_prefix', 'custom_parent_line_key', 'custom_origin_invoice_item', 'custom_seat_no', 'is_disposable'],
       filters: { parenttype: 'POS Invoice', parent: ['in', invoices.map(row => row.name)] },
       order_by: 'parent asc, idx asc', limit_page_length: 0,
     }),

@@ -293,6 +293,7 @@
     "all_items": "جميع الأصناف"
   },
   "cart": {
+    "sent_split": "{{sent}} مُرسل · +{{added}} جديد",
     "empty_title": "عربة التسوق فارغة",
     "empty_subtitle": "أضف عناصر للبدء في طلبك",
     "click_to_add": "انقر على العناصر لإضافتها",
