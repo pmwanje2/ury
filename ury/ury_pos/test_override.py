@@ -602,6 +602,8 @@ class TestOverrideContract(unittest.TestCase):
 
         def get_all(doctype, filters=None, fields=None, pluck=None, order_by=None, **kw):
             filters = filters or {}
+            if doctype == "Role":
+                return filters["name"][1]
             if doctype == "POS Privilege Rule":
                 rows = []
                 for r in store.privilege_rules:
@@ -940,7 +942,7 @@ class TestOverrideContract(unittest.TestCase):
         approvers = api.list_approvers("Main Till", "discount", percent=30)
         self.assertEqual([a["user"] for a in approvers], ["admin_user@example.test"])
 
-    def test_pin_tiers_union_without_raising_self_cap_or_requiring_new_column(self):
+    def test_pin_tiers_respect_override_cap_without_raising_self_cap_or_requiring_new_column(self):
         api = self.api()
         user, profile = "manager@example.test", self.store.profiles["Main Till"]
         self.store.user_roles[user].append("Shift Lead")
@@ -953,7 +955,8 @@ class TestOverrideContract(unittest.TestCase):
         self.assertFalse(match(user, profile, "discount", percent=41))
         self.assertFalse(api.may_perform(user, "Main Till", "discount", percent=21))
         al.pos_discount_override_limits_by_role = "URY Manager: 5"
-        self.assertTrue(match(user, profile, "discount", percent=20))
+        self.assertTrue(match(user, profile, "discount", percent=5))
+        self.assertFalse(match(user, profile, "discount", percent=6))
         self.frappe.get_meta.return_value.has_field.side_effect = lambda field: field != "pos_discount_override_limits_by_role"
         al.pos_discount_override_limits_by_role = "URY Manager: 100"
         self.assertTrue(match(user, profile, "discount", percent=20))
@@ -983,15 +986,106 @@ class TestOverrideContract(unittest.TestCase):
         self.store.user_roles[user] = [al.discount_approver_role]
         self.assertTrue(api._matching_authorise_rules(user, profile, "complimentary"))
 
-    def test_legacy_tier_grants_pin_with_unrelated_rules_but_base_never_grants_pin(self):
+    def test_override_tier_grants_pin_with_unrelated_rules_but_base_never_grants_pin(self):
         api = self.api()
         user, profile = "manager@example.test", self.store.profiles["Main Till"]
         al = self.store.approval_limits["Hotel Co"] = Doc(max_document_discount_percent=100)
         self.assertFalse(api._matching_authorise_rules(user, profile, "complimentary"))
         self.store.user_roles[user] = ["Duty Lead"]
-        al.discount_limits_by_role = "Duty Lead: 100"
+        al.pos_discount_override_limits_by_role = "Duty Lead: 100"
         for privilege in ("complimentary", "discount"):
             self.assertTrue(api._matching_authorise_rules(user, profile, privilege, percent=100))
+
+    def test_self_only_tier_cannot_approve_or_raise_another_roles_pin_limit(self):
+        api = self.api()
+        user, profile = "manager@example.test", self.store.profiles["Main Till"]
+        self.store.user_roles[user] = ["Trainee Cashier"]
+        al = self.store.approval_limits["Hotel Co"] = Doc(discount_limits_by_role="Trainee Cashier: 5")
+        match = api._matching_authorise_rules
+        self.assertFalse(match(user, profile, "discount", percent=5))
+        self.assertFalse(match(user, profile, "discount"))
+        self.store.user_roles[user].append("Shift Lead")
+        al.discount_limits_by_role = "Trainee Cashier: 100"
+        al.pos_discount_override_limits_by_role = "Shift Lead: 10"
+        self.assertTrue(match(user, profile, "discount", percent=10))
+        self.assertFalse(match(user, profile, "discount", percent=11))
+        self.assertFalse(match(user, profile, "complimentary"))
+
+    def test_legacy_tier_requires_an_independent_approval_grant_for_that_role(self):
+        api = self.api()
+        user, profile = "manager@example.test", self.store.profiles["Main Till"]
+        al = self.store.approval_limits["Hotel Co"] = Doc(
+            custom_floor_override_approver_roles="Floor Lead", custom_floor_override_max_amount=50,
+        )
+        self.store.privilege_rules.append(Doc(company="Hotel Co", pos_profile="", role="Rule Lead",
+                                              privilege="discount", may_authorise=1, max_percent=0))
+        for role, privilege, percent in (
+            ("Rule Lead", "discount", 15),
+            ("MX_BC_POS_DISCOUNT_APPROVE_PROC", "discount", 25),
+            ("MX_BC_POS_COMP_APPROVE_PROC", "complimentary", 100),
+            ("Floor Lead", "discount", 35),
+            ("Floor Lead", "complimentary", 100),
+        ):
+            with self.subTest(role=role, privilege=privilege):
+                self.store.user_roles[user] = [role]
+                al.discount_limits_by_role = f"{role}: {percent}"
+                match = api._matching_authorise_rules
+                self.assertTrue(match(user, profile, privilege, percent=percent, amount=50))
+                if role == "Floor Lead":
+                    self.assertFalse(match(user, profile, privilege, percent=percent, amount=51))
+                if privilege == "discount":
+                    self.assertFalse(match(user, profile, privilege, percent=percent + 1))
+
+    def test_excluded_roles_cannot_grant_pin_tiers_or_elevate_a_safe_role(self):
+        api = self.api()
+        user, profile = "manager@example.test", self.store.profiles["Main Till"]
+        self.hooks["pos_bypass_roles"] = ["Bypass"]
+        original = self.frappe.get_all.side_effect
+
+        def get_all(dt, **kw):
+            if dt in ("DocPerm", "Custom DocPerm"):
+                parent, role = ("User", "User Editor") if dt == "DocPerm" else ("Approval Limit", "Limit Editor")
+                return [role] if parent in kw["filters"]["parent"][1] else []
+            return original(dt, **kw)
+
+        self.frappe.get_all.side_effect = get_all
+        for role in ("System Manager", "Administrator", "All", "Guest", "Desk User",
+                     "Bypass", "User Editor", "Limit Editor"):
+            self.store.user_roles[user] = [role, "Shift Lead"]
+            al = self.store.approval_limits["Hotel Co"] = Doc(
+                pos_discount_override_limits_by_role=f"{role}: 100\nShift Lead: 10",
+            )
+            with self.subTest(role=role):
+                match = api._matching_authorise_rules
+                self.assertTrue(match(user, profile, "discount", percent=10))
+                self.assertFalse(match(user, profile, "discount", percent=50))
+                self.assertFalse(match(user, profile, "complimentary"))
+                al.pos_discount_override_limits_by_role = "Shift Lead: 10"
+                al.discount_limits_by_role = f"{role}: 100"
+                al.discount_approver_role = role
+                self.assertFalse(match(user, profile, "discount", percent=50))
+                self.assertFalse(match(user, profile, "complimentary"))
+
+    def test_excluded_top_approver_is_denied_for_both_pin_privileges(self):
+        api = self.api()
+        user, profile = "manager@example.test", self.store.profiles["Main Till"]
+        self.hooks["pos_bypass_roles"] = ["Bypass"]
+        for role in ("System Manager", "Administrator", "All", "Guest", "Desk User", "Bypass"):
+            self.store.user_roles[user] = [role]
+            self.store.approval_limits["Hotel Co"] = Doc(discount_approver_role=role)
+            for privilege, pct in (("discount", 50), ("complimentary", 100)):
+                with self.subTest(role=role, privilege=privilege):
+                    self.assertFalse(api._matching_authorise_rules(user, profile, privilege, percent=pct))
+
+    def test_bypass_role_cannot_use_an_explicit_pin_rule(self):
+        api = self.api()
+        self.hooks["pos_bypass_roles"] = ["ury manager"]
+        self.store.approval_limits["Hotel Co"] = Doc(discount_limits_by_role="URY Manager: 100")
+        for privilege in ("discount", "complimentary"):
+            with self.subTest(privilege=privilege):
+                self.assertFalse(api._matching_authorise_rules(
+                    "manager@example.test", self.store.profiles["Main Till"], privilege, percent=100,
+                ))
 
     def test_catalog_explicit_rule_narrows_authority(self):
         api = self.api()
@@ -1024,14 +1118,6 @@ class TestOverrideContract(unittest.TestCase):
         al = self.store.approval_limits["Hotel Co"] = Doc(
             custom_floor_override_approver_roles=role, custom_floor_override_max_amount=50,
         )
-        original = self.frappe.get_all.side_effect
-
-        def get_all(dt, **kw):
-            if dt == "Role":
-                return kw["filters"]["name"][1]
-            return original(dt, **kw)
-
-        self.frappe.get_all.side_effect = get_all
         self.enterContext(patch.object(api, "company_currency_for", return_value="USD"))
         self.enterContext(patch.object(api, "currency_precision", return_value=2))
 
@@ -1047,6 +1133,17 @@ class TestOverrideContract(unittest.TestCase):
         al.custom_floor_override_approver_roles = "Another Role"
         self.assertFalse(match(10))
 
+    def test_floor_requires_a_positive_ceiling_even_without_an_amount(self):
+        api = self.api()
+        al = self.store.approval_limits["Hotel Co"] = Doc(custom_floor_override_approver_roles="Lead")
+        for amount in (None, 0):
+            al.custom_floor_override_max_amount = 1
+            self.assertEqual(api._floor_roles_for_amount("Hotel Co", amount), {"lead"})
+            for cap in (0, -1, "", None):
+                with self.subTest(cap=cap, amount=amount):
+                    al.custom_floor_override_max_amount = cap
+                    self.assertEqual(api._floor_roles_for_amount("Hotel Co", amount), set())
+
     def test_floor_roles_exclude_security_writers_and_bypass_hooks(self):
         api = self.api()
         self.hooks["pos_bypass_roles"] = ["Bypass"]
@@ -1061,6 +1158,7 @@ class TestOverrideContract(unittest.TestCase):
             self.assertEqual(pluck, "role")
             self.assertEqual(set(filters["parent"][1]), {
                 "User", "User Permission", "Role", "Role Profile", "DocType", "Custom DocPerm", "Server Script",
+                "Approval Limit", "POS Privilege Rule",
             })
             self.assertEqual(kw["or_filters"], {"create": 1, "write": 1, "delete": 1})
             return {"DocPerm": ["User Editor"], "Custom DocPerm": ["Script Editor"]}[dt]
