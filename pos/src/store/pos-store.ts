@@ -25,6 +25,7 @@ import { getCheckSeatNames, parseSeatNames } from '../lib/seat-names';
 import { getTableOrder, TableOrder } from '../lib/order-api';
 import { fetchStartupPayments, getPaymentModes, getPaymentModeDetails, type PaymentModeConfig, type StartupPayments } from '../lib/payment-api';
 import { beginOpenTableRead, openTableReadCurrent, rememberOpenTableCheck, forgetOpenTableCheck } from '../offline/open-table-checks';
+import { isOutboxOffline } from '../offline/outbox-status';
 import { clearUnscopedProfileRead, offlineCaptureEnabled } from '../pwa/runtime-caching';
 import { bindOfflineUser, cachedOfflineProfile, syncOfflineCapture } from '../pwa/register-offline';
 
@@ -222,8 +223,10 @@ const childrenOf = (rows: OrderItem[], row: OrderItem) => {
 /**
  * Index of the cart line an incoming tap should grow, or -1 for a new line.
  * Priority 1: a matching unfired line. Priority 2 (Consolidate Matching Lines,
- * online only, so offline append=1 never names a sent row): a matching sent
- * line, which keeps its line key so the KOT engine fires only the delta.
+ * online only, so offline append=1 never names a sent row; never held or
+ * scheduled-fire): a matching sent line, which keeps its line key so the KOT
+ * engine fires only the delta. "Online" is the outbox's view (gateway
+ * reachable, session verified), with navigator.onLine as the fallback.
  */
 function findMergeTarget(state: Pick<POSState, 'activeOrders' | 'originalSentItems' | 'posProfile'>,
   incoming: OrderItem, incomingChildren: OrderItem[]): number {
@@ -239,7 +242,8 @@ function findMergeTarget(state: Pick<POSState, 'activeOrders' | 'originalSentIte
   };
   const isSent = (row: OrderItem) => sentQtyFor(row, state.originalSentItems) > 0;
   const unfired = rows.findIndex((row) => !isSent(row) && matches(row));
-  if (unfired !== -1 || mode !== 'Consolidate Matching Lines' || navigator.onLine === false || incoming.ury_held) {
+  if (unfired !== -1 || mode !== 'Consolidate Matching Lines' || isOutboxOffline(state.posProfile) || navigator.onLine === false
+    || incoming.ury_held || incoming.fireAt) {
     return unfired;
   }
   return rows.findIndex((row) => isSent(row) && matches(row));
@@ -1225,7 +1229,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
 
       if (existingItemIndex !== -1) {
         const existingItem = get().activeOrders[existingItemIndex];
-        const newQuantity = existingItem.quantity + item.quantity;
+        const newQuantity = Math.round((existingItem.quantity + item.quantity) * 1000) / 1000;
 
         if (!get().validateQuantity(newQuantity)) {
           throw new CartError(`Cannot add item. Total quantity would exceed ${MAX_QUANTITY}`);
@@ -1262,7 +1266,7 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         const seat = parent.seatNo ?? (get().selectedOrderType === 'Dine In' ? get().activeSeat : 0);
         const mergeIndex = findMergeTarget(get(), { ...parent, seatNo: seat }, children);
         if (mergeIndex !== -1) {
-          const newQuantity = current[mergeIndex].quantity + parent.quantity;
+          const newQuantity = Math.round((current[mergeIndex].quantity + parent.quantity) * 1000) / 1000;
           if (!get().validateQuantity(newQuantity)) {
             throw new CartError(`Cannot add item. Total quantity would exceed ${MAX_QUANTITY}`);
           }
