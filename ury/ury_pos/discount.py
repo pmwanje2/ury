@@ -33,6 +33,12 @@ from ury.ury_pos.approval_currency import (
     verified_invoice_approval_currency,
 )
 from ury.ury_pos.auth_challenge import attach_auth_challenge
+from ury.ury_pos.commercial_detail import (
+    has_commercial_detail_table,
+    read_commercial_receipt,
+    read_discount_field,
+    write_discount_commercial_fields,
+)
 from ury.ury_pos.discount_authority import active_approval_limit
 
 from ury.brand import coded_message
@@ -820,14 +826,15 @@ def restore_replaced_staff_offers(doc):
 
 def _write_discount_audit_fields(doc, *, reason=None, reason_description=None, note=None, coupon=None, approver=None, approved_percent=None, line_reasons=None, c_hash=None, replaced_staff_offers=None):
     meta = frappe.get_meta("POS Invoice")
-    if meta and meta.has_field("custom_discount_reason"):
-        doc.set("custom_discount_reason", reason or None)
-    if meta and meta.has_field("custom_discount_note"):
-        doc.set("custom_discount_note", note or None)
-    if meta and meta.has_field("custom_discount_approver"):
-        doc.set("custom_discount_approver", approver or None)
-    if meta and meta.has_field("custom_discount_approved_percent"):
-        doc.set("custom_discount_approved_percent", flt(approved_percent) if approver else 0.0)
+    write_discount_commercial_fields(
+        doc,
+        {
+            "custom_discount_reason": reason or None,
+            "custom_discount_note": note or None,
+            "custom_discount_approver": approver or None,
+            "custom_discount_approved_percent": flt(approved_percent) if approver else 0.0,
+        },
+    )
     if meta and meta.has_field("ury_discount_meta"):
         if not reason and not coupon and not approver and not line_reasons:
             doc.set("ury_discount_meta", None)
@@ -885,7 +892,9 @@ def persisted_full_discount(doc):
         return True
     # Manual line discounts can also exhaust the approved basis. Automatic
     # promotional prices are excluded by the same summary used for approval.
-    approved = flt(doc.get("custom_discount_approved_percent")) or flt(_read_meta(doc).get("approved_percent"))
+    approved = flt(read_discount_field(doc, "custom_discount_approved_percent")) or flt(
+        _read_meta(doc).get("approved_percent")
+    )
     if approved >= 100 and amount == 0 and percent == 0:
         summary = _compute_manual_discount_summary(doc, currency_precision(doc))
         return summary["discount_total"] > 0 and _full_discount(
@@ -1183,8 +1192,10 @@ def apply_discount_to_invoice(
             removal_flag = frappe._dict(approver=removal_actor, action="remove")
             invoice.flags.discount_removal = removal_flag
 
+        prev_receipt = read_commercial_receipt(invoice)
         prev_had_approver = bool(
-            invoice.get("custom_discount_approver") or flt(invoice.get("custom_discount_approved_percent")) > 0
+            prev_receipt.get("custom_discount_approver")
+            or flt(prev_receipt.get("custom_discount_approved_percent")) > 0
         )
         if invoice.get("custom_staff_beneficiary"):
             restore_replaced_staff_offers(invoice)
@@ -1266,8 +1277,11 @@ def apply_discount_to_invoice(
         or bool(invoice.get("coupon_code"))
     )
     prev_meta_data = _read_meta(invoice)
-    prev_approver = invoice.get("custom_discount_approver") or prev_meta_data.get("approver")
-    prev_approved_pct = flt(invoice.get("custom_discount_approved_percent")) or flt(prev_meta_data.get("approved_percent"))
+    prev_receipt = read_commercial_receipt(invoice)
+    prev_approver = prev_receipt.get("custom_discount_approver") or prev_meta_data.get("approver")
+    prev_approved_pct = flt(prev_receipt.get("custom_discount_approved_percent")) or flt(
+        prev_meta_data.get("approved_percent")
+    )
     prev_claim_snapshot = frappe._dict(
         name=invoice.name,
         company=company,
@@ -1793,13 +1807,14 @@ def get_check_discounts(invoice):
     prec = currency_precision(doc)
     meta_data = _read_meta(doc)
 
-    reason_code = doc.get("custom_discount_reason") or meta_data.get("reason")
+    receipt = read_commercial_receipt(doc)
+    reason_code = receipt.get("custom_discount_reason") or meta_data.get("reason")
     reason_desc = meta_data.get("reason_description") or reason_code
     if reason_code and frappe.db.exists("DocType", "Discount Reason"):
         desc = frappe.db.get_value("Discount Reason", reason_code, "description")
         if desc:
             reason_desc = desc
-    note = doc.get("custom_discount_note") or meta_data.get("note")
+    note = receipt.get("custom_discount_note") or meta_data.get("note")
     coupon_code = doc.get("coupon_code") or meta_data.get("coupon_code")
     line_reasons = meta_data.get("line_reasons") or {}
 
@@ -1931,7 +1946,7 @@ def validate_pos_discount(doc, method=None):
             frappe.throw(coded_message("POS-AUTH-REQUIRED", _("Apply the benefit from the Staff tab.")),
                          frappe.PermissionError)
 
-    elif (doc.get("custom_discount_reason") or _read_meta(doc).get("reason")) == "Staff" and doc.get("customer"):
+    elif (read_discount_field(doc, "custom_discount_reason") or _read_meta(doc).get("reason")) == "Staff" and doc.get("customer"):
         from ury.ury.doctype.staff_discount_policy.staff_discount_policy import customer_employee, outlet_policies
         if customer_employee(doc.customer) and next(outlet_policies(doc.get("branch")), None):
             frappe.throw(coded_message("POS-AUTH-REQUIRED", _("Choose the beneficiary from the Staff tab.")),
@@ -1947,10 +1962,12 @@ def validate_pos_discount(doc, method=None):
             )
 
     # 3) Server-only guard on custom_discount_approver / custom_discount_approved_percent
-    prev_approver = previous.get("custom_discount_approver") if previous is not None else None
-    prev_approved_pct = flt(previous.get("custom_discount_approved_percent")) if previous is not None else 0.0
-    curr_approver = doc.get("custom_discount_approver")
-    curr_approved_pct = flt(doc.get("custom_discount_approved_percent"))
+    prev_receipt = read_commercial_receipt(previous) if previous is not None else {}
+    curr_receipt = read_commercial_receipt(doc)
+    prev_approver = prev_receipt.get("custom_discount_approver")
+    prev_approved_pct = flt(prev_receipt.get("custom_discount_approved_percent"))
+    curr_approver = curr_receipt.get("custom_discount_approver")
+    curr_approved_pct = flt(curr_receipt.get("custom_discount_approved_percent"))
 
     if not approval_flag:
         if curr_approver != prev_approver or curr_approved_pct != prev_approved_pct:
@@ -2107,12 +2124,12 @@ def validate_pos_discount(doc, method=None):
             )
         meta = frappe.get_meta("POS Invoice")
         approved_percent = flt(approval_flag.get("percent") or curr_summary["effective_percent"])
-        if meta and meta.has_field("custom_discount_approver"):
-            doc.set("custom_discount_approver", approver)
-        if meta and meta.has_field("custom_discount_approved_percent"):
-            doc.set("custom_discount_approved_percent", approved_percent)
+        write_discount_commercial_fields(
+            doc, {"custom_discount_approver": approver, "custom_discount_approved_percent": approved_percent}
+        )
         if meta and meta.has_field("ury_discount_meta") and not (
-            meta.has_field("custom_discount_approver") and meta.has_field("custom_discount_approved_percent")
+            has_commercial_detail_table(doc)
+            or (meta.has_field("custom_discount_approver") and meta.has_field("custom_discount_approved_percent"))
         ):
             audit = _read_meta(doc)
             audit.update(approver=approver, approved_percent=approved_percent)
@@ -2147,10 +2164,11 @@ def validate_pos_discount(doc, method=None):
         prec,
     )
 
-    reason_code = doc.get("custom_discount_reason") or _read_meta(doc).get("reason")
+    receipt = read_commercial_receipt(doc)
+    reason_code = receipt.get("custom_discount_reason") or _read_meta(doc).get("reason")
     resolved_reason = _resolve_reason(reason_code, required=True)
     if resolved_reason and cint(resolved_reason.get("requires_note")) == 1:
-        note = (doc.get("custom_discount_note") or _read_meta(doc).get("note") or "").strip()
+        note = (receipt.get("custom_discount_note") or _read_meta(doc).get("note") or "").strip()
         if not note:
             frappe.throw(
                 coded_message("POS-DISC-NOTE-REQUIRED", _("A note is required for this discount reason.")),
