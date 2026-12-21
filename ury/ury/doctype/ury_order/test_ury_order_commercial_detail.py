@@ -10,8 +10,10 @@ URY must read and write `custom_pos_commercial_detail[0]` whenever the table exi
 never dual-write the retired parent columns, and keep parent storage without the table.
 """
 
+import importlib
 import json
 import unittest
+from copy import deepcopy
 from unittest.mock import patch
 
 from ury.ury.doctype.ury_order import test_ury_order_discount as base
@@ -39,6 +41,23 @@ def siteops_commercial_receipt(invoice):
         if invoice.get(field) and invoice.get(field) != rows[0].get(field):
             raise AssertionError("POS-DETAIL: Conflicting commercial receipt.")
     return rows[0]
+
+
+def siteops_disc_001(case, invoice):
+    """Mirror of SiteOps Sales Discount Control `SITEOPS-DISC-001` on the commercial receipt."""
+    receipt = siteops_commercial_receipt(invoice)
+    reason = str(receipt.get(REASON) or "").strip()
+    note = str(receipt.get(NOTE) or "").strip()
+    row = case.reasons.get(reason) if reason else None
+    if not row or int(row.get("disabled") or 0) or row.get("applies_to") not in ("POS", "Both"):
+        raise AssertionError(
+            "SITEOPS-DISC-001: Every till discount needs an active POS Discount Reason. Nothing was saved."
+        )
+    if int(row.get("requires_note") or 0) and not note:
+        raise AssertionError(
+            f"SITEOPS-DISC-001: Discount Reason {reason} requires a note explaining the discount. Nothing was saved."
+        )
+    return receipt
 
 
 class CommercialDetailBase(base.DiscountBase):
@@ -323,6 +342,156 @@ class TestSplitMergeCompanionRow(CommercialDetailBase):
         self.assertEqual(row.get(PERCENT), 20.0)
         self.assert_parent_clear(dst)
         self.assert_siteops_receipt_ok(dst)
+
+
+
+class TestComplimentaryWritesDiscountReceipt(CommercialDetailBase):
+    """Check Adjustments -> Complimentary must leave a SITEOPS-DISC-001 receipt (tankhill ACC-PSINV-2026-00004).
+
+    `apply_complimentary` sets a 100% header or line discount, so SiteOps Sales Discount Control
+    requires an active POS Discount Reason (and its note) on the commercial receipt. The comp writes
+    the reason, the comp detail as the note, the approver and the approved percent through the
+    commercial detail SSOT before saving.
+    """
+
+    COMP_NOTE = "Guest service recovery: B&B"
+
+    def setUp(self):
+        super().setUp()
+        self.pricing = importlib.import_module("ury.ury_pos.pricing_actions")
+        self.enterContext(patch.object(self.pricing, "sync_service_charge"))
+        self.enterContext(patch.object(self.pricing, "authorize_or_perform", side_effect=lambda **kw: {
+            "approver": "manager@example.com", "reason": (kw.get("reason") or "").strip(),
+            "reason_note": (kw.get("reason_note") or "").strip(), "via_pin": True,
+        }))
+
+    def comp_check(self, name, rows=(), **parent):
+        return self.check(name, rows=rows, items=[_item("meal", "FISH", 1, 20000), _item("side", "RICE", 1, 60000)],
+                          **parent)
+
+    def comp(self, check, scope="check", reason="Guest service recovery", note="B&B"):
+        """Run the comp and save it through the real URY discount hook, as the till does."""
+        check._doc_before_save = deepcopy(check)
+        with (patch.object(self.pricing, "_load_invoice_and_profile", return_value=(check, self.profile)),
+              patch.object(check, "save", side_effect=lambda: self.hook.validate_pos_discount(check))):
+            self.pricing.apply_complimentary(
+                check.name, scope=scope, item_row_name="meal" if scope == "item" else None,
+                comp_type="Complimentary", reason=reason, reason_note=note, approval_token="verified-token",
+            )
+
+    def assert_receipt(self, receipt, reason, note, percent):
+        self.assertEqual(receipt.get(REASON), reason)
+        self.assertEqual(receipt.get(NOTE), note)
+        self.assertEqual(receipt.get(APPROVER), "manager@example.com")
+        self.assertAlmostEqual(float(receipt.get(PERCENT) or 0), percent)
+
+    def test_migrated_check_comp_falls_back_to_other_with_comp_note_and_clears_parent(self):
+        """The live P0: a free-text comp reason is not a Discount Reason, so `Other` carries it as the note."""
+        self.migrated_site()
+        check = self.comp_check("ACC-PSINV-2026-00004", **{REASON: "Complaint", NOTE: "stale header"})
+
+        self.comp(check)
+
+        self.assertEqual(check.grand_total, 0)
+        row = self.companion(check)
+        self.assert_receipt(row, "Other", self.COMP_NOTE, 100.0)
+        self.assert_parent_clear(check)
+        self.assertIs(siteops_disc_001(self, check), row)
+
+    def test_active_pos_comp_reason_is_used_directly_and_inactive_reasons_fall_back(self):
+        self.migrated_site()
+        for reason, expected in (
+            ("Complaint", "Complaint"),
+            ("Sales only", "Other"),
+            ("Retired", "Other"),
+        ):
+            with self.subTest(reason=reason):
+                check = self.comp_check(f"CHK-COMP-{reason.split()[0].upper()}")
+                self.comp(check, reason=reason, note="Cold food")
+                row = self.companion(check)
+                self.assert_receipt(row, expected, f"{reason}: Cold food", 100.0)
+                self.assertIs(siteops_disc_001(self, check), row)
+
+    def test_other_disabled_falls_back_to_first_active_pos_reason(self):
+        self.migrated_site()
+        self.reasons["Other"]["disabled"] = 1
+        check = self.comp_check("CHK-COMP-NO-OTHER")
+
+        self.comp(check)
+
+        row = self.companion(check)
+        self.assert_receipt(row, "Corporate rate", self.COMP_NOTE, 100.0)
+        self.assertIs(siteops_disc_001(self, check), row)
+
+    def test_item_comp_writes_companion_row_with_effective_percent(self):
+        self.migrated_site()
+        check = self.comp_check("CHK-COMP-ITEM")
+
+        self.comp(check, scope="item")
+
+        self.assertEqual(check.grand_total, 60000)
+        row = self.companion(check)
+        self.assert_receipt(row, "Other", self.COMP_NOTE, 25.0)
+        self.assert_parent_clear(check)
+        self.assertIs(siteops_disc_001(self, check), row)
+
+    def test_item_comp_keeps_existing_active_receipt_reason_and_records_the_comp_note(self):
+        self.migrated_site()
+        for existing, expected in (("Complaint", "Complaint"), ("Retired", "Other")):
+            with self.subTest(existing=existing):
+                check = self.comp_check(f"CHK-COMP-KEEP-{existing.upper()}", rows=[{REASON: existing, NOTE: "Cold food"}])
+
+                self.comp(check, scope="item")
+
+                row = self.companion(check)
+                self.assert_receipt(row, expected, self.COMP_NOTE, 25.0)
+                self.assertIs(siteops_disc_001(self, check), row)
+
+    def test_full_check_comp_replaces_existing_receipt_reason(self):
+        self.fresh_v2_site()
+        check = self.comp_check("CHK-COMP-REPLACE", rows=[{REASON: "Complaint", NOTE: "Cold food"}])
+
+        self.comp(check)
+
+        self.assert_receipt(self.companion(check), "Other", self.COMP_NOTE, 100.0)
+        self.assert_siteops_receipt_ok(check)
+
+    def test_fresh_v2_and_upstream_sites_store_the_receipt_in_their_source_of_truth(self):
+        for label, configure, companion in (
+            ("fresh v2", self.fresh_v2_site, True),
+            ("upstream URY", lambda: None, False),
+        ):
+            with self.subTest(site=label):
+                self.invoice_fields = {*DISCOUNT_FIELDS, "ury_discount_meta", "room_number", "coupon_code"}
+                configure()
+                check = self.comp_check(f"CHK-COMP-{label.split()[0].upper()}")
+
+                self.comp(check)
+
+                if companion:
+                    self.assert_receipt(self.companion(check), "Other", self.COMP_NOTE, 100.0)
+                    self.assert_parent_clear(check)
+                else:
+                    self.assertEqual(check.get(TABLE), [])
+                    self.assert_receipt(check, "Other", self.COMP_NOTE, 100.0)
+                siteops_disc_001(self, check)
+
+    def test_upstream_without_discount_reason_doctype_records_the_comp_reason_when_the_field_exists(self):
+        self.has_discount_reason_doctype = False
+        self.invoice_fields = {*DISCOUNT_FIELDS, "ury_discount_meta", "room_number", "coupon_code"}
+        check = self.comp_check("CHK-COMP-STANDALONE")
+
+        self.comp(check)
+
+        self.assertEqual(check.get(TABLE), [])
+        self.assert_receipt(check, "Guest service recovery", self.COMP_NOTE, 100.0)
+
+        self.invoice_fields = {"ury_discount_meta", "room_number", "coupon_code"}
+        bare = self.comp_check("CHK-COMP-BARE")
+        self.comp(bare)
+        self.assertEqual(bare.get(TABLE), [])
+        self.assertIsNone(bare.get(REASON))
+        self.assertIsNone(bare.get(NOTE))
 
 
 if __name__ == "__main__":
