@@ -49,7 +49,9 @@ class TestVoidSentItemOverride(unittest.TestCase):
         cls.created.append(("Fiscal Year", fy.name))
 
         cls.cashier = cls._make_user(f"void-cashier-{cls.suffix}@example.test", "Void Cashier", ["URY Cashier"])
-        cls.manager = cls._make_user(f"void-mgr-{cls.suffix}@example.test", "Void Manager", ["URY Manager"])
+        # Keep the billing role and use a separate non-administrative role for PIN approval.
+        cls.manager = cls._make_user(f"void-mgr-{cls.suffix}@example.test", "Void Manager",
+                                     ["URY Manager", "Accounts Manager"])
 
         cls.branch = frappe.get_doc({
             "doctype": "Branch",
@@ -165,6 +167,8 @@ class TestVoidSentItemOverride(unittest.TestCase):
         frappe.db.delete("POS Privilege Rule", {"company": cls.company})
         frappe.db.delete("POS Invoice", {"company": cls.company})
         frappe.db.delete("POS Opening Entry", {"company": cls.company})
+        if frappe.db.table_exists("Expense Claim Account"):
+            frappe.db.delete("Expense Claim Account", {"company": cls.company})
         frappe.db.delete("Mode of Payment Account", {"company": cls.company})
         frappe.db.delete("Fiscal Year Company", {"company": cls.company})
         frappe.db.delete("Item Price", {"price_list": cls.price_list})

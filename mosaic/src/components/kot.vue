@@ -65,6 +65,9 @@
     </div>
     <!-- Alert Modal div end-->
 
+    <p v-if="queueStatusUnavailable" role="status" class="mb-3 rounded p-3" style="background: var(--am-t); border: 1px solid var(--am-b); color: var(--am)">
+      {{ __("Print queue status unavailable. Ask a manager to check your queue permissions.") }}
+    </p>
     <div v-if="cloudChip" role="status" class="mb-3 flex gap-2 text-sm font-semibold">
       <span v-if="cloudChip.label" class="rounded-full px-3 py-1" :style="{ background: cloudChip.background, color: cloudChip.color }">{{ cloudChip.label }}</span>
       <span v-if="queueStatus.needs_attention" class="rounded-full px-3 py-1" style="background: var(--rd-t); color: var(--rd)">
@@ -79,7 +82,10 @@
       <span>{{ __("{0} tickets not printed — Retry", failedPrints.length) }}</span>
       <button @click="retryFailedPrints" class="rounded px-4 py-2 font-semibold" style="background: var(--rd); color: #fff">{{ __("Retry") }}</button>
     </div>
-    <p v-if="printError" role="alert" class="mb-4 rounded p-3" style="background: var(--rd-t); border: 1px solid var(--rd); color: var(--rd)">{{ printError }}</p>
+    <div v-if="dispatchPermissionDenied || printError" role="alert" class="mb-4 rounded p-3" style="background: var(--rd-t); border: 1px solid var(--rd); color: var(--rd)">
+      <p v-if="dispatchPermissionDenied">{{ __("No permission to check print dispatch. Ask a manager to restore access, then retry.") }}</p>
+      <p v-if="printError">{{ printError }}</p>
+    </div>
     <button v-if="branch" @click="openPrintSettings" class="mb-4 rounded border px-4 py-2 font-semibold" style="border-color: var(--ac); color: var(--ac)">{{ __("Manager settings") }}</button>
     <AvailabilityDrawer :branch="availabilityBranch" :roles="availabilityRoles" :call="call" :socket="availabilitySocket" />
 
@@ -607,7 +613,7 @@ import Masonry from "masonry-layout";
 import io from "socket.io-client";
 import { t, isRTL } from "../i18n";
 import { canRecallKot, isKotLate, kitchenErrorMessage, rememberKot } from "./kitchen-actions.js";
-import { createStationPrinter } from "./station-print.js";
+import { createStationPrinter, isPrintPermissionDenied } from "./station-print.js";
 import AvailabilityDrawer from "./AvailabilityDrawer.vue";
 
 let host = window.location.hostname;
@@ -717,6 +723,7 @@ export default {
       heldPollPending: false,
       firingHeld: {},
       queueStatus: null,
+      queueStatusUnavailable: false,
       deliveryByKot: {},
       queueReadSequence: 0,
       queuePolling: false,
@@ -729,6 +736,7 @@ export default {
       failedPrints: [],
       printingKots: [],
       printedKots: [],
+      dispatchPermissionDenied: false,
       printError: "",
       canManagePrintSettings: false,
       showPrintSettings: false,
@@ -760,6 +768,7 @@ export default {
             this.failedPrints = state.failed;
             this.printingKots = state.pending;
             this.printedKots = state.printed;
+            this.dispatchPermissionDenied = state.permissionDenied;
             if (state.error) this.printError = state.error;
           },
         });
@@ -783,10 +792,12 @@ export default {
         });
         if (current()) {
           this.queueStatus = message?.queue === queue ? message : null;
+          if (this.queueStatus) this.queueStatusUnavailable = false;
           this.deliveryByKot = this.queueStatus?.delivery_by_kot || {};
         }
-      } catch {
+      } catch (error) {
         if (current()) {
+          if (isPrintPermissionDenied(error)) this.queueStatusUnavailable = true;
           this.queueStatus = null;
           this.deliveryByKot = {};
         }
@@ -881,6 +892,7 @@ export default {
       }
     },
     applyStationDeviceConfig(config) {
+      if (this.serverDeviceConfig?.output_queue !== config.output_queue) this.queueStatusUnavailable = false;
       this.serverDeviceConfig = this.pendingDisableStation === this.production
         ? { ...config, enabled: false }
         : config;
@@ -1127,6 +1139,7 @@ export default {
                 this.applyStationDeviceConfig(result.message.station_device_config);
                 ++this.queueReadSequence;
                 this.queueStatus = result.message.queue_status || null;
+                this.queueStatusUnavailable = Boolean(result.message.queue_status_unavailable);
                 this.deliveryByKot = result.message.delivery_by_kot || {};
               }
               this.kot_channel = `kot_update_${this.branch}_${this.production}`;
