@@ -65,6 +65,9 @@
     </div>
     <!-- Alert Modal div end-->
 
+    <p v-if="queueStatusUnavailable" role="status" class="mb-3 rounded p-3" style="background: var(--am-t); border: 1px solid var(--am-b); color: var(--am)">
+      {{ __("Print queue status unavailable. Ask a manager to check your queue permissions.") }}
+    </p>
     <div v-if="cloudChip" role="status" class="mb-3 flex gap-2 text-sm font-semibold">
       <span v-if="cloudChip.label" class="rounded-full px-3 py-1" :style="{ background: cloudChip.background, color: cloudChip.color }">{{ cloudChip.label }}</span>
       <span v-if="queueStatus.needs_attention" class="rounded-full px-3 py-1" style="background: var(--rd-t); color: var(--rd)">
@@ -717,6 +720,7 @@ export default {
       heldPollPending: false,
       firingHeld: {},
       queueStatus: null,
+      queueStatusUnavailable: false,
       deliveryByKot: {},
       queueReadSequence: 0,
       queuePolling: false,
@@ -760,7 +764,9 @@ export default {
             this.failedPrints = state.failed;
             this.printingKots = state.pending;
             this.printedKots = state.printed;
-            if (state.error) this.printError = state.error;
+            const denied = t("No permission to check print dispatch. Ask a manager to restore access, then retry.");
+            if (state.permissionDenied) this.printError = denied;
+            else if (state.error || this.printError === denied) this.printError = state.error;
           },
         });
       } else if (this.serverDeviceConfig && typeof this.stationPrinter.hydrateFromServer === "function") {
@@ -783,6 +789,7 @@ export default {
         });
         if (current()) {
           this.queueStatus = message?.queue === queue ? message : null;
+          if (this.queueStatus) this.queueStatusUnavailable = false;
           this.deliveryByKot = this.queueStatus?.delivery_by_kot || {};
         }
       } catch {
@@ -881,6 +888,7 @@ export default {
       }
     },
     applyStationDeviceConfig(config) {
+      if (this.serverDeviceConfig?.output_queue !== config.output_queue) this.queueStatusUnavailable = false;
       this.serverDeviceConfig = this.pendingDisableStation === this.production
         ? { ...config, enabled: false }
         : config;
@@ -1127,6 +1135,7 @@ export default {
                 this.applyStationDeviceConfig(result.message.station_device_config);
                 ++this.queueReadSequence;
                 this.queueStatus = result.message.queue_status || null;
+                this.queueStatusUnavailable = Boolean(result.message.queue_status_unavailable);
                 this.deliveryByKot = result.message.delivery_by_kot || {};
               }
               this.kot_channel = `kot_update_${this.branch}_${this.production}`;
