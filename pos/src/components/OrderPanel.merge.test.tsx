@@ -110,6 +110,7 @@ describe('OrderPanel round-aware consolidation', () => {
     ['a discounted line', juice(2, { discount_percentage: 10 }), undefined],
     ['a comped line', juice(2, { custom_is_complimentary: 1 }), undefined],
     ['a shared split line', juice(2, { custom_kitchen_anchor: 'ROW-A' }), undefined],
+    ['a line with a scheduled fire time', juice(2, { fireAt: '2026-12-21 20:00:00' }), undefined],
     ['Separate Per Round', juice(2), 'Separate Per Round'],
     ['Unfired Only', juice(2), 'Unfired Only'],
   ])('repeats %s into a new unsent line on +', (_label, row, mode) => {
