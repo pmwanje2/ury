@@ -164,7 +164,8 @@ describe('resolveItemConsolidationMode', () => {
 });
 
 describe('consolidateOrderPreviewItems', () => {
-  const row = (item_name: string, qty: number, extra: Record<string, unknown> = {}) => ({
+  type PreviewRow = { item_name: string; qty: number; item_code: string; rate: number; comment?: string; custom_split_share?: boolean };
+  const row = (item_name: string, qty: number, extra: Record<string, unknown> = {}): PreviewRow => ({
     item_name, qty, item_code: item_name.toUpperCase().replace(/ /g, '-'), rate: 8000, ...extra,
   });
 
