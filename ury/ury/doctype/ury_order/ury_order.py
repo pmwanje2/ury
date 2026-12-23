@@ -6643,10 +6643,14 @@ def cancel_order(invoice_id, reason, note=None, is_waste=0, approval_token=None)
             if minutes_open > threshold_minutes:
                 notify_roles = alert_rule.get("notify_roles", [])
                 if notify_roles:
+                    notified = set()
                     for role_row in notify_roles:
                         role_name = role_row.get("role") if isinstance(role_row, dict) else role_row.role
                         users = get_users_with_role(role_name, branch=pos_invoice.branch)
                         for user in users:
+                            if user.get("name") in notified:
+                                continue
+                            notified.add(user.get("name"))
                             message = f"Invoice {invoice_id} has been cancelled after {minutes_open} minutes"
                             subject = f"Invoice {invoice_id} ({pos_invoice.branch}) is cancelled"
                             create_system_notification(message, user.get("name"), subject, document_type="POS Invoice", document_name=invoice_id)
