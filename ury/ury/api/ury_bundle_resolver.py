@@ -353,6 +353,92 @@ def _reconcile_packed_rows_for_parent(doc, parent_row, parsed_overrides, rows_fo
 		already_present.add(chosen_code)
 
 
+def _served_ingredients(item_code, overrides):
+	return sorted((c["item_code"], c["qty"]) for c in resolve_bundle_components(item_code, overrides=overrides))
+
+
+def _allows_swaps(item_code):
+	from ury.ury.api.ury_modifiers import get_modifier_groups_for_items
+
+	meta = get_modifier_groups_for_items([item_code])[item_code]
+	return meta["is_combo_meal"] and any(g["group_type"] == "Combo Choice" for g in meta["modifier_groups"])
+
+
+def _refuse_unknown_choice(doc, row, sold_differently):
+	original = doc.get("return_against")
+	if sold_differently:
+		problem = frappe._(
+			"Row #{0}: {1} was sold with different ingredients on {2}, so it is not clear which ones to put back into stock."
+		)
+	elif original:
+		problem = frappe._(
+			"Row #{0}: {1} can be served with different ingredients, and {2} does not show which ones to put back into stock."
+		)
+	else:
+		problem = frappe._(
+			"Row #{0}: {1} can be served with different ingredients, and there is no original bill to show which ones to put back into stock."
+		)
+	if doc.doctype == "Sales Invoice":
+		remedy = frappe._(
+			"Enter the original bill in Return Against and the guest's POS Invoice on this row. Or leave "
+			"Include Payment (POS) and Update Stock off, and put the ingredients back with a Stock Entry."
+		)
+	else:
+		remedy = frappe._("Make this return from the original bill instead.")
+	frappe.throw(f"{problem.format(row.get('idx'), frappe.bold(row.get('item_code')), original)} {remedy}")
+
+
+def restore_returned_bundle_choices(doc):
+	"""Copy the guest's bundle choices from the original bill onto a return typed by hand.
+
+	The choice is hidden on the form. Without it the default ingredient would go back into
+	stock instead of the one that was served, so a choice that cannot be known is refused.
+	"""
+	# A closing copies returns that were settled when they were made, and must never be stopped.
+	if not cint(doc.get("is_return")) or cint(doc.get("is_consolidated")):
+		return
+	if doc.doctype == "Sales Invoice" and not cint(doc.get("update_stock")):
+		return
+
+	field = "custom_bundle_overrides_json"
+	link = f"{frappe.scrub(doc.doctype)}_item"
+	original = doc.get("return_against")
+	rows = [row for row in doc.get("items") or [] if row.get("item_code") and flt(row.get("qty"))]
+
+	# A choice copied on an earlier save no longer holds once the draft names another bill or item.
+	before = doc.get_doc_before_save()
+	earlier = {row.get("name"): row for row in before.get("items") or []} if before else {}
+	for row in rows:
+		old = earlier.get(row.get("name"))
+		if old and old.get(field) == row.get(field) and (
+			(before.get("return_against") or "") != (original or "")
+			or any((old.get(key) or "") != (row.get(key) or "") for key in ("item_code", link, "pos_invoice"))
+		):
+			row.update({field: ""})
+
+	rows = [row for row in rows if not parse_bundle_overrides(row.get(field))]
+	if not rows:
+		return
+	sold = frappe.get_all(
+		f"{doc.doctype} Item",
+		filters={"parent": original, "item_code": ["in", list({row.get("item_code") for row in rows})]},
+		fields=["name", "item_code", field] + (["pos_invoice"] if doc.doctype == "Sales Invoice" else []),
+	) if original else []
+
+	for row in rows:
+		item_code, check = row.get("item_code"), row.get("pos_invoice")
+		lines = [line for line in sold if line.get("name") == row.get(link)] or [
+			line for line in sold if line.get("item_code") == item_code and check in (None, "", line.get("pos_invoice"))
+		]
+		choices = list(dict.fromkeys(line.get(field) or "" for line in lines))
+		if len(choices) > 1 and len({str(_served_ingredients(item_code, choice)) for choice in choices}) > 1:
+			_refuse_unknown_choice(doc, row, sold_differently=True)
+		if not choices and _allows_swaps(item_code):
+			_refuse_unknown_choice(doc, row, sold_differently=False)
+		if choices and choices[0]:
+			row.update({field: choices[0]})
+
+
 def apply_bundle_overrides_to_packed_items(doc):
 	"""Swap default `packed_items` rows to chosen combo items before submit writes SLE/GL.
 
@@ -366,6 +452,9 @@ def apply_bundle_overrides_to_packed_items(doc):
 		return
 
 	branch = doc.get("branch")
+	if not branch and cint(doc.get("is_return")) and doc.get("return_against"):
+		# A return typed by hand may have no branch, and the branch decides the ingredient's store.
+		branch = frappe.db.get_value(doc.doctype, doc.get("return_against"), "branch")
 	company = doc.get("company")
 
 	overrides_by_detail = {}

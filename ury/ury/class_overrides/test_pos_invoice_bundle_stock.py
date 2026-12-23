@@ -65,6 +65,8 @@ class Till:
 		self.bundles = {}
 		self.configurations = {}
 		self.departments = {}
+		self.modifier_groups = defaultdict(list)
+		self.billed = {"POS Invoice Item": [], "Sales Invoice Item": []}
 		self.tickets = set()
 		self.submitted = []
 		self.picked = []
@@ -84,6 +86,14 @@ class Till:
 		self.items[code] = Row(name=code, item_name=code, stock_uom="Nos", is_stock_item=0, allow_negative_stock=0)
 		self.bundles[code] = [Row(item_code=item, qty=qty, uom="Nos", parent=code) for item, qty in components]
 
+	def swaps(self, code, slot, *choices, group_type="Combo Choice"):
+		"""Let the guest swap one ingredient of a bundle."""
+		group = f"{code} {group_type}"
+		self.modifier_groups["URY Item Modifier Group"].append(Row(parent=code, modifier_group=group))
+		self.modifier_groups["URY Modifier Group"].append(Row(name=group, group_type=group_type, disabled=0))
+		self.modifier_groups["URY Modifier Option"] += [
+			Row(parent=group, item=choice, replaces_bundle_item=slot, disabled=0) for choice in choices]
+
 	# -- the ERPNext v16 stock helpers -----------------------------------------
 
 	def reserved(self, item_code, warehouse):
@@ -102,14 +112,26 @@ class Till:
 		copied = {field["fieldname"] for field in self.line_fields["POS Invoice Item"]} & {
 			field["fieldname"] for field in self.line_fields["Sales Invoice Item"] if not field.get("no_copy")}
 		for check in self.submitted:
-			sale = self.native_class("SALE-1", is_pos=1, update_stock=1, items=[
-				Row({key: value for key, value in d.items() if key in copied or not key.startswith("custom_")})
+			sale = self.native_class("SALE-1", doctype="Sales Invoice", is_pos=1, update_stock=1, items=[
+				Row({key: value for key, value in d.items() if key in copied or not key.startswith("custom_")},
+					name=f"{check['name']}-{d.name}", pos_invoice=check["name"])
 				for d in check["items"]])
-			sale.update_packing_list()
-			self.sales_invoice_hooks.validate(sale, "validate")
-			for d in sale.packed_items:
-				self.bins[d.item_code, d.warehouse] = flt(self.bins.get((d.item_code, d.warehouse))) - d.qty
+			self.post(sale)
 		self.submitted.clear()
+
+	def post(self, invoice):
+		"""ERPNext submits a Sales Invoice, and what it carries leaves or enters the stores."""
+		self.save_sales_invoice(invoice)
+		self.billed["Sales Invoice Item"] += [Row(d, parent=invoice.name, docstatus=1) for d in invoice.items]
+		sold = [d for d in invoice.items if d.item_code not in self.bundles] if invoice.update_stock else []
+		for d in sold + invoice.packed_items:
+			self.bins[d.item_code, d.warehouse] = flt(self.bins.get((d.item_code, d.warehouse))) - d.qty
+
+	def save_sales_invoice(self, invoice):
+		invoice.start_save()
+		invoice.update_packing_list()
+		self.sales_invoice_hooks.validate(invoice, "validate")
+		invoice.finish_save()
 
 	def get_active_bundle_items(self, item_codes):
 		rows = defaultdict(list)
@@ -144,6 +166,8 @@ class Till:
 		if doctype == "Item":
 			item = self.items.get(filters)
 			return item if as_dict else item and item.get(fieldname)
+		if doctype in ("POS Invoice", "Sales Invoice") and fieldname == "branch":
+			return BRANCH
 		return None
 
 	def exists(self, doctype, filters=None):
@@ -164,7 +188,11 @@ class Till:
 			)
 
 		rows = {
+			**self.billed,
+			**{name: self.modifier_groups[name] for name in (
+				"URY Item Modifier Group", "URY Modifier Group", "URY Modifier Option")},
 			"Item": list(self.items.values()),
+			"Product Bundle": [Row(name=code, new_item_code=code) for code in self.bundles],
 			"Product Bundle Item": [d for rows in self.bundles.values() for d in rows],
 			"URY Item Production Configuration": list(self.configurations.values()),
 		}[doctype]
@@ -189,7 +217,8 @@ class Till:
 			raise StockRefused(message)
 
 		framework.throw = throw
-		framework.utils = module("frappe.utils", cint=cint, flt=flt)
+		framework.scrub = lambda text: text.replace(" ", "_").lower()
+		framework.utils = module("frappe.utils", cint=cint, flt=flt, getdate=lambda value=None: value)
 		helpers = {
 			"get_stock_availability": self.get_stock_availability,
 			"get_product_bundle_stock_availability": self.get_product_bundle_stock_availability,
@@ -218,17 +247,20 @@ class Till:
 				resolve_production_context=lambda item, branch, company: self.departments.get(item),
 				_warehouse_for_context=lambda context: context,
 			),
+			"ury.ury_pos.package_allowance": MagicMock(),
+			"ury.ury_pos.pricing_actions": MagicMock(),
 		}
 		mine = ("ury.ury.class_overrides.pos_invoice", "ury.ury.api.ury_bundle_resolver",
 			"ury.ury.api.ury_production_validation", "ury.ury_pos.void_return_reopen", "ury.ury_pos.business_date",
-			"ury.ury.hooks.ury_sales_invoice", "ury.ury_pos.modifier_combo_fields")
+			"ury.ury.hooks.ury_sales_invoice", "ury.ury_pos.modifier_combo_fields", "ury.ury.api.ury_modifiers")
 		with patch.dict(sys.modules, modules):
 			for name in mine:
 				sys.modules.pop(name, None)
 			self.check_class = importlib.import_module(mine[0]).CustomPOSInvoice
-			self.apply_choices = importlib.import_module(mine[1]).apply_bundle_overrides_to_packed_items
+			self.validate_check = hook_function("ury_pos_invoice", "validate")
 			self.sales_invoice_hooks = importlib.import_module(mine[5])
 			self.line_fields = importlib.import_module(mine[6]).get_modifier_combo_custom_fields()
+			importlib.import_module(mine[7]).validate_pos_invoice_modifiers = lambda *args, **kwargs: None
 			yield self
 
 
@@ -238,8 +270,9 @@ def native_pos_invoice(till):
 
 		def __init__(self, name="CHECK-1", **values):
 			self.__dict__.update(
-				name=name, pos_profile="Till", branch=BRANCH, company="Test Company", is_return=0,
-				update_stock=0, docstatus=DocStatus(0), items=[], packed_items=[], flags=SimpleNamespace())
+				doctype="POS Invoice", name=name, pos_profile="Till", branch=BRANCH, company="Test Company",
+				is_return=0, update_stock=0, docstatus=DocStatus(0), items=[], packed_items=[],
+				flags=SimpleNamespace())
 			self.__dict__.update(values)
 			self._saved = None
 
@@ -264,13 +297,20 @@ def native_pos_invoice(till):
 				for d in self.items for c in till.bundles.get(d.item_code, ())
 			] if cint(self.update_stock) else []
 
-		def save(self):
+		def start_save(self):
 			self._before = self._saved
+
+		def finish_save(self):
+			self._saved = Row(name=self.name, items=copy.deepcopy(self.items), branch=self.branch,
+				return_against=self.get("return_against"))
+
+		def save(self):
+			self.start_save()
 			self.set_pos_fields(for_validate=True)
 			self.validate_stock_availablility()
 			self.update_packing_list()
-			till.apply_choices(self)
-			self._saved = Row(name=self.name, items=copy.deepcopy(self.items), branch=self.branch)
+			till.validate_check(self, "validate")
+			self.finish_save()
 
 		def submit(self):
 			self.docstatus = DocStatus(1)
@@ -278,7 +318,8 @@ def native_pos_invoice(till):
 			for table_name in ("items", "packed_items"):
 				self.make_bundle_using_old_serial_batch_fields(table_name)
 			self.make_packed_item_bundles()
-			till.submitted.append({"items": self.items, "packed_items": self.packed_items})
+			till.submitted.append({"name": self.name, "items": self.items, "packed_items": self.packed_items})
+			till.billed["POS Invoice Item"] += [Row(d, parent=self.name, docstatus=1) for d in self.items]
 
 		def make_bundle_using_old_serial_batch_fields(self, table_name=None, via_landed_cost_voucher=False):
 			till.picked.append(table_name)
@@ -341,11 +382,20 @@ def order_entry_function(name):
 	return scope[name]
 
 
+def hook_function(module_name, name):
+	"""One document hook, with the unrelated steps it calls left out."""
+	source = (Path(__file__).parents[1] / f"hooks/{module_name}.py").read_text()
+	wanted = next(node for node in ast.parse(source).body if getattr(node, "name", None) == name)
+	scope = {node.id: lambda *args, **kwargs: None for node in ast.walk(wanted) if isinstance(node, ast.Name)}
+	exec(compile(ast.Module([wanted], type_ignores=[]), f"{module_name}.py", "exec"), scope)
+	return scope[name]
+
+
 def plain(message):
 	return re.sub(r"<[^>]+>", " ", str(message))
 
 
-class BundleStockPromises:
+class OpenTill:
 	batched = True
 
 	def setUp(self):
@@ -374,6 +424,8 @@ class BundleStockPromises:
 			self.assertRegex(message, detail)
 		return message
 
+
+class BundleStockPromises(OpenTill):
 	# -- 1. bundles reserve their ingredients during the shift ------------------
 
 	def test_every_saved_check_follows_the_profile_stock_setting(self):
@@ -639,6 +691,165 @@ class TestBatchedStockCheck(BundleStockPromises, unittest.TestCase):
 
 class TestItemByItemStockCheck(BundleStockPromises, unittest.TestCase):
 	batched = False
+
+
+class TestReturnedIngredients(OpenTill, unittest.TestCase):
+	"""A return typed by hand cannot show the guest's choice, so it is read from the original bill."""
+
+	JUICE = ({"slot_item": "Soda", "chosen_item": "Juice", "qty": 2},)
+	DEFAULT = (("Burger", BAR), ("Soda", BAR))
+	SWAPPED = (("Burger", BAR), ("Juice", KITCHEN))
+
+	def setUp(self):
+		super().setUp()
+		self.till.item("Juice", department=KITCHEN)
+		self.till.swaps("Combo", "Soda", "Juice")
+		self.till.bundle("Platter", ("Burger", 1), ("Soda", 1))
+		self.till.swaps("Platter", None, "Napkin", group_type="Condiment")
+		self.till.bins = {("Burger", BAR): 10, ("Soda", BAR): 10, ("Juice", KITCHEN): 10}
+
+	def sell(self, name, *choices, item="Combo"):
+		"""A paid check with one line per guest choice."""
+		check = self.check(name)
+		for choice in choices:
+			check.add(item, choices=choice)
+		check.save()
+		self.settle(check)
+		return check
+
+	def typed(self, *items, name="NOTE-1", doctype="Sales Invoice", **values):
+		"""What a person can type: the item, its quantity and store, and the original bill."""
+		values = {"is_return": 1, "is_pos": 0, "update_stock": 1, "branch": None, **values}
+		note = (self.check if doctype == "POS Invoice" else self.till.native_class)(name, doctype=doctype, **values)
+		for item in items or ("Combo",):
+			note.add(item, -1)
+		return note
+
+	def post(self, note):
+		"""Post the note, and return what came back into each store."""
+		before = dict(self.till.bins)
+		self.till.post(note)
+		return {key: qty - before[key] for key, qty in self.till.bins.items() if qty != before[key]}
+
+	def stores(self, note):
+		return tuple(sorted((d.item_code, d.warehouse) for d in note.packed_items))
+
+	# -- the original bill is known ---------------------------------------------
+
+	def test_a_typed_credit_note_puts_the_swapped_ingredient_back(self):
+		self.sell("CHECK-1", self.JUICE)
+		self.till.close()
+		note = self.typed(return_against="SALE-1")
+		self.assertEqual(self.post(note), {("Burger", BAR): 1, ("Juice", KITCHEN): 2})
+		self.assertEqual(json.loads(note.items[0].custom_bundle_overrides_json), list(self.JUICE))
+		self.assertEqual(self.till.bins,
+			{("Burger", BAR): 10, ("Soda", BAR): 10, ("Juice", KITCHEN): 10})
+
+	def test_a_typed_pos_return_puts_the_swapped_ingredient_back(self):
+		self.sell("CHECK-1", self.JUICE)
+		refund = self.typed(name="REFUND-1", doctype="POS Invoice", return_against="CHECK-1", branch=BRANCH)
+		refund.submit()
+		self.assertEqual(self.stores(refund), self.SWAPPED)
+		self.assertEqual((self.till.reserved("Juice", KITCHEN), self.till.reserved("Soda", BAR)), (0, 0))
+
+	def test_lines_sold_with_the_same_choice_are_not_ambiguous(self):
+		relabelled = [{**self.JUICE[0], "label": "Fresh juice", "group": "Drinks"}]
+		self.sell("CHECK-1", self.JUICE, relabelled)
+		self.till.close()
+		self.assertEqual(self.post(self.typed(return_against="SALE-1")), {("Burger", BAR): 1, ("Juice", KITCHEN): 2})
+
+	def test_a_bundle_sold_as_it_comes_returns_its_own_ingredients(self):
+		self.sell("CHECK-1", None, [{"slot_item": "Soda", "chosen_item": "Soda", "qty": 2}])
+		self.till.close()
+		self.assertEqual(self.post(self.typed(return_against="SALE-1")), {("Burger", BAR): 1, ("Soda", BAR): 2})
+
+	def test_the_link_to_the_original_line_decides(self):
+		check = self.sell("CHECK-1", None, self.JUICE)
+		refund = self.typed("Combo", "Combo", name="REFUND-1", doctype="POS Invoice", return_against="CHECK-1")
+		for line, sold in zip(refund.items, check.items, strict=True):
+			line.pos_invoice_item = sold.name
+		refund.save()
+		self.assertEqual(self.stores(refund), tuple(sorted(self.DEFAULT + self.SWAPPED)))
+		self.till.close()
+		note = self.typed(return_against="SALE-1")
+		note.items[0].sales_invoice_item = "CHECK-1-ROW-2"
+		self.assertEqual(self.post(note), {("Burger", BAR): 1, ("Juice", KITCHEN): 2})
+
+	def test_the_pos_invoice_picked_on_the_line_decides(self):
+		"""One closing bills many guests together, so the line can name the guest's own check."""
+		self.sell("CHECK-1", None)
+		self.sell("CHECK-2", self.JUICE)
+		self.till.close()
+		note = self.typed(return_against="SALE-1")
+		note.items[0].pos_invoice = "CHECK-2"
+		self.assertEqual(self.post(note), {("Burger", BAR): 1, ("Juice", KITCHEN): 2})
+
+	def test_correcting_the_original_bill_or_the_item_looks_the_choice_up_again(self):
+		self.sell("CHECK-1", self.JUICE)
+		self.sell("CHECK-2", None)
+		refund = self.typed(name="REFUND-1", doctype="POS Invoice", return_against="CHECK-1")
+		refund.save()
+		self.assertEqual(self.stores(refund), self.SWAPPED)
+		refund.return_against = "CHECK-2"
+		refund.save()
+		self.assertEqual(self.stores(refund), self.DEFAULT)
+		self.sell("CHECK-3", self.JUICE)
+		refund.return_against = "CHECK-3"
+		refund.save()
+		self.assertEqual(self.stores(refund), self.SWAPPED)
+		refund.items[0].item_code = "Platter"
+		refund.save()
+		self.assertEqual(self.stores(refund), self.DEFAULT)
+
+	# -- it is not known what the guest was served ------------------------------
+
+	def test_lines_sold_with_different_choices_are_refused(self):
+		self.sell("CHECK-1", None, self.JUICE)
+		self.till.close()
+		before = dict(self.till.bins)
+		message = self.assertShort(lambda: self.till.post(self.typed(return_against="SALE-1")),
+			"Row #1", "Combo", "SALE-1", "different ingredients", "POS Invoice")
+		self.assertNotRegex(message, "custom_|override|JSON")
+		self.assertEqual(self.till.bins, before)
+		self.assertShort(
+			self.typed(name="REFUND-1", doctype="POS Invoice", return_against="CHECK-1").save,
+			"Row #1", "Combo", "CHECK-1", "different ingredients")
+
+	def test_a_swappable_bundle_without_its_original_bill_is_refused(self):
+		self.sell("CHECK-1", None, item="Platter")
+		self.till.close()
+		message = self.assertShort(lambda: self.till.post(self.typed()), "Row #1", "Combo", "Return Against")
+		self.assertNotRegex(message, "custom_|override|JSON")
+		self.assertShort(self.typed(doctype="POS Invoice").save, "Row #1", "Combo", "original bill")
+		self.assertShort(lambda: self.till.post(self.typed(return_against="SALE-1")), "Row #1", "Combo", "SALE-1")
+
+	def test_other_items_can_be_returned_without_an_original_bill(self):
+		note = self.typed("Platter", "Soda")
+		self.assertEqual(self.post(note), {("Burger", BAR): 1, ("Soda", BAR): 2})
+
+	def test_a_credit_note_that_moves_no_stock_is_not_refused(self):
+		self.assertEqual(self.post(self.typed(update_stock=0)), {})
+
+	# -- choices that are already settled ---------------------------------------
+
+	def test_a_choice_already_on_the_return_is_kept(self):
+		self.sell("CHECK-1", None)
+		self.till.close()
+		for bill in ("SALE-1", None):
+			with self.subTest(bill=bill):
+				note = self.typed(return_against=bill, branch=BRANCH)
+				note.items[0].custom_bundle_overrides_json = chosen = json.dumps(self.JUICE)
+				self.assertEqual(self.post(note), {("Burger", BAR): 1, ("Juice", KITCHEN): 2})
+				self.assertEqual(note.items[0].custom_bundle_overrides_json, chosen)
+
+	def test_a_closing_is_never_stopped_by_a_return(self):
+		"""The closing copies settled returns, sometimes without an original bill to name."""
+		self.sell("CHECK-1", None, self.JUICE)
+		self.till.close()
+		for bill in ("SALE-1", None):
+			with self.subTest(bill=bill):
+				note = self.typed(return_against=bill, is_pos=1, is_consolidated=1, branch=BRANCH)
+				self.assertEqual(self.post(note), {("Burger", BAR): 1, ("Soda", BAR): 2})
 
 
 if __name__ == "__main__":
