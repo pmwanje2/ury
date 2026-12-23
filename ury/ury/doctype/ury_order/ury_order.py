@@ -3061,12 +3061,14 @@ def price_items_for_invoice(
     fulfilment already agree on) and sets it explicitly on the item dict.
 
     This is load-bearing for stock correctness, not tidiness. The POS
-    Invoice itself never posts a stock ledger entry -- `POS Invoice` has no
-    `update_stock` field at all. The sale-side deduction happens once per
-    session, at POS Closing Entry: consolidation copies each POS Invoice
-    Item onto a consolidated `Sales Invoice` **with its warehouse carried
-    over verbatim** and sets `update_stock = 1` on that document, whose
-    submit writes the SLEs. So the warehouse set here is the warehouse the
+    Invoice itself never posts a stock ledger entry. Its `update_stock`
+    (from the POS Profile) only makes ERPNext list a bundle's ingredients as
+    `Packed Item` rows, which reserve them in the POS until closing, as
+    `POS Invoice Item` rows do for direct items. The sale-side deduction
+    happens once per session, at POS Closing Entry: consolidation copies each
+    POS Invoice Item onto a consolidated `Sales Invoice` **with its warehouse
+    carried over verbatim** and sets `update_stock = 1` on that document,
+    whose submit writes the SLEs. So the warehouse set here is the warehouse the
     sale is ultimately deducted from, hours later.
 
     That is what makes a made-to-order item net out correctly: the

@@ -1629,6 +1629,12 @@ def _may_retry_till_close(user: str | None, profile, closing) -> bool:
 	return _may_perform_till_privilege(user, profile, "close_other_till")
 
 
+# ERPNext's own shortage sentence. A later entry adds a date and voucher, which can name a customer.
+_STOCK_SHORTAGE = re.compile(
+	r"(\d[\d,.]* units of Item [^\n]+? needed in Warehouse [^\n]+?)"
+	r"(?: on \d{4}-\d{2}-\d{2} [^\n]+?)?( to complete this transaction\.)"
+)
+
 _CONSOLIDATION_ERROR_RULES: tuple[tuple[str, tuple[re.Pattern[str], ...], str, str], ...] = (
 	(
 		"CLOSE-UNPAID-CONSOLIDATION",
@@ -1683,6 +1689,7 @@ _CONSOLIDATION_ERROR_RULES: tuple[tuple[str, tuple[re.Pattern[str], ...], str, s
 			re.compile(r"stock\s+(?:qty\s+)?cannot\s+be\s+negative", re.IGNORECASE),
 			re.compile(r"valuation\s+rate\b.*?\b(?:missing|required|mandatory|not\s+found|cannot\s+be\s+zero|is\s+missing|needed)", re.IGNORECASE | re.DOTALL),
 			re.compile(r"(?:missing|no|mention|set|enter)\s+valuation\s+rate", re.IGNORECASE),
+			_STOCK_SHORTAGE,
 		),
 		"A stock availability or item valuation error blocked consolidation. Ask a manager or inventory controller to verify stock levels and item valuation rates, then retry.",
 		"Shift consolidation is blocked by an inventory or valuation error. Ask a manager to review the details and retry.",
@@ -1757,14 +1764,18 @@ def _classify_consolidation_error(raw_message: str | None, *, blind: bool) -> st
 	"""Translate known consolidation exceptions into deterministic white-label [POS-CLOSE-*] codes.
 
 	Returns None for unrecognized errors so callers preserve their existing fallback path.
-	Never echoes raw tracebacks, monetary figures, customer names, or vendor branding.
+	Never echoes raw tracebacks, monetary figures, customer names, or vendor branding. A stock
+	shortage names its item, store and quantity unless the close is blind.
 	"""
 	text = _normalize_close_error_text(raw_message)
 	if not text:
 		return None
 	for code_key, patterns, normal_msg, blind_msg in _CONSOLIDATION_ERROR_RULES:
 		if any(pat.search(text) for pat in patterns):
-			return coded_message(code_key, _(blind_msg if blind else normal_msg))
+			message = _(blind_msg if blind else normal_msg)
+			if code_key == "CLOSE-INSUFFICIENT-STOCK" and not blind:
+				message = " ".join([message, *("".join(found) for found in _STOCK_SHORTAGE.findall(text))])
+			return coded_message(code_key, message)
 	return None
 
 
