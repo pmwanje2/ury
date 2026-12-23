@@ -1186,6 +1186,23 @@ class TestSentItemVoidAndCancelOrder(unittest.TestCase):
             self.order_mod.cancel_order(inv.name, "VOID-GUEST")
         self.assertEqual(notify.call_args.kwargs, {"document_type": "POS Invoice", "document_name": inv.name})
 
+    def test_cancel_delay_notifies_a_person_with_several_alert_roles_once(self):
+        self.h.frappe.session.user = "manager@example.test"
+        inv = self.h.add_invoice()
+        people = {
+            "Manager": [{"name": "manager@example.test"}, {"name": "owner@example.test"}],
+            "Auditor": [{"name": "owner@example.test"}, {"name": "auditor@example.test"}],
+        }
+        with patch.object(self.order_mod, "get_alert_rule", return_value={"notify_roles": [{"role": r} for r in people]}), \
+             patch.object(self.order_mod, "get_datetime", return_value=datetime(2026, 11, 24, 11)), \
+             patch.object(self.order_mod, "get_users_with_role", side_effect=lambda role, branch: people[role]), \
+             patch.object(self.order_mod, "create_system_notification") as notify:
+            self.order_mod.cancel_order(inv.name, "VOID-GUEST")
+        self.assertEqual(
+            [call.args[1] for call in notify.call_args_list],
+            ["manager@example.test", "owner@example.test", "auditor@example.test"],
+        )
+
     def test_cancel_unsent_all_held_open_check_stays_free_for_check_owner(self):
         self.h.frappe.session.user = "waiter1@example.test"
         inv = self.h.add_invoice(

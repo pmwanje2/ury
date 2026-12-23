@@ -3,10 +3,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 import frappe
-from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
-	POSInvoice,
-	get_stock_availability,
-)
+from erpnext.accounts.doctype.pos_invoice.pos_invoice import POSInvoice
 from frappe import _
 from frappe.utils import cint, flt
 
@@ -26,51 +23,41 @@ except ImportError:
 	class ProductBundleStockValidationError(frappe.ValidationError):
 		pass
 
-# ERPNext v16+ refactored stock validation into batched queries
 try:
 	from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
 		get_active_bundle_items,
 		get_available_stock_qty,
-		get_required_stock_qty,
 		get_stock_item_details,
 		is_stock_check_needed,
 	)
-	HAS_BATCHED_STOCK_CHECK = True
 except ImportError:
-	HAS_BATCHED_STOCK_CHECK = False
+	# Earlier v16 releases answer the same questions one item at a time.
+	def get_active_bundle_items(item_codes):
+		bundles = {
+			code: frappe.db.get_value("Product Bundle", {"new_item_code": code, "disabled": 0}, "name")
+			for code in item_codes
+		}
+		return {
+			code: frappe.get_all("Product Bundle Item", filters={"parent": name}, fields=["item_code", "qty"])
+			for code, name in bundles.items()
+			if name
+		}
 
-try:
-	from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
-		get_product_bundle_stock_availability,
-	)
-except ImportError:
-	def get_product_bundle_stock_availability(item_code, warehouse, item_qty):
-		try:
-			from erpnext.accounts.doctype.pos_invoice.pos_invoice import (
-				get_bin_qty,
-				get_pos_reserved_qty,
-			)
-			from erpnext.stock.stock_ledger import is_negative_stock_allowed
+	def get_available_stock_qty(required_qty):
+		from erpnext.accounts.doctype.pos_invoice.pos_invoice import get_bin_qty, get_pos_reserved_qty
 
-			is_stock_item = True
-			bundle = frappe.get_doc("Product Bundle", item_code)
-			availabilities = []
-			for bundle_item in bundle.items:
-				if frappe.get_value("Item", bundle_item.item_code, "is_stock_item"):
-					bin_qty = get_bin_qty(bundle_item.item_code, warehouse)
-					reserved_qty = get_pos_reserved_qty(bundle_item.item_code, warehouse)
-					available = bin_qty - reserved_qty
-					availabilities.append(
-						{
-							"item_code": bundle_item.item_code,
-							"required": bundle_item.qty * item_qty,
-							"available": available,
-						}
-					)
+		return {key: flt(get_bin_qty(*key)) - flt(get_pos_reserved_qty(*key)) for key in required_qty}, set()
 
-			return availabilities, is_stock_item, is_negative_stock_allowed(item_code=item_code)
-		except Exception:
-			return get_stock_availability(item_code, warehouse)
+	def get_stock_item_details(item_codes):
+		rows = frappe.get_all(
+			"Item",
+			filters={"name": ["in", list(item_codes)]},
+			fields=["name", "is_stock_item", "allow_negative_stock"],
+		)
+		return {row.name: row for row in rows}
+
+	def is_stock_check_needed(item, has_reserved_stock):
+		return bool(item and item.is_stock_item and not item.allow_negative_stock)
 
 
 # A serialized printview document cannot supply this process-local identity.
@@ -500,6 +487,11 @@ class CustomPOSInvoice(POSInvoice):
 		res = super().set_pos_fields(for_validate=for_validate)
 		if preserved_pl:
 			self.selling_price_list = preserved_pl
+		# ERPNext copies this setting only while its own form fills in a new invoice. Checks are created
+		# by the server, so carry it on every save: without it a bundle gets no Packed Items and its
+		# ingredients are not reserved during the shift. A return keeps the setting of its original sale.
+		if for_validate and res and not cint(self.get("is_return")):
+			self.update_stock = cint(res.get("update_stock"))
 		return res
 
 	def set_qty_as_per_stock_uom(self):
@@ -622,174 +614,186 @@ class CustomPOSInvoice(POSInvoice):
 			return
 		super().clear_unallocated_mode_of_payments()
 
+	def make_bundle_using_old_serial_batch_fields(self, table_name=None, via_landed_cost_voucher=False):
+		"""Leave batch and serial picks for bundle ingredients to the closing, which posts their stock.
+
+		Newer ERPNext releases also pick them here, and refuse the payment when one is short.
+		"""
+		if table_name != "packed_items":
+			super().make_bundle_using_old_serial_batch_fields(table_name, via_landed_cost_voucher)
+
+	def make_packed_item_bundles(self):
+		"""The second place ERPNext picks them. See make_bundle_using_old_serial_batch_fields."""
+
 	def validate_stock_availablility(self):
+		"""Refuse what the outlet cannot supply when it is ordered, never when it is paid for.
+
+		POS Profile.validate_stock_on_save decides whether a till refuses anything at all. When it
+		does, quantities already saved on a check were accepted as orders and may have been served:
+		they still count as demand, but only a quantity added since then can be refused. An invoice
+		submitted without ever being sent or settled at a till keeps ERPNext's own check.
+		"""
 		if self.is_return or frappe.get_cached_doc("Stock Settings").allow_negative_stock:
 			return
 
-		if self.docstatus.is_draft() and not frappe.db.get_value(
-			"POS Profile", self.pos_profile, "validate_stock_on_save"
-		):
+		ordering = self.docstatus.is_draft()
+		at_till = ordering or self._was_served()
+		if at_till and not frappe.db.get_value("POS Profile", self.pos_profile, "validate_stock_on_save"):
+			return
+
+		if self._records_earlier_orders():
 			return
 
 		branch = self.branch or frappe.db.get_value("POS Profile", self.pos_profile, "branch")
+		before = self.get_doc_before_save() if at_till else None
+		lines = self._stock_lines(self.get("items"), branch)
+		accepted_lines = self._stock_lines(before.get("items") if before else None, branch)
+		always_available, made_to_order = self._items_sold_without_stock(lines, branch)
 
-		if HAS_BATCHED_STOCK_CHECK:
-			rows = [
-				d
-				for d in self.get("items")
-				if d.item_code
-				and not d.serial_and_batch_bundle
-				and not (branch and self._is_always_available(d.item_code, branch))
-			]
-			if not rows:
-				return
-
-			bundle_items = get_active_bundle_items({d.item_code for d in rows})
-			from ury.ury.api.ury_bundle_resolver import parse_bundle_overrides
-
-			effective_bundles_by_row = {}
-			has_any_bundle_overrides = False
-			for d in rows:
-				if d.item_code not in bundle_items:
-					continue
-				raw_ov = d.get("custom_bundle_overrides_json")
-				if not raw_ov:
-					effective_bundles_by_row[id(d)] = bundle_items[d.item_code]
-					continue
-				parsed = parse_bundle_overrides(raw_ov)
-				if not parsed:
-					effective_bundles_by_row[id(d)] = bundle_items[d.item_code]
-					continue
-				has_any_bundle_overrides = True
-				slot_queue = {}
-				for ov in parsed:
-					if ov["slot_item"]:
-						slot_queue.setdefault(ov["slot_item"], []).append(ov)
-				swapped = []
-				for bi in bundle_items[d.item_code]:
-					bi_code = bi.get("item_code") if isinstance(bi, dict) else getattr(bi, "item_code", None)
-					bi_qty = bi.get("qty") if isinstance(bi, dict) else getattr(bi, "qty", 1)
-					slot_list = slot_queue.get(bi_code)
-					if slot_list:
-						ov = slot_list.pop(0)
-						swapped.append(frappe._dict(item_code=ov["chosen_item"], qty=flt(ov.get("qty") or bi_qty or 1)))
-					else:
-						swapped.append(bi)
-				effective_bundles_by_row[id(d)] = swapped
-
-			if has_any_bundle_overrides:
-				required_qty = {}
-				for d in rows:
-					if d.item_code in bundle_items:
-						for bi in effective_bundles_by_row.get(id(d), bundle_items[d.item_code]):
-							bi_code = bi.get("item_code") if isinstance(bi, dict) else getattr(bi, "item_code", None)
-							bi_qty = flt(bi.get("qty") if isinstance(bi, dict) else getattr(bi, "qty", 1))
-							key = (bi_code, d.warehouse)
-							required_qty[key] = required_qty.get(key, 0.0) + flt(d.stock_qty) * bi_qty
-					else:
-						key = (d.item_code, d.warehouse)
-						required_qty[key] = required_qty.get(key, 0.0) + flt(d.stock_qty)
-			else:
-				required_qty = get_required_stock_qty(rows, bundle_items)
-
-			available_qty, reserved_stock_keys = get_available_stock_qty(required_qty)
-			items = get_stock_item_details({item_code for item_code, warehouse in required_qty})
-			keys_to_check = {
-				key
-				for key in required_qty
-				if is_stock_check_needed(items.get(key[0]), key in reserved_stock_keys)
-			}
-
-			for d in rows:
-				if d.item_code in bundle_items:
-					self.validate_bundle_stock(
-						d, effective_bundles_by_row.get(id(d), bundle_items[d.item_code]), required_qty, available_qty, keys_to_check
-					)
-				elif (d.item_code, d.warehouse) in keys_to_check:
-					self.validate_item_stock(d, required_qty, available_qty)
+		required_qty = self._total_demand(lines, always_available)
+		accepted_qty = self._total_demand(accepted_lines, always_available)
+		# The finished dish is received when the kitchen marks it ready, so it has no stock at order time.
+		exempt = always_available | made_to_order if ordering else always_available
+		added = {
+			key: qty
+			for key, qty in required_qty.items()
+			if key[0] not in exempt and flt(qty - accepted_qty.get(key, 0), 6) > 0
+		}
+		if not added:
 			return
 
-		# Fallback stock validation for older ERPNext versions
-		for d in self.get("items"):
-			if d.serial_and_batch_bundle:
-				continue
+		available_qty, reserved_stock_keys = get_available_stock_qty(added)
+		items = get_stock_item_details({item_code for item_code, warehouse in added})
+		short = {
+			key
+			for key, qty in added.items()
+			if is_stock_check_needed(items.get(key[0]), key in reserved_stock_keys)
+			and flt(qty - available_qty[key], 6) > 0
+		}
+		# Name the line that asks for more, not one already on the check.
+		earlier = {row.name: demand for row, _is_bundle, demand in accepted_lines}
+		for row, is_bundle, demand in lines:
+			missing = [
+				key
+				for key, qty in demand.items()
+				if key in short and flt(qty - earlier.get(row.name, {}).get(key, 0), 6) > 0
+			]
+			if missing and row.item_code not in always_available:
+				self._refuse_shortage(row, is_bundle, missing, required_qty, available_qty)
 
-			if branch and self._is_always_available(d.item_code, branch):
-				continue
+	def _records_earlier_orders(self):
+		"""Lines moved between checks, or taken while offline, were ordered before this save."""
+		return any(
+			getattr(frappe.flags, flag, False)
+			for flag in ("ury_bill_split", "in_bill_merge_sync", "ury_reopen_adjust_copy")
+		) or verified_replay(self, getattr(self.flags, "_ury_offline_posting_dt", None))
 
-			if frappe.db.exists("Product Bundle", d.item_code):
-				(
-					availability,
-					is_stock_item,
-					is_negative_stock_allowed,
-				) = get_product_bundle_stock_availability(d.item_code, d.warehouse, d.stock_qty)
+	def _was_served(self):
+		"""A sent ticket is proof. Items handed over at the counter have none, so payment counts too."""
+		from ury.ury_pos.guest_check import is_settling
+		from ury.ury_pos.void_return_reopen import has_sent_kot_for_invoice
 
-			else:
-				availability, is_stock_item, is_negative_stock_allowed = get_stock_availability(
-					d.item_code, d.warehouse
-				)
+		return is_settling(self) or has_sent_kot_for_invoice(self.name, self)
 
-			if is_negative_stock_allowed:
-				continue
-
-			if isinstance(availability, list):
-				error_msgs = []
-				for item in availability:
-					if flt(item["available"]) < flt(item["required"]):
-						error_msgs.append(
-							_("<li>Packed Item {0}: Required {1}, Available {2}</li>").format(
-								frappe.bold(item["item_code"]),
-								frappe.bold(flt(item["required"], 2)),
-								frappe.bold(flt(item["available"], 2)),
-							)
-						)
-
-				if error_msgs:
-					frappe.throw(
-						_(
-							"<b>Row #{0}:</b> Bundle {1} in warehouse {2} has insufficient packed items:<br><div style='margin-top: 15px;'><ul style='line-height: 0.8;'>{3}</ul></div>"
-						).format(
-							d.idx,
-							frappe.bold(d.item_code),
-							frappe.bold(d.warehouse),
-							"<br>".join(error_msgs),
-						),
-						title=_("Insufficient Stock for Product Bundle Items"),
-						exc=ProductBundleStockValidationError,
-					)
-
-			else:
-				item_code, warehouse = frappe.bold(d.item_code), frappe.bold(d.warehouse)
-				if is_stock_item and flt(availability) <= 0:
-					frappe.throw(
-						_("Row #{0}: Item {1} has no stock in warehouse {2}.").format(
-							d.idx, item_code, warehouse
-						),
-						title=_("Item Out of Stock"),
-					)
-				elif flt(availability) < flt(d.stock_qty):
-					frappe.throw(
-						_(
-							"Row #{0}: Item {1} in warehouse {2}: Available {3}, Needed {4}."
-						).format(
-							d.idx,
-							item_code,
-							warehouse,
-							frappe.bold(flt(availability)),
-							frappe.bold(d.stock_qty),
-						),
-						title=_("Insufficient Stock"),
-					)
-
-	@staticmethod
-	def _is_always_available(item_code, branch):
-		return frappe.db.exists(
-			"URY Item Production Configuration",
-			{
-				"item": item_code,
-				"branch": branch,
-				"availability_mode": "Always Available",
-				"active": 1,
-			},
+	def _stock_lines(self, rows, branch):
+		"""List (row, is_bundle, {(item, warehouse): qty}) using the stores the closing issues from."""
+		from ury.ury.api.ury_bundle_resolver import (
+			_resolve_component_warehouse,
+			parse_bundle_overrides,
+			resolve_bundle_components,
 		)
 
+		rows = [d for d in rows or () if d.item_code and not d.serial_and_batch_bundle]
+		bundles = get_active_bundle_items({d.item_code for d in rows}) if rows else {}
+		lines = []
+		for d in rows:
+			is_bundle = d.item_code in bundles
+			choices = d.get("custom_bundle_overrides_json") if is_bundle else None
+			if parse_bundle_overrides(choices):
+				# Packed Items issue a chosen ingredient from its own department's store.
+				parts = [
+					(
+						c["item_code"],
+						_resolve_component_warehouse(c["item_code"], branch, self.company, d.warehouse)
+						if c["was_substituted"]
+						else d.warehouse,
+						c["qty"],
+					)
+					for c in resolve_bundle_components(d.item_code, overrides=choices, qty=d.stock_qty)
+				]
+			elif is_bundle:
+				parts = [
+					(c.item_code, d.warehouse, flt(c.qty) * flt(d.stock_qty)) for c in bundles[d.item_code]
+				]
+			else:
+				parts = [(d.item_code, d.warehouse, flt(d.stock_qty))]
+			demand = {}
+			for item_code, warehouse, qty in parts:
+				demand[item_code, warehouse] = demand.get((item_code, warehouse), 0) + qty
+			lines.append((d, is_bundle, demand))
+		return lines
+
+	@staticmethod
+	def _total_demand(lines, always_available):
+		total = {}
+		for row, _is_bundle, demand in lines:
+			if row.item_code not in always_available:
+				for key, qty in demand.items():
+					total[key] = total.get(key, 0) + qty
+		return total
+
+	@staticmethod
+	def _items_sold_without_stock(lines, branch):
+		"""Items the outlet's active setup sells without stock on hand: (always available, made to order)."""
+		from ury.ury.api.ury_production_validation import MADE_TO_ORDER, normalize_production_policy
+
+		codes = {row.item_code for row, _is_bundle, _demand in lines}
+		codes.update(item_code for _row, _is_bundle, demand in lines for item_code, _warehouse in demand)
+		if not branch or not codes:
+			return set(), set()
+		setups = frappe.get_all(
+			"URY Item Production Configuration",
+			filters={"item": ["in", list(codes)], "branch": branch, "active": 1},
+			fields=["item", "availability_mode", "production_policy"],
+		)
+		return (
+			{d.item for d in setups if d.availability_mode == "Always Available"},
+			{d.item for d in setups if normalize_production_policy(d.production_policy) == MADE_TO_ORDER},
+		)
+
+	@staticmethod
+	def _refuse_shortage(row, is_bundle, missing, required_qty, available_qty):
+		def amounts(key):
+			item_code, warehouse = key
+			return (
+				frappe.bold(item_code),
+				frappe.bold(warehouse),
+				frappe.bold(flt(available_qty[key], 2)),
+				frappe.bold(flt(required_qty[key], 2)),
+			)
+
+		if is_bundle:
+			packed = [
+				_("<li>Packed Item {0} in warehouse {1}: Required {3}, Available {2}</li>").format(*amounts(key))
+				for key in missing
+			]
+			frappe.throw(
+				_(
+					"<b>Row #{0}:</b> Bundle {1} in warehouse {2} has insufficient packed items:<br><div style='margin-top: 15px;'><ul style='line-height: 0.8;'>{3}</ul></div>"
+				).format(row.idx, frappe.bold(row.item_code), frappe.bold(row.warehouse), "<br>".join(packed)),
+				title=_("Insufficient Stock for Product Bundle Items"),
+				exc=ProductBundleStockValidationError,
+			)
+		if available_qty[missing[0]] <= 0:
+			frappe.throw(
+				_("Row #{0}: Item {1} has no stock in warehouse {2}: Available {3}, Needed {4}.").format(
+					row.idx, *amounts(missing[0])
+				),
+				title=_("Item Out of Stock"),
+			)
+		frappe.throw(
+			_("Row #{0}: Item {1} in warehouse {2}: Available {3}, Needed {4}.").format(
+				row.idx, *amounts(missing[0])
+			),
+			title=_("Insufficient Stock"),
+		)

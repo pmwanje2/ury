@@ -921,13 +921,6 @@ class TestCodedConsolidationErrorTranslator(ConsolidationReadinessBase):
             ("Main Till",),
         ),
         (
-            "negative_stock",
-            "erpnext.stock.stock_ledger.NegativeStockError: -2.0 units of Item BEER-SECRET-99 "
-            "needed in Warehouse Bar-Secret to complete this transaction.",
-            "CLOSE-INSUFFICIENT-STOCK",
-            ("BEER-SECRET-99", "Bar-Secret", "-2.0"),
-        ),
-        (
             "valuation_rate_missing",
             "Valuation Rate for the Item Ribeye-Secret is missing, cannot submit Sales Invoice SINV-99",
             "CLOSE-INSUFFICIENT-STOCK",
@@ -988,6 +981,66 @@ class TestCodedConsolidationErrorTranslator(ConsolidationReadinessBase):
                         self.assertNotIn(secret, out)
                     if blind:
                         self.assertIn("manager", out.lower())
+
+    # What ERPNext stores in POS Closing Entry.error_message, and what a manager needs from it.
+    STOCK_SHORTAGES = (
+        (
+            "stock_ledger",
+            "erpnext.stock.stock_ledger.NegativeStockError: -2.0 units of Item BEER-SECRET-99 "
+            "needed in Warehouse Bar-Secret to complete this transaction.",
+            ("BEER-SECRET-99", "Bar-Secret", "2.0"),
+        ),
+        (
+            "stock_ledger_links_and_later_voucher",
+            '<strong>1.5</strong> units of <a href="/desk/item/SODA-1" style="font-weight: bold;">'
+            'Item SODA-1: Soda (330 ml)</a> needed in <a href="/desk/warehouse/Bar%20-%20T" '
+            'style="font-weight: bold;">Warehouse Bar - T</a> on 2026-12-01 21:14:00 for '
+            '<a href="/desk/sales-invoice/SINV-99" style="font-weight: bold;">Sales Invoice Guest-Secret</a> '
+            "to complete this transaction. As <strong>4.0</strong> units are reserved for other sales "
+            "orders, you are allowed to consume only <strong>3.0</strong> units.",
+            ("1.5 units of Item SODA-1: Soda (330 ml) needed in Warehouse Bar - T to complete this transaction.",),
+        ),
+        (
+            "several_items",
+            "<strong>3.0</strong> units of <a>Item Gin</a> needed in <a>Warehouse Bar - T</a> to complete this "
+            "transaction.\n\n<strong>7.0</strong> units of <a>Item Flour</a> needed in "
+            "<a>Warehouse Kitchen - T</a> to complete this transaction.",
+            ("Gin", "Bar - T", "3.0", "Flour", "Kitchen - T", "7.0"),
+        ),
+        (
+            "json_and_traceback",
+            json.dumps([json.dumps({"message": (
+                "Traceback (most recent call last):\n"
+                '  File "apps/erpnext/erpnext/stock/stock_ledger.py", line 1, in raise_exceptions\n'
+                "    raise NegativeStockError(Guest-Secret)\n"
+                "erpnext.stock.stock_ledger.NegativeStockError: 2.0 units of Item Soda needed in "
+                "Warehouse Bar - T to complete this transaction.")})]),
+            ("Soda", "Bar - T", "2.0"),
+        ),
+    )
+
+    def test_stock_shortage_tells_a_manager_item_store_and_quantity_but_not_a_blind_cashier(self):
+        for label, raw, details in self.STOCK_SHORTAGES:
+            for blind in (False, True):
+                with self.subTest(label=label, blind=blind):
+                    out = self.tc._classify_consolidation_error(raw, blind=blind)
+                    self.assertTrue((out or "").startswith("[POS-CLOSE-INSUFFICIENT-STOCK] "), out)
+                    for detail in details:
+                        (self.assertNotIn if blind else self.assertIn)(detail, out)
+                    for forbidden in ("Traceback", ".py", "File ", "NegativeStockError", "ERPNext", "erpnext", "Frappe",
+                                      "URY", "<", "/desk/", "Guest-Secret", "SINV-99", "2026-12-01", "21:14"):
+                        self.assertNotIn(forbidden, out)
+                    if blind:
+                        self.assertIn("manager", out.lower())
+
+    def test_failed_closing_shows_the_shortage_only_to_those_who_may_read_it(self):
+        raw = ("<strong>2.0</strong> units of <a>Item Soda</a> needed in <a>Warehouse Bar - T</a> "
+               "to complete this transaction.")
+        self.assertRegex(self.tc._blind_safe_close_error(raw, blind=False), r"2\.0.*Soda.*Bar - T")
+        masked = self.tc._blind_safe_close_error(raw, blind=True)
+        self.assertTrue(masked.startswith("[POS-CLOSE-INSUFFICIENT-STOCK] "), masked)
+        for secret in ("Soda", "Bar - T", "2.0"):
+            self.assertNotIn(secret, masked)
 
     def test_classify_consolidation_error_honors_custom_prefix_and_returns_none_for_unknown(self):
         self.frappe.conf["ury_message_code_prefix"] = "MAX"
