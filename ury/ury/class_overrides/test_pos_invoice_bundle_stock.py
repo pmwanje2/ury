@@ -97,6 +97,20 @@ class Till:
 	def available(self, key):
 		return flt(self.bins.get(key)) - self.reserved(*key)
 
+	def close(self):
+		"""ERPNext copies the sold lines onto a Sales Invoice, and its Packed Items issue the stock."""
+		copied = {field["fieldname"] for field in self.line_fields["POS Invoice Item"]} & {
+			field["fieldname"] for field in self.line_fields["Sales Invoice Item"] if not field.get("no_copy")}
+		for check in self.submitted:
+			sale = self.native_class("SALE-1", is_pos=1, update_stock=1, items=[
+				Row({key: value for key, value in d.items() if key in copied or not key.startswith("custom_")})
+				for d in check["items"]])
+			sale.update_packing_list()
+			self.sales_invoice_hooks.validate(sale, "validate")
+			for d in sale.packed_items:
+				self.bins[d.item_code, d.warehouse] = flt(self.bins.get((d.item_code, d.warehouse))) - d.qty
+		self.submitted.clear()
+
 	def get_active_bundle_items(self, item_codes):
 		rows = defaultdict(list)
 		rows.update({code: self.bundles[code] for code in item_codes if code in self.bundles})
@@ -191,12 +205,14 @@ class Till:
 				is_stock_check_needed=lambda item, held: bool(
 					item and item.is_stock_item and (held or not item.allow_negative_stock)),
 			)
+		self.native_class = native_pos_invoice(self)
 		parents = [POS_INVOICE.rsplit(".", n)[0] for n in range(1, POS_INVOICE.count(".") + 1)]
 		modules = {
 			"frappe": framework,
 			"frappe.utils": framework.utils,
 			**{name: module(name) for name in parents},
-			POS_INVOICE: module(POS_INVOICE, POSInvoice=native_pos_invoice(self), **helpers),
+			POS_INVOICE: module(POS_INVOICE, POSInvoice=self.native_class, **helpers),
+			"frappe.custom.doctype.custom_field.custom_field": module("custom_field", create_custom_fields=None),
 			"ury.ury.api.ury_order_reservation_service": module(
 				"ury.ury.api.ury_order_reservation_service",
 				resolve_production_context=lambda item, branch, company: self.departments.get(item),
@@ -204,12 +220,15 @@ class Till:
 			),
 		}
 		mine = ("ury.ury.class_overrides.pos_invoice", "ury.ury.api.ury_bundle_resolver",
-			"ury.ury.api.ury_production_validation", "ury.ury_pos.void_return_reopen", "ury.ury_pos.business_date")
+			"ury.ury.api.ury_production_validation", "ury.ury_pos.void_return_reopen", "ury.ury_pos.business_date",
+			"ury.ury.hooks.ury_sales_invoice", "ury.ury_pos.modifier_combo_fields")
 		with patch.dict(sys.modules, modules):
 			for name in mine:
 				sys.modules.pop(name, None)
 			self.check_class = importlib.import_module(mine[0]).CustomPOSInvoice
 			self.apply_choices = importlib.import_module(mine[1]).apply_bundle_overrides_to_packed_items
+			self.sales_invoice_hooks = importlib.import_module(mine[5])
+			self.line_fields = importlib.import_module(mine[6]).get_modifier_combo_custom_fields()
 			yield self
 
 
@@ -416,6 +435,23 @@ class BundleStockPromises:
 		check.save()
 		self.assertIn(("Juice", 2, KITCHEN), {(d.item_code, d.qty, d.warehouse) for d in check.packed_items})
 
+	def test_a_swapped_ingredient_is_sold_reserved_and_issued_instead_of_the_default(self):
+		self.till.item("Juice", department=KITCHEN)
+		self.till.bins = {("Burger", BAR): 4, ("Soda", BAR): 0, ("Juice", KITCHEN): 3}
+		choice = [{"slot_item": "Soda", "chosen_item": "Juice", "qty": 2}]
+		self.assertShort(self.check("CHECK-DEFAULT").add("Combo").save, "Soda", BAR, r"Required\s+2")
+		check = self.check("CHECK-SWAP").add("Combo", choices=choice)
+		check.save()
+		check.save()
+		self.settle(check)
+		self.assertEqual(sorted((d.item_code, d.qty, d.warehouse) for d in check.packed_items),
+			[("Burger", 1, BAR), ("Juice", 2, KITCHEN)])
+		self.assertEqual((self.till.reserved("Juice", KITCHEN), self.till.reserved("Soda", BAR)), (2, 0))
+		self.assertShort(self.check("CHECK-NEXT").add("Combo", choices=choice).save,
+			rf"Juice\s+in warehouse\s+{KITCHEN}", r"Available\s+1")
+		self.till.close()
+		self.assertEqual(self.till.bins, {("Burger", BAR): 3, ("Soda", BAR): 0, ("Juice", KITCHEN): 1})
+
 	def test_order_entry_stays_open_when_the_control_is_off(self):
 		self.till.profile.validate_stock_on_save = 0
 		self.check().add("Soda", 50).save()
@@ -500,6 +536,25 @@ class BundleStockPromises:
 		self.assertEqual(self.till.reserved("Soda", BAR), 4)
 		# Batches of items sold on their own are still picked by ERPNext.
 		self.assertEqual(self.till.picked, ["items"])
+
+	def test_a_refund_leaves_the_batch_of_a_bundle_ingredient_to_the_closing(self):
+		self.till.items["Soda"].has_batch_no = 1
+		sale = self.check("CHECK-SALE").add("Combo", 2)
+		sale.save()
+		self.settle(sale)
+		refund = self.check("CHECK-REFUND", is_return=1, update_stock=sale.update_stock).add("Combo", -1)
+		refund.submit()
+		self.assertEqual(self.till.reserved("Soda", BAR), 2)
+		self.assertEqual(self.till.picked, ["items", "items"])
+
+	def test_only_the_pos_check_leaves_out_batches_of_bundle_ingredients(self):
+		"""Only POS Invoice leaves them out. The Sales Invoice that issues the stock must not."""
+		source = (Path(__file__).parents[2] / "ury_pos/split_balances.py").read_text()
+		extension = next(node for node in ast.parse(source).body if getattr(node, "name", None) == "ConsolidatedSplitStock")
+		overridden = {node.name for node in extension.body if isinstance(node, ast.FunctionDef)}
+		picks = {"make_bundle_using_old_serial_batch_fields", "make_packed_item_bundles"}
+		self.assertTrue(picks <= set(vars(self.till.check_class)))
+		self.assertFalse(picks & overridden)
 
 	def test_served_guest_pays_when_order_time_checks_are_off(self):
 		self.till.profile.validate_stock_on_save = 0
