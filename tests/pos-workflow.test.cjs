@@ -40,6 +40,7 @@ test('integration PRs and pushes run the locked, site-less POS suite', () => {
       'ury.ury.api.test_ury_hold_fire',
       'ury.ury.api.test_ury_table_bookings',
       'ury.ury.doctype.ury_order.test_split_bill_release',
+      'ury.ury.class_overrides.test_pos_invoice_bundle_stock',
       'ury.ury_pos.test_void_events',
       'ury.ury_pos.test_void_reporting',
       'ury.ury_pos.test_split_tax_parity',
