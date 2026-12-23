@@ -95,8 +95,12 @@ def validate(doc, method):
     from ury.ury.api.ury_modifiers import validate_pos_invoice_modifiers
 
     validate_pos_invoice_modifiers(doc, method)
-    from ury.ury.api.ury_bundle_resolver import apply_bundle_overrides_to_packed_items
+    from ury.ury.api.ury_bundle_resolver import (
+        apply_bundle_overrides_to_packed_items,
+        restore_returned_bundle_choices,
+    )
 
+    restore_returned_bundle_choices(doc)
     apply_bundle_overrides_to_packed_items(doc)
 
 

@@ -31,8 +31,12 @@ def set_sales_invoice_commission_attribution(doc, method=None):
 def validate(doc, method):
     if doc.is_pos:
         doc.update_stock = 1
-    from ury.ury.api.ury_bundle_resolver import apply_bundle_overrides_to_packed_items
+    from ury.ury.api.ury_bundle_resolver import (
+        apply_bundle_overrides_to_packed_items,
+        restore_returned_bundle_choices,
+    )
 
+    restore_returned_bundle_choices(doc)
     apply_bundle_overrides_to_packed_items(doc)
 
 
