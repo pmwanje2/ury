@@ -4237,12 +4237,12 @@ def _client_order_invoice(client_order_id, invoice_name=None, table=None):
     """The order already saved under this client id, after the normal read checks."""
     if not client_order_id:
         return None
-    name = frappe.db.get_value(
-        "POS Invoice", {"ury_client_order_id": client_order_id}, "name", for_update=True
-    )
+    # Without a bill there is nothing to lock: a locking read would make other new orders wait.
+    # Two first sends at the same moment are settled by the unique key.
+    name = frappe.db.get_value("POS Invoice", {"ury_client_order_id": client_order_id}, "name")
     if not name:
         return None
-    invoice = frappe.get_doc("POS Invoice", name)
+    invoice = frappe.get_doc("POS Invoice", name, for_update=True)
     if not frappe.has_permission("POS Invoice", "read", doc=invoice):
         frappe.throw(_("Not permitted to view this order"), frappe.PermissionError)
     user_branch = getBranch()
@@ -4270,12 +4270,16 @@ def _round_digest(items):
     return hashlib.sha256(json.dumps(lines).encode()).hexdigest()
 
 
-def _record_round(invoice, round_id, digest=None):
+def _record_round(invoice, round_id, digest=None, saved_at=None):
+    """Keep the digest of the round and, once it is saved, the change time the bill got with it."""
     from ury.ury.api.kitchen_ticket_history import round_ledger, write_round_ledger
 
     invoice.ury_last_round_id = round_id
     rounds, bindings = round_ledger(invoice)
-    rounds.setdefault(str(round_id), digest)
+    if saved_at:
+        rounds[str(round_id)] = f"{digest or ''} {saved_at}"
+    else:
+        rounds.setdefault(str(round_id), digest)
     write_round_ledger(invoice, rounds, bindings)
 
 
@@ -4288,7 +4292,8 @@ def _is_applied_round(invoice, round_id, digest=None):
 
     rounds, _bindings = round_ledger(invoice)
     if round_id in rounds:
-        if digest and rounds[round_id] and rounds[round_id] != digest:
+        saved = (rounds[round_id] or "").partition(" ")[0]
+        if digest and saved and saved != digest:
             _offline_refusal("URY_ROUND_PAYLOAD_MISMATCH", _("This round was already saved with different items."))
         return True
     # Orders saved before the applied-round ledger only know their latest round.
@@ -4296,15 +4301,12 @@ def _is_applied_round(invoice, round_id, digest=None):
 
 
 def _changed_since_last_round(invoice):
-    """Someone changed the saved lines after the last round, e.g. voided an item or set a price."""
+    """Someone changed the bill after its last round: the same check on the change time as for any other edit."""
     from ury.ury.api.kitchen_ticket_history import round_ledger
 
     rounds, _bindings = round_ledger(invoice)
-    saved = rounds.get(str(invoice.get("ury_last_round_id") or ""))
-    priced = ("custom_price_overridden", "custom_is_open_item", "custom_is_complimentary")
-    return bool(saved) and (
-        saved != _round_digest(invoice.items) or any(cint(row.get(field)) for row in invoice.items for field in priced)
-    )
+    saved_at = (rounds.get(str(invoice.get("ury_last_round_id") or "")) or "").partition(" ")[2]
+    return not saved_at or get_datetime(saved_at) != get_datetime(invoice.modified)
 
 
 def _refuse_client_order_rebind(invoice, client_order_id):
@@ -5830,6 +5832,12 @@ def sync_order(
         frappe.flags.ury_authorized_void = prev_void_flag
         if hasattr(invoice, "flags"):
             invoice.flags.ury_privileged_action_verified = prev_priv_verified
+
+    if client_order_id and effective_round_id is not None:
+        _record_round(invoice, effective_round_id, round_digest, saved_at=invoice.modified)
+        frappe.db.set_value(
+            "POS Invoice", invoice.name, "ury_applied_rounds", invoice.ury_applied_rounds, update_modified=False
+        )
 
     if collision_plan:
         try:
