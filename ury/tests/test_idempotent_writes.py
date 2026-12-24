@@ -311,12 +311,12 @@ class TestResentTakeAway(IntegrationTestCase):
         self.assertEqual(second.get("name"), first.name, second)
         self.assertEqual([(row.name, row.grand_total) for row in self.bills()], [(first.name, 300)])
 
-    def manager(self, change):
+    def manager(self, change, action="void_sent_item"):
         """The same check, changed by a manager from Orders while the cashier still has the unanswered cart."""
         frappe.set_user("Administrator")
         self.pos.user.add_roles("URY Manager")
         reason = frappe.get_doc({"doctype": "POS Reason", "code": f"SPILT-{frappe.generate_hash(length=6)}",
-                                 "description": "Spilt", "applies_to": "void_sent_item"}).insert()
+                                 "description": "Spilt", "applies_to": action}).insert()
         frappe.set_user(self.pos.user.name)
         change(reason.name)
         frappe.set_user("Administrator")
@@ -347,9 +347,12 @@ class TestResentTakeAway(IntegrationTestCase):
         self.assertEqual(self.saved_lines(first), [("tea", 1, 100)])
 
     def test_a_price_a_manager_set_is_not_undone_by_a_changed_order(self):
+        from ury.ury_pos.pricing_actions import override_line_price
+
         first = self.send()
         row = first["items"][0].name
-        frappe.db.set_value("POS Invoice Item", row, {"rate": 60, "custom_price_overridden": 1})
+        frappe.db.set_value("POS Profile", self.pos.profile.name, "allow_rate_change", 1)
+        self.manager(lambda reason: override_line_price(first.name, self.pos.profile.name, row, 60, reason), "price_override")
         refusal = self.refusal(self.line("tea"), self.line("more-tea"), round_id="round-2")
         self.assertEqual(self.saved_lines(first), [("tea", 1, 60)], "the manager's price was undone")
         self.assertIn("URY_ORDER_CHANGED", refusal)
