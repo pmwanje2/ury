@@ -343,6 +343,36 @@ describe('changing the only item after a lost answer', () => {
     await press(2);
     expect(sent[1].client_order_id).toBe(sent[0].client_order_id);
   });
+
+  const bin = () => host.querySelector('.lucide-trash-2')!.closest('button')!;
+  const minus = () => within(host).getAllByRole('button', { name: '-' })[0];
+  it.each([['bin', bin], ['minus', minus]])('the %s asks first, because it empties the cart too', async (_name, tap) => {
+    await till(0); answers = ['dropped'];
+    await press(1);
+    await act(async () => tap().click());
+    expect(question()).toMatch(/may already be saved/);
+    expect(store.getState().activeOrders).toHaveLength(1);
+    await answer('Discard unsent');
+    expect(store.getState().activeOrders).toEqual([]);
+    expect(alert()).toBeNull();
+  });
+
+  it.each([['bin', bin], ['minus', minus]])('the %s does not ask while another item stays', async (_name, tap) => {
+    await till(0); answers = ['dropped'];
+    await press(1);
+    await add('PIE');
+    await act(async () => tap().click());
+    expect(question()).toBeNull();
+    expect(store.getState().activeOrders.map((row) => row.item)).toEqual(['PIE']);
+    expect(alert()).toBe(RESEND);
+  });
+
+  it.each([['bin', bin], ['minus', minus]])('the %s does not ask when nothing can be saved', async (_name, tap) => {
+    await till(0);
+    await act(async () => tap().click());
+    expect(question()).toBeNull();
+    expect(store.getState().activeOrders).toEqual([]);
+  });
 });
 
 describe('the bill was closed before the order came again', () => {
