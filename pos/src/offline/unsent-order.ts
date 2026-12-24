@@ -14,11 +14,13 @@ interface UnsentOrder {
   clientOrderId: string;
   roundId: string;
   content: string;
-  /** An answer was lost, so the server may have this order. */
+  /** An answer was lost, or came for an earlier round, so the server may have this order. */
   maybeSaved: boolean;
   /** Changed since then. The outbox adds a whole round, so it would add the saved items again. */
   liveOnly: boolean;
   notice: UnsentNotice | null;
+  /** Sent, no answer yet. The server may have the order already. */
+  waiting: number;
 }
 let unsent: UnsentOrder | null = null;
 const listeners = new Set<() => void>();
@@ -26,10 +28,14 @@ function keep(next: UnsentOrder | null): void {
   if (next === unsent) return;
   unsent = next;
   listeners.forEach((listener) => listener());
+  if (answerQuestion && !mayBeSaved()) answerDiscard(false); // nothing left to ask: the tap changes nothing
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 export function forgetUnsentOrder(): void { keep(null); }
+/** False once the cart holds something else than what was sent: a late answer may then not empty it. */
+export const isInCart = (sent: Readonly<UnsentOrder>): boolean => unsent?.roundId === sent.roundId;
+export function noteSending(): void { if (unsent) keep({ ...unsent, waiting: unsent.waiting + 1 }); }
 /** An edit takes a line out and puts it back. That is still the same order, also when it is the only line. */
 export function editUnsentOrder(edit: () => void): void {
   const before = unsent;
@@ -47,24 +53,25 @@ export function isTablelessNewOrder(order: Pick<OfflineOrder, 'table' | 'invoice
 export function unsentOrder(order: OfflineOrder): Readonly<UnsentOrder> {
   const content = JSON.stringify(order);
   if (!unsent) {
-    keep({ clientOrderId: uuid(), roundId: uuid(), content, maybeSaved: false, liveOnly: false, notice: null });
+    keep({ clientOrderId: uuid(), roundId: uuid(), content, maybeSaved: false, liveOnly: false, notice: null, waiting: 0 });
   } else if (unsent.content !== content) {
-    keep({ ...unsent, roundId: uuid(), content, liveOnly: unsent.maybeSaved });
+    keep({ ...unsent, roundId: uuid(), content, liveOnly: unsent.maybeSaved || unsent.waiting > 0 });
   }
   return unsent!;
 }
 
 // One question for whatever empties the cart. DiscardUnsentQuestion shows it in the till's frame.
 let answerQuestion: ((discard: boolean) => void) | null = null;
+function mayBeSaved(): boolean {
+  return !!unsent && (unsent.waiting > 0 || ['resend', 'change_saved', 'not_kept_offline'].includes(unsent.notice?.state ?? ''));
+}
 /**
  * Call this before anything empties the cart. Null in normal service, so nobody waits. While the order
- * may already be saved it is the cashier's answer: true to discard it. The bill of this very order
- * replaces the cart without losing anything, so opening that one (`openedKey`) does not ask.
+ * may already be saved it is the cashier's answer: true to discard it. Opening the bill of this very
+ * order (`openedKey`) makes no second bill, so it does not ask; lines added after the send are dropped.
  */
 export function askBeforeDiscard(openedKey?: string | null): Promise<boolean> | null {
-  const state = unsent?.notice?.state;
-  if (state !== 'resend' && state !== 'change_saved' && state !== 'not_kept_offline') return null;
-  if (openedKey === unsent!.clientOrderId) return null;
+  if (!mayBeSaved() || openedKey === unsent!.clientOrderId) return null;
   answerDiscard(false);
   return new Promise((resolve) => { answerQuestion = resolve; listeners.forEach((listener) => listener()); });
 }
@@ -89,14 +96,18 @@ export function noteFailedSend(sent: Readonly<UnsentOrder>, error: unknown, { on
   else if (maybeSaved && !refused) {
     notice = { state: sent.liveOnly && queueable && (!online || isLinkDown(error)) ? 'not_kept_offline' : 'resend' };
   }
-  keep({ ...unsent, maybeSaved, notice });
+  keep({ ...unsent, maybeSaved, notice, waiting: unsent.waiting - 1 });
 }
 
 /** The server answered: with the saved, still open bill, or with one that was closed in the meantime. */
 export function noteAnswer(sent: Readonly<UnsentOrder>, answer: unknown): void {
+  if (unsent?.clientOrderId !== sent.clientOrderId) return;
   const saved = (answer as { message?: { name?: string; docstatus?: number } } | null)?.message;
-  if (saved?.name && !saved.docstatus) forgetUnsentOrder();
-  else if (unsent?.clientOrderId === sent.clientOrderId) keep({ ...unsent, notice: closedOrder(answer) ?? unsent.notice });
+  const open = !!saved?.name && !saved.docstatus;
+  if (open && isInCart(sent)) { forgetUnsentOrder(); return; }
+  // Saved without what was changed since: the order in the cart still has to be sent.
+  const notice = open ? unsent.notice ?? { state: 'resend' as const } : closedOrder(answer) ?? unsent.notice;
+  keep({ ...unsent, notice, maybeSaved: unsent.maybeSaved || open, waiting: unsent.waiting - 1 });
 }
 
 /** The bill this key belongs to was paid or cancelled before the order came again. */

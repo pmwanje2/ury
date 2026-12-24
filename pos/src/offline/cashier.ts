@@ -19,7 +19,7 @@ import {
   type OfflineSettlement,
 } from './outbox';
 import { gatewayStatusOf } from './gateway';
-import { forgetUnsentOrder, isTablelessNewOrder, noteAnswer, noteFailedSend, unsentOrder } from './unsent-order';
+import { forgetUnsentOrder, isInCart, isTablelessNewOrder, noteAnswer, noteFailedSend, noteSending, unsentOrder } from './unsent-order';
 import { readOpenTableCheck } from './open-table-checks';
 import { triggerPostReplayFiscalPrint } from '../lib/efris-print';
 
@@ -96,18 +96,23 @@ export async function submitOrderOfflineAware<T>({ profile, user, order, total, 
   const queueable = canCaptureOfflineOrder(profile, user, order.order_type) && !order.invoice && !order.last_invoice;
   const occupied = queueable && order.table ? await openClientForTable(queue, user.name, order.table) : undefined;
   const ids = own ?? (queueable ? { clientOrderId: occupied || uuid(), roundId: uuid() } : undefined);
+  // While this send waited the cart was emptied, changed or filled with another order. The caller must leave it alone.
+  const answersLate = () => (own && !isInCart(own) ? { late: true as const } : {});
+  if (own) noteSending();
   try {
     const response = await onlineSubmit(ids);
+    const late = answersLate();
     if (own) noteAnswer(own, response);
-    return { offline: false as const, response };
+    return { offline: false as const, response, ...late };
   } catch (error) {
     if (own) noteFailedSend(own, error, { online, queueable });
     if (!queueable || own?.liveOnly || !gatewayStatusOf(error)) throw error;
     queue.reachable = false;
     // Same client and round id as the live write, free or occupied table.
     const entry = await queue.capture(order, total, undefined, ids);
-    if (own) forgetUnsentOrder();
-    return { offline: true as const, entry };
+    const late = answersLate();
+    if (own && !('late' in late)) forgetUnsentOrder();
+    return { offline: true as const, entry, ...late };
   }
 }
 

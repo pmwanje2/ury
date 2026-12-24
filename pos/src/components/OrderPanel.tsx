@@ -445,9 +445,12 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
 
       if (ownOrder && closedOrder(result)) return; // the notice above Send says so
 
-      // Reset all states after successful order submission
-      resetOrderState();
-      setOfflineTarget('');
+      // Reset all states after successful order submission, unless the cart holds something else by now
+      const late = 'late' in submission;
+      if (!late) {
+        resetOrderState();
+        setOfflineTarget('');
+      }
       showToast.success(
         submission.offline
           ? t('offline.saved')
@@ -455,7 +458,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
             ? t('success.order_updated')
             : t('success.order_created'),
       );
-      if (result?.message && 'name' in result.message && hasTillRole(user, posProfile)) {
+      if (!late && result?.message && 'name' in result.message && hasTillRole(user, posProfile)) {
         const previous = new Map(originalSentItems.map(row => [row.reservation_line_key, row.qty]));
         const round = activeOrders.map(line => ({
           ...line, quantity: line.quantity - (previous.get(line.reservationLineKey || '') || 0),
