@@ -1830,5 +1830,10 @@
     "unpair_all_done": "Toutes les tablettes associées ont été dissociées. La connexion par code PIN des serveurs reste activée.",
     "unpair_all_done_off": "Toutes les tablettes associées ont été dissociées. La connexion par code PIN des serveurs reste désactivée.",
     "unpair_all_failed": "Impossible de dissocier toutes les tablettes. Réessayez."
+  },
+  "order_closed": {
+    "paid": "Cette commande est déjà enregistrée sous l’addition {{bill}}, et cette addition a été payée. Aucune deuxième addition n’a été créée. Appuyez sur « {{discard}} » avant de commencer la commande suivante.",
+    "cancelled": "Cette commande a été enregistrée sous l’addition {{bill}}, mais cette addition a été annulée. Aucune nouvelle addition n’a été créée et la cuisine ne la préparera pas. Si le client la veut toujours, appuyez sur « {{discard}} » et saisissez-la à nouveau.",
+    "closed": "Cette commande était déjà enregistrée et son addition a depuis été payée ou annulée. Rien n’a été ajouté et aucune nouvelle addition n’a été créée. Appuyez sur « {{discard}} », puis saisissez seulement ce qui manque encore."
   }
 }

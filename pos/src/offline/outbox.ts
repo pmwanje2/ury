@@ -394,8 +394,9 @@ export class OfflineOutbox {
     if (await this.tryPrint(entry, 'kot')) { round.offline_printed = 1; await save(entry); }
     return entry;
   }
-  private round(order: OfflineOrder, expected: number, roundId = uuid()): OfflineRound {
-    return { error_corrects: order.error_corrects, seat_names: order.seat_names, items: roundItems(structuredClone(order.items), roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
+  private round(order: OfflineOrder, expected: number, roundId = uuid(), cartKeys = false): OfflineRound {
+    const items = structuredClone(order.items);
+    return { error_corrects: order.error_corrects, seat_names: order.seat_names, items: cartKeys ? items : roundItems(items, roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
   }
   // One open check per table, same as the server. A caller-supplied client id
   // keeps the total it was given (already cumulative). Auto-bind adds the new
@@ -458,7 +459,8 @@ export class OfflineOutbox {
       }
       if (previous?.settlement) throw new Error('This order already has a settlement.');
       await this.rememberPersistence();
-      const round = this.round(order, total, !previous ? reserved?.roundId : undefined);
+      // An order without a table was sent live with the cart's own line keys, so its first round keeps them.
+      const round = this.round(order, total, !previous ? reserved?.roundId : undefined, !previous && !!reserved && !order.table);
       const entry: OfflineEntry = previous || { owner: this.options.user.name, profile: this.options.profile.name,
         client_order_id: reserved?.clientOrderId || uuid(), outage_id: outage, order: structuredClone(order), rounds: [], state: 'pending', next_round: 0, phase: 'order' };
       return this.storeRound(entry, round);

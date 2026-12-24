@@ -1799,5 +1799,10 @@
     "unpair_all_done": "Se han desvinculado todas las tabletas. El acceso con PIN para camareros sigue activado.",
     "unpair_all_done_off": "Se han desvinculado todas las tabletas. El acceso con PIN para camareros sigue desactivado.",
     "unpair_all_failed": "No se pudieron desvincular todas las tabletas. Inténtalo de nuevo."
+  },
+  "order_closed": {
+    "paid": "Este pedido ya está guardado como cuenta {{bill}} y esa cuenta ya se pagó. No se creó una segunda cuenta. Pulse «{{discard}}» antes de empezar el siguiente pedido.",
+    "cancelled": "Este pedido se guardó como cuenta {{bill}}, pero esa cuenta se canceló. No se creó una cuenta nueva y la cocina no lo preparará. Si el cliente aún lo quiere, pulse «{{discard}}» e introdúzcalo de nuevo.",
+    "closed": "Este pedido ya se había guardado y su cuenta se pagó o se canceló después. No se añadió nada ni se creó una cuenta nueva. Pulse «{{discard}}» e introduzca solo lo que falte."
   }
 }

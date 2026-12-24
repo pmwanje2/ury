@@ -19,6 +19,7 @@ import {
   type OfflineSettlement,
 } from './outbox';
 import { gatewayStatusOf } from './gateway';
+import { forgetUnsentOrder, isConfirmed, isTablelessNewOrder, noteFailedSend, unsentOrder } from './unsent-order';
 import { readOpenTableCheck } from './open-table-checks';
 import { triggerPostReplayFiscalPrint } from '../lib/efris-print';
 
@@ -83,22 +84,29 @@ export async function submitOrderOfflineAware<T>({ profile, user, order, total, 
     onlineSubmit: (ids?: { clientOrderId: string; roundId: string }) => Promise<T>; clientOrderId?: string }) {
   const queue = cashierOutbox(profile, user);
   queue.assertSessionAllowed();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false || !queue.reachable || clientOrderId) {
-    const entry = await queue.capture(order, total, clientOrderId);
+  const own = !clientOrderId && isTablelessNewOrder(order) ? unsentOrder(order) : undefined;
+  if (!own?.liveOnly
+    && (typeof navigator !== 'undefined' && navigator.onLine === false || !queue.reachable || clientOrderId)) {
+    const entry = await queue.capture(order, total, clientOrderId, own);
+    if (own) forgetUnsentOrder();
     return { offline: true as const, entry };
   }
   // The id goes out on the live write. A free table keeps that id if the
   // gateway drops the ack. An occupied table reuses its open check id.
   const queueable = canCaptureOfflineOrder(profile, user, order.order_type) && !order.invoice && !order.last_invoice;
   const occupied = queueable && order.table ? await openClientForTable(queue, user.name, order.table) : undefined;
-  const ids = queueable ? { clientOrderId: occupied || uuid(), roundId: uuid() } : undefined;
+  const ids = own ?? (queueable ? { clientOrderId: occupied || uuid(), roundId: uuid() } : undefined);
   try {
-    return { offline: false as const, response: await onlineSubmit(ids) };
+    const response = await onlineSubmit(ids);
+    if (own && isConfirmed(response)) forgetUnsentOrder();
+    return { offline: false as const, response };
   } catch (error) {
-    if (!ids || !gatewayStatusOf(error)) throw error;
+    if (own) noteFailedSend(own, error);
+    if (!queueable || own?.liveOnly || !gatewayStatusOf(error)) throw error;
     queue.reachable = false;
     // Same client and round id as the live write, free or occupied table.
     const entry = await queue.capture(order, total, undefined, ids);
+    if (own) forgetUnsentOrder();
     return { offline: true as const, entry };
   }
 }
