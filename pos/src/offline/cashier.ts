@@ -106,7 +106,8 @@ export async function submitOrderOfflineAware<T>({ profile, user, order, total, 
     return { offline: false as const, response, ...late };
   } catch (error) {
     if (own) noteFailedSend(own, error, { online, queueable });
-    if (!queueable || own?.liveOnly || !gatewayStatusOf(error)) throw error;
+    // An order that left the cart was discarded, or changed and sent again: its first version must not come back.
+    if (!queueable || own?.liveOnly || (own && !isInCart(own)) || !gatewayStatusOf(error)) throw error;
     queue.reachable = false;
     // Same client and round id as the live write, free or occupied table.
     const entry = await queue.capture(order, total, undefined, ids);
