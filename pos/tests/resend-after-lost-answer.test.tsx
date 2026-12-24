@@ -105,6 +105,10 @@ const ids = (order: Sent) => [order.client_order_id, order.round_id];
 const alert = () => within(host).queryByRole('alert')?.textContent ?? null;
 const RESEND = 'This order may already be saved. Press Send again. Don\'t reload the page and don\'t enter it again.';
 const CHANGE_IT_THERE = 'This order may already be saved. Open it in Orders and change it there. Don\'t discard it and enter it again.';
+const discard = () => act(async () => within(host).getByRole('button', { name: 'Discard unsent' }).click());
+const dialog = () => within(host).queryByRole('dialog');
+const question = () => dialog()?.querySelector('p')?.textContent ?? null;
+const answer = (name: string) => act(async () => within(dialog()!).getByRole('button', { name }).click());
 const refused = (message: string) => ({ status: 417, body: { exc_type: 'ValidationError',
   _server_messages: JSON.stringify([JSON.stringify({ message })]) } });
 
@@ -277,17 +281,54 @@ describe('what the till says after a lost answer', () => {
       expect(alert()).toBeNull();
     });
 
-  it('Discard unsent empties the cart, takes the notice away and starts a new order', async () => {
+  it('Discard unsent asks first, because one tap and a new entry make a second bill', async () => {
     await till(0); answers = ['dropped'];
     await press(1);
+    await discard();
+    expect(question()).toBe('This order may already be saved. Check Orders first. Discard it anyway?');
+    expect(store.getState().activeOrders).toHaveLength(1);
+    await answer('Cancel');
+    expect(question()).toBeNull();
     expect(alert()).toBe(RESEND);
-    await act(async () => within(host).getByRole('button', { name: 'Discard unsent' }).click());
+    await press(2);
+    expect(ids(sent[1]), 'still the same order').toEqual(ids(sent[0]));
+  });
+
+  it('a confirmed Discard unsent empties the cart, takes the notice away and starts a new order', async () => {
+    await till(0); answers = ['dropped'];
+    await press(1);
+    await add('PIE');
+    await discard(); await answer('Discard unsent');
     expect(store.getState().activeOrders).toEqual([]);
+    expect(question()).toBeNull();
     expect(alert()).toBeNull();
     await add('TEA');
     await press(2);
     expect(sent[1].client_order_id).not.toBe(sent[0].client_order_id);
   });
+
+  it.each([
+    ['the server refuses the changed order', 0, refused('URY_ORDER_CHANGED'), CHANGE_IT_THERE],
+    ['the changed order was not kept offline', 1, 503, 'not kept offline'],
+  ] as const)('Discard unsent also asks when %s', async (_state, capture, second, text) => {
+    await till(capture); answers = ['dropped', second];
+    await press(1);
+    await add('PIE');
+    await press(2);
+    expect(alert()).toContain(text);
+    await discard();
+    expect(question()).toMatch(/may already be saved/);
+    expect(store.getState().activeOrders).toHaveLength(2);
+  });
+
+  it.each([['before the first Send', []], ['after a plain refusal', [refused('TEA is sold out')]]])(
+    'Discard unsent does not ask %s, when nothing can be saved', async (_when, first) => {
+      await till(0); answers = [...first];
+      if (first.length) await press(1);
+      await discard();
+      expect(question()).toBeNull();
+      expect(store.getState().activeOrders).toEqual([]);
+    });
 });
 
 describe('the bill was closed before the order came again', () => {
@@ -309,8 +350,8 @@ describe('the bill was closed before the order came again', () => {
     expect(within(host).getByRole('alert').textContent, 'also after a look at another page').toMatch(text);
     await press(3);
     expect(sent[2].client_order_id).toBe(sent[0].client_order_id);
-    // Discarding is the way to a new order, and takes the notice away.
-    await clear(); await add('TEA');
+    // Discarding is the way to a new order, as the notice says: no question, and the notice goes.
+    await discard(); await add('TEA');
     expect(within(host).queryByRole('alert')).toBeNull();
     await press(4);
     expect(sent[3].client_order_id).not.toBe(sent[0].client_order_id);
