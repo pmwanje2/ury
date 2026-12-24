@@ -79,6 +79,7 @@ CODE_RETURN_NOT_CLOSED = "POS-RETURN-NOT-CLOSED"
 CODE_RETURN_OF_RETURN = "POS-RETURN-OF-RETURN"
 CODE_RETURN_CONSOLIDATED = "POS-RETURN-CONSOLIDATED"
 CODE_RETURN_AFTER_DAY_CLOSE = "POS-RETURN-AFTER-DAY-CLOSE"
+CODE_RETURN_NO_OPEN_SHIFT = "POS-RETURN-NO-OPEN-SHIFT"
 CODE_RETURN_MERGED = "POS-RETURN-MERGED"
 CODE_RETURN_OVER_QTY = "POS-RETURN-OVER-QTY"
 CODE_RETURN_INVALID_LINE = "POS-RETURN-INVALID-LINE"
@@ -1691,14 +1692,11 @@ def _unreferenced_return_roles(pos_profile_doc) -> set[str]:
 
 
 def _assert_not_consolidated_or_day_closed(orig) -> None:
+    """Allow returning already-consolidated checks, but block mid-consolidation races."""
     fr = _f()
     orig_name = _field(orig, "name")
     if _field(orig, "consolidated_invoice") or str(_field(orig, "status") or "") == "Consolidated":
-        _refuse(
-            CODE_RETURN_CONSOLIDATED,
-            "This check has already been consolidated. Issue a credit note against the consolidated invoice instead.",
-            fr.ValidationError,
-        )
+        return
     if isinstance(orig_name, str) and orig_name:
         if fr.db.table_exists("POS Invoice Reference") is True:
             merge_rows = fr.db.sql(
@@ -1707,7 +1705,7 @@ def _assert_not_consolidated_or_day_closed(orig) -> None:
                 FROM `tabPOS Invoice Merge Log` piml
                 INNER JOIN `tabPOS Invoice Reference` pir
                     ON pir.parent = piml.name AND pir.parenttype = 'POS Invoice Merge Log'
-                WHERE piml.docstatus = 1 AND pir.pos_invoice = %s
+                WHERE piml.docstatus IN (0, 1) AND pir.pos_invoice = %s
                 LIMIT 1
                 """,
                 (orig_name,),
@@ -1715,26 +1713,74 @@ def _assert_not_consolidated_or_day_closed(orig) -> None:
             if merge_rows:
                 _refuse(
                     CODE_RETURN_CONSOLIDATED,
-                    "This check is included in a submitted consolidation log and cannot be returned at the till.",
+                    "This check is currently being consolidated. Wait for consolidation to finish and try again.",
                     fr.ValidationError,
                 )
-            close_rows = fr.db.sql(
+            queued_close_rows = fr.db.sql(
                 """
                 SELECT pce.name
                 FROM `tabPOS Closing Entry` pce
                 INNER JOIN `tabPOS Invoice Reference` pir
                     ON pir.parent = pce.name AND pir.parenttype = 'POS Closing Entry'
-                WHERE pce.docstatus = 1 AND pir.pos_invoice = %s
+                WHERE pce.docstatus = 1 AND pce.status = 'Queued' AND pir.pos_invoice = %s
                 LIMIT 1
                 """,
                 (orig_name,),
             )
-            if close_rows:
+            if queued_close_rows:
                 _refuse(
-                    CODE_RETURN_AFTER_DAY_CLOSE,
-                    "This check belongs to a closed shift/day and cannot be returned at the till.",
+                    CODE_RETURN_CONSOLIDATED,
+                    "This check is currently being consolidated. Wait for consolidation to finish and try again.",
                     fr.ValidationError,
                 )
+
+
+def _require_open_shift_for_return(orig) -> dict[str, Any] | None:
+    """Require an open shift on the original check's till so the refund posts to today's till."""
+    fr = _f()
+    if fr.db.table_exists("POS Opening Entry") is not True:
+        return None
+    profile_name = _safe_profile_name(_field(orig, "pos_profile"))
+    if not profile_name:
+        _refuse(
+            CODE_RETURN_NO_OPEN_SHIFT,
+            "Open a shift first. The refund is paid out of today's till.",
+            fr.ValidationError,
+        )
+    opening_fields = ["name", "period_start_date", "posting_date"]
+    if _has_field("POS Opening Entry", "custom_business_date"):
+        opening_fields.append("custom_business_date")
+    openings = (
+        fr.get_all(
+            "POS Opening Entry",
+            filters={"pos_profile": profile_name, "docstatus": 1, "status": "Open"},
+            fields=opening_fields,
+            order_by="period_start_date desc",
+        )
+        or []
+    )
+    if not openings:
+        _refuse(
+            CODE_RETURN_NO_OPEN_SHIFT,
+            "Open a shift first. The refund is paid out of today's till.",
+            fr.ValidationError,
+        )
+    opening = openings[0]
+    business_date = _field(opening, "custom_business_date")
+    if not business_date:
+        try:
+            ctx = _shift_context(profile_name)
+            if ctx.get("cutoff") is not None or ctx.get("hotel_date"):
+                from ury.ury_pos.business_date import opening_business_date
+
+                business_date = opening_business_date(opening, ctx["cutoff"])
+        except Exception:
+            business_date = None
+    return {
+        "opening": opening,
+        "opening_name": _field(opening, "name"),
+        "business_date": str(business_date)[:10] if business_date else _today_date(),
+    }
 
 
 def _load_prior_returns(orig_name: str, *, for_update: bool = False) -> list[Any]:
@@ -2292,6 +2338,7 @@ def get_returnable_check(invoice_id: str) -> dict[str, Any]:
     if _field(orig, "custom_merged_pos_invoice"):
         _refuse(CODE_RETURN_MERGED, "Legacy linked merged checks cannot be returned individually.", fr.ValidationError)
     _assert_not_consolidated_or_day_closed(orig)
+    _require_open_shift_for_return(orig)
 
     prior_returns = _load_prior_returns(orig.name, for_update=False)
     prior_qty = _prior_returned_qty_by_line(orig, prior_returns)
@@ -2414,6 +2461,7 @@ def preview_pos_return(
     if _field(orig, "custom_merged_pos_invoice"):
         _refuse(CODE_RETURN_MERGED, "Legacy linked merged checks cannot be returned individually.", fr.ValidationError)
     _assert_not_consolidated_or_day_closed(orig)
+    _require_open_shift_for_return(orig)
 
     profile_name = _safe_profile_name(_field(orig, "pos_profile"))
     profile_doc = fr.get_doc("POS Profile", profile_name) if profile_name and fr.db.exists("POS Profile", profile_name) else None
@@ -2472,8 +2520,9 @@ def create_pos_return(
     if _field(orig, "custom_merged_pos_invoice"):
         _refuse(CODE_RETURN_MERGED, "Legacy linked merged checks cannot be returned individually.", fr.ValidationError)
 
-    # Re-check consolidation & day close AFTER acquiring FOR UPDATE lock.
+    # Re-check mid-consolidation race AFTER acquiring FOR UPDATE lock and require an open shift today.
     _assert_not_consolidated_or_day_closed(orig)
+    open_shift = _require_open_shift_for_return(orig)
     prior_returns = _load_prior_returns(orig.name, for_update=True)
 
     profile_name = _safe_profile_name(_field(orig, "pos_profile"))
@@ -2554,6 +2603,8 @@ def create_pos_return(
     ret.posting_date = _today_date()
     ret.posting_time = _now_time()
     ret.set_posting_time = 0
+    if open_shift and open_shift.get("business_date") and _has_field("POS Invoice", "custom_business_date"):
+        ret.custom_business_date = open_shift["business_date"]
     ret.update_stock = cint(_field(orig, "update_stock", 0))
     ret.invoice_printed = 0
     ret.restaurant_table = None
@@ -2862,6 +2913,15 @@ def validate_pos_return_doc(doc, *, on_submit_check: bool = False) -> None:
         if _field(orig, "custom_merged_pos_invoice"):
             _refuse(CODE_RETURN_MERGED, "Legacy linked merged checks cannot be returned individually.", fr.ValidationError)
         _assert_not_consolidated_or_day_closed(orig)
+        open_shift = _require_open_shift_for_return(orig)
+        if (
+            doc.is_new()
+            and open_shift
+            and open_shift.get("business_date")
+            and _has_field("POS Invoice", "custom_business_date")
+            and not _field(doc, "custom_business_date")
+        ):
+            doc.custom_business_date = open_shift["business_date"]
         if _is_room_charge_invoice(orig):
             for prow in _field(doc, "payments") or []:
                 if abs(flt(_field(prow, "amount", 0))) > 0 and not _is_room_charge_mode(_field(prow, "mode_of_payment")):

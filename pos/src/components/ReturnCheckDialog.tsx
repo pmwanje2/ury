@@ -39,6 +39,17 @@ function requiredChildReturnQty(
   return 0;
 }
 
+function formatReturnError(err: unknown, fallback: string, preferOverride = false): string {
+  const parsed = parseFrappeError(err, '') || (err instanceof Error ? err.message : '');
+  if (/POS-RETURN-NO-OPEN-SHIFT|No open POS Opening Entry|must have exactly one open shift/i.test(parsed)) {
+    return t('void_return.no_open_shift');
+  }
+  if (preferOverride) {
+    return overrideActionErrorMessage(err) || parsed || fallback;
+  }
+  return parsed || fallback;
+}
+
 export interface ReturnCheckDialogProps {
   open: boolean;
   invoiceId: string;
@@ -100,7 +111,7 @@ export default function ReturnCheckDialog({
       })
       .catch((err) => {
         if (active) {
-          setError(parseFrappeError(err, t('void_return.load_check_failed')));
+          setError(formatReturnError(err, t('void_return.load_check_failed')));
         }
       })
       .finally(() => {
@@ -181,7 +192,7 @@ export default function ReturnCheckDialog({
       })
       .catch((err) => {
         if (active) {
-          setError(parseFrappeError(err, t('void_return.preview_failed')));
+          setError(formatReturnError(err, t('void_return.preview_failed')));
         }
       })
       .finally(() => {
@@ -280,7 +291,7 @@ export default function ReturnCheckDialog({
           },
         });
       } else {
-        setError(overrideActionErrorMessage(err) || msg || t('void_return.return_failed'));
+        setError(formatReturnError(err, t('void_return.return_failed'), true));
       }
     } finally {
       setSubmitting(false);

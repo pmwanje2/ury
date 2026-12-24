@@ -29,6 +29,7 @@ export interface POSInvoice {
   /** covers (guest count) on the check */
   no_of_pax?: number | null;
   creation?: string;
+  is_return?: number;
   status: 'Draft' | 'Unbilled' | 'Recently Paid' | 'Paid' | 'Consolidated' | 'Return';
   mobile_number: string;
   posting_date: string;

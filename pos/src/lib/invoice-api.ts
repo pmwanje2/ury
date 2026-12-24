@@ -52,6 +52,7 @@ export interface POSInvoice {
   no_of_pax?: number | null;
   /** when the check was opened (site time); open checks are aged from it */
   creation?: string;
+  is_return?: number;
   status: 'Draft' | 'Unbilled' | 'Recently Paid' | 'Paid' | 'Consolidated' | 'Return';
   mobile_number: string;
   posting_date: string;

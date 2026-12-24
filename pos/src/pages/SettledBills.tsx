@@ -276,12 +276,14 @@ export default function SettledBills() {
     }
   }
 
-  const canModifyClosed = Boolean(
-    bill && bill.docstatus !== 2 &&
-      !bill.consolidated_invoice &&
-      bill.status !== 'Consolidated' &&
-      Number(bill.is_return || 0) !== 1,
+  const isConsolidated = Boolean(
+    bill && (bill.consolidated_invoice || bill.status === 'Consolidated'),
   );
+  const canReturnClosed = Boolean(
+    bill && bill.docstatus !== 2 && Number(bill.is_return || 0) !== 1,
+  );
+  const canModifyClosed = Boolean(canReturnClosed && !isConsolidated);
+  const noOpenShift = Boolean(profile && profile.active_opening_entry === null);
 
   return (
     <main className="flex-1 overflow-auto p-4 space-y-4">
@@ -464,7 +466,7 @@ export default function SettledBills() {
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={busy || !canModifyClosed}
+                    disabled={busy || !canReturnClosed}
                     className="min-h-11"
                     onClick={() => setShowReturnDialog(true)}
                   >
@@ -480,6 +482,9 @@ export default function SettledBills() {
                     {t('void_return.reopen_adjust_action')}
                   </Button>
                 </div>
+                {canReturnClosed && noOpenShift && (
+                  <p className="text-xs text-gray-600">{t('void_return.no_open_shift')}</p>
+                )}
                 {!canModifyClosed && (
                   <p className="text-xs text-gray-600">
                     {bill.docstatus===2 ? label('Cancelled checks have no guest receipt') : bill.is_return ? label('Return locked') : t('void_return.consolidated_locked_hint')}

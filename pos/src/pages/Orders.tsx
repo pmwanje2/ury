@@ -1848,7 +1848,11 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                     {t('order.settle_bill')}
                   </Button>
                 )}
-                {(selectedOrder.status === 'Paid' || selectedOrder.status === 'Recently Paid') &&
+                {(selectedOrder.status === 'Paid' ||
+                  selectedOrder.status === 'Recently Paid' ||
+                  selectedOrder.status === 'Consolidated') &&
+                  Number(selectedOrder.is_return || 0) !== 1 &&
+                  Number(selectedOrder.grand_total || 0) >= 0 &&
                   !isMergedBill(selectedOrder) && (
                     <>
                       <Button
@@ -1859,14 +1863,16 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                       >
                         {t('void_return.return_refund_action')}
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="min-h-11 shrink-0"
-                        onClick={() => setShowReopenDialog(true)}
-                      >
-                        {t('void_return.reopen_adjust_action')}
-                      </Button>
+                      {selectedOrder.status !== 'Consolidated' && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11 shrink-0"
+                          onClick={() => setShowReopenDialog(true)}
+                        >
+                          {t('void_return.reopen_adjust_action')}
+                        </Button>
+                      )}
                     </>
                   )}
                 {/* Total */}
