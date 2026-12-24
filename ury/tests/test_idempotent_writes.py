@@ -311,6 +311,56 @@ class TestResentTakeAway(IntegrationTestCase):
         self.assertEqual(second.get("name"), first.name, second)
         self.assertEqual([(row.name, row.grand_total) for row in self.bills()], [(first.name, 300)])
 
+    def manager(self, change):
+        """The same check, changed by a manager from Orders while the cashier still has the unanswered cart."""
+        frappe.set_user("Administrator")
+        self.pos.user.add_roles("URY Manager")
+        reason = frappe.get_doc({"doctype": "POS Reason", "code": f"SPILT-{frappe.generate_hash(length=6)}",
+                                 "description": "Spilt", "applies_to": "void_sent_item"}).insert()
+        frappe.set_user(self.pos.user.name)
+        change(reason.name)
+        frappe.set_user("Administrator")
+        self.pos.user.remove_roles("URY Manager")
+        frappe.set_user(self.pos.user.name)
+
+    def refusal(self, *lines, **kwargs):
+        try:
+            self.send(*lines, **kwargs)
+        except frappe.ValidationError as error:
+            return str(error)
+        return ""
+
+    def saved_lines(self, order):
+        return [(row.reservation_line_key, row.qty, row.rate) for row in frappe.get_doc("POS Invoice", order.name).items]
+
+    def test_an_item_a_manager_voided_does_not_come_back_with_a_changed_order(self):
+        first = self.send(self.line("tea"), self.line("cake"))
+        self.manager(lambda reason: send_order(
+            self.pos, items=[self.line("tea")], order_type="Take Away", invoice=first.name, last_invoice=first.name,
+            last_modified_time=str(first.modified), void_reason=reason))
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100)])
+        refusal = self.refusal(self.line("tea"), self.line("cake"), self.line("more-tea"), round_id="round-2")
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100)], "the voided item came back without approval")
+        self.assertIn("URY_ORDER_CHANGED", refusal)
+        # The same order again changes nothing, so it still just gets the bill as it is now.
+        self.assertEqual(self.send(self.line("tea"), self.line("cake")).name, first.name)
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100)])
+
+    def test_a_price_a_manager_set_is_not_undone_by_a_changed_order(self):
+        first = self.send()
+        row = first["items"][0].name
+        frappe.db.set_value("POS Invoice Item", row, {"rate": 60, "custom_price_overridden": 1})
+        refusal = self.refusal(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 60)], "the manager's price was undone")
+        self.assertIn("URY_ORDER_CHANGED", refusal)
+
+    def test_an_order_may_change_more_than_once_before_an_answer_arrives(self):
+        first = self.send()
+        self.send(self.line("tea"), self.line("cake"), round_id="round-2")
+        self.send(self.line("tea"), self.line("cake"), self.line("more-tea", 2), round_id="round-3")
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100), ("cake", 1, 100), ("more-tea", 2, 100)])
+        self.assertEqual((len(self.bills()), self.tickets()), (1, [[1], [1], [2]]))
+
     def test_two_guests_with_the_same_order_get_two_bills(self):
         first, second = self.send(), self.send(key=str(uuid4()), round_id="round-9")
         self.assertNotEqual(second.name, first.name)
@@ -360,5 +410,6 @@ class TestOfflineRefusalVocabulary(IntegrationTestCase):
                 "URY_OFFLINE_CAPTURE_DISABLED",
                 "URY_ROUND_PAYLOAD_MISMATCH",
                 "URY_CLIENT_ORDER_ID_IN_USE",
+                "URY_ORDER_CHANGED",
             ),
         )
