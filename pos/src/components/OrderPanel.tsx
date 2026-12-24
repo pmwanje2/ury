@@ -156,6 +156,12 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
     unsent.forEach(row => removeFromOrder(row.uniqueId!));
     setConfirmDiscard(false);
   };
+  const removeLine = (line: typeof activeOrders[0]) => {
+    const key = line.reservationLineKey || line.uniqueId;
+    const emptiesCart = activeOrders.every(row => row === line || row.parentLineKey === key);
+    if (maybeSaved && emptiesCart) setConfirmDiscard(true);
+    else removeFromOrder(line.uniqueId!);
+  };
   const [showCommentDialog, setShowCommentDialog] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [seatNameOpen, setSeatNameOpen] = useState(false);
@@ -996,7 +1002,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                           // Unsent units come off freely; the sent floor needs Void + Manager PIN.
                           const newQuantity = Math.max(sentQtyOf(item), Math.round((item.quantity - 1) * 1000) / 1000);
                           if (newQuantity <= 0) {
-                            removeFromOrder(item.uniqueId!);
+                            removeLine(item);
                           } else {
                             updateQuantity(item.uniqueId!, newQuantity);
                           }
@@ -1058,7 +1064,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                         <Edit className="w-3.5 h-3.5" />
                       </Button>
                       <Button
-                        onClick={() => removeFromOrder(item.uniqueId!)}
+                        onClick={() => removeLine(item)}
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 text-red-500 hover:text-red-600"
