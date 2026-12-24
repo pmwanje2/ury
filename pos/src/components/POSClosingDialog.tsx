@@ -1883,7 +1883,12 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 <strong>{closePreview.open_checks_amount == null
                   ? t('timeclock.open_checks_count', {count: closePreview.open_checks_count})
                   : t('floor.carry_summary', {count: closePreview.open_checks_count, amount: formatCurrency(closePreview.open_checks_amount, tillCurrency)})}</strong>
-                {closePreview.open_checks.length > 0 && <ul>{closePreview.open_checks.map(check => <li key={check.name}>{check.name}</li>)}</ul>}
+                {closePreview.open_checks.length > 0 && <ul>{closePreview.open_checks.map(check => <li key={check.name} className="flex flex-wrap gap-x-2">
+                  {check.restaurant_table && <span className="font-medium">{check.restaurant_table}</span>}
+                  {check.grand_total != null && <span>{formatCurrency(check.grand_total, tillCurrency)}</span>}
+                  <span>{check.name}</span>
+                </li>)}</ul>}
+                <p className="mt-1">{t('floor.open_check_hint')}</p>
               </section>}
               {closePreview && closePreview.no_sale_count > 0 && (
                 <p className="mt-2 text-xs text-gray-600">
