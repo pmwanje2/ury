@@ -21,7 +21,7 @@ import { HoldFireControls } from './HoldFireControls';
 import { useOutbox } from '../offline/use-outbox';
 import { roundItems } from '../offline/outbox';
 import { submitOrderOfflineAware } from '../offline/cashier';
-import { closedOrder, isTablelessNewOrder, type ClosedOrder } from '../offline/unsent-order';
+import { closedOrder, isTablelessNewOrder, unsentNotice, useUnsentNotice } from '../offline/unsent-order';
 import { syncOrder, type SavedInvoice, type SyncOrderRequest } from '../lib/order-api';
 import { formatPreviewTaxLabel } from '../lib/tax-preview-label';
 import { useOrderPreview } from '../lib/use-order-preview';
@@ -147,7 +147,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   const target = outbox.rows.find((row) => row.client_order_id === offlineTarget && row.state === 'pending');
   const [editingItem, setEditingItem] = useState<typeof activeOrders[0] | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [closed, setClosed] = useState<ClosedOrder | null>(null);
+  const notice = useUnsentNotice();
   const [showCommentDialog, setShowCommentDialog] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [seatNameOpen, setSeatNameOpen] = useState(false);
@@ -159,7 +159,6 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
     if (prevOrderCountRef.current === 0 && activeOrders.length > 0) {
       setDetailsOpen(false);
     }
-    if (!activeOrders.length) setClosed(null);
     prevOrderCountRef.current = activeOrders.length;
   }, [activeOrders.length]);
   const [showServiceChargeDialog, setShowServiceChargeDialog] = useState(false);
@@ -399,7 +398,6 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   const submitSyncPayload = async (orderData: SyncOrderRequest, allowPromptOnAuthRequired: boolean) => {
     if (!posProfile || !user?.name || shiftExpired) return;
     setIsSubmitting(true);
-    setClosed(null);
     // Only a new order without a table keeps its key and line keys from one try to the next.
     const ownOrder = !target && isTablelessNewOrder({ ...orderData, invoice: orderData.invoice ?? null, last_invoice: orderData.last_invoice ?? null });
     try {
@@ -433,11 +431,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
         throw new Error(parseFrappeError(result, t('errors.order_sync_failed')));
       }
 
-      const closedBill = ownOrder ? closedOrder(result) : null;
-      if (closedBill) {
-        setClosed(closedBill);
-        return;
-      }
+      if (ownOrder && closedOrder(result)) return; // the notice above Send says so
 
       // Reset all states after successful order submission
       resetOrderState();
@@ -458,11 +452,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
         onCashierCheck?.(result.message);
       }
     } catch (error) {
-      const closedBill = ownOrder ? closedOrder(null, error) : null;
-      if (closedBill) {
-        setClosed(closedBill);
-        return;
-      }
+      if (ownOrder && (closedOrder(null, error) || unsentNotice()?.state === 'not_kept_offline')) return;
       if (isUpdatingOrder && orderId && !orderData.void_reason && isReasonRequiredError(error)) {
         const choices = await listReasons('void_sent_item').catch(() => []);
         setReasonChoices(choices);
@@ -1328,8 +1318,9 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
             {shiftState === 'lagging' && <p className="rounded bg-amber-100 px-2 text-amber-900">{t('floor.day_close')}</p>}
             {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">{t('floor.expires', { time: shift?.shift_post_until?.slice(11, 16) ?? '' })}</p>}
             {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">{t('floor.expired_send')}</p>}
-            {closed && <p role="alert" className="mb-2 rounded bg-red-100 p-2 text-red-900">{t(`order_closed.${closed.state}`, {
-              bill: closed.state === 'closed' ? '' : closed.bill, discard: t('floor.discard_unsent') })}</p>}
+            {notice && <p role="alert" className="mb-2 rounded bg-red-100 p-2 text-red-900">{t(`unsent_order.${notice.state}`, {
+              bill: 'bill' in notice ? notice.bill : '', discard: t('floor.discard_unsent'),
+              send: t('checks.send'), orders: t('footer.orders') })}</p>}
             <div className="grid grid-cols-2 gap-1">
               <Button className="col-span-2 min-h-11" onClick={handleSubmit} disabled={!dirty || actionPending || isInteractionDisabled || shiftExpired}>
                 {isSubmitting && <Loader2 className="me-2 size-4 animate-spin" />}

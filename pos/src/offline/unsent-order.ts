@@ -1,6 +1,11 @@
-import { parseFrappeError } from '@ury/core';
+import { useSyncExternalStore } from 'react';
+import { isLinkDown, parseFrappeError } from '@ury/core';
 import { v4 as uuid } from 'uuid';
 import type { OfflineOrder } from './outbox';
+
+export type ClosedOrder = { state: 'paid' | 'cancelled'; bill: string } | { state: 'closed' };
+/** What the cashier must know about the cart: send it again, change the saved bill, or wait for the link. */
+export type UnsentNotice = { state: 'resend' | 'change_saved' | 'not_kept_offline' } | ClosedOrder;
 
 // The server finds a table's open bill by the table. A new order without a table has only the key it
 // carries, so the cart keeps one key until it is emptied: after a lost answer the same order must not
@@ -13,10 +18,20 @@ interface UnsentOrder {
   maybeSaved: boolean;
   /** Changed since then. The outbox adds a whole round, so it would add the saved items again. */
   liveOnly: boolean;
+  notice: UnsentNotice | null;
 }
 let unsent: UnsentOrder | null = null;
+const listeners = new Set<() => void>();
+function keep(next: UnsentOrder | null): void {
+  if (next === unsent) return;
+  unsent = next;
+  listeners.forEach((listener) => listener());
+}
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
-export function forgetUnsentOrder(): void { unsent = null; }
+export function forgetUnsentOrder(): void { keep(null); }
+export const unsentNotice = (): UnsentNotice | null => unsent?.notice ?? null;
+export function useUnsentNotice(): UnsentNotice | null { return useSyncExternalStore(subscribe, unsentNotice); }
 
 export function isTablelessNewOrder(order: Pick<OfflineOrder, 'table' | 'invoice' | 'last_invoice'>): boolean {
   return !order.table && !order.invoice && !order.last_invoice;
@@ -26,32 +41,40 @@ export function isTablelessNewOrder(order: Pick<OfflineOrder, 'table' | 'invoice
 export function unsentOrder(order: OfflineOrder): Readonly<UnsentOrder> {
   const content = JSON.stringify(order);
   if (!unsent) {
-    unsent = { clientOrderId: uuid(), roundId: uuid(), content, maybeSaved: false, liveOnly: false };
+    keep({ clientOrderId: uuid(), roundId: uuid(), content, maybeSaved: false, liveOnly: false, notice: null });
   } else if (unsent.content !== content) {
-    unsent = { ...unsent, roundId: uuid(), content, liveOnly: unsent.maybeSaved };
+    keep({ ...unsent, roundId: uuid(), content, liveOnly: unsent.maybeSaved });
   }
-  return unsent;
+  return unsent!;
 }
 
-/** A 4xx is the server's own refusal and saved nothing. After any other failure the order may be saved. */
-export function noteFailedSend(sent: Readonly<UnsentOrder>, error: unknown): void {
+/** A 4xx is the server's own refusal and saved nothing. After any other failure of a sent order it may be saved. */
+export function noteFailedSend(sent: Readonly<UnsentOrder>, error: unknown, { online, queueable }: { online: boolean; queueable: boolean }): void {
+  if (unsent?.clientOrderId !== sent.clientOrderId) return;
   const status = Number((error as { httpStatus?: unknown } | null)?.httpStatus);
   const refused = status >= 400 && status < 500 && status !== 408;
-  if (!refused && unsent?.clientOrderId === sent.clientOrderId) unsent = { ...unsent, maybeSaved: true };
+  const maybeSaved = unsent.maybeSaved || (online && !refused);
+  const closed = closedOrder(null, error);
+  let notice = unsent.notice;
+  if (closed) notice = closed;
+  else if (maybeSaved && refused && sent.liveOnly) notice = { state: 'change_saved' };
+  else if (maybeSaved && !refused) {
+    notice = { state: sent.liveOnly && queueable && (!online || isLinkDown(error)) ? 'not_kept_offline' : 'resend' };
+  }
+  keep({ ...unsent, maybeSaved, notice });
 }
 
-/** The server answered with the saved, still open bill. */
-export function isConfirmed(answer: unknown): boolean {
+/** The server answered: with the saved, still open bill, or with one that was closed in the meantime. */
+export function noteAnswer(sent: Readonly<UnsentOrder>, answer: unknown): void {
   const saved = (answer as { message?: { name?: string; docstatus?: number } } | null)?.message;
-  return !!saved?.name && !saved.docstatus;
+  if (saved?.name && !saved.docstatus) forgetUnsentOrder();
+  else if (unsent?.clientOrderId === sent.clientOrderId) keep({ ...unsent, notice: closedOrder(answer) ?? unsent.notice });
 }
-
-export type ClosedOrder = { state: 'paid' | 'cancelled'; bill: string } | { state: 'closed' };
 
 /** The bill this key belongs to was paid or cancelled before the order came again. */
-export function closedOrder(answer: { message?: unknown } | null, error?: unknown): ClosedOrder | null {
+export function closedOrder(answer: unknown, error?: unknown): ClosedOrder | null {
   if (error) return parseFrappeError(error, '').includes('URY_ORDER_NOT_OPEN') ? { state: 'closed' } : null;
-  const saved = answer?.message as { name?: string; docstatus?: number } | undefined;
+  const saved = (answer as { message?: { name?: string; docstatus?: number } } | null)?.message;
   if (!saved?.name || !saved.docstatus) return null;
   return { state: saved.docstatus === 1 ? 'paid' : 'cancelled', bill: saved.name };
 }

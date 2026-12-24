@@ -19,7 +19,7 @@ import {
   type OfflineSettlement,
 } from './outbox';
 import { gatewayStatusOf } from './gateway';
-import { forgetUnsentOrder, isConfirmed, isTablelessNewOrder, noteFailedSend, unsentOrder } from './unsent-order';
+import { forgetUnsentOrder, isTablelessNewOrder, noteAnswer, noteFailedSend, unsentOrder } from './unsent-order';
 import { readOpenTableCheck } from './open-table-checks';
 import { triggerPostReplayFiscalPrint } from '../lib/efris-print';
 
@@ -85,8 +85,8 @@ export async function submitOrderOfflineAware<T>({ profile, user, order, total, 
   const queue = cashierOutbox(profile, user);
   queue.assertSessionAllowed();
   const own = !clientOrderId && isTablelessNewOrder(order) ? unsentOrder(order) : undefined;
-  if (!own?.liveOnly
-    && (typeof navigator !== 'undefined' && navigator.onLine === false || !queue.reachable || clientOrderId)) {
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!own?.liveOnly && (!online || !queue.reachable || clientOrderId)) {
     const entry = await queue.capture(order, total, clientOrderId, own);
     if (own) forgetUnsentOrder();
     return { offline: true as const, entry };
@@ -98,10 +98,10 @@ export async function submitOrderOfflineAware<T>({ profile, user, order, total, 
   const ids = own ?? (queueable ? { clientOrderId: occupied || uuid(), roundId: uuid() } : undefined);
   try {
     const response = await onlineSubmit(ids);
-    if (own && isConfirmed(response)) forgetUnsentOrder();
+    if (own) noteAnswer(own, response);
     return { offline: false as const, response };
   } catch (error) {
-    if (own) noteFailedSend(own, error);
+    if (own) noteFailedSend(own, error, { online, queueable });
     if (!queueable || own?.liveOnly || !gatewayStatusOf(error)) throw error;
     queue.reachable = false;
     // Same client and round id as the live write, free or occupied table.
