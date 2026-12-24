@@ -44,7 +44,7 @@ import {
   type POSInvoice,
   type SplitGroupInvoice,
 } from '../lib/invoice-api';
-import { findOpenCheck } from '../lib/open-check';
+import { useShowReopenedCheck } from '../lib/open-check';
 import {
   reduceOrderItemQty,
   isOrderTypeNotAllowedError,
@@ -350,6 +350,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     }
   }, [selectedOrder?.name]);
 
+  const showReopenedCheck = useShowReopenedCheck();
   useEffect(() => {
     const handover = location.state as { floorPaymentCheck?: POSInvoice; openCheck?: POSInvoice } | null;
     const check = handover?.floorPaymentCheck ?? handover?.openCheck;
@@ -2106,12 +2107,9 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                 reversal: res.reversal_return,
               }),
             );
-            void Promise.resolve(fetchOrders()).then(async () => {
-              if (res.action !== 'reopen_closed_check') return;
-              // The copy is a new open bill: show it, so that nobody enters the order again and leaves the copy behind.
-              const check = await findOpenCheck(target).catch(() => null);
-              if (check) navigate('/orders', { state: { openCheck: check } });
-            });
+            fetchOrders();
+            // The copy is a new open bill: show it, so that nobody enters the order again and leaves the copy behind.
+            if (res.action === 'reopen_closed_check') void showReopenedCheck(target);
           }}
           onClose={() => setShowReopenDialog(false)}
         />

@@ -1680,6 +1680,8 @@
     "date_label": "Fecha de negocio",
     "carry_summary": "Trasladar {{count}} cuentas abiertas · {{amount}}",
     "open_check_hint": "Si una cuenta no debe seguir abierta, ábrala en Pedidos y cóbrela o cancélela antes de cerrar el turno.",
+    "open_bill_missing": "La cuenta {{name}} ya no está abierta o no tiene permiso para verla.",
+    "reopened_bill_not_shown": "La cuenta {{name}} sigue abierta, pero no se pudo mostrar. Ábrala en Pedidos y cóbrela o cancélela.",
     "open_bill": "Abrir cuenta",
     "alerts": "Alertas de sala",
     "unread": "Alertas de sala ({{count}} sin leer)",

@@ -3,7 +3,7 @@ import TillLogout from './TillLogout';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isLinkDown, getUserSessionStorageKey } from '@ury/core';
 import { offlineCaptureEnabled } from '../pwa/runtime-caching';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   checkPOSOpening,
   dailyCloseOpeningId,
@@ -70,6 +70,22 @@ function getHttpStatus(error: unknown): number | undefined {
   if (typeof e.status === 'number') return e.status;
   if (typeof e.statusCode === 'number') return e.statusCode;
   return undefined;
+}
+
+/** The closing screen a cashier chose to open, and may leave again to finish an open bill first. */
+function VoluntaryClosing({ onLeave, onClosingSubmitted }: { onLeave: () => void; onClosingSubmitted: () => void }) {
+  const navigate = useNavigate();
+  return (
+    <POSClosingDialog
+      open
+      onOpenChange={(open) => { if (!open) onLeave(); }}
+      onClosingSubmitted={onClosingSubmitted}
+      onOpenCheck={(check) => {
+        onLeave();
+        navigate('/orders', { state: { openCheck: check } });
+      }}
+    />
+  );
 }
 
 const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
@@ -585,6 +601,10 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     );
   }
 
+  const voluntaryClosing = showVoluntaryClosing && (
+    <VoluntaryClosing onLeave={() => setShowVoluntaryClosing(false)} onClosingSubmitted={handleClosingSuccess} />
+  );
+
   // Opening requirements (blocking state, checklist, or opening entry creation)
   // only block transactional routes (/register, /tables, /orders).
   // Cashiers can freely view non-gated routes like /dashboard.
@@ -592,15 +612,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     return (
       <>
         {children}
-        {showVoluntaryClosing && (
-          <POSClosingDialog
-            open={showVoluntaryClosing}
-            onOpenChange={(open) => {
-              if (!open) setShowVoluntaryClosing(false);
-            }}
-            onClosingSubmitted={handleClosingSuccess}
-          />
-        )}
+        {voluntaryClosing}
       </>
     );
   }
@@ -695,15 +707,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
         current, non-stale session and should be able to back out without
         losing their place in the app.
       */}
-      {showVoluntaryClosing && (
-        <POSClosingDialog
-          open={showVoluntaryClosing}
-          onOpenChange={(open) => {
-            if (!open) setShowVoluntaryClosing(false);
-          }}
-          onClosingSubmitted={handleClosingSuccess}
-        />
-      )}
+      {voluntaryClosing}
     </>
   );
 };

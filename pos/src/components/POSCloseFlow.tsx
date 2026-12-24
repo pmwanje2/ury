@@ -9,13 +9,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  showToast,
 } from '@ury/ui';
 import { LogOut, CheckCircle2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { t } from '../i18n';
-import { extractErrorMessage } from '../lib/table-api';
-import { findOpenCheck } from '../lib/open-check';
 import POSClosingDialog from './POSClosingDialog';
 
 /**
@@ -42,14 +39,6 @@ const POSCloseFlow = () => {
   const handleClosingSubmitted = async () => {
     setClosingOpen(false);
     setClosed(true);
-  };
-
-  const openCheck = async (name: string) => {
-    try {
-      navigate('/orders', { state: { openCheck: await findOpenCheck(name) } });
-    } catch (error) {
-      showToast.error(extractErrorMessage(error, t('tables.no_active_order')));
-    }
   };
 
   if (closed) {
@@ -117,7 +106,7 @@ const POSCloseFlow = () => {
           open={closingOpen}
           onOpenChange={handleClosingDialogOpenChange}
           onClosingSubmitted={handleClosingSubmitted}
-          onOpenCheck={openCheck}
+          onOpenCheck={(check) => navigate('/orders', { state: { openCheck: check } })}
         />
       )}
     </>
