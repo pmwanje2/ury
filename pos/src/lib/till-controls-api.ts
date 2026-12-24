@@ -176,7 +176,7 @@ export interface TillClosePreview {
   over_short_tolerance: number;
   no_sale_count: number;
   open_checks_count: number;
-  open_checks: Array<{ name: string; restaurant_table?: string; grand_total?: number | null }>;
+  open_checks?: Array<{ name: string; restaurant_table?: string; grand_total?: number | null }>;
   pending_movements_count: number;
   pending_movements: Array<{ name: string; movement_type?: string; amount?: number }>;
   consolidation_issues?: ConsolidationIssue[];

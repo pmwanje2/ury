@@ -106,6 +106,7 @@ const POSCloseFlow = () => {
           open={closingOpen}
           onOpenChange={handleClosingDialogOpenChange}
           onClosingSubmitted={handleClosingSubmitted}
+          onOpenCheck={(check) => navigate('/orders', { state: { openCheck: check } })}
         />
       )}
     </>

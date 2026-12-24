@@ -44,6 +44,7 @@ import {
   type POSInvoice,
   type SplitGroupInvoice,
 } from '../lib/invoice-api';
+import { useShowReopenedCheck } from '../lib/open-check';
 import {
   reduceOrderItemQty,
   isOrderTypeNotAllowedError,
@@ -349,14 +350,20 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     }
   }, [selectedOrder?.name]);
 
+  const showReopenedCheck = useShowReopenedCheck();
   useEffect(() => {
-    const check = (location.state as { floorPaymentCheck?: POSInvoice } | null)?.floorPaymentCheck;
+    const handover = location.state as { floorPaymentCheck?: POSInvoice; openCheck?: POSInvoice } | null;
+    const check = handover?.floorPaymentCheck ?? handover?.openCheck;
+    const pay = !!handover?.floorPaymentCheck;
     if (!check || !owner) return;
     navigate(location.pathname, { replace: true, state: null });
-    if (!check.name || !isOrderEditable(check.status) || (check.branch && check.branch !== posStore.posProfile?.branch)) return;
+    const branchMismatch = pay
+      ? Boolean(check.branch && check.branch !== posStore.posProfile?.branch)
+      : !check.branch || check.branch !== posStore.posProfile?.branch;
+    if (!check.name || !isOrderEditable(check.status) || branchMismatch) return;
     const branch = check.branch || posStore.posProfile?.branch;
     const payable = { ...check, branch };
-    void selectOrder(payable).then((loaded) => { if (loaded) setShowPaymentDialog(true); });
+    void selectOrder(payable).then((loaded) => { if (loaded && pay) setShowPaymentDialog(true); });
   }, [location.pathname, location.state, navigate, owner, posStore.posProfile?.branch, selectOrder]);
 
   const canSplitBill = useMemo(() => {
@@ -2104,6 +2111,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
               }),
             );
             fetchOrders();
+            // The copy is a new open bill: show it, so that nobody enters the order again and leaves the copy behind.
+            if (res.action === 'reopen_closed_check') void showReopenedCheck(target);
           }}
           onClose={() => setShowReopenDialog(false)}
         />
