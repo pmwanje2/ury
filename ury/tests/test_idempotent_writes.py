@@ -304,6 +304,13 @@ class TestResentTakeAway(IntegrationTestCase):
         self.assertEqual([(row.name, row.grand_total) for row in self.bills()], [(first.name, 300)])
         self.assertEqual(self.tickets(), [[1], [2]], "the kitchen gets only the added items")
 
+    def test_a_waiter_without_billing_rights_can_add_an_item_after_a_lost_answer(self):
+        frappe.db.set_value("Role Permitted", {"parent": self.pos.profile.name}, "role", "System Manager")
+        first = self.send()
+        second = self.send(self.line("tea"), self.line("more-tea", 2), round_id="round-2")
+        self.assertEqual(second.get("name"), first.name, second)
+        self.assertEqual([(row.name, row.grand_total) for row in self.bills()], [(first.name, 300)])
+
     def test_two_guests_with_the_same_order_get_two_bills(self):
         first, second = self.send(), self.send(key=str(uuid4()), round_id="round-9")
         self.assertNotEqual(second.name, first.name)
