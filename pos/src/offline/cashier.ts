@@ -19,7 +19,7 @@ import {
   type OfflineSettlement,
 } from './outbox';
 import { gatewayStatusOf } from './gateway';
-import { forgetUnsentOrder, isInCart, isTablelessNewOrder, noteAnswer, noteFailedSend, noteSending, unsentOrder } from './unsent-order';
+import { forgetUnsentOrder, holdsSentOrder, isInCart, isTablelessNewOrder, noteAnswer, noteFailedSend, noteSending, unsentOrder } from './unsent-order';
 import { readOpenTableCheck } from './open-table-checks';
 import { triggerPostReplayFiscalPrint } from '../lib/efris-print';
 
@@ -97,7 +97,7 @@ export async function submitOrderOfflineAware<T>({ profile, user, order, total, 
   const occupied = queueable && order.table ? await openClientForTable(queue, user.name, order.table) : undefined;
   const ids = own ?? (queueable ? { clientOrderId: occupied || uuid(), roundId: uuid() } : undefined);
   // While this send waited the cart was emptied, changed or filled with another order. The caller must leave it alone.
-  const answersLate = () => (own && !isInCart(own) ? { late: true as const } : {});
+  const answersLate = () => ((own ? !isInCart(own) : holdsSentOrder()) ? { late: true as const } : {});
   if (own) noteSending();
   try {
     const response = await onlineSubmit(ids);

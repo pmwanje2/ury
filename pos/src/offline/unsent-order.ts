@@ -35,6 +35,8 @@ const subscribe = (listener: () => void) => { listeners.add(listener); return ()
 export function forgetUnsentOrder(): void { keep(null); }
 /** False once the cart holds something else than what was sent: a late answer may then not empty it. */
 export const isInCart = (sent: Readonly<UnsentOrder>): boolean => unsent?.roundId === sent.roundId;
+/** The cart holds an order without a table that was sent and is not confirmed yet. */
+export const holdsSentOrder = (): boolean => unsent !== null;
 export function noteSending(): void { if (unsent) keep({ ...unsent, waiting: unsent.waiting + 1 }); }
 /** An edit takes a line out and puts it back. That is still the same order, also when it is the only line. */
 export function editUnsentOrder(edit: () => void): void {
