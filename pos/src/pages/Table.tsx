@@ -40,6 +40,7 @@ import TableUnmergeDialog from '../components/TableUnmergeDialog';
 import TableTransferDialog from '../components/TableTransferDialog';
 import CaptainTransferDialog from '../components/CaptainTransferDialog';
 import TableCard from '../components/TableCard';
+import { askBeforeDiscard } from '../offline/unsent-order';
 import { resolveTableServiceRequest, useOpenServiceRequestTables } from '../components/ServiceRequestAlert';
 import MergeLinkConnector from '../components/MergeLinkConnector';
 import TableReservationDialog, { type ReservationFormData } from '../components/TableReservationDialog';
@@ -319,6 +320,16 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
     loadTables(selectedRoom);
   }, [selectedRoom, loadTables]);
 
+  const openTable = (tableName: string) => {
+    setSelectedOrderType(DINE_IN);
+    setSelectedTable(tableName, selectedRoom);
+    navigate('/register');
+  };
+  const askAndOpenTable = async (tableName: string) => {
+    const ask = askBeforeDiscard();
+    if (!ask || await ask) openTable(tableName);
+  };
+
   const handleNavigateToPOS = async (tableName: string) => {
     if (!selectedRoom) return;
 
@@ -329,10 +340,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
     }
 
     if (!isReservationEnabled) {
-      setSelectedOrderType(DINE_IN);
-      setSelectedTable(tableName, selectedRoom);
-      navigate('/register');
-      return;
+      return askAndOpenTable(tableName);
     }
     // Check if table has an ongoing active order first
     try {
@@ -344,10 +352,7 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
         existingInvoice.docstatus === 0
       ) {
         // Ongoing order exists - allow opening/continuing without reservation lock check
-        setSelectedOrderType(DINE_IN);
-        setSelectedTable(tableName, selectedRoom);
-        navigate('/register');
-        return;
+        return askAndOpenTable(tableName);
       }
     } catch {
       // Continue to check reservation if order fetch failed
@@ -379,25 +384,21 @@ const TableView = ({transfer}: {transfer?: {table:string;room?:string;invoice:st
         return;
       }
 
-      setSelectedOrderType(DINE_IN);
-      setSelectedTable(tableName, selectedRoom);
-      navigate('/register');
+      return askAndOpenTable(tableName);
     } catch {
-      setSelectedOrderType(DINE_IN);
-      setSelectedTable(tableName, selectedRoom);
-      navigate('/register');
+      return askAndOpenTable(tableName);
     }
   };
 
   const handleSeatHeldReservation = async () => {
     if (!heldReservation || !selectedRoom) return;
+    const ask = askBeforeDiscard();
+    if (ask && !(await ask)) return;
     setSeatLoading(true);
     try {
       await updateTableReservationStatus(heldReservation.reservation.name, 'Seated');
       setHeldReservation(null);
-      setSelectedOrderType(DINE_IN);
-      setSelectedTable(heldReservation.tableName, selectedRoom);
-      navigate('/register');
+      openTable(heldReservation.tableName);
     } catch (error) {
       showToast.error(extractErrorMessage(error, t('reservations.update_failed')));
     } finally {

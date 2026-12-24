@@ -1837,7 +1837,7 @@
     "resend": "Cette commande est peut-être déjà enregistrée. Appuyez de nouveau sur « {{send}} ». Ne rechargez pas la page et ne saisissez pas la commande une deuxième fois.",
     "change_saved": "Cette commande est peut-être déjà enregistrée. Ouvrez-la dans « {{orders}} » et modifiez-la là-bas. Ne la supprimez pas pour la saisir à nouveau.",
     "not_kept_offline": "Il n’y a pas de connexion, et cette commande modifiée n’a pas été conservée hors ligne : ses premiers articles sont peut-être déjà enregistrés et seraient saisis deux fois. Laissez la commande ici, ne la supprimez pas. Quand la connexion revient, appuyez de nouveau sur « {{send}} ».",
-    "confirm_discard": "Cette commande est peut-être déjà enregistrée. Vérifiez d’abord dans « {{orders}} ». La supprimer quand même ?",
+    "confirm_discard": "La commande dans le panier est peut-être déjà enregistrée. Vérifiez d’abord dans « {{orders}} ». La supprimer quand même ?",
     "paid": "Cette commande est déjà enregistrée sous l’addition {{bill}}, et cette addition a été payée. Aucune deuxième addition n’a été créée. Appuyez sur « {{discard}} » avant de commencer la commande suivante.",
     "cancelled": "Cette commande a été enregistrée sous l’addition {{bill}}, mais cette addition a été annulée. Aucune nouvelle addition n’a été créée et la cuisine ne la préparera pas. Si le client la veut toujours, appuyez sur « {{discard}} » et saisissez-la à nouveau.",
     "closed": "Cette commande était déjà enregistrée et son addition a depuis été payée ou annulée. Rien n’a été ajouté et aucune nouvelle addition n’a été créée. Appuyez sur « {{discard}} », puis saisissez seulement ce qui manque encore."

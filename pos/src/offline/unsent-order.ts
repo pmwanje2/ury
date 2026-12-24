@@ -54,6 +54,28 @@ export function unsentOrder(order: OfflineOrder): Readonly<UnsentOrder> {
   return unsent!;
 }
 
+// One question for whatever empties the cart. DiscardUnsentQuestion shows it in the till's frame.
+let answerQuestion: ((discard: boolean) => void) | null = null;
+/**
+ * Call this before anything empties the cart. Null in normal service, so nobody waits. While the order
+ * may already be saved it is the cashier's answer: true to discard it. The bill of this very order
+ * replaces the cart without losing anything, so opening that one (`openedKey`) does not ask.
+ */
+export function askBeforeDiscard(openedKey?: string | null): Promise<boolean> | null {
+  const state = unsent?.notice?.state;
+  if (state !== 'resend' && state !== 'change_saved' && state !== 'not_kept_offline') return null;
+  if (openedKey === unsent!.clientOrderId) return null;
+  answerDiscard(false);
+  return new Promise((resolve) => { answerQuestion = resolve; listeners.forEach((listener) => listener()); });
+}
+export function answerDiscard(discard: boolean): void {
+  const answer = answerQuestion;
+  answerQuestion = null;
+  answer?.(discard);
+  listeners.forEach((listener) => listener());
+}
+export function useDiscardQuestion(): boolean { return useSyncExternalStore(subscribe, () => !!answerQuestion); }
+
 /** A 4xx is the server's own refusal and saved nothing. After any other failure of a sent order it may be saved. */
 export function noteFailedSend(sent: Readonly<UnsentOrder>, error: unknown, { online, queueable }: { online: boolean; queueable: boolean }): void {
   if (unsent?.clientOrderId !== sent.clientOrderId) return;

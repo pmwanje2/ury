@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { showToast } from '@ury/ui';
 import { initI18n } from '../src/i18n';
 import { testLocks } from './offline-locks';
+import DiscardUnsentQuestion from '../src/components/DiscardUnsentQuestion';
 import OrderPanel from '../src/components/OrderPanel';
 import { cashierOutbox } from '../src/offline/cashier';
 import { usePOSStore } from '../src/store/pos-store';
@@ -63,7 +64,7 @@ let host: HTMLDivElement;
 let root: Root;
 async function open() {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  await act(async () => root.render(<OrderPanel />));
+  await act(async () => root.render(<><OrderPanel /><DiscardUnsentQuestion /></>));
 }
 async function close() { await act(async () => root.unmount()); host.remove(); }
 async function till(capture: 0 | 1, table: string | null = null) {
@@ -284,7 +285,7 @@ describe('what the till says after a lost answer', () => {
     await till(0); answers = ['dropped'];
     await press(1);
     await discard();
-    expect(question()).toBe('This order may already be saved. Check Orders first. Discard it anyway?');
+    expect(question()).toBe('The order in the cart may already be saved. Check Orders first. Discard it anyway?');
     expect(store.getState().activeOrders).toHaveLength(1);
     await answer('Cancel');
     expect(question()).toBeNull();
