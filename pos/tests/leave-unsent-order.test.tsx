@@ -11,6 +11,7 @@ import Orders from '../src/pages/Orders';
 import Reservations from '../src/pages/Reservations';
 import TableView from '../src/pages/Table';
 import { initI18n } from '../src/i18n';
+import { cashierOutbox, submitOrderOfflineAware } from '../src/offline/cashier';
 import { forgetUnsentOrder, noteFailedSend, unsentNotice, unsentOrder } from '../src/offline/unsent-order';
 import type { OfflineOrder } from '../src/offline/outbox';
 import { usePOSStore as store } from '../src/store/pos-store';
@@ -95,6 +96,18 @@ function cart(lost?: { httpStatus?: number }) {
   return sent.clientOrderId;
 }
 const LOST = { httpStatus: 503 };
+/** The same order, sent for real over a slow line: the answer comes when the test gives it. */
+function slowSend() {
+  const key = cart();
+  const profile = store.getState().posProfile as never;
+  cashierOutbox(profile, root.user as never).reachable = true;
+  let answer!: (value: unknown) => void;
+  let fail!: (error: unknown) => void;
+  const done = submitOrderOfflineAware({ profile, user: root.user as never, order: { items: [{ item: 'TEA', qty: 1 }] } as never,
+    total: 100, onlineSubmit: () => new Promise((resolve, reject) => { answer = resolve; fail = reject; }) }).catch(() => {});
+  return { key, answer: (value: unknown) => act(async () => { answer(value); await done; }),
+    fail: (error: unknown) => act(async () => { fail(error); await done; }) };
+}
 async function show(path: string) {
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -185,6 +198,55 @@ describe('a tap on a table', () => {
     await waitFor(() => expect(screen.getByText('REGISTER')).toBeInTheDocument());
     expect(server.post).toHaveBeenCalledTimes(1);
     expect([question(), store.getState().selectedTable]).toEqual([null, 'Table 1']);
+  });
+});
+
+describe('while Send still waits for its answer', () => {
+  const kept = (key_: string) => { expect(inCart()).toEqual(['TEA']); expect(key()).toBe(key_); };
+
+  it('a tap on a table asks, and Cancel keeps the order and its key', async () => {
+    const { key } = slowSend();
+    await tapTable();
+    expect(question()).not.toBeNull();
+    await press(question()!, 'Cancel');
+    kept(key);
+    expect(screen.queryByText('REGISTER')).toBeNull();
+  });
+
+  it('opening another bill asks', async () => {
+    const { key } = slowSend();
+    await openBill();
+    expect(question()).not.toBeNull();
+    kept(key);
+  });
+
+  it('the question goes away when the order turns out to be saved, and nobody is asked again', async () => {
+    const { answer } = slowSend();
+    await tapTable();
+    expect(question()).not.toBeNull();
+    await answer({ message: { name: 'BILL-1', docstatus: 0 } });
+    expect([question(), screen.queryByText('REGISTER')]).toEqual([null, null]);
+    await act(async () => { fireEvent.click([...document.querySelectorAll<HTMLElement>('[role="button"]')].find(el => el.textContent?.includes('Table 1'))!); });
+    expect(question()).toBeNull();
+    expect(screen.getByText('REGISTER')).toBeInTheDocument();
+  });
+
+  it('the question goes away after a plain refusal, which saves nothing, and the order stays', async () => {
+    const { key, fail } = slowSend();
+    await tapTable();
+    expect(question()).not.toBeNull();
+    await fail({ httpStatus: 417 });
+    expect([question(), unsentNotice()]).toEqual([null, null]);
+    kept(key);
+  });
+
+  it('the question stays when the answer is lost', async () => {
+    const { key, fail } = slowSend();
+    await tapTable();
+    await fail(LOST);
+    expect(question()).not.toBeNull();
+    await press(question()!, 'Cancel');
+    expectKept(key);
   });
 });
 

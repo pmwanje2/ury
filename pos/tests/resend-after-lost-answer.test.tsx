@@ -29,10 +29,11 @@ vi.mock('../src/components/OrderTypeSelect', () => ({ default: () => null }));
 vi.mock('../src/components/CommentDialog', () => ({ default: () => null }));
 
 type Sent = { client_order_id?: string; round_id?: string; items: Array<Record<string, unknown>> };
-type Answer = 'dropped' | number | { status?: number; body: object };
+type Answer = 'dropped' | 'late' | number | { status?: number; body: object };
 const PREVIEW = { subtotal: 1, net_total: 1, discount_amount: 0, grand_total: 1, rounded_total: 1, tax_rows: [], item_taxes: [], efris_warnings: [] };
 let answers: Answer[] = [];
 let sent: Sent[] = [];
+let late: Array<(lost?: 'dropped') => void> = []; // answers the test gives later
 let server: Server;
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -46,6 +47,7 @@ beforeAll(async () => {
       sent.push(JSON.parse(body)); // the server has the order from here on
       const answer = answers.shift() ?? { body: { message: { name: 'BILL-1', docstatus: 0 } } };
       if (answer === 'dropped') req.socket.destroy();
+      else if (answer === 'late') late.push((lost) => (lost ? req.socket.destroy() : reply(200, { message: { name: 'BILL-LATE', docstatus: 0 } })));
       else if (typeof answer === 'number') reply(answer, { exception: 'lost' });
       else reply(answer.status ?? 200, answer.body);
     });
@@ -88,7 +90,7 @@ beforeEach(async () => {
   vi.spyOn(showToast, 'success').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.spyOn(window, 'open').mockImplementation(() => null);
-  sent = []; answers = [];
+  sent = []; answers = []; late = [];
 });
 afterEach(async () => { await close(); vi.restoreAllMocks(); });
 
@@ -109,6 +111,8 @@ const discard = () => act(async () => within(host).getByRole('button', { name: '
 const dialog = () => within(host).queryByRole('dialog');
 const question = () => dialog()?.querySelector('p')?.textContent ?? null;
 const answer = (name: string) => act(async () => within(dialog()!).getByRole('button', { name }).click());
+const bin = () => host.querySelector('.lucide-trash-2')!.closest('button')!;
+const minus = () => within(host).getAllByRole('button', { name: '-' })[0];
 const refused = (message: string) => ({ status: 417, body: { exc_type: 'ValidationError',
   _server_messages: JSON.stringify([JSON.stringify({ message })]) } });
 
@@ -345,8 +349,6 @@ describe('changing the only item after a lost answer', () => {
     expect(sent[1].client_order_id).toBe(sent[0].client_order_id);
   });
 
-  const bin = () => host.querySelector('.lucide-trash-2')!.closest('button')!;
-  const minus = () => within(host).getAllByRole('button', { name: '-' })[0];
   it.each([['bin', bin], ['minus', minus]])('the %s asks first, because it empties the cart too', async (_name, tap) => {
     await till(0); answers = ['dropped'];
     await press(1);
@@ -373,6 +375,69 @@ describe('changing the only item after a lost answer', () => {
     await act(async () => tap().click());
     expect(question()).toBeNull();
     expect(store.getState().activeOrders).toEqual([]);
+  });
+});
+
+describe('the register is opened again while Send still waits for its answer', () => {
+  /** Send, look at another page, come back: the buttons work again, the answer is still under way. */
+  async function sendAndComeBack(capture: 0 | 1 = 0) {
+    await till(capture); answers = ['late'];
+    await act(async () => button().click());
+    await vi.waitFor(() => expect(late).toHaveLength(1));
+    await close(); await open();
+  }
+  const settle = (lost?: 'dropped') => act(async () => { late.shift()!(lost); await new Promise((next) => setTimeout(next, 150)); });
+
+  it.each([['bin', bin], ['minus', minus]])('the %s on the only item asks, and Cancel keeps the order key', async (_name, tap) => {
+    await sendAndComeBack();
+    await act(async () => tap().click());
+    expect(question()).not.toBeNull();
+    await answer('Cancel');
+    await settle('dropped');
+    await press(2);
+    expect(ids(sent[1])).toEqual(ids(sent[0]));
+  });
+
+  it('a saved order leaves the cart, also while the question is open', async () => {
+    await sendAndComeBack();
+    await act(async () => bin().click());
+    expect(question()).not.toBeNull();
+    await settle();
+    expect([dialog(), alert(), store.getState().activeOrders]).toEqual([null, null, []]);
+  });
+
+  it('the answer to the first Send does not end an order that was changed and sent again', async () => {
+    await sendAndComeBack();
+    await add('PIE'); answers = ['dropped'];
+    await press(2);
+    await settle();
+    expect(store.getState().activeOrders.map((row) => row.name)).toEqual(['TEA', 'PIE']);
+    expect(alert()).toBe(RESEND);
+    await press(3);
+    expect(ids(sent[2])).toEqual(ids(sent[1]));
+    expect(sent[1].client_order_id).toBe(sent[0].client_order_id);
+    expect(store.getState().activeOrders).toEqual([]);
+  });
+
+  it('an order changed meanwhile is not captured, because the outbox would add the first items again', async () => {
+    await sendAndComeBack(1);
+    await add('PIE'); answers = [503];
+    await press(2);
+    expect(await outbox().list()).toEqual([]);
+    expect(store.getState().activeOrders.map((row) => row.name)).toEqual(['TEA', 'PIE']);
+  });
+
+  it('the late answer to a discarded order leaves the next order and its key alone', async () => {
+    await sendAndComeBack();
+    await clear();
+    await add('PIE'); answers = ['dropped'];
+    await press(2);
+    await settle();
+    expect(store.getState().activeOrders.map((row) => row.name)).toEqual(['PIE']);
+    expect(alert()).toBe(RESEND);
+    await press(3);
+    expect(sent[1].client_order_id).not.toBe(sent[0].client_order_id);
+    expect(ids(sent[2])).toEqual(ids(sent[1]));
   });
 });
 
