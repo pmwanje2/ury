@@ -30,6 +30,12 @@ function keep(next: UnsentOrder | null): void {
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 export function forgetUnsentOrder(): void { keep(null); }
+/** An edit takes a line out and puts it back. That is still the same order, also when it is the only line. */
+export function editUnsentOrder(edit: () => void): void {
+  const before = unsent;
+  edit();
+  keep(before);
+}
 export const unsentNotice = (): UnsentNotice | null => unsent?.notice ?? null;
 export function useUnsentNotice(): UnsentNotice | null { return useSyncExternalStore(subscribe, unsentNotice); }
 

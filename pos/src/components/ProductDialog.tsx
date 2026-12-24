@@ -5,6 +5,7 @@ import { formatCurrency, db } from '@ury/core';
 import { OrderItem, usePOSStore } from '../store/pos-store';
 import type { BundleOverride, ModifierGroup, SelectedModifier } from '../lib/menu-api';
 import { t } from '../i18n';
+import { editUnsentOrder } from '../offline/unsent-order';
 import { prepChoice, pricedCondiment, validSelectionCount } from '../lib/condiment';
 import { buildComboChoice } from '../lib/combo-choice';
 
@@ -439,8 +440,10 @@ const ProductDialog: React.FC<ProductDialogProps> = ({
       onConfirm(rows.map(row => ({ parent: row, children: [] })));
       return;
     }
-    if (editMode && itemToReplace?.uniqueId) removeFromOrder(itemToReplace.uniqueId);
-    for (const row of rows) void addToOrder(row);
+    editUnsentOrder(() => {
+      if (editMode && itemToReplace?.uniqueId) removeFromOrder(itemToReplace.uniqueId);
+      for (const row of rows) void addToOrder(row);
+    });
     handleClose();
   };
 
