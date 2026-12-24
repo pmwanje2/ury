@@ -8,7 +8,7 @@
 // bill and a second kitchen ticket. A table order is safe: the server finds the table's open bill.
 import { createServer, type Server } from 'node:http';
 import { act } from 'react';
-import { within } from '@testing-library/react';
+import { fireEvent, within } from '@testing-library/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,7 +24,6 @@ vi.mock('../src/store/root-store', () => ({
   useRootStore: (select: (state: { user: typeof user }) => unknown) => select({ user }),
 }));
 vi.mock('../src/components/CustomerSelect', () => ({ CustomerSelect: () => null }));
-vi.mock('../src/components/ProductDialog', () => ({ default: () => null }));
 vi.mock('../src/components/OrderTypeSelect', () => ({ default: () => null }));
 vi.mock('../src/components/CommentDialog', () => ({ default: () => null }));
 
@@ -329,6 +328,21 @@ describe('what the till says after a lost answer', () => {
       expect(question()).toBeNull();
       expect(store.getState().activeOrders).toEqual([]);
     });
+});
+
+describe('changing the only item after a lost answer', () => {
+  it('a note on it keeps the order key', async () => {
+    await till(0); answers = ['dropped'];
+    await press(1);
+    await act(async () => within(host).getByTitle('Edit item').click());
+    await vi.waitFor(() => expect(dialog()).not.toBeNull());
+    await act(async () => fireEvent.change(within(dialog()!).getByRole('textbox'), { target: { value: 'no sugar' } }));
+    await answer('Update Order');
+    expect(store.getState().activeOrders.map((row) => [row.item, row.comment])).toEqual([['TEA', 'no sugar']]);
+    expect(alert()).toBe(RESEND);
+    await press(2);
+    expect(sent[1].client_order_id).toBe(sent[0].client_order_id);
+  });
 });
 
 describe('the bill was closed before the order came again', () => {
