@@ -59,6 +59,7 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_split_tax_parity
           PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_order.test_split_covers
           PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_order.test_cancel_order_reason
+          PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_order.test_repeated_round
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_floor_pin
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.tests.test_floor_pin_central_login
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.tests.test_pos_profile_floor_config
