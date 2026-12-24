@@ -9,12 +9,13 @@ import { outstandingFields, type POSInvoice } from './invoice-api';
 
 /** The open bill with exactly this number, in the shape Orders selects. Throws a message staff can read. */
 export async function findOpenCheck(name: string): Promise<POSInvoice> {
-  const { message } = await call.get<{ message: POSInvoice[] }>('frappe.client.get_list', {
+  const response = await call.get<{ message?: POSInvoice[] }>('frappe.client.get_list', {
     doctype: 'POS Invoice', filters: { name, docstatus: 0 }, fields: [...outstandingFields, 'branch'], limit_page_length: 1,
   });
-  const check = message.find((invoice) => invoice.name === name);
+  const rows = response?.message;
+  const check = Array.isArray(rows) ? rows.find((invoice) => invoice.name === name) : undefined;
   if (!check) throw new Error(t('floor.open_bill_missing', { name }));
-  if (check.branch && check.branch !== usePOSStore.getState().posProfile?.branch) throw new Error(t('checks.branch_notice'));
+  if (!check.branch || check.branch !== usePOSStore.getState().posProfile?.branch) throw new Error(t('checks.branch_notice'));
   return check;
 }
 
@@ -33,11 +34,13 @@ export function useShowReopenedCheck() {
     const from = { place: place.current, selected: selected() };
     try {
       const check = await findOpenCheck(name);
-      const movedOn = place.current !== from.place || (selected() && selected() !== from.selected);
+      const movedOn = place.current !== from.place || selected() !== from.selected;
       if (!movedOn) navigate('/orders', { state: { openCheck: check } });
     } catch (error) {
       console.error('Failed to show the reopened bill:', error);
-      showToast.error(t('floor.reopened_bill_not_shown', { name }));
+      if (from.place !== undefined && place.current === from.place) {
+        showToast.error(t('floor.reopened_bill_not_shown', { name }));
+      }
     }
   }, [navigate]);
 }

@@ -14,6 +14,7 @@ import {
 } from '../lib/pos-opening-api';
 import { isFloorPadActive } from '../lib/floor-session';
 import { getChecklist } from '../lib/checklist-api';
+import { isOpeningExpired, useShiftState } from '../lib/shift-state';
 import { usePOSStore } from '../store/pos-store';
 import { useRootStore } from '../store/root-store';
 import POSOpeningDialog from './POSOpeningDialog';
@@ -73,17 +74,25 @@ function getHttpStatus(error: unknown): number | undefined {
 }
 
 /** The closing screen a cashier chose to open, and may leave again to finish an open bill first. */
-function VoluntaryClosing({ onLeave, onClosingSubmitted }: { onLeave: () => void; onClosingSubmitted: () => void }) {
+function VoluntaryClosing({
+  canOpenBill,
+  onLeave,
+  onClosingSubmitted,
+}: {
+  canOpenBill: boolean;
+  onLeave: () => void;
+  onClosingSubmitted: () => void;
+}) {
   const navigate = useNavigate();
   return (
     <POSClosingDialog
       open
       onOpenChange={(open) => { if (!open) onLeave(); }}
       onClosingSubmitted={onClosingSubmitted}
-      onOpenCheck={(check) => {
+      onOpenCheck={canOpenBill ? (check) => {
         onLeave();
         navigate('/orders', { state: { openCheck: check } });
-      }}
+      } : undefined}
     />
   );
 }
@@ -114,6 +123,7 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
 
   const {
     posProfile,
+    latestShift,
     requiresOutletSelection,
     switchOutlet,
     showVoluntaryClosing,
@@ -121,6 +131,9 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     fetchPosProfile,
     fetchAvailableOutlets,
   } = usePOSStore();
+  const shift = latestShift && latestShift.profile === posProfile ? latestShift.data : posProfile;
+  const shiftState = useShiftState(shift);
+  const shiftOverdue = shiftState === 'expired' || shiftState === 'closed' || isOpeningExpired(shift, Date.now());
   const { user } = useRootStore();
   const location = useLocation();
   const [pickedOpening, setPickedOpening] = useState<string>();
@@ -601,8 +614,9 @@ const POSOpeningProvider = ({ children }: POSOpeningProviderProps) => {
     );
   }
 
+  const canOpenBill = !shiftOverdue && (!isGated || Boolean(existingEntry));
   const voluntaryClosing = showVoluntaryClosing && (
-    <VoluntaryClosing onLeave={() => setShowVoluntaryClosing(false)} onClosingSubmitted={handleClosingSuccess} />
+    <VoluntaryClosing canOpenBill={canOpenBill} onLeave={() => setShowVoluntaryClosing(false)} onClosingSubmitted={handleClosingSuccess} />
   );
 
   // Opening requirements (blocking state, checklist, or opening entry creation)

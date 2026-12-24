@@ -357,7 +357,10 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     const pay = !!handover?.floorPaymentCheck;
     if (!check || !owner) return;
     navigate(location.pathname, { replace: true, state: null });
-    if (!check.name || !isOrderEditable(check.status) || (check.branch && check.branch !== posStore.posProfile?.branch)) return;
+    const branchMismatch = pay
+      ? Boolean(check.branch && check.branch !== posStore.posProfile?.branch)
+      : !check.branch || check.branch !== posStore.posProfile?.branch;
+    if (!check.name || !isOrderEditable(check.status) || branchMismatch) return;
     const branch = check.branch || posStore.posProfile?.branch;
     const payable = { ...check, branch };
     void selectOrder(payable).then((loaded) => { if (loaded && pay) setShowPaymentDialog(true); });

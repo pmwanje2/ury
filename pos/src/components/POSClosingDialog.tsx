@@ -31,6 +31,7 @@ import ManagerApproval, { type ManagerApprovalResult } from './ManagerApproval';
 import { getChecklist } from '../lib/checklist-api';
 import { type POSInvoice } from '../lib/invoice-api';
 import { findOpenCheck } from '../lib/open-check';
+import { isOpeningExpired, useShiftState } from '../lib/shift-state';
 import { extractErrorMessage } from '../lib/table-api';
 import { getShiftCashMovementTotals } from '../lib/till-cash-api';
 import { currencyPrecisionFor } from '../lib/discount-api';
@@ -348,6 +349,10 @@ interface CloseTokens {
 const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitted, onOpenCheck, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
   const store = usePOSStore();
   const posProfile = targetContext?.profile ?? store.posProfile;
+  const shift = !targetContext && store.latestShift && store.latestShift.profile === store.posProfile
+    ? store.latestShift.data
+    : (!targetContext ? store.posProfile : null);
+  const shiftState = useShiftState(shift);
   const currency = store.currency;
   const paymentModes = useMemo(() => targetContext?.modes.map(m => m.mode_of_payment) ?? store.paymentModes ?? NO_PAYMENT_MODES, [targetContext, store.paymentModes]);
   const paymentModeDetails = useMemo(() => targetContext
@@ -379,11 +384,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const existingClosing = recovery?.name === openingEntry?.name ? recovery?.closing : null;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [openingBill, setOpeningBill] = useState(false);
-  const onScreen = useRef(false);
-  useEffect(() => {
-    onScreen.current = true;
-    return () => { onScreen.current = false; };
-  }, []);
+  const openingBillRef = useRef(false);
   const [showValidation, setShowValidation] = useState(false);
   const [revealRequest, setRevealRequest] = useState<{ id: string; seq: number } | null>(null);
   useEffect(() => {
@@ -440,6 +441,8 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     async (selectedEntry: OpenTillRow, request = {name: selectedEntry.name, session: activeRequest.current.session}) => {
       if (!posProfile || !user) return;
       activeRequest.current = request;
+      openingBillRef.current = false;
+      setOpeningBill(false);
       setRecovery(null);
       setOpeningEntry(selectedEntry);
       setBlindVarianceMessage(null);
@@ -631,10 +634,14 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   useEffect(() => {
     if (!open) {
       setRecovery(null);
+      openingBillRef.current = false;
+      setOpeningBill(false);
       return;
     }
     setSubmitError(null);
     setIsSubmitting(false);
+    openingBillRef.current = false;
+    setOpeningBill(false);
     void loadClosingDetails();
     return () => {
       activeRequest.current = {name: '', session: activeRequest.current.session + 1};
@@ -808,18 +815,34 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   );
 
   const carrying = !!closePreview?.open_checks_count && closePreview.open_checks_amount !== undefined;
+  const ownShiftOpen = !isClosingOther || availableOpenTills.some(
+    (entry) => entry.name !== openingEntry?.name && (entry.is_own ?? entry.user === user?.name),
+  );
+  const shiftOverdue =
+    closePreview?.business_date_state === 'expired' ||
+    closePreview?.business_date_state === 'closed' ||
+    shiftState === 'expired' ||
+    shiftState === 'closed' ||
+    isOpeningExpired(shift, Date.now());
+  const canOpenBill = Boolean(onOpenCheck) && ownShiftOpen && !shiftOverdue;
   const openChecksSummary = maskAmounts || closePreview?.open_checks_amount == null
     ? t('timeclock.open_checks_count', {count: closePreview?.open_checks_count ?? 0})
     : t('floor.carry_summary', {count: closePreview.open_checks_count, amount: formatCurrency(closePreview.open_checks_amount, tillCurrency)});
   const openBill = async (name: string) => {
+    if (openingBillRef.current || isSubmitting) return;
+    const request = activeRequest.current;
+    openingBillRef.current = true;
     setOpeningBill(true);
     try {
       const check = await findOpenCheck(name);
-      if (onScreen.current) onOpenCheck?.(check);
+      if (request === activeRequest.current) onOpenCheck?.(check);
     } catch (error) {
-      if (onScreen.current) showToast.error(extractErrorMessage(error, t('checks.load_notice')));
+      if (request === activeRequest.current) showToast.error(extractErrorMessage(error, t('checks.load_notice')));
     } finally {
-      setOpeningBill(false);
+      if (request === activeRequest.current) {
+        openingBillRef.current = false;
+        setOpeningBill(false);
+      }
     }
   };
   const useControlledClose =
@@ -870,6 +893,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
   const hasActivity = hasRows || invoiceCount > 0;
   const closeUnavailable =
     isSubmitting ||
+    openingBill ||
     isLoading ||
     !!loadError ||
     !openingEntry ||
@@ -1438,6 +1462,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
     };
   }, [
     pendingCloseApproval, closePreview, existingClosing,
+    openChecksSummary,
     openingEntry,
     posProfile,
     cashVarianceInfo.maxAbsDiff,
@@ -1527,7 +1552,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                     <Select
                       id="pos-closing-till-select"
                       value={openingEntry.name}
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || openingBill}
                       onChange={(e) => {
                         const found = availableOpenTills.find((entry) => entry.name === e.target.value);
                         if (!found) return;
@@ -1908,7 +1933,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                   {check.restaurant_table && <span className="font-medium">{check.restaurant_table}</span>}
                   {!maskAmounts && check.grand_total != null && <span>{formatCurrency(check.grand_total, tillCurrency)}</span>}
                   <span>{check.name}</span>
-                  {onOpenCheck && (
+                  {canOpenBill && (
                     <Button
                       type="button"
                       variant="outline"
@@ -1921,7 +1946,7 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                     </Button>
                   )}
                 </li>)}</ul>}
-                {onOpenCheck && <p className="mt-1">{t('floor.open_check_hint')}</p>}
+                {canOpenBill && <p className="mt-1">{t('floor.open_check_hint')}</p>}
               </section>}
               {closePreview && closePreview.no_sale_count > 0 && (
                 <p className="mt-2 text-xs text-gray-600">
