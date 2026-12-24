@@ -33,7 +33,7 @@ type Answer = 'dropped' | 'late' | number | { status?: number; body: object };
 const PREVIEW = { subtotal: 1, net_total: 1, discount_amount: 0, grand_total: 1, rounded_total: 1, tax_rows: [], item_taxes: [], efris_warnings: [] };
 let answers: Answer[] = [];
 let sent: Sent[] = [];
-let late: Array<(lost?: 'dropped') => void> = []; // answers the test gives later
+let late: Array<(lost?: 'dropped' | 503) => void> = []; // answers the test gives later
 let server: Server;
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -47,7 +47,8 @@ beforeAll(async () => {
       sent.push(JSON.parse(body)); // the server has the order from here on
       const answer = answers.shift() ?? { body: { message: { name: 'BILL-1', docstatus: 0 } } };
       if (answer === 'dropped') req.socket.destroy();
-      else if (answer === 'late') late.push((lost) => (lost ? req.socket.destroy() : reply(200, { message: { name: 'BILL-LATE', docstatus: 0 } })));
+      else if (answer === 'late') late.push((lost) => (lost === 'dropped' ? req.socket.destroy()
+        : lost ? reply(lost, { exception: 'lost' }) : reply(200, { message: { name: 'BILL-LATE', docstatus: 0 } })));
       else if (typeof answer === 'number') reply(answer, { exception: 'lost' });
       else reply(answer.status ?? 200, answer.body);
     });
@@ -386,7 +387,7 @@ describe('the register is opened again while Send still waits for its answer', (
     await vi.waitFor(() => expect(late).toHaveLength(1));
     await close(); await open();
   }
-  const settle = (lost?: 'dropped') => act(async () => { late.shift()!(lost); await new Promise((next) => setTimeout(next, 150)); });
+  const settle = (lost?: 'dropped' | 503) => act(async () => { late.shift()!(lost); await new Promise((next) => setTimeout(next, 150)); });
 
   it.each([['bin', bin], ['minus', minus]])('the %s on the only item asks, and Cancel keeps the order key', async (_name, tap) => {
     await sendAndComeBack();
@@ -425,6 +426,22 @@ describe('the register is opened again while Send still waits for its answer', (
     await press(2);
     expect(await outbox().list()).toEqual([]);
     expect(store.getState().activeOrders.map((row) => row.name)).toEqual(['TEA', 'PIE']);
+  });
+
+  it('the first version is not captured once the changed order was sent, because its items would be added twice', async () => {
+    await sendAndComeBack(1);
+    await add('PIE');
+    await press(2);
+    expect(store.getState().activeOrders).toEqual([]);
+    await settle(503);
+    expect(await outbox().list()).toEqual([]);
+  });
+
+  it('a discarded order is not captured, because it would become a bill later', async () => {
+    await sendAndComeBack(1);
+    await clear();
+    await settle(503);
+    expect(await outbox().list()).toEqual([]);
   });
 
   it('the late answer to a discarded order leaves the next order and its key alone', async () => {
