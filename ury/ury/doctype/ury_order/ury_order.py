@@ -4978,8 +4978,9 @@ def sync_order(
             )
             return {"status": "Failure"}
     elif not (last_invoice and last_modified_time):
-        # An order key without a table names the sender's own order, so nothing is occupied.
-        own_order = client_invoice and not table
+        # A full order sent again with its own key and without a table is the sender's own order,
+        # so nothing is occupied. An appended round still needs the state it was based on.
+        own_order = client_invoice and not table and not append
         if invoice.name and invoice.invoice_printed == 0 and not billing_user and not collision_merge and not own_order:
             frappe.msgprint(
                 title="Table occupied ",
