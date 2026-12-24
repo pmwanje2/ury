@@ -4285,7 +4285,7 @@ def _is_applied_round(invoice, round_id, digest=None):
     round_id = str(round_id)
     from ury.ury.api.kitchen_ticket_history import round_ledger
 
-    rounds, _ = round_ledger(invoice)
+    rounds, _bindings = round_ledger(invoice)
     if round_id in rounds:
         if digest and rounds[round_id] and rounds[round_id] != digest:
             _offline_refusal("URY_ROUND_PAYLOAD_MISMATCH", _("This round was already saved with different items."))
