@@ -1255,6 +1255,8 @@
     "capture": "Captura sin conexión",
     "orders_unavailable": "Los pedidos no están disponibles mientras no haya conexión.",
     "retry_review": "Reintentar pedido revisado",
+    "bill_cancelled": "La cuenta {{bill}} de este pedido se canceló. No se creó una cuenta nueva. Si el cliente aún lo quiere, introdúzcalo de nuevo.",
+    "cancelled_seen": "Visto, quitar de la lista",
     "reconcile_invoice": "Conciliar con una factura enviada",
     "invoice_prompt": "Comprueba los artículos y el pago del pedido {{order}} ({{customer}}, {{amount}} {{tender}}). Introduce el número de su factura de TPV enviada para retirar el pedido de la cola.",
     "invoice_mismatch": "La factura enviada debe estar vinculada a este pedido y sus datos deben coincidir. El pedido sigue en la cola.",
@@ -1799,5 +1801,14 @@
     "unpair_all_done": "Se han desvinculado todas las tabletas. El acceso con PIN para camareros sigue activado.",
     "unpair_all_done_off": "Se han desvinculado todas las tabletas. El acceso con PIN para camareros sigue desactivado.",
     "unpair_all_failed": "No se pudieron desvincular todas las tabletas. Inténtalo de nuevo."
+  },
+  "unsent_order": {
+    "resend": "Es posible que este pedido ya esté guardado. Pulse «{{send}}» de nuevo. No recargue la página ni vuelva a introducirlo.",
+    "change_saved": "Es posible que este pedido ya esté guardado. Ábralo en «{{orders}}» y cámbielo allí. No lo descarte para volver a introducirlo.",
+    "not_kept_offline": "No hay conexión, y este pedido modificado no se guardó sin conexión: es posible que los primeros artículos ya estén guardados y se introducirían dos veces. Deje el pedido aquí, no lo descarte. Cuando vuelva la conexión, pulse «{{send}}» de nuevo.",
+    "confirm_discard": "Es posible que el pedido del carrito ya esté guardado. Compruébelo primero en «{{orders}}». ¿Descartarlo de todos modos?",
+    "paid": "Este pedido ya está guardado como cuenta {{bill}} y esa cuenta ya se pagó. No se creó una segunda cuenta. Pulse «{{discard}}» antes de empezar el siguiente pedido.",
+    "cancelled": "Este pedido se guardó como cuenta {{bill}}, pero esa cuenta se canceló. No se creó una cuenta nueva y la cocina no lo preparará. Si el cliente aún lo quiere, pulse «{{discard}}» e introdúzcalo de nuevo.",
+    "closed": "Este pedido ya se había guardado y su cuenta se pagó o se canceló después. No se añadió nada ni se creó una cuenta nueva. Pulse «{{discard}}» e introduzca solo lo que falte."
   }
 }

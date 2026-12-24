@@ -4214,6 +4214,7 @@ OFFLINE_REFUSAL_IDS = (
     "URY_OFFLINE_CAPTURE_DISABLED",
     "URY_ROUND_PAYLOAD_MISMATCH",
     "URY_CLIENT_ORDER_ID_IN_USE",
+    "URY_ORDER_CHANGED",
 )
 
 
@@ -4236,12 +4237,12 @@ def _client_order_invoice(client_order_id, invoice_name=None, table=None):
     """The order already saved under this client id, after the normal read checks."""
     if not client_order_id:
         return None
-    name = frappe.db.get_value(
-        "POS Invoice", {"ury_client_order_id": client_order_id}, "name", for_update=True
-    )
+    # Without a bill there is nothing to lock: a locking read would make other new orders wait.
+    # Two first sends at the same moment are settled by the unique key.
+    name = frappe.db.get_value("POS Invoice", {"ury_client_order_id": client_order_id}, "name")
     if not name:
         return None
-    invoice = frappe.get_doc("POS Invoice", name)
+    invoice = frappe.get_doc("POS Invoice", name, for_update=True)
     if not frappe.has_permission("POS Invoice", "read", doc=invoice):
         frappe.throw(_("Not permitted to view this order"), frappe.PermissionError)
     user_branch = getBranch()
@@ -4269,12 +4270,16 @@ def _round_digest(items):
     return hashlib.sha256(json.dumps(lines).encode()).hexdigest()
 
 
-def _record_round(invoice, round_id, digest=None):
+def _record_round(invoice, round_id, digest=None, saved_at=None):
+    """Keep the digest of the round and, once it is saved, the change time the bill got with it."""
     from ury.ury.api.kitchen_ticket_history import round_ledger, write_round_ledger
 
     invoice.ury_last_round_id = round_id
     rounds, bindings = round_ledger(invoice)
-    rounds.setdefault(str(round_id), digest)
+    if saved_at:
+        rounds[str(round_id)] = f"{digest or ''} {saved_at}"
+    else:
+        rounds.setdefault(str(round_id), digest)
     write_round_ledger(invoice, rounds, bindings)
 
 
@@ -4285,13 +4290,23 @@ def _is_applied_round(invoice, round_id, digest=None):
     round_id = str(round_id)
     from ury.ury.api.kitchen_ticket_history import round_ledger
 
-    rounds, _ = round_ledger(invoice)
+    rounds, _bindings = round_ledger(invoice)
     if round_id in rounds:
-        if digest and rounds[round_id] and rounds[round_id] != digest:
+        saved = (rounds[round_id] or "").partition(" ")[0]
+        if digest and saved and saved != digest:
             _offline_refusal("URY_ROUND_PAYLOAD_MISMATCH", _("This round was already saved with different items."))
         return True
     # Orders saved before the applied-round ledger only know their latest round.
     return str(invoice.get("ury_last_round_id") or "") == round_id
+
+
+def _changed_since_last_round(invoice):
+    """Someone changed the bill after its last round: the same check on the change time as for any other edit."""
+    from ury.ury.api.kitchen_ticket_history import round_ledger
+
+    rounds, _bindings = round_ledger(invoice)
+    saved_at = (rounds.get(str(invoice.get("ury_last_round_id") or "")) or "").partition(" ")[2]
+    return not saved_at or get_datetime(saved_at) != get_datetime(invoice.modified)
 
 
 def _refuse_client_order_rebind(invoice, client_order_id):
@@ -4978,7 +4993,13 @@ def sync_order(
             )
             return {"status": "Failure"}
     elif not (last_invoice and last_modified_time):
-        if invoice.name and invoice.invoice_printed == 0 and not billing_user and not collision_merge:
+        # A full order sent again with its own key and without a table is the sender's own order,
+        # so nothing is occupied. An appended round still needs the state it was based on.
+        own_order = client_invoice and not table and not append
+        # The sender has not seen the saved bill, so its cart must not undo what somebody else changed there.
+        if own_order and _changed_since_last_round(invoice):
+            _offline_refusal("URY_ORDER_CHANGED", _("This order was changed after it was saved. Open it in Orders."))
+        if invoice.name and invoice.invoice_printed == 0 and not billing_user and not collision_merge and not own_order:
             frappe.msgprint(
                 title="Table occupied ",
                 indicator="red",
@@ -5811,6 +5832,12 @@ def sync_order(
         frappe.flags.ury_authorized_void = prev_void_flag
         if hasattr(invoice, "flags"):
             invoice.flags.ury_privileged_action_verified = prev_priv_verified
+
+    if client_order_id and effective_round_id is not None:
+        _record_round(invoice, effective_round_id, round_digest, saved_at=invoice.modified)
+        frappe.db.set_value(
+            "POS Invoice", invoice.name, "ury_applied_rounds", invoice.ury_applied_rounds, update_modified=False
+        )
 
     if collision_plan:
         try:

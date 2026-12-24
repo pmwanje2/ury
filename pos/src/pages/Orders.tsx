@@ -64,6 +64,7 @@ import {
   type PrintWarningInput,
 } from '../lib/invoice-print-warning';
 import { orderTypeLabel } from '../data/order-types';
+import { askBeforeDiscard } from '../offline/unsent-order';
 import { useSessionOwner } from '../lib/use-session-owner';
 import BillRequestStrip, { type BillRequest } from '../components/BillRequestStrip';
 import { formatGuestSubtitle, formatStaffDisplayName } from '../lib/order-display';
@@ -610,6 +611,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
       if (!res.ok) throw Object.assign(new Error(t('errors.failed_fetch_order')), { httpStatus: res.status });
       const data = await res.json();
       const order = data.message;
+      const ask = askBeforeDiscard(order?.ury_client_order_id);
+      if (ask && !(await ask)) return;
       if (order?.name !== selectedOrder.name || owner !== getSessionUser()) throw new Error(t('errors.failed_edit_order'));
       // Fill POS store
       posStore.resetOrderState();

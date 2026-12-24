@@ -7,6 +7,7 @@ import TableSelectionDialog from './TableSelectionDialog';
 import { DEFAULT_ORDER_TYPE, DINE_IN, ORDER_TYPES, orderTypeLabel, type OrderType} from '../data/order-types';
 import { HandPlatter } from 'lucide-react';
 import { isUserRestrictedFromTableOrders } from '@ury/core';
+import { askBeforeDiscard } from '../offline/unsent-order';
 import { formatMergedTableLabel } from '../lib/table-utils';
 import { t } from '../i18n';
 
@@ -30,7 +31,7 @@ const OrderTypeSelect = ({ disabled }: OrderTypeSelectProps) => {
     }
   };
 
-  const handleOrderTypeSelect = (type: OrderType) => {
+  const handleOrderTypeSelect = async (type: OrderType) => {
     // Prevent selecting "Dine In" if user is restricted
     if (type === DINE_IN && isRestrictedFromTableOrders) {
       return;
@@ -42,7 +43,9 @@ const OrderTypeSelect = ({ disabled }: OrderTypeSelectProps) => {
     }
     // Changing a new check's type clears its cart.
     if (activeOrders.length > 0 && !isUpdatingOrder) {
-      setPendingType(type);
+      const ask = askBeforeDiscard();
+      if (!ask) setPendingType(type);
+      else if (await ask) applyOrderType(type);
       return;
     }
     applyOrderType(type);

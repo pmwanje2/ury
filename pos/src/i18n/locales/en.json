@@ -1467,6 +1467,8 @@
     "capture": "Offline capture",
     "orders_unavailable": "Orders are unavailable while the link is down.",
     "retry_review": "Retry reviewed order",
+    "bill_cancelled": "Bill {{bill}} for this order was cancelled. No new bill was made. If the guest still wants it, enter it again.",
+    "cancelled_seen": "Seen, remove from the list",
     "reconcile_invoice": "Reconcile with submitted invoice",
     "invoice_prompt": "Verify the items and payment for order {{order}} ({{customer}}, {{amount}} {{tender}}). Enter its submitted POS invoice number to remove this order from the outbox.",
     "invoice_mismatch": "The submitted invoice must be linked to this order and match its details. The order remains in the outbox.",
@@ -2024,5 +2026,14 @@
     "unpair_all_done": "All paired tablets have been unpaired. Waiter PIN sign-in stays on.",
     "unpair_all_done_off": "All paired tablets have been unpaired. Waiter PIN sign-in stays off.",
     "unpair_all_failed": "Could not unpair all tablets. Try again."
+  },
+  "unsent_order": {
+    "resend": "This order may already be saved. Press {{send}} again. Don't reload the page and don't enter it again.",
+    "change_saved": "This order may already be saved. Open it in {{orders}} and change it there. Don't discard it and enter it again.",
+    "not_kept_offline": "There is no connection, and this changed order was not kept offline: its first items may already be saved, and keeping it would enter them twice. Leave the order here, don't discard it. When the connection is back, press {{send}} again.",
+    "confirm_discard": "The order in the cart may already be saved. Check {{orders}} first. Discard it anyway?",
+    "paid": "This order is already saved as bill {{bill}}, and that bill has been paid. No second bill was made. Press “{{discard}}” before you start the next order.",
+    "cancelled": "This order was saved as bill {{bill}}, but that bill has been cancelled. No new bill was made and the kitchen will not make it. If the guest still wants it, press “{{discard}}” and enter it again.",
+    "closed": "This order was already saved, and its bill has since been paid or cancelled. Nothing was added and no new bill was made. Press “{{discard}}”, then enter only what is still missing."
   }
 }

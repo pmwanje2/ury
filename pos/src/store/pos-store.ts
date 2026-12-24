@@ -1,4 +1,5 @@
 import { onProfilePairing, syncProfilePairing } from './profile-pairing';
+import { forgetUnsentOrder } from '../offline/unsent-order';
 import { checkCovers } from '../lib/check-covers';
 import { normalizeCovers } from '@ury/core/covers';
 import { create } from 'zustand';
@@ -1891,6 +1892,11 @@ export const usePOSStore = create<POSStore>((set, get) => ({
     return state.orderLoading;
   }
 }));
+
+// Emptied, sent or replaced by a saved bill: the next order is another order.
+usePOSStore.subscribe(({ activeOrders, isUpdatingOrder, orderId }) => {
+  if (!activeOrders.length || (isUpdatingOrder && orderId)) forgetUnsentOrder();
+});
 
 onProfilePairing(update => {
   const { posProfile, lastConfirmedOutlet, latestShift } = usePOSStore.getState();

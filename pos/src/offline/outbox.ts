@@ -115,6 +115,8 @@ export interface OfflineEntry {
   state: 'pending' | 'review'; reason?: string; next_round: number;
   phase: 'order' | 'print' | 'settle'; server_invoice?: string;
   needs_approval?: boolean; offline_approval?: string; offline_reason?: string;
+  /** Its bill was cancelled before the replay, so sending it again cannot help. */
+  cancelled_bill?: string;
 }
 export type OfflinePrint = (entry: OfflineEntry, kind: 'kot' | 'bill') => boolean | Promise<boolean>;
 export type OfflineSettledHook = (settled: { invoice: string; entry: OfflineEntry }) => void | Promise<void>;
@@ -394,8 +396,9 @@ export class OfflineOutbox {
     if (await this.tryPrint(entry, 'kot')) { round.offline_printed = 1; await save(entry); }
     return entry;
   }
-  private round(order: OfflineOrder, expected: number, roundId = uuid()): OfflineRound {
-    return { error_corrects: order.error_corrects, seat_names: order.seat_names, items: roundItems(structuredClone(order.items), roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
+  private round(order: OfflineOrder, expected: number, roundId = uuid(), cartKeys = false): OfflineRound {
+    const items = structuredClone(order.items);
+    return { error_corrects: order.error_corrects, seat_names: order.seat_names, items: cartKeys ? items : roundItems(items, roundId), round_id: roundId, captured_at: new Date().toISOString(), expected_total: expected, offline_printed: 0 };
   }
   // One open check per table, same as the server. A caller-supplied client id
   // keeps the total it was given (already cumulative). Auto-bind adds the new
@@ -458,7 +461,8 @@ export class OfflineOutbox {
       }
       if (previous?.settlement) throw new Error('This order already has a settlement.');
       await this.rememberPersistence();
-      const round = this.round(order, total, !previous ? reserved?.roundId : undefined);
+      // An order without a table was sent live with the cart's own line keys, so its first round keeps them.
+      const round = this.round(order, total, !previous ? reserved?.roundId : undefined, !previous && !!reserved && !order.table);
       const entry: OfflineEntry = previous || { owner: this.options.user.name, profile: this.options.profile.name,
         client_order_id: reserved?.clientOrderId || uuid(), outage_id: outage, order: structuredClone(order), rounds: [], state: 'pending', next_round: 0, phase: 'order' };
       return this.storeRound(entry, round);
@@ -609,7 +613,13 @@ export class OfflineOutbox {
                 client_order_id: entry.client_order_id, round_id: round.round_id, captured_at: round.captured_at,
                 expected_total: round.expected_total, offline_printed: 1, append: 1 });
               if (!reply || typeof reply !== 'object' || !('name' in reply) || typeof reply.name !== 'string') throw new NotReady('Order acknowledgement is incomplete');
-              entry.server_invoice = reply.name; entry.next_round++; await save(entry);
+              entry.server_invoice = reply.name;
+              // With a payment it goes on: make_invoice refuses it, and the order stays here with its payment.
+              if ('docstatus' in reply && reply.docstatus === 2 && !entry.settlement) {
+                entry.cancelled_bill = reply.name;
+                throw new Refused(t('offline.bill_cancelled', { bill: reply.name }));
+              }
+              entry.next_round++; await save(entry);
             }
             if (!entry.settlement) { this.rememberOpen(entry); await remove(entry); continue; }
             if (!canRecoverOfflineTender(this.options.profile, this.options.user)) break;
@@ -715,6 +725,16 @@ export class OfflineOutbox {
       await save(row);
     });
     await this.replay();
+  }
+
+  /** The cashier has seen that the bill was cancelled. */
+  async dismissCancelled(clientId: string): Promise<void> {
+    await exclusive(async () => {
+      const entry = (await this.list()).find((row) => row.client_order_id === clientId);
+      if (!entry?.cancelled_bill || entry.state !== 'review' || entry.settlement) throw new Error(t('offline.retry_unavailable'));
+      forgetOpenTableCheck(entry.owner, entry.order.table);
+      await remove(entry);
+    });
   }
 
   async approveAndReplay(clientId: string, token: string, reason: string): Promise<void> {

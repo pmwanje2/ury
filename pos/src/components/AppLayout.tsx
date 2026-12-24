@@ -4,6 +4,7 @@ import OfflineBanner from './OfflineBanner';
 import Header from './Header';
 import Footer from './Footer';
 import ServiceRequestAlert from './ServiceRequestAlert';
+import DiscardUnsentQuestion from './DiscardUnsentQuestion';
 
 const AppLayout = () => {
   return (
@@ -16,6 +17,7 @@ const AppLayout = () => {
           <Outlet />
         </div>
         <Footer />
+        <DiscardUnsentQuestion />
       </div>
     </ApprovalPinProvider>
   );
