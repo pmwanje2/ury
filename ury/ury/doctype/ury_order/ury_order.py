@@ -4214,6 +4214,7 @@ OFFLINE_REFUSAL_IDS = (
     "URY_OFFLINE_CAPTURE_DISABLED",
     "URY_ROUND_PAYLOAD_MISMATCH",
     "URY_CLIENT_ORDER_ID_IN_USE",
+    "URY_ORDER_CHANGED",
 )
 
 
@@ -4292,6 +4293,18 @@ def _is_applied_round(invoice, round_id, digest=None):
         return True
     # Orders saved before the applied-round ledger only know their latest round.
     return str(invoice.get("ury_last_round_id") or "") == round_id
+
+
+def _changed_since_last_round(invoice):
+    """Someone changed the saved lines after the last round, e.g. voided an item or set a price."""
+    from ury.ury.api.kitchen_ticket_history import round_ledger
+
+    rounds, _bindings = round_ledger(invoice)
+    saved = rounds.get(str(invoice.get("ury_last_round_id") or ""))
+    priced = ("custom_price_overridden", "custom_is_open_item", "custom_is_complimentary")
+    return bool(saved) and (
+        saved != _round_digest(invoice.items) or any(cint(row.get(field)) for row in invoice.items for field in priced)
+    )
 
 
 def _refuse_client_order_rebind(invoice, client_order_id):
@@ -4981,6 +4994,9 @@ def sync_order(
         # A full order sent again with its own key and without a table is the sender's own order,
         # so nothing is occupied. An appended round still needs the state it was based on.
         own_order = client_invoice and not table and not append
+        # The sender has not seen the saved bill, so its cart must not undo what somebody else changed there.
+        if own_order and _changed_since_last_round(invoice):
+            _offline_refusal("URY_ORDER_CHANGED", _("This order was changed after it was saved. Open it in Orders."))
         if invoice.name and invoice.invoice_printed == 0 and not billing_user and not collision_merge and not own_order:
             frappe.msgprint(
                 title="Table occupied ",
