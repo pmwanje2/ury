@@ -203,6 +203,38 @@ class CombinedCheckVat(unittest.TestCase):
                 with self.subTest(included=included, returned=quantities):
                     self.assert_vat_given_back_once(self.combined_check(included), quantities)
 
+    def test_closed_shift_combined_check_returns_vat_once(self):
+        """A combined check from a closed shift (Consolidated or in a submitted POS Closing Entry)
+        can still be returned and gives back the VAT it charged, once."""
+        frappe = sys.modules["frappe"]
+        frappe.db.table_exists = lambda dt: dt == "POS Invoice Reference"
+        frappe.db.sql = lambda query, params=None: (
+            [("PCE-PREV-1",)]
+            if "tabpos closing entry" in " ".join(str(query).lower().split())
+            and "status = 'queued'" not in " ".join(str(query).lower().split())
+            else []
+        )
+
+        for included in (True, False):
+            for build in (self.combined_check, self.recombined_check):
+                with self.subTest(case="consolidated", included=included, check=build.__name__):
+                    check = build(included)
+                    check.status = "Consolidated"
+                    check.consolidated_invoice = "SINV-PREV-1"
+                    check.posting_date = "2026-11-23"
+                    self.returns._assert_not_consolidated_or_day_closed(check)
+                    self.assert_vat_given_back_once(check, {row.item_code: row.qty for row in check.items})
+                    self.assert_vat_given_back_once(check, {"wine": 1, "tea": 1})
+
+                with self.subTest(case="submitted_closing_entry", included=included, check=build.__name__):
+                    check = build(included)
+                    check.status = "Paid"
+                    check.consolidated_invoice = None
+                    check.posting_date = "2026-11-23"
+                    self.returns._assert_not_consolidated_or_day_closed(check)
+                    self.assert_vat_given_back_once(check, {row.item_code: row.qty for row in check.items})
+                    self.assert_vat_given_back_once(check, {"wine": 1})
+
     def test_reopened_check_keeps_its_total(self):
         for included in (True, False):
             with self.subTest(included=included):

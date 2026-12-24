@@ -10,6 +10,7 @@ import { call } from '@ury/core';
 import { showToast } from '@ury/ui';
 import { initI18n } from '../i18n';
 import SettledBills from '../pages/SettledBills';
+import { usePOSStore } from '../store/pos-store';
 import VoidItemDialog from './VoidItemDialog';
 import ReturnCheckDialog from './ReturnCheckDialog';
 import ReopenAdjustCheckDialog from './ReopenAdjustCheckDialog';
@@ -543,6 +544,93 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
 
     expect(screen.getByRole('button', { name: /return \/ refund/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /reopen \/ adjust/i })).toBeTruthy();
+  });
+
+  it('keeps Return / Refund open for consolidated bills on SettledBills while keeping Reopen / Adjust locked', async () => {
+    const prevProfile = usePOSStore.getState().posProfile;
+    usePOSStore.setState({
+      posProfile: { ...(prevProfile || {}), name: 'Till A', active_opening_entry: 'POS-OPE-TODAY' } as NonNullable<typeof prevProfile>,
+    });
+    vi.spyOn(call, 'get').mockResolvedValue(settledPage([
+      {
+        name: 'INV-CONS-1',
+        status: 'Consolidated',
+        posting_date: '2026-11-23',
+        posting_time: '19:00:00',
+        currency: 'UGX',
+        pos_profile: 'Till A',
+        restaurant_table: 'T2',
+        consolidated_invoice: 'SINV-2026-001',
+        is_return: 0,
+        grand_total: 30000,
+        rounded_total: 30000,
+        outstanding_amount: 0,
+        total_taxes_and_charges: 0,
+        items: [{ name: 'ROW-1', item_code: 'BURGER', item_name: 'Burger', qty: 3, rate: 10000, amount: 30000 }],
+        taxes: [],
+        payments: [{ mode_of_payment: 'Cash', amount: 30000 }],
+      },
+    ]));
+
+    try {
+      render(<MemoryRouter><SettledBills /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.click(await screen.findByRole('button', { name: /INV-CONS-1/ }));
+
+      const returnBtn = screen.getByRole('button', { name: /return \/ refund/i }) as HTMLButtonElement;
+      const reopenBtn = screen.getByRole('button', { name: /reopen \/ adjust/i }) as HTMLButtonElement;
+      expect(returnBtn.disabled).toBe(false);
+      expect(reopenBtn.disabled).toBe(true);
+    } finally {
+      usePOSStore.setState({ posProfile: prevProfile });
+    }
+  });
+
+  it('shows a plain open-shift message on SettledBills and ReturnCheckDialog when no shift is open', async () => {
+    const prevProfile = usePOSStore.getState().posProfile;
+    usePOSStore.setState({
+      posProfile: { ...(prevProfile || {}), name: 'Till A', active_opening_entry: null } as NonNullable<typeof prevProfile>,
+    });
+    vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
+      if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
+        throw new Error("Open a shift first. The refund is paid out of today's till. [POS-RETURN-NO-OPEN-SHIFT]");
+      }
+      return settledPage([
+        {
+          name: 'INV-CONS-NO-SHIFT',
+          status: 'Consolidated',
+          posting_date: '2026-11-23',
+          posting_time: '19:00:00',
+          currency: 'UGX',
+          pos_profile: 'Till A',
+          restaurant_table: 'T2',
+          consolidated_invoice: 'SINV-2026-002',
+          is_return: 0,
+          grand_total: 20000,
+          rounded_total: 20000,
+          outstanding_amount: 0,
+          total_taxes_and_charges: 0,
+          items: [{ name: 'ROW-1', item_code: 'BURGER', item_name: 'Burger', qty: 2, rate: 10000, amount: 20000 }],
+          taxes: [],
+          payments: [{ mode_of_payment: 'Cash', amount: 20000 }],
+        },
+      ]);
+    });
+
+    try {
+      render(<MemoryRouter><SettledBills /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.click(await screen.findByRole('button', { name: /INV-CONS-NO-SHIFT/ }));
+
+      expect(screen.getByText("Open a shift first. The refund is paid out of today's till.")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: /return \/ refund/i }));
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain("Open a shift first. The refund is paid out of today's till.");
+      expect(alert.textContent).not.toContain('POS-RETURN-NO-OPEN-SHIFT');
+    } finally {
+      usePOSStore.setState({ posProfile: prevProfile });
+    }
   });
 
   it('ships complete en/fr/es/ar void_return translations with zero vendor names (URY/HUF/Kamra)', () => {
