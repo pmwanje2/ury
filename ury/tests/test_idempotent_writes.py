@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils import flt
 
 from ury.tests.offline_pos_utils import make_offline_pos, send_order, settle_order
 
@@ -256,6 +257,82 @@ class TestIdempotentWrites(IntegrationTestCase):
         paid = frappe.get_doc("POS Invoice", original.name)
         self.assertEqual((paid.docstatus, paid.grand_total, paid.outstanding_amount), (1, 100, 0))
         self.assertEqual(frappe.db.get_value("POS Invoice", child, "docstatus"), 0)
+
+
+class TestResentTakeAway(IntegrationTestCase):
+    """The till repeats an unanswered Take Away under its order key, also without offline capture."""
+
+    def setUp(self):
+        super().setUp()
+        self.pos = make_offline_pos()
+        frappe.db.set_value("POS Profile", self.pos.profile.name, "ury_offline_capture", 0)
+        self.key = str(uuid4())
+
+    def tearDown(self):
+        frappe.set_user("Administrator")
+        super().tearDown()
+
+    def line(self, key, qty=1):
+        return {"item": self.pos.item.name, "item_name": self.pos.item.item_name, "qty": qty, "reservation_line_key": key}
+
+    def send(self, *lines, key=None, round_id="round-1", **kwargs):
+        return send_order(self.pos, items=list(lines) or [self.line("tea")], order_type="Take Away",
+                          client_order_id=key or self.key, round_id=round_id, **kwargs)
+
+    def bills(self):
+        return frappe.get_all("POS Invoice", filters={"pos_profile": self.pos.profile.name},
+                              fields=["name", "docstatus", "grand_total"], order_by="creation")
+
+    def tickets(self):
+        names = frappe.get_all("URY KOT", filters={"pos_profile": self.pos.profile.name, "docstatus": 1},
+                               order_by="creation", pluck="name")
+        return [[flt(row.quantity) for row in frappe.get_doc("URY KOT", name).kot_items] for name in names]
+
+    def assert_unchanged(self, order, docstatus):
+        self.assertEqual([(row.name, row.docstatus, row.grand_total) for row in self.bills()], [(order.name, docstatus, 100)])
+        self.assertEqual([row.qty for row in frappe.get_doc("POS Invoice", order.name).items], [1])
+
+    def test_the_same_order_sent_twice_returns_the_first_bill(self):
+        first, second = self.send(), self.send()
+        self.assertEqual(second.name, first.name)
+        self.assertEqual((len(self.bills()), self.tickets()), (1, [[1]]))
+
+    def test_an_item_added_after_a_lost_answer_goes_on_the_same_bill(self):
+        first = self.send()
+        second = self.send(self.line("tea"), self.line("more-tea", 2), round_id="round-2")
+        self.assertEqual(second.name, first.name)
+        self.assertEqual([(row.name, row.grand_total) for row in self.bills()], [(first.name, 300)])
+        self.assertEqual(self.tickets(), [[1], [2]], "the kitchen gets only the added items")
+
+    def test_two_guests_with_the_same_order_get_two_bills(self):
+        first, second = self.send(), self.send(key=str(uuid4()), round_id="round-9")
+        self.assertNotEqual(second.name, first.name)
+        self.assertEqual((len(self.bills()), self.tickets()), (2, [[1], [1]]))
+
+    def test_a_paid_bill_is_neither_repeated_nor_changed(self):
+        order = self.send()
+        settle_order(self.pos, order.name)
+        again = self.send()
+        self.assertEqual((again.name, again.docstatus), (order.name, 1))
+        with self.assertRaisesRegex(frappe.ValidationError, "URY_ORDER_NOT_OPEN"):
+            self.send(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assert_unchanged(order, 1)
+
+    def test_a_cancelled_bill_is_neither_repeated_nor_changed(self):
+        from ury.ury.doctype.ury_order.ury_order import cancel_order
+
+        order = self.send()
+        frappe.set_user("Administrator")
+        reason = frappe.get_doc({"doctype": "POS Reason", "code": f"LEFT-{frappe.generate_hash(length=6)}",
+                                 "description": "Guest left", "applies_to": "cancel_check"}).insert()
+        self.pos.user.add_roles("URY Manager")
+        frappe.set_user(self.pos.user.name)
+        cancel_order(order.name, reason.name)
+        again = self.send()
+        self.assertEqual((again.name, again.docstatus), (order.name, 2))
+        with self.assertRaisesRegex(frappe.ValidationError, "URY_ORDER_NOT_OPEN"):
+            self.send(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assert_unchanged(order, 2)
 
 
 class TestOfflineRefusalVocabulary(IntegrationTestCase):
