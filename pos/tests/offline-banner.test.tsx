@@ -74,6 +74,27 @@ test('a parked server refusal is shown as Needs review with its reason', async (
   expect(container.textContent).toContain('URY_OFFLINE_OUTSIDE_SHIFT');
 });
 
+test('an order whose bill was cancelled shows the bill and its items until the cashier has seen it', async () => {
+  const { cashierOutbox } = await import('../src/offline/cashier');
+  const own = { ...profile }; // the queue is kept per profile object, so other tests get their own
+  usePOSStore.setState({ posProfile: own as any });
+  const q = cashierOutbox(own, user);
+  await q.capture({ pos_profile: profile.name, items: [{ item: 'Tea', item_name: 'Green tea', qty: 2, rate: 50 }], no_of_pax: 1, invoice: null, last_invoice: null, order_type: 'Take Away' }, 100);
+  vi.stubGlobal('navigator', { ...navigator, onLine: true });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify({ message: String(url).includes('get_logged_user') ? user.name
+    : String(url).includes('sync_order') ? { name: 'BILL-7', docstatus: 2 } : [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+  await q.replay();
+  await act(async () => root.render(layout));
+  await waitForUI(() => expect(container.textContent).toContain('1 Needs review'));
+  expect(container.textContent).toMatch(/Bill BILL-7.*cancelled.*No new bill/);
+  expect(container.textContent).toContain('2 × Green tea');
+  const named = (name: string) => [...container.querySelectorAll('button')].find((row) => row.textContent === name);
+  expect(named('Retry reviewed order'), 'trying again cannot help').toBeUndefined();
+  await act(async () => { named('Seen, remove from the list')!.click(); });
+  await waitForUI(() => expect(container.querySelector('[data-testid="offline-banner"]')).toBeNull());
+  expect(await q.list()).toEqual([]);
+});
+
 test('denied persistent storage is visible to the cashier with a retained pending order', async () => {
   (navigator.storage.persist as any).mockResolvedValue(false);
   const { cashierOutbox } = await import('../src/offline/cashier');

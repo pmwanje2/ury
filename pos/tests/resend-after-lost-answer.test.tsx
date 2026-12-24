@@ -102,6 +102,11 @@ async function press(count: number) {
   }, { timeout: 4000, interval: 20 });
 }
 const ids = (order: Sent) => [order.client_order_id, order.round_id];
+const alert = () => within(host).queryByRole('alert')?.textContent ?? null;
+const RESEND = 'This order may already be saved. Press Send again. Don\'t reload the page and don\'t enter it again.';
+const CHANGE_IT_THERE = 'This order may already be saved. Open it in Orders and change it there. Don\'t discard it and enter it again.';
+const refused = (message: string) => ({ status: 417, body: { exc_type: 'ValidationError',
+  _server_messages: JSON.stringify([JSON.stringify({ message })]) } });
 
 describe.each([[0, 'off'], [1, 'on']] as const)('Take Away, offline capture %i (%s)', (capture) => {
   it.each(['dropped', 503] as const)('sent again after a lost answer (%s) keeps its order key', async (lost) => {
@@ -189,8 +194,12 @@ describe('the outbox and an order whose first try may be saved', () => {
     await press(2);
     expect(await outbox().list()).toEqual([]);
     expect(store.getState().activeOrders).toHaveLength(2);
+    expect(alert(), 'say why it was not kept offline, and what to do').toMatch(
+      /not kept offline.*first items may already be saved.*twice.*don't discard it.*back.*press Send again/i);
+    expect(showToast.error).toHaveBeenCalledTimes(1); // only for the first, lost answer
     outbox().reachable = false;
     await press(3);
+    expect(alert()).toBeNull();
     expect(sent[2].client_order_id).toBe(sent[0].client_order_id);
     expect(store.getState().activeOrders).toEqual([]);
   });
@@ -201,6 +210,83 @@ describe('the outbox and an order whose first try may be saved', () => {
     await add('PIE');
     await press(2);
     expect((await outbox().list()).map((row) => row.rounds[0].items.length)).toEqual([2]);
+  });
+});
+
+it('a changed order is not sent or kept without a connection, and the till says why', async () => {
+  await till(1); answers = ['dropped'];
+  await press(1);
+  await add('PIE');
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  await press(1);
+  expect(await outbox().list()).toEqual([]);
+  expect(alert()).toMatch(/not kept offline/i);
+  online.mockReturnValue(true);
+  await press(2);
+  expect(sent[1].client_order_id).toBe(sent[0].client_order_id);
+  expect(alert()).toBeNull();
+});
+
+describe('what the till says after a lost answer', () => {
+  it.each(['dropped', 500, 503] as const)('%s: send it again, for as long as the cart is there', async (lost) => {
+    await till(0); answers = [lost];
+    expect(alert()).toBeNull();
+    await press(1);
+    expect(alert()).toBe(RESEND);
+    await add('PIE'); // also when the next guest's items go into the failed cart
+    expect(alert()).toBe(RESEND);
+    await close(); await open();
+    expect(alert(), 'also after a look at another page').toBe(RESEND);
+    await press(2);
+    expect(alert()).toBeNull();
+  });
+
+  it('nothing after a plain refusal, which saves nothing', async () => {
+    await till(0); answers = [refused('TEA is sold out')];
+    await press(1);
+    expect(alert()).toBeNull();
+    expect(showToast.error).toHaveBeenCalledWith('TEA is sold out');
+  });
+
+  it('nothing when the order never left the till', async () => {
+    await till(0);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await press(0);
+    expect(showToast.error).toHaveBeenCalled();
+    expect(alert()).toBeNull();
+  });
+
+  it.each(['Choose a reason before continuing.', 'URY_ORDER_CHANGED: This order was changed after it was saved.'])(
+    'an item was swapped and the server refuses (%s): change it in Orders', async (message) => {
+      await till(0); answers = ['dropped', refused(message), refused(message)];
+      await press(1);
+      const tea = store.getState().activeOrders[0].uniqueId!;
+      await add('COFFEE');
+      await act(async () => { await store.getState().removeFromOrder(tea); });
+      await press(2);
+      expect(sent[1].client_order_id).toBe(sent[0].client_order_id);
+      expect(sent[1].items.map((row) => row.item)).toEqual(['COFFEE']);
+      expect(alert()).toBe(CHANGE_IT_THERE);
+      expect(showToast.error).toHaveBeenLastCalledWith(message);
+      expect(showToast.success).not.toHaveBeenCalled();
+      expect(store.getState().activeOrders).toHaveLength(1);
+      await press(3);
+      expect(alert()).toBe(CHANGE_IT_THERE);
+      // The saved bill was opened from Orders: the notice was about the cart it replaced.
+      await act(async () => store.setState({ isUpdatingOrder: true, orderId: 'BILL-1' }));
+      expect(alert()).toBeNull();
+    });
+
+  it('Discard unsent empties the cart, takes the notice away and starts a new order', async () => {
+    await till(0); answers = ['dropped'];
+    await press(1);
+    expect(alert()).toBe(RESEND);
+    await act(async () => within(host).getByRole('button', { name: 'Discard unsent' }).click());
+    expect(store.getState().activeOrders).toEqual([]);
+    expect(alert()).toBeNull();
+    await add('TEA');
+    await press(2);
+    expect(sent[1].client_order_id).not.toBe(sent[0].client_order_id);
   });
 });
 
@@ -219,6 +305,8 @@ describe('the bill was closed before the order came again', () => {
     expect(within(host).getByRole('alert').textContent).toContain('Discard unsent');
     expect(showToast.success).not.toHaveBeenCalled();
     expect(store.getState().activeOrders).toHaveLength(1);
+    await close(); await open();
+    expect(within(host).getByRole('alert').textContent, 'also after a look at another page').toMatch(text);
     await press(3);
     expect(sent[2].client_order_id).toBe(sent[0].client_order_id);
     // Discarding is the way to a new order, and takes the notice away.
