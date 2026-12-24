@@ -326,7 +326,7 @@ class TestResentTakeAway(IntegrationTestCase):
     def refusal(self, *lines, **kwargs):
         try:
             self.send(*lines, **kwargs)
-        except frappe.ValidationError as error:
+        except (frappe.ValidationError, frappe.PermissionError) as error:
             return str(error)
         return ""
 
@@ -354,12 +354,72 @@ class TestResentTakeAway(IntegrationTestCase):
         self.assertEqual(self.saved_lines(first), [("tea", 1, 60)], "the manager's price was undone")
         self.assertIn("URY_ORDER_CHANGED", refusal)
 
+    def discount(self, order, **kwargs):
+        """The same check gets a discount. The company lets its staff give up to 20% without a manager."""
+        from ury.ury.doctype.ury_order.ury_order import apply_check_discount
+        from ury.ury_pos import discount
+
+        frappe.db.set_value("POS Profile", self.pos.profile.name, "allow_discount_change", 1)
+        limit = {"base_limit": 20.0, "role_limits": {}, "approver_role": None, "has_approval_limit": True}
+        self.enterContext(patch.object(discount, "company_discount_policy", return_value=limit))
+        apply_check_discount(order.name, self.pos.profile.name, discount_reason="Complaint", **kwargs)
+
+    def assert_change_is_kept(self, order, *fields):
+        """A changed cart that does not know about the change is refused, and the bill stays as it is."""
+        def read():
+            bill = frappe.db.get_value("POS Invoice", order.name, ["grand_total", *fields])
+            lines = frappe.get_all("POS Invoice Item", {"parent": order.name}, ["discount_percentage", "comment"], order_by="idx")
+            return self.saved_lines(order), bill, lines
+
+        before = read()
+        refusal = self.refusal(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assertEqual(read(), before, "the changed order undid what somebody else did on the bill")
+        self.assertIn("URY_ORDER_CHANGED", refusal)
+
+    def test_a_line_discount_is_not_undone_by_a_changed_order(self):
+        first = self.send()
+        self.discount(first, line_discounts=[{"row": first["items"][0].name, "percent": 10}])
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 90)])
+        # Sent by somebody who may take a discount away.
+        self.manager(lambda _reason: self.assert_change_is_kept(first))
+
+    def test_a_discount_on_the_whole_bill_is_not_spread_over_added_items(self):
+        first = self.send()
+        self.discount(first, discount_percent=10)
+        self.assertEqual(frappe.db.get_value("POS Invoice", first.name, "grand_total"), 90)
+        self.assert_change_is_kept(first, "additional_discount_percentage", "discount_amount")
+
+    def test_a_note_somebody_wrote_on_a_line_is_not_lost_with_a_changed_order(self):
+        first = self.send()
+        noted = {**self.line("tea"), "name": first["items"][0].name, "comment": "no nuts"}
+        self.manager(lambda reason: send_order(
+            self.pos, items=[noted], order_type="Take Away", invoice=first.name, last_invoice=first.name,
+            last_modified_time=str(first.modified), void_reason=reason))
+        self.assertEqual(frappe.db.get_value("POS Invoice Item", {"parent": first.name}, "comment"), "no nuts")
+        self.assert_change_is_kept(first)
+
     def test_an_order_may_change_more_than_once_before_an_answer_arrives(self):
         first = self.send()
         self.send(self.line("tea"), self.line("cake"), round_id="round-2")
         self.send(self.line("tea"), self.line("cake"), self.line("more-tea", 2), round_id="round-3")
         self.assertEqual(self.saved_lines(first), [("tea", 1, 100), ("cake", 1, 100), ("more-tea", 2, 100)])
         self.assertEqual((len(self.bills()), self.tickets()), (1, [[1], [1], [2]]))
+
+    def test_a_new_order_key_does_not_hold_up_another_till(self):
+        """A locking read of a missing key would also lock the place where the next till's key goes."""
+        from ury.ury.doctype.ury_order.ury_order import _client_order_invoice
+
+        near = str(uuid4())[:-1]
+        with self.primary_connection():
+            self.assertIsNone(_client_order_invoice(near + "0"))
+        with self.secondary_connection():
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 1")
+            try:
+                frappe.db.sql("INSERT INTO `tabPOS Invoice` (name, ury_client_order_id) VALUES (%s, %s)", (near, near + "1"))
+            except frappe.QueryTimeoutError:
+                self.fail("the next till has to wait for a key that does not exist")
+            finally:
+                frappe.db.rollback()
 
     def test_two_guests_with_the_same_order_get_two_bills(self):
         first, second = self.send(), self.send(key=str(uuid4()), round_id="round-9")
