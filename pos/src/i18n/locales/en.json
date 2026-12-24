@@ -1905,6 +1905,7 @@
     "date_label": "Business date",
     "carry_summary": "Carry over {{count}} open checks · {{amount}}",
     "open_check_hint": "If a bill should not stay open, open it in Orders and take payment or cancel it before you close the shift.",
+    "open_bill": "Open bill",
     "alerts": "Floor alerts",
     "unread": "Floor alerts ({{count}} unread)",
     "dismiss": "Dismiss floor alerts",

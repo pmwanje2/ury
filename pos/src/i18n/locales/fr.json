@@ -1711,6 +1711,7 @@
     "date_label": "Date d’exploitation",
     "carry_summary": "Reporter {{count}} additions ouvertes · {{amount}}",
     "open_check_hint": "Si une addition ne doit pas rester ouverte, ouvrez-la dans Commandes, puis encaissez-la ou annulez-la avant de clôturer le service.",
+    "open_bill": "Ouvrir l'addition",
     "alerts": "Alertes en salle",
     "unread": "Alertes en salle ({{count}} non lues)",
     "dismiss": "Fermer les alertes en salle",

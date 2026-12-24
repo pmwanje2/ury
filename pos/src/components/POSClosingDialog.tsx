@@ -97,6 +97,8 @@ interface POSClosingDialogProps {
    * submission), right before the dialog itself closes.
    */
   onClosingSubmitted?: () => void | Promise<void>;
+  /** Opens one of the bills that hold the shift open. Leave out where the till cannot leave this screen. */
+  onOpenCheck?: (name: string) => void;
 }
 
 interface OpeningBalanceDetail {
@@ -340,7 +342,7 @@ interface CloseTokens {
     carryReasonOverride?: string;
 }
 
-const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitted, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
+const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitted, onOpenCheck, mandatory, requiredOpeningId, onRequiredOpeningMissing }: POSClosingDialogProps) => {
   const store = usePOSStore();
   const posProfile = targetContext?.profile ?? store.posProfile;
   const currency = store.currency;
@@ -1883,10 +1885,21 @@ const POSClosingDialog = ({ targetContext, open, onOpenChange, onClosingSubmitte
                 <strong>{closePreview.open_checks_amount == null
                   ? t('timeclock.open_checks_count', {count: closePreview.open_checks_count})
                   : t('floor.carry_summary', {count: closePreview.open_checks_count, amount: formatCurrency(closePreview.open_checks_amount, tillCurrency)})}</strong>
-                {closePreview.open_checks.length > 0 && <ul>{closePreview.open_checks.map(check => <li key={check.name} className="flex flex-wrap gap-x-2">
+                {closePreview.open_checks.length > 0 && <ul>{closePreview.open_checks.map(check => <li key={check.name} className="flex flex-wrap items-center gap-x-2">
                   {check.restaurant_table && <span className="font-medium">{check.restaurant_table}</span>}
                   {check.grand_total != null && <span>{formatCurrency(check.grand_total, tillCurrency)}</span>}
                   <span>{check.name}</span>
+                  {onOpenCheck && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="ml-auto min-h-11 shrink-0"
+                      aria-label={`${t('floor.open_bill')} ${check.restaurant_table || check.name}`}
+                      onClick={() => onOpenCheck(check.name)}
+                    >
+                      {t('floor.open_bill')}
+                    </Button>
+                  )}
                 </li>)}</ul>}
                 <p className="mt-1">{t('floor.open_check_hint')}</p>
               </section>}

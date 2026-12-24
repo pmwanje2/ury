@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { call, parseFrappeError } from '@ury/core';
-import { Button, Input } from '@ury/ui';
+import { Button, Input, showToast } from '@ury/ui';
 import { t, tData } from '../i18n';
 import { isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
 import { extractAuthChallenge, isReasonRequiredError } from '../lib/privileged-actions-api';
@@ -11,6 +11,7 @@ import { usePOSStore } from '../store/pos-store';
 import { usePendingBillCopies } from '../lib/pending-bill-copy';
 import { deliverReservedCopy, printOrder, type PrintBillCopyResult } from '../lib/print';
 import { resolvePrintFormat } from '../lib/invoice-api';
+import { findOpenCheck } from '../lib/open-check';
 import { formatMoneyAmount } from '../lib/void-return-api';
 import ReturnCheckDialog from '../components/ReturnCheckDialog';
 import ReopenAdjustCheckDialog from '../components/ReopenAdjustCheckDialog';
@@ -541,6 +542,14 @@ export default function SettledBills() {
               }),
             );
             void search(filtersUsed, start);
+            if (res.action === 'reopen_closed_check') {
+              void findOpenCheck(target)
+                .then((check) => {
+                  showToast.success(t('void_return.reopen_success', { replacement: target, reversal: res.reversal_return }));
+                  navigate('/orders', { state: { openCheck: check } });
+                })
+                .catch(() => undefined);
+            }
           }}
           onClose={() => setShowReopenDialog(false)}
         />
