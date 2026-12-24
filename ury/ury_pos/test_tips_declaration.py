@@ -87,7 +87,7 @@ class FakeTipsStore:
             "acct@example.test": ["Accounts Manager"],
         }
         self.users_fullname = {
-            "waiter1@example.test": "Alice Nakato",
+            "waiter1@example.test": "Alice Sample",
             "waiter2@example.test": "Brian Opio",
             "cashier@example.test": "Grace Cashier",
         }

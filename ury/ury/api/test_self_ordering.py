@@ -998,8 +998,8 @@ class TestAddCustomerItemsAppendOnly(unittest.TestCase):
 
 class TestGuestItemName(unittest.TestCase):
     """A guest line carries the Item's name, like a staff line (Oracle Simphony:
-    the check line names the menu item). Live Tank Hill THI00057 saved
-    item_name=CF0001 for Americano and the guest view showed "CF0001 x 1"."""
+    the check line names the menu item). Saving the item
+    code as item_name made the guest view show "COFFEE-1 x 1" for Americano."""
 
     ITEM_NAMES = MappingProxyType({"Fish": "Grilled tilapia", "Tea": "African tea"})
 

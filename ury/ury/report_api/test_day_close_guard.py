@@ -139,7 +139,7 @@ def _ensure_siteless_frappe():
 		else _parse_date(dt) + timedelta(days=int(days))
 	)
 	utils_mod.get_datetime = lambda v=None: datetime.now() if v is None else _parse_datetime(v)
-	utils_mod.now_datetime = lambda: datetime(2026, 12, 12, 0, 5, 18)
+	utils_mod.now_datetime = lambda: datetime(2026, 12, 12, 0, 5, 0)
 	utils_mod.nowdate = lambda: "2026-12-12"
 	utils_mod.get_time = lambda v: (
 		v if isinstance(v, time) else time.fromisoformat(str(v)[:8])
@@ -254,7 +254,7 @@ class _DayCloseMemoryEnv:
 	def __init__(self):
 		self.current_user = "manager@example.com"
 		self.system_timezone = "UTC"
-		self.now_utc = datetime(2026, 12, 12, 0, 5, 18, tzinfo=timezone.utc)
+		self.now_utc = datetime(2026, 12, 12, 0, 5, 0, tzinfo=timezone.utc)
 		self.installed_doctypes: set[str] = {
 			"Branch",
 			"Company",
@@ -718,14 +718,14 @@ class TestDayCloseGuardPureLogic(unittest.TestCase):
 		self.env.schedules["Kampala Grill"]["timezone"] = "Not/A_Zone"
 		self.env.installed_doctypes.add("Property")
 		self.env.meta_fields["Branch"].add("custom_property")
-		self.env.branches["Kampala Grill"]["custom_property"] = "Tankhill Inn"
-		self.env.properties["Tankhill Inn"] = _Row(
-			name="Tankhill Inn", company="Maximus Dining Ltd", timezone="Africa/Nairobi", business_date="2026-12-12"
+		self.env.branches["Kampala Grill"]["custom_property"] = "Example Inn"
+		self.env.properties["Example Inn"] = _Row(
+			name="Example Inn", company="Maximus Dining Ltd", timezone="Africa/Nairobi", business_date="2026-12-12"
 		)
 		self.assertEqual(g.branch_tz_name("Kampala Grill"), "Africa/Nairobi")
 
 		# 3. System timezone fallback when neither schedule nor Property provides valid TZ
-		self.env.properties["Tankhill Inn"]["timezone"] = ""
+		self.env.properties["Example Inn"]["timezone"] = ""
 		self.env.system_timezone = "America/New_York"
 		self.assertEqual(g.branch_tz_name("Kampala Grill"), "America/New_York")
 
@@ -887,8 +887,8 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 	def tearDown(self):
 		self.env.restore()
 
-	def test_tankhill_0305_replay_stale_cas_and_early_block(self):
-		# 2026-12-11 closed at 03:00:55 EAT (00:00:55 UTC); branch BD rolled to 2026-12-12.
+	def test_stale_cas_and_early_block(self):
+		# 2026-12-11 closed at 03:00 EAT (00:00 UTC); branch BD rolled to 2026-12-12.
 		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-12"
 		self.env.branch_day_closes["BDC-2026-12-11-Kampala Grill"] = _Row(
 			name="BDC-2026-12-11-Kampala Grill",
@@ -899,13 +899,13 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 			run_trigger="Scheduled",
 			closed_by="Administrator",
 			closed_by_name="Automatic Day Close",
-			closed_at_utc=datetime(2026, 12, 12, 0, 0, 55),
-			closed_at_local="2026-12-12T03:00:55+03:00",
+			closed_at_utc=datetime(2026, 12, 12, 0, 0, 0),
+			closed_at_local="2026-12-12T03:00:00+03:00",
 			open_tills_count=0,
 			early_close_override=0,
 		)
-		# At 03:05:18 EAT (00:05:18 UTC)
-		self.env.now_utc = datetime(2026, 12, 12, 0, 5, 18, tzinfo=timezone.utc)
+		# At 03:05 EAT (00:05 UTC)
+		self.env.now_utc = datetime(2026, 12, 12, 0, 5, 0, tzinfo=timezone.utc)
 		self.env.current_user = "manager@example.com"
 
 		ctx = self.day_close.get_close_day_context("Kampala Grill")
@@ -1132,10 +1132,10 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 	def test_hotel_linked_branch_reads_property_date_and_does_not_fork(self):
 		self.env.installed_doctypes.add("Property")
 		self.env.meta_fields["Branch"].add("custom_property")
-		self.env.branches["Kampala Grill"]["custom_property"] = "Tankhill Inn"
+		self.env.branches["Kampala Grill"]["custom_property"] = "Example Inn"
 		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-01"  # stale standalone date ignored
-		self.env.properties["Tankhill Inn"] = _Row(
-			name="Tankhill Inn",
+		self.env.properties["Example Inn"] = _Row(
+			name="Example Inn",
 			company="Maximus Dining Ltd",
 			timezone="Africa/Kampala",
 			business_date="2026-12-12",
@@ -1146,7 +1146,7 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 		ctx = self.day_close.get_close_day_context("Kampala Grill")
 		self.assertEqual(ctx["business_date"], "2026-12-12")
 		self.assertTrue(ctx["managed_by_hotel_audit"])
-		self.assertEqual(ctx["linked_property"], "Tankhill Inn")
+		self.assertEqual(ctx["linked_property"], "Example Inn")
 		self.assertTrue(ctx["hotel_audit_notice"])
 
 		with self.assertRaises(_FRAPPE.ValidationError) as err:
@@ -1267,7 +1267,7 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 		"""[P1-2] Direct URY Branch Day Close insert by URY Manager / URY Admin must fail closed
 		so callers cannot forge a Completed row and abuse recover_stuck_branch_business_date."""
 		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-12"
-		self.env.now_utc = datetime(2026, 12, 12, 0, 5, 18, tzinfo=timezone.utc)  # 03:05 EAT early
+		self.env.now_utc = datetime(2026, 12, 12, 0, 5, 0, tzinfo=timezone.utc)  # 03:05 EAT early
 
 		for actor in ("manager@example.com", "admin@example.com"):
 			with self.subTest(actor=actor):
@@ -1437,10 +1437,10 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 		"""[P2-2] Hotel-linked branch with Property.business_date = None must NEVER fall back to standalone."""
 		self.env.installed_doctypes.add("Property")
 		self.env.meta_fields["Branch"].add("custom_property")
-		self.env.branches["Kampala Grill"]["custom_property"] = "Tankhill Inn"
+		self.env.branches["Kampala Grill"]["custom_property"] = "Example Inn"
 		self.env.branches["Kampala Grill"]["custom_current_business_date"] = "2026-12-12"
-		self.env.properties["Tankhill Inn"] = _Row(
-			name="Tankhill Inn",
+		self.env.properties["Example Inn"] = _Row(
+			name="Example Inn",
 			company="Maximus Dining Ltd",
 			timezone="Africa/Kampala",
 			business_date=None,
@@ -1450,12 +1450,12 @@ class TestDayCloseEndpointsAndInvariants(unittest.TestCase):
 
 		bd, managed, prop = self.guard.resolve_branch_business_date("Kampala Grill")
 		self.assertTrue(managed)
-		self.assertEqual(prop, "Tankhill Inn")
+		self.assertEqual(prop, "Example Inn")
 		self.assertEqual(bd, "2026-12-12")
 
 		ctx = self.day_close.get_close_day_context("Kampala Grill")
 		self.assertTrue(ctx["managed_by_hotel_audit"])
-		self.assertEqual(ctx["linked_property"], "Tankhill Inn")
+		self.assertEqual(ctx["linked_property"], "Example Inn")
 		self.assertTrue(ctx["hotel_audit_notice"])
 		self.assertFalse(ctx["close_window"]["early_close_override_allowed"])
 

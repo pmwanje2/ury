@@ -404,7 +404,7 @@ describe('Hydrogen R1 fixes (P0-1, P1-4, P1-5, P2-3)', () => {
               {
                 user: 'waiter1@example.com',
                 employee: 'HR-EMP-001',
-                full_name: 'Alice Nakato',
+                full_name: 'Alice Sample',
                 currency: 'UGX',
                 charged_tips_collected: 5000,
                 tips_paid_from_till: 0,
@@ -431,7 +431,7 @@ describe('Hydrogen R1 fixes (P0-1, P1-4, P1-5, P2-3)', () => {
 
     render(<POSClosingDialog open onOpenChange={vi.fn()} />);
 
-    expect(await screen.findByText('Alice Nakato')).toBeInTheDocument();
+    expect(await screen.findByText('Alice Sample')).toBeInTheDocument();
 
     // Flex-column dialog with pinned footer & inner scroll body so 1024x768 never clips buttons
     const scrollBody = screen.getByTestId('pos-closing-scroll-body');
@@ -451,7 +451,7 @@ describe('Hydrogen R1 fixes (P0-1, P1-4, P1-5, P2-3)', () => {
     // Fill exact cash count 100000 and declare 20000 cash tips
     const [cashInput] = screen.getAllByRole('spinbutton');
     fireEvent.change(cashInput, { target: { value: '100000' } });
-    const tipInput = screen.getByLabelText(/Alice Nakato/i);
+    const tipInput = screen.getByLabelText(/Alice Sample/i);
     fireEvent.change(tipInput, { target: { value: '20000' } });
 
     fireEvent.click(submitBtn);

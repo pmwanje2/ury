@@ -266,7 +266,7 @@ class ReopenHarness:
         self.customer_overdue = {}
         self.customer_read_denied = set()
         self.accounts_settings = {"enable_overdue_billing_threshold": 0}
-        self.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+        self.naming_series_options = "ACC-PSINV-.YYYY.-\nEXH"
         self.locked_customers = []
         self.op_log = []
         self.on_insert_invoice = None
@@ -1292,12 +1292,12 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_cross_midnight_same_shift_allowed_A_B_C(self):
-        """Cases A, B, and C (THI00138 replay): open 12-10 hotel shift at 12-11 00:06 allows reopen & adjust."""
+        """Cases A, B, and C: open 12-10 hotel shift at 12-11 00:06 allows reopen & adjust."""
         self.h.frappe.session.user = "manager2@example.test"
         self.h.configure_hotel("2026-12-10")
         self.h.set_open_shifts([
             Doc(
-                name="POS-OPE-2026-00020",
+                name="POS-OPE-2026-00001",
                 pos_profile="Till A",
                 period_start_date="2026-12-10 07:00:00",
                 posting_date="2026-12-10",
@@ -1332,17 +1332,17 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         )
         self.assertEqual(self.h.invoices[res_b["replacement_invoice"]].custom_reopened_from, inv_b.name)
 
-        # Case C: exact THI00138 incident replay (UGX 38,000, 2026-12-10 08:12:08, POS-OPE-2026-00020)
-        thi = self.h.add_closed_check(
-            "THI00138",
+        # Case C: another pre-midnight check in the same open shift, with its own amount
+        inv_c = self.h.add_closed_check(
+            "EXH00102",
             posting_date="2026-12-10",
-            posting_time="08:12:08",
+            posting_time="08:15:00",
             custom_business_date="2026-12-10",
-            grand_total=38000.0,
+            grand_total=42000.0,
         )
         res_c = self.mod.adjust_closed_check(
-            thi.name,
-            [{"mode_of_payment": "Card", "amount": 38000.0}],
+            inv_c.name,
+            [{"mode_of_payment": "Card", "amount": 42000.0}],
             reason="REOPEN-TENDER",
         )
         rev_c = self.h.invoices[res_c["reversal_return"]]
@@ -1350,7 +1350,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         # Calendar posting_date stays the VAT tax point (2026-12-11), never rewritten (R1)
         self.assertEqual(rev_c.posting_date, "2026-12-11")
         self.assertEqual(rep_c.posting_date, "2026-12-11")
-        self.assertEqual(rep_c.custom_reopened_from, "THI00138")
+        self.assertEqual(rep_c.custom_reopened_from, "EXH00102")
 
     def test_misstamped_check_refused_D(self):
         """Case D: check stamped 2026-12-09 in an open 2026-12-10 shift is refused with the business-date message."""
@@ -1358,7 +1358,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.h.configure_hotel("2026-12-10")
         self.h.set_open_shifts([
             Doc(
-                name="POS-OPE-2026-00020",
+                name="POS-OPE-2026-00001",
                 pos_profile="Till A",
                 period_start_date="2026-12-10 07:00:00",
                 posting_date="2026-12-10",
@@ -1376,7 +1376,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         )
         with self.assertRaisesRegex(
             self.h.frappe.ValidationError,
-            r"Check POS-CASE-D belongs to business date 2026-12-09\. The open shift POS-OPE-2026-00020 is on business date 2026-12-10\..*POS-REOPEN-PREVIOUS-DAY",
+            r"Check POS-CASE-D belongs to business date 2026-12-09\. The open shift POS-OPE-2026-00001 is on business date 2026-12-10\..*POS-REOPEN-PREVIOUS-DAY",
         ):
             self.mod.reopen_closed_check(inv.name, reason="REOPEN-SPLIT")
 
@@ -1466,7 +1466,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         ]
         self.h.set_open_shifts([
             Doc(
-                name="POS-OPE-2026-00020",
+                name="POS-OPE-2026-00001",
                 pos_profile="Till A",
                 period_start_date="2026-12-10 07:00:00",
                 posting_date="2026-12-10",
@@ -2342,7 +2342,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
                     self.assertNotEqual(rows[src].strip(), src, f"untranslated in {lang}.csv: {src}")
 
     # ------------------------------------------------------------------
-    # Tankhill Inn Incident Permanent Fixes:
+    # Reopen, adjust and return keep the outlet's own details:
     # 1. Preserve naming_series & restaurant on rev / rep / reopened
     # 2. Direct Cash <-> On Account in adjust_closed_check + get_returnable_check
     # 3. Post-midnight business_date edge case & custom_business_date stamping
@@ -2384,14 +2384,14 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
             self.h.customer_overdue.pop((name, "Hotel Co"), None)
 
     def test_preserve_naming_series_and_restaurant_on_reversal_replacement_and_reopen(self):
-        """Defect 1: Tankhill Inn naming_series ('THI') and restaurant ('Tankhill Inn') stay preserved on rev/rep/reopened."""
+        """Defect 1: naming_series ('EXH') and restaurant ('Example Inn') stay preserved on rev/rep/reopened."""
         self.h.frappe.session.user = "manager2@example.test"
-        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nEXH"
 
         inv_reopen = self.h.add_closed_check(
-            "THI00265",
-            naming_series="THI",
-            restaurant="Tankhill Inn",
+            "EXH00104",
+            naming_series="EXH",
+            restaurant="Example Inn",
             table="T1",
             waiter="cashier@example.test",
         )
@@ -2399,10 +2399,10 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         rev_reopen = self.h.invoices[res_reopen["reversal_return"]]
         reopened = self.h.invoices[res_reopen["reopened_invoice"]]
 
-        self.assertEqual(rev_reopen.get("naming_series"), "THI")
-        self.assertEqual(rev_reopen.get("restaurant"), "Tankhill Inn")
-        self.assertEqual(reopened.get("naming_series"), "THI")
-        self.assertEqual(reopened.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(rev_reopen.get("naming_series"), "EXH")
+        self.assertEqual(rev_reopen.get("restaurant"), "Example Inn")
+        self.assertEqual(reopened.get("naming_series"), "EXH")
+        self.assertEqual(reopened.get("restaurant"), "Example Inn")
         self.assertEqual(reopened.branch, "Branch A")
         self.assertEqual(reopened.pos_profile, "Till A")
         self.assertEqual(reopened.restaurant_table, "T1")
@@ -2411,9 +2411,9 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         # Reset T1 so adjust check tests preservation cleanly
         self.h.tables["T1"].occupied = 0
         inv_adjust = self.h.add_closed_check(
-            "THI00266",
-            naming_series="THI",
-            restaurant="Tankhill Inn",
+            "EXH00105",
+            naming_series="EXH",
+            restaurant="Example Inn",
             table="T1",
             waiter="cashier@example.test",
         )
@@ -2425,10 +2425,10 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         rev_adj = self.h.invoices[res_adjust["reversal_return"]]
         rep_adj = self.h.invoices[res_adjust["replacement_invoice"]]
 
-        self.assertEqual(rev_adj.get("naming_series"), "THI")
-        self.assertEqual(rev_adj.get("restaurant"), "Tankhill Inn")
-        self.assertEqual(rep_adj.get("naming_series"), "THI")
-        self.assertEqual(rep_adj.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(rev_adj.get("naming_series"), "EXH")
+        self.assertEqual(rev_adj.get("restaurant"), "Example Inn")
+        self.assertEqual(rep_adj.get("naming_series"), "EXH")
+        self.assertEqual(rep_adj.get("restaurant"), "Example Inn")
         self.assertEqual(rep_adj.branch, "Branch A")
         self.assertEqual(rep_adj.pos_profile, "Till A")
         self.assertEqual(rep_adj.restaurant_table, "T1")
@@ -2437,13 +2437,13 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
     def test_invalid_naming_series_not_copied_and_missing_restaurant_field_safe(self):
         """Defect 1 safety: retired/invalid naming_series is not copied; missing restaurant field on POS Invoice is skipped."""
         self.h.frappe.session.user = "manager2@example.test"
-        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nEXH"
         self.h.custom_fields_present.discard(("POS Invoice", "restaurant"))
 
         inv = self.h.add_closed_check(
             "LEGACY-001",
             naming_series="RETIRED-OLD-",
-            restaurant="Tankhill Inn",
+            restaurant="Example Inn",
         )
         res = self.mod.adjust_closed_check(
             inv.name,
@@ -2546,7 +2546,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         """Defect 2: Cash -> On Account succeeds within credit limit, sets Unpaid + verified flags, and binds claim."""
         self.h.frappe.session.user = "cashier@example.test"
         self._configure_credit_customer("Acme Corp", limit=100000.0, gl_balance=20000.0)
-        inv = self.h.add_closed_check("POS-OA-OK-1", customer="Acme Corp", naming_series="THI", restaurant="Tankhill Inn")
+        inv = self.h.add_closed_check("POS-OA-OK-1", customer="Acme Corp", naming_series="EXH", restaurant="Example Inn")
 
         # Token signed for Cash CANNOT be replayed for On Account!
         cash_claim = {
@@ -2599,8 +2599,8 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.assertEqual(len(rep.payments), 1)
         self.assertEqual(float(rep.payments[0].amount), 0.0)
         self.assertTrue(getattr(rep.flags, "pos_verified_on_account_checked", False))
-        self.assertEqual(rep.get("naming_series"), "THI")
-        self.assertEqual(rep.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(rep.get("naming_series"), "EXH")
+        self.assertEqual(rep.get("restaurant"), "Example Inn")
         self.assertEqual(res["after"]["payments"], [])
         self.assertTrue(res["after"]["on_account"])
         self.assertEqual(res["after"]["status"], "Unpaid")
@@ -2881,13 +2881,13 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.assertEqual(info_unpaid["on_account"]["balance"], 25000.0)
         self.assertEqual(info_unpaid["on_account"]["available"], 75000.0)
 
-    def test_post_midnight_tankhill_business_date_and_stamps_custom_business_date(self):
+    def test_post_midnight_business_date_and_stamps_custom_business_date(self):
         """Defect 3: post-midnight checks (with & without custom_business_date) pass and stamp custom_business_date on rev/rep/reopened."""
         self.h.frappe.session.user = "manager2@example.test"
         self.h.configure_cutoff("04:00:00")
         self.h.set_open_shifts([
             Doc(
-                name="POS-OPE-TANKHILL-1",
+                name="POS-OPE-LATE-1",
                 pos_profile="Till A",
                 period_start_date="2026-12-18 09:21:00",
                 posting_date="2026-12-18",
@@ -2902,7 +2902,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         for suffix, stamped_bd in (("STAMPED", "2026-12-18"), ("UNSTAMPED", None)):
             with self.subTest(case=f"pre_midnight_{suffix}"):
                 inv_r = self.h.add_closed_check(
-                    f"THI-PRE-REOP-{suffix}",
+                    f"EXH-PRE-REOP-{suffix}",
                     posting_date="2026-12-18",
                     posting_time="23:28:00",
                     custom_business_date=stamped_bd,
@@ -2916,7 +2916,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
                 self.assertEqual(reop_r.get("custom_business_date"), "2026-12-18")
 
                 inv_a = self.h.add_closed_check(
-                    f"THI-PRE-ADJ-{suffix}",
+                    f"EXH-PRE-ADJ-{suffix}",
                     posting_date="2026-12-18",
                     posting_time="23:28:00",
                     custom_business_date=stamped_bd,
@@ -2936,7 +2936,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         for suffix, stamped_bd in (("STAMPED", "2026-12-18"), ("UNSTAMPED", None)):
             with self.subTest(case=f"post_midnight_{suffix}"):
                 inv_p = self.h.add_closed_check(
-                    f"THI-POST-ADJ-{suffix}",
+                    f"EXH-POST-ADJ-{suffix}",
                     posting_date="2026-12-19",
                     posting_time="00:10:00",
                     custom_business_date=stamped_bd,
@@ -2973,7 +2973,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         ])
         self.set_now(datetime(2026, 12, 18, 10, 0, 0))
         inv_prev = self.h.add_closed_check(
-            "THI-PRE-CUTOFF-PREV-DAY",
+            "EXH-PRE-CUTOFF-PREV-DAY",
             posting_date="2026-12-18",
             posting_time="03:30:00",
             custom_business_date=None,
@@ -3007,7 +3007,7 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
                     self.assertNotEqual(rows[src].strip(), src, f"untranslated in {lang}.csv: {src}")
 
     # ------------------------------------------------------------------
-    # Tankhill Inn Incident (THI00254 -> THI00265):
+    # Split checks:
     # Split checks carry multiple identical-signature scoped tax rows under
     # custom_split_balance. Reversal returns and replacement checks do NOT
     # carry custom_split_balance / ury_split_tax_scopes, so cloning those
@@ -3018,20 +3018,20 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         """Reopening a split check with 4 scoped VAT 18% inclusive rows collapses both rev & reopened to 1 VAT row."""
         self.h.frappe.session.user = "manager2@example.test"
         items = [
-            {"name": "R1", "item_code": "EX0001", "item_name": "Water", "qty": 1, "rate": 6000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R2", "item_code": "MN0032", "item_name": "Main", "qty": 1, "rate": 47000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R3", "item_code": "THI-FOOD-017", "item_name": "Platter", "qty": 1, "rate": 49000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R4", "item_code": "SH0002", "item_name": "Fries", "qty": 1, "rate": 10000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R5", "item_code": "TT0001", "item_name": "Tea 1", "qty": 1, "rate": 13000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R6", "item_code": "TT0002", "item_name": "Tea 2", "qty": 1, "rate": 10000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R7", "item_code": "SD0001", "item_name": "Soda", "qty": 1, "rate": 5000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R1", "item_code": "ITEM-1", "item_name": "Water", "qty": 1, "rate": 8000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R2", "item_code": "ITEM-2", "item_name": "Main", "qty": 1, "rate": 45000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R3", "item_code": "ITEM-3", "item_name": "Platter", "qty": 1, "rate": 52000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R4", "item_code": "ITEM-4", "item_name": "Fries", "qty": 1, "rate": 12000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R5", "item_code": "ITEM-5", "item_name": "Tea 1", "qty": 1, "rate": 14000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R6", "item_code": "ITEM-6", "item_name": "Tea 2", "qty": 1, "rate": 9000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R7", "item_code": "ITEM-7", "item_name": "Soda", "qty": 1, "rate": 6000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
         ]
         inv = self.h.add_closed_check(
-            "THI00254",
-            grand_total=140000.0,
-            payments=[{"mode_of_payment": "Cash", "amount": 140000.0}],
-            naming_series="THI",
-            restaurant="Tankhill Inn",
+            "EXH00103",
+            grand_total=146000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 146000.0}],
+            naming_series="EXH",
+            restaurant="Example Inn",
         )
         inv.items = [
             Doc(
@@ -3043,25 +3043,25 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
             for r in items
         ]
         inv.taxes = [
-            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=8085.0, included_in_print_rate=1, cost_center="Main - THI"),
-            Doc(idx=2, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=7475.0, included_in_print_rate=1, cost_center="Main - THI"),
-            Doc(idx=3, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=1525.0, included_in_print_rate=1, cost_center="Main - THI"),
-            Doc(idx=4, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=4271.0, included_in_print_rate=1, cost_center="Main - THI"),
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=8084.0, included_in_print_rate=1, cost_center="Main - EXH"),
+            Doc(idx=2, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=7932.0, included_in_print_rate=1, cost_center="Main - EXH"),
+            Doc(idx=3, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=1831.0, included_in_print_rate=1, cost_center="Main - EXH"),
+            Doc(idx=4, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=4424.0, included_in_print_rate=1, cost_center="Main - EXH"),
         ]
-        inv.net_total = 118644.0
-        inv.total_taxes_and_charges = 21356.0
-        inv.grand_total = inv.rounded_total = 140000.0
+        inv.net_total = 123729.0
+        inv.total_taxes_and_charges = 22271.0
+        inv.grand_total = inv.rounded_total = 146000.0
         inv.custom_split_balance = json.dumps({
             "items": {r["name"]: {"qty": 1, "amount": r["rate"]} for r in items},
-            "taxes": [{"account_head": "VAT - THI", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1} for _ in range(4)],
+            "taxes": [{"account_head": "VAT - EXH", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1} for _ in range(4)],
             "details": [
-                {"item": "R1", "tax": 0, "amount": 915.0},
-                {"item": "R2", "tax": 0, "amount": 7170.0},
-                {"item": "R3", "tax": 1, "amount": 7475.0},
-                {"item": "R4", "tax": 2, "amount": 1525.0},
-                {"item": "R5", "tax": 3, "amount": 1983.0},
-                {"item": "R6", "tax": 3, "amount": 1525.0},
-                {"item": "R7", "tax": 3, "amount": 763.0},
+                {"item": "R1", "tax": 0, "amount": 1220.0},
+                {"item": "R2", "tax": 0, "amount": 6864.0},
+                {"item": "R3", "tax": 1, "amount": 7932.0},
+                {"item": "R4", "tax": 2, "amount": 1831.0},
+                {"item": "R5", "tax": 3, "amount": 2136.0},
+                {"item": "R6", "tax": 3, "amount": 1373.0},
+                {"item": "R7", "tax": 3, "amount": 915.0},
             ],
         })
 
@@ -3070,19 +3070,19 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         reopened = self.h.invoices[res["reopened_invoice"]]
 
         self.assertEqual(len(rev.taxes), 1)
-        self.assertEqual(rev.taxes[0].account_head, "VAT - THI")
+        self.assertEqual(rev.taxes[0].account_head, "VAT - EXH")
         self.assertEqual(rev.taxes[0].charge_type, "On Net Total")
         self.assertEqual(float(rev.taxes[0].rate), 18.0)
         self.assertEqual(int(rev.taxes[0].included_in_print_rate), 1)
-        self.assertEqual(float(rev.taxes[0].tax_amount), -21356.0)
+        self.assertEqual(float(rev.taxes[0].tax_amount), -22271.0)
         # Effective inclusive VAT rate on the unsplit reversal must remain 18%, never 72%
         self.assertEqual(sum(float(t.rate) for t in rev.taxes if int(t.included_in_print_rate) == 1), 18.0)
 
         self.assertEqual(len(reopened.taxes), 1)
-        self.assertEqual(reopened.taxes[0].account_head, "VAT - THI")
+        self.assertEqual(reopened.taxes[0].account_head, "VAT - EXH")
         self.assertEqual(float(reopened.taxes[0].rate), 18.0)
         self.assertEqual(int(reopened.taxes[0].included_in_print_rate), 1)
-        self.assertEqual(float(reopened.taxes[0].tax_amount), 21356.0)
+        self.assertEqual(float(reopened.taxes[0].tax_amount), 22271.0)
 
     def test_adjust_split_check_collapses_duplicate_vat_and_chained_service_charge_while_preserving_distinct_taxes(self):
         """Adjusting a split check collapses duplicate VAT + Actual Service Charge + remaps row_id, while keeping distinct taxes & tips intact."""
@@ -3094,46 +3094,46 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
 
         # (a) 4x duplicate VAT + Charged Tip -> 1 VAT + 1 Tip on both rev and rep
         inv = self.h.add_closed_check(
-            "THI-SPLIT-TIP",
-            grand_total=140000.0,
-            payments=[{"mode_of_payment": "Cash", "amount": 145000.0}],
+            "EXH-SPLIT-TIP",
+            grand_total=146000.0,
+            payments=[{"mode_of_payment": "Cash", "amount": 151000.0}],
             tip_amount=5000.0,
         )
         inv._d.pop("tip_amount", None)
         inv.custom_charged_tip = 5000.0
         inv.taxes = [
-            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=8085.0, included_in_print_rate=1),
-            Doc(idx=2, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=7475.0, included_in_print_rate=1),
-            Doc(idx=3, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=5796.0, included_in_print_rate=1),
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=8084.0, included_in_print_rate=1),
+            Doc(idx=2, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=7932.0, included_in_print_rate=1),
+            Doc(idx=3, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=6255.0, included_in_print_rate=1),
             Doc(idx=4, charge_type="Actual", account_head="Tips Payable - HC", description="Charged Tip", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
         ]
-        inv.grand_total = inv.rounded_total = 145000.0
+        inv.grand_total = inv.rounded_total = 151000.0
         inv.custom_split_balance = '{"items":{},"taxes":[],"details":[]}'
 
         res = self.mod.adjust_closed_check(
             inv.name,
-            [{"mode_of_payment": "Card", "amount": 147000.0}],
+            [{"mode_of_payment": "Card", "amount": 153000.0}],
             reason="REOPEN-TENDER",
             tip_amount=7000.0,
         )
         rev = self.h.invoices[res["reversal_return"]]
         rep = self.h.invoices[res["replacement_invoice"]]
         self.assertEqual(len(rev.taxes), 2)
-        self.assertEqual([(t.account_head, float(t.tax_amount)) for t in rev.taxes], [("VAT - THI", -21356.0), ("Tips Payable - HC", -5000.0)])
+        self.assertEqual([(t.account_head, float(t.tax_amount)) for t in rev.taxes], [("VAT - EXH", -22271.0), ("Tips Payable - HC", -5000.0)])
         self.assertEqual(len(rep.taxes), 2)
-        self.assertEqual([(t.account_head, float(t.tax_amount)) for t in rep.taxes], [("VAT - THI", 21356.0), ("Tips Payable - HC", 7000.0)])
+        self.assertEqual([(t.account_head, float(t.tax_amount)) for t in rep.taxes], [("VAT - EXH", 22271.0), ("Tips Payable - HC", 7000.0)])
 
         # (b) Split check with duplicate Actual Service Charge + dependent On Previous Row Amount VAT -> remaps row_id cleanly!
         inv_sc = self.h.add_closed_check(
-            "THI-SPLIT-SC-CHAIN",
+            "EXH-SPLIT-SC-CHAIN",
             grand_total=50000.0,
             payments=[{"mode_of_payment": "Cash", "amount": 55900.0}],
         )
         inv_sc.taxes = [
-            Doc(idx=1, charge_type="Actual", account_head="Service Charge - THI", description="Service Charge", rate=0.0, tax_amount=3000.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge"),
-            Doc(idx=2, charge_type="On Previous Row Amount", row_id="1", account_head="VAT - THI", description="VAT on SC", rate=18.0, tax_amount=540.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge Tax"),
-            Doc(idx=3, charge_type="Actual", account_head="Service Charge - THI", description="Service Charge", rate=0.0, tax_amount=2000.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge"),
-            Doc(idx=4, charge_type="On Previous Row Amount", row_id="3", account_head="VAT - THI", description="VAT on SC", rate=18.0, tax_amount=360.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge Tax"),
+            Doc(idx=1, charge_type="Actual", account_head="Service Charge - EXH", description="Service Charge", rate=0.0, tax_amount=3000.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge"),
+            Doc(idx=2, charge_type="On Previous Row Amount", row_id="1", account_head="VAT - EXH", description="VAT on SC", rate=18.0, tax_amount=540.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge Tax"),
+            Doc(idx=3, charge_type="Actual", account_head="Service Charge - EXH", description="Service Charge", rate=0.0, tax_amount=2000.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge"),
+            Doc(idx=4, charge_type="On Previous Row Amount", row_id="3", account_head="VAT - EXH", description="VAT on SC", rate=18.0, tax_amount=360.0, included_in_print_rate=0, custom_pos_charge_kind="Service Charge Tax"),
         ]
         inv_sc.grand_total = inv_sc.rounded_total = 55900.0
         inv_sc.custom_split_balance = '{"items":{},"taxes":[],"details":[]}'
@@ -3158,15 +3158,15 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
 
         # (c) Legitimate non-split multi-tax check (distinct accounts + two distinct Actual fees on same account) stays intact!
         inv_multi = self.h.add_closed_check(
-            "THI-MULTI-DISTINCT",
+            "EXH-MULTI-DISTINCT",
             grand_total=50000.0,
             payments=[{"mode_of_payment": "Cash", "amount": 66000.0}],
         )
         inv_multi.taxes = [
-            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=7627.0, included_in_print_rate=1),
-            Doc(idx=2, charge_type="On Net Total", account_head="Catering Levy - THI", description="Catering Levy 2%", rate=2.0, tax_amount=1000.0, included_in_print_rate=0),
-            Doc(idx=3, charge_type="Actual", account_head="Fees - THI", description="Corkage Fee", rate=0.0, tax_amount=10000.0, included_in_print_rate=0),
-            Doc(idx=4, charge_type="Actual", account_head="Fees - THI", description="Delivery Fee", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=7627.0, included_in_print_rate=1),
+            Doc(idx=2, charge_type="On Net Total", account_head="Catering Levy - EXH", description="Catering Levy 2%", rate=2.0, tax_amount=1000.0, included_in_print_rate=0),
+            Doc(idx=3, charge_type="Actual", account_head="Fees - EXH", description="Corkage Fee", rate=0.0, tax_amount=10000.0, included_in_print_rate=0),
+            Doc(idx=4, charge_type="Actual", account_head="Fees - EXH", description="Delivery Fee", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
         ]
         inv_multi.grand_total = inv_multi.rounded_total = 66000.0
 
@@ -3181,27 +3181,27 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
         self.assertEqual(
             [(t.account_head, t.description, float(t.tax_amount)) for t in rev_multi.taxes],
             [
-                ("VAT - THI", "VAT 18%", -7627.0),
-                ("Catering Levy - THI", "Catering Levy 2%", -1000.0),
-                ("Fees - THI", "Corkage Fee", -10000.0),
-                ("Fees - THI", "Delivery Fee", -5000.0),
+                ("VAT - EXH", "VAT 18%", -7627.0),
+                ("Catering Levy - EXH", "Catering Levy 2%", -1000.0),
+                ("Fees - EXH", "Corkage Fee", -10000.0),
+                ("Fees - EXH", "Delivery Fee", -5000.0),
             ],
         )
         self.assertEqual(len(rep_multi.taxes), 4)
 
         # (d) Split check merging two rate rows on the same account where every item carries item_tax_rate -> collapses to 1 row
         inv_mixed = self.h.add_closed_check(
-            "THI-SPLIT-MIXED-RATE",
+            "EXH-SPLIT-MIXED-RATE",
             grand_total=69000.0,
             payments=[{"mode_of_payment": "Cash", "amount": 69000.0}],
         )
         inv_mixed.items = [
-            Doc(name="R1", item_code="FOOD", item_name="Food", qty=1.0, rate=59000.0, amount=59000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0, item_tax_rate='{"VAT - THI": 18.0}'),
-            Doc(name="R2", item_code="BOOK", item_name="Book", qty=1.0, rate=10000.0, amount=10000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0, item_tax_rate='{"VAT - THI": 0.0}'),
+            Doc(name="R1", item_code="FOOD", item_name="Food", qty=1.0, rate=59000.0, amount=59000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0, item_tax_rate='{"VAT - EXH": 18.0}'),
+            Doc(name="R2", item_code="BOOK", item_name="Book", qty=1.0, rate=10000.0, amount=10000.0, uom="Nos", warehouse="Kitchen - HC", income_account="Sales - HC", cost_center="Restaurant - HC", ury_held=0, item_tax_rate='{"VAT - EXH": 0.0}'),
         ]
         inv_mixed.taxes = [
-            Doc(idx=1, charge_type="On Net Total", account_head="VAT - THI", description="VAT 18%", rate=18.0, tax_amount=9000.0, included_in_print_rate=1),
-            Doc(idx=2, charge_type="On Net Total", account_head="VAT - THI", description="VAT 0%", rate=0.0, tax_amount=0.0, included_in_print_rate=1),
+            Doc(idx=1, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 18%", rate=18.0, tax_amount=9000.0, included_in_print_rate=1),
+            Doc(idx=2, charge_type="On Net Total", account_head="VAT - EXH", description="VAT 0%", rate=0.0, tax_amount=0.0, included_in_print_rate=1),
         ]
         inv_mixed.grand_total = inv_mixed.rounded_total = 69000.0
         inv_mixed.custom_split_balance = '{"items":{},"taxes":[],"details":[]}'
@@ -3220,13 +3220,13 @@ class TestReopenAndAdjustClosedCheck(unittest.TestCase):
 
         # (e) R2 P3: Non-split check with TWO identical-description Actual rows preserves BOTH (never collapses non-split Actual)
         inv_same_actual = self.h.add_closed_check(
-            "THI-NONSPLIT-SAME-ACTUAL",
+            "EXH-NONSPLIT-SAME-ACTUAL",
             grand_total=50000.0,
             payments=[{"mode_of_payment": "Cash", "amount": 58000.0}],
         )
         inv_same_actual.taxes = [
-            Doc(idx=1, charge_type="Actual", account_head="Fees - THI", description="Flat Fee", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
-            Doc(idx=2, charge_type="Actual", account_head="Fees - THI", description="Flat Fee", rate=0.0, tax_amount=3000.0, included_in_print_rate=0),
+            Doc(idx=1, charge_type="Actual", account_head="Fees - EXH", description="Flat Fee", rate=0.0, tax_amount=5000.0, included_in_print_rate=0),
+            Doc(idx=2, charge_type="Actual", account_head="Fees - EXH", description="Flat Fee", rate=0.0, tax_amount=3000.0, included_in_print_rate=0),
         ]
         inv_same_actual.grand_total = inv_same_actual.rounded_total = 58000.0
         res_same_actual = self.mod.adjust_closed_check(

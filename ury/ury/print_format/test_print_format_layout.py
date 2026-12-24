@@ -159,7 +159,7 @@ def render_format(
 ):
 	users = {
 		"samuel.otieno@grandterrace.test": "Samuel Otieno",
-		"alice.cashier@grandterrace.test": "Alice Nakato",
+		"alice.cashier@grandterrace.test": "Alice Sample",
 	}
 	co = company_doc if company_doc is not None else {
 		"company_name": "Grand Terrace Ltd",
@@ -641,7 +641,7 @@ class TestGuestCheckLayoutStructure(unittest.TestCase):
 			"Covers",
 			"Window Booth",
 			"Samuel Otieno",
-			"Alice Nakato",
+			"Alice Sample",
 			"Grilled Lake Tilapia",
 			"No salt, extra lemon",
 			"@ 25000",

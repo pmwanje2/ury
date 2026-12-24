@@ -12,7 +12,7 @@ vi.mock('@ury/core', async (importOriginal) => ({
 
 const method = 'ury.ury.doctype.ury_order.ury_order.get_captain_transfer_candidates';
 const eligible = [
-  { name: 'amina@fixture.invalid', full_name: 'Amina Nakato' },
+  { name: 'alex@fixture.invalid', full_name: 'Alex Sample' },
   { name: 'waiter3@fixture.invalid', full_name: 'Test Waiter Three' },
 ];
 let container: HTMLDivElement;
@@ -48,7 +48,7 @@ function candidateLabels() {
 
 it('lists only eligible captains returned for the order', async () => {
   await render();
-  expect(candidateLabels()).toEqual(['Amina Nakato', 'Test Waiter Three']);
+  expect(candidateLabels()).toEqual(['Alex Sample', 'Test Waiter Three']);
   expect(boundary.get).toHaveBeenCalledExactlyOnceWith(method, { invoice: 'POS-INV-1' });
   expect(boundary.getDocList).not.toHaveBeenCalled();
   expect(document.body.textContent).not.toContain('Other Branch');
@@ -70,12 +70,12 @@ it('shows a newly added waiter beyond twenty users without searching', async () 
 it('filters eligible captains locally by name or full name', async () => {
   await render();
   const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
-  for (const query of ['NAKATO', 'amina@']) {
+  for (const query of ['SAMPLE', 'alex@']) {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, query);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(candidateLabels()).toEqual(['Amina Nakato']);
+    expect(candidateLabels()).toEqual(['Alex Sample']);
   }
   expect(boundary.get).toHaveBeenCalledTimes(1);
   expect(boundary.getDocList).not.toHaveBeenCalled();

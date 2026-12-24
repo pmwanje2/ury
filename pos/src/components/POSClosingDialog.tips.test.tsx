@@ -126,7 +126,7 @@ describe('POSClosingDialog Tips Declaration (G38)', () => {
               {
                 user: 'waiter1@example.com',
                 employee: 'HR-EMP-001',
-                full_name: 'Alice Nakato',
+                full_name: 'Alice Sample',
                 currency: mockPosProfile.currency,
                 charged_tips_collected: mockPosProfile.currency === 'KWD' ? 4.25 : 30000,
                 tips_paid_from_till: mockPosProfile.currency === 'KWD' ? 1.0 : 10000,
@@ -147,7 +147,7 @@ describe('POSClosingDialog Tips Declaration (G38)', () => {
 
     // Expected drawer cash = 50,000 opening + 50,000 sales = 100,000
     expect(await screen.findByText('UGX 100000')).toBeInTheDocument();
-    expect(await screen.findByText('Alice Nakato')).toBeInTheDocument();
+    expect(await screen.findByText('Alice Sample')).toBeInTheDocument();
     expect(document.body.textContent || '').not.toMatch(VENDOR_RE);
 
     // Count exact drawer cash 100,000
@@ -155,7 +155,7 @@ describe('POSClosingDialog Tips Declaration (G38)', () => {
     fireEvent.change(closingInput, { target: { value: '100000' } });
 
     // Declare UGX 45,000 direct cash tips for Alice
-    const tipInput = screen.getByLabelText(/pos_closing\.declared_cash_tips_for.*Alice Nakato/i);
+    const tipInput = screen.getByLabelText(/pos_closing\.declared_cash_tips_for.*Alice Sample/i);
     expect(tipInput).toHaveAttribute('step', '1');
     fireEvent.change(tipInput, { target: { value: '45000' } });
 
@@ -189,7 +189,7 @@ describe('POSClosingDialog Tips Declaration (G38)', () => {
 
     render(<POSClosingDialog open onOpenChange={vi.fn()} />);
 
-    const tipInput = await screen.findByLabelText(/pos_closing\.declared_cash_tips_for.*Alice Nakato/i);
+    const tipInput = await screen.findByLabelText(/pos_closing\.declared_cash_tips_for.*Alice Sample/i);
     expect(tipInput).toHaveAttribute('step', '0.001');
 
     // Submit blocked until required tip declaration is touched/entered

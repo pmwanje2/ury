@@ -24,7 +24,7 @@ class TestCaptainTransferCandidates(TestCase):
         self.users = {
             "current@example.com": ("Current Captain", 1, ["URY Captain"]),
             "zoe@example.com": ("Zoe Captain", 1, ["URY Captain"]),
-            "amina@example.com": ("Amina Captain", 1, ["URY Captain"]),
+            "alex@example.com": ("Alex Captain", 1, ["URY Captain"]),
             "kitchen@example.com": ("Kitchen", 1, ["Restaurant Kitchen"]),
             "disabled@example.com": ("Disabled", 0, ["URY Captain"]),
             "Administrator": ("Administrator", 1, ["System Manager"]),
@@ -36,7 +36,7 @@ class TestCaptainTransferCandidates(TestCase):
             for user in self.users if user != "outside@example.com"
         ]
         # Multiple room assignments must not duplicate a captain in the list.
-        self.roster.append({"user": "amina@example.com", "room": "Terrace"})
+        self.roster.append({"user": "alex@example.com", "room": "Terrace"})
         self.caller_roles = ["URY Manager"]
         self.permission = self.enterContext(patch.object(ury_order.frappe, "has_permission", return_value=True))
         self.enterContext(patch.object(ury_order.frappe, "get_doc", side_effect=self._get_doc))
@@ -86,7 +86,7 @@ class TestCaptainTransferCandidates(TestCase):
 
     def test_lists_only_branch_users_without_restricted_roles(self):
         self.assertEqual(self._candidates(), [
-            {"name": "amina@example.com", "full_name": "Amina Captain"},
+            {"name": "alex@example.com", "full_name": "Alex Captain"},
             {"name": "zoe@example.com", "full_name": "Zoe Captain"},
         ])
         self.invoice.save.assert_not_called()
@@ -104,13 +104,13 @@ class TestCaptainTransferCandidates(TestCase):
             with self.subTest(multiple_cashier=multiple_cashier):
                 self.profile.custom_enable_multiple_cashier = multiple_cashier
                 with self.assertRaises(frappe.PermissionError):
-                    captain_transfer("amina@example.com", current, self.invoice.name)
+                    captain_transfer("alex@example.com", current, self.invoice.name)
                 self.assertEqual(self.invoice.waiter, current)
                 self.invoice.save.assert_not_called()
 
     def test_room_scoped_when_multiple_cashier(self):
         self.profile.custom_enable_multiple_cashier = 1
-        self.assertEqual(self._candidates(), [{"name": "amina@example.com", "full_name": "Amina Captain"}])
+        self.assertEqual(self._candidates(), [{"name": "alex@example.com", "full_name": "Alex Captain"}])
 
     def test_denied_without_transfer_role(self):
         self.caller_roles = ["URY Captain"]

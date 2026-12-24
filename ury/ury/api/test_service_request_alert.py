@@ -71,12 +71,12 @@ class _Rows:
 def _branch_people():
 	"""Two branches. Only enabled floor/till staff of a branch may hear its guests."""
 	members = (
-		("Tankhill Muyenga", "captain@a.test", "URY Captain", 1),
-		("Tankhill Muyenga", "cashier@a.test", "URY Cashier", 1),
-		("Tankhill Muyenga", "manager@a.test", "URY Manager", 1),
-		("Tankhill Muyenga", "cook@a.test", "Kitchen Display", 1),
-		("Tankhill Muyenga", "former@a.test", "URY Captain", 0),
-		("Salama Kampala", "captain@b.test", "URY Captain", 1),
+		("Branch A", "captain@a.test", "URY Captain", 1),
+		("Branch A", "cashier@a.test", "URY Cashier", 1),
+		("Branch A", "manager@a.test", "URY Manager", 1),
+		("Branch A", "cook@a.test", "Kitchen Display", 1),
+		("Branch A", "former@a.test", "URY Captain", 0),
+		("Branch B", "captain@b.test", "URY Captain", 1),
 	)
 	return _Rows({
 		"URY User": [{"parent": b, "parenttype": "Branch", "user": u} for b, u, _, _ in members],
@@ -91,7 +91,7 @@ class TestServiceRequestRealtime(unittest.TestCase):
 
 	def setUp(self):
 		self.publish = self.enterContext(patch(f"{DOCTYPE_MOD}.frappe.publish_realtime"))
-		self.table_branch = "Tankhill Muyenga"
+		self.table_branch = "Branch A"
 		self.branch = self.enterContext(
 			patch(f"{DOCTYPE_MOD}.frappe.db.get_value", side_effect=lambda *a, **k: self.table_branch)
 		)
@@ -121,7 +121,7 @@ class TestServiceRequestRealtime(unittest.TestCase):
 				{
 					"name": "SR-1",
 					"table": "T-2",
-					"branch": "Tankhill Muyenga",
+					"branch": "Branch A",
 					"request_type": "Assistance",
 					"status": "Open",
 					"requested_at": "2026-11-20 14:56:00",
@@ -133,7 +133,7 @@ class TestServiceRequestRealtime(unittest.TestCase):
 		self.publish_for()
 		self.assertNotIn("captain@b.test", self.recipients())
 		self.publish.reset_mock()
-		self.table_branch = "Salama Kampala"
+		self.table_branch = "Branch B"
 		self.publish_for(table="S-1")
 		self.assertEqual(self.recipients(), ["captain@b.test"])
 

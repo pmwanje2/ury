@@ -1567,12 +1567,12 @@ class TestPricingPrivilegedActions(unittest.TestCase):
     def test_adversarial_tax_exempt_customer_changed_after_exempting_is_refused(self):
         pricing, _ = self._import_pricing_actions()
         self.h.frappe.session.user = "manager@example.com"
-        self.invoice["customer"] = "Embassy of Sweden"
+        self.invoice["customer"] = "Example Embassy"
         pricing.apply_tax_exemption(
             "POS-INV-100", "Main Till", scope="check", tax_category="Tax Exempt",
-            certificate_reference="EMB-SE-77", reason="DIPLOMAT-EXEMPT",
+            certificate_reference="EXAMPLE-CERT-1", reason="DIPLOMAT-EXEMPT",
         )
-        self.assertEqual(self.invoice["custom_tax_exempt_customer"], "Embassy of Sweden")
+        self.assertEqual(self.invoice["custom_tax_exempt_customer"], "Example Embassy")
 
         # Now attempt to change customer to Walk-in Customer after exempting
         before = FakeDoc(dict(self.invoice))
@@ -1583,7 +1583,7 @@ class TestPricingPrivilegedActions(unittest.TestCase):
         self.assertIn("TAX-EXEMPT-CUSTOMER-CHANGED", str(ctx.exception))
 
         # Clearing exemption restores default tax template so customer can safely change
-        self.invoice["customer"] = "Embassy of Sweden"
+        self.invoice["customer"] = "Example Embassy"
         pricing.clear_tax_exemption("POS-INV-100", "Main Till")
         self.assertEqual(self.invoice["custom_tax_exempt"], 0)
         self.assertEqual(self.invoice["taxes_and_charges"], "VAT 18% - TC")

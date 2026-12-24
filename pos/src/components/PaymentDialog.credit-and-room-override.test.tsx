@@ -216,7 +216,7 @@ describe("POS room charge lookup: surname/shared room, limit & balance, ManagerA
         return { message: { privilege: "room_charge_over_limit", label: "Room charge over limit", may_perform: false, requires_reason: true } };
       }
       if (method === "ury.ury_pos.override.list_approvers") {
-        return { message: [{ user: "duty@hotel.test", full_name: "Amina Duty" }] };
+        return { message: [{ user: "duty@hotel.test", full_name: "Alex Duty" }] };
       }
       if (method === "ury.ury_pos.override.list_reasons") {
         return { message: [{ code: "OTHER", description: "Other", requires_note: 1, applies_to: [] }] };
@@ -230,7 +230,7 @@ describe("POS room charge lookup: surname/shared room, limit & balance, ManagerA
           message: {
             token: "rc-approved-tok",
             approver: "duty@hotel.test",
-            approver_name: "Amina Duty",
+            approver_name: "Alex Duty",
             expires_in: 120,
           },
         };
@@ -574,7 +574,7 @@ describe("POS On-Account over-limit opens ManagerApproval (on_account_over_limit
         return { message: { privilege: "room_charge_over_limit", label: "Room charge over limit", may_perform: false, requires_reason: true } };
       }
       if (method === "ury.ury_pos.override.list_approvers") {
-        return { message: [{ user: "duty@hotel.test", full_name: "Amina Duty" }] };
+        return { message: [{ user: "duty@hotel.test", full_name: "Alex Duty" }] };
       }
       if (method === "ury.ury_pos.override.list_reasons") {
         return { message: [{ code: "OTHER", description: "Other", requires_note: 1, applies_to: [] }] };
@@ -588,7 +588,7 @@ describe("POS On-Account over-limit opens ManagerApproval (on_account_over_limit
           message: {
             token: "fx-rc-tok",
             approver: "duty@hotel.test",
-            approver_name: "Amina Duty",
+            approver_name: "Alex Duty",
             expires_in: 120,
           },
         };

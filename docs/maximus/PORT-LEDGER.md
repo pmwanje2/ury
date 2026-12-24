@@ -318,7 +318,7 @@ This keyed supplement updates the corresponding fork rows with the final split b
 | `fc911dd0` | 2026-10-12 | #13 | T7 | port | test(pos): capture cashier flow and compact alert RED | #122 |
 | `64a92b4e` | 2026-10-12 | #13 | T7 | port | feat(pos): improve cashier bill hierarchy and compact native alerts | #122 |
 | `d8a8ea25` | 2026-10-12 | #13 | T10 | dropped | docs(pos): attach synthetic cashier viewport evidence | docs/evidence or docs/pr-assets only |
-| `7e3d98c2` | 2026-10-12 | #13 | T10 | dropped | docs: move Salama review assets to separate evidence branch | docs/evidence or docs/pr-assets only |
+| `7e3d98c2` | 2026-10-12 | #13 | T10 | dropped | docs: move review assets to separate evidence branch | docs/evidence or docs/pr-assets only |
 | `1786588f` | 2026-10-12 | #13 | T10 | dropped | docs: remove remaining source-tree screenshot evidence | docs/evidence or docs/pr-assets only |
 | `d9fbcffd` | 2026-10-12 | #13 | T10 | superseded | docs: restore unrelated upstream URY asset removed with PR evidence | patch-identical to upstream 4a73ef27 |
 | `ffc36406` | 2026-10-12 | #14 | T7 | port | test(waiter): expose unreadable cards and inaccessible table controls | #122 |
@@ -326,7 +326,7 @@ This keyed supplement updates the corresponding fork rows with the final split b
 | `b774118e` | 2026-10-12 | #14 | T7 | port | fix(waiter): improve native table and menu readability | #122 |
 | `1786c79d` | 2026-10-12 | #14 | T10 | dropped | docs(waiter): attach actual source before and after rendering evidence | docs/evidence or docs/pr-assets only |
 | `bdcfb16f` | 2026-10-12 | #14 | T7 | port | test(waiter): simplify readability coverage to native behavior | #122 |
-| `0bca410b` | 2026-10-12 | #14 | T10 | dropped | docs: move Salama review assets to separate evidence branch | docs/evidence or docs/pr-assets only |
+| `0bca410b` | 2026-10-12 | #14 | T10 | dropped | docs: move review assets to separate evidence branch | docs/evidence or docs/pr-assets only |
 | `b0d879ba` | 2026-10-12 | #14 | T7 | port | test(waiter): retain readability behavior in four focused checks | #122 |
 | `a79b599b` | 2026-10-12 | #14 | T10 | dropped | docs: remove remaining source-tree screenshot evidence | docs/evidence or docs/pr-assets only |
 | `a34f9485` | 2026-10-12 | #14 | T10 | superseded | docs: restore unrelated upstream URY asset removed with PR evidence | patch-identical to upstream 4a73ef27 |
@@ -339,7 +339,7 @@ This keyed supplement updates the corresponding fork rows with the final split b
 | `b5f995cc` | 2026-10-12 | #12 | T10 | dropped | docs: attach actual local Mosaic implementation evidence | docs/evidence or docs/pr-assets only |
 | `9f4cd57a` | 2026-10-12 | #12 | T3 | port | test: expose muted kitchen notes and ambiguous elapsed units | #115 |
 | `bd5c4726` | 2026-10-12 | #12 | T3 | port | fix: emphasize kitchen notes and keep native actions within viewport | #115 |
-| `96b11404` | 2026-10-12 | #12 | T10 | dropped | docs: move Salama review assets to separate evidence branch | docs/evidence or docs/pr-assets only |
+| `96b11404` | 2026-10-12 | #12 | T10 | dropped | docs: move review assets to separate evidence branch | docs/evidence or docs/pr-assets only |
 | `cff20d51` | 2026-10-12 | #12 | T3 | port | test: expose kitchen footer overflow beneath native toolbar | #115 |
 | `e4402a74` | 2026-10-12 | #12 | T3 | port | fix: reserve native kitchen toolbar and error space above tickets | #115 |
 | `7fd5e8d9` | 2026-10-12 | #12 | T3 | port | test(mosaic): expose unlabelled requests and unpadded hour labels (RED) | #115 |
@@ -716,8 +716,8 @@ This keyed supplement updates the corresponding fork rows with the final split b
 | `f2ac2fcc` | 2026-10-20 | #64 | T3 | port | test: Desk print keeps a split table occupied; KOT double exposes the release helper (RED) | #125 |
 | `949e41f6` | 2026-10-20 | #64 | T3 | port | fix: Desk print path keeps a table occupied while a sibling check is open (GREEN) | #125 |
 | `04099204` | 2026-10-20 | #63 | T0 | port | test: specify removal of duplicate guest grants | PR #96 (see Theme PRs notes) |
-| `969e2258` | 2026-10-20 | #63 | T6 | dropped | Revert "Merge pull request #59 from pmwanje2/codex/salama-g1-guest-phone" | revert of PR #59 (net zero with #59) |
-| `042b2a48` | 2026-10-20 | #63 | T6 | dropped | Revert "Merge pull request #56 from pmwanje2/codex/salama-g1-guest-grants" | revert of PR #56 (net zero with #56) |
+| `969e2258` | 2026-10-20 | #63 | T6 | dropped | Revert "Merge pull request #59 from the guest phone branch" | revert of PR #59 (net zero with #59) |
+| `042b2a48` | 2026-10-20 | #63 | T6 | dropped | Revert "Merge pull request #56 from the guest grants branch" | revert of PR #56 (net zero with #56) |
 | `fc2a3970` | 2026-10-20 | #63 | T0 | port | test: support legacy session clock seam | PR #96 (see Theme PRs notes) |
 | `27b8448e` | 2026-10-20 | #63 | T10 | dropped | docs: dev-server evidence that the waiter menu no longer offers Guest phone QR | docs/evidence or docs/pr-assets only |
 | `8f2b6dee` | 2026-10-20 | #63 | T0 | port | test: restore native guest hardening contracts | PR #96 |

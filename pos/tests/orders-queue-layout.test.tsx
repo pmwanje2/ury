@@ -358,10 +358,10 @@ describe('U-2 waiter display name', () => {
 
   it('shows a waiter name the payload carries even without a user id', async () => {
     state.order.waiter = '';
-    state.order.waiter_name = 'Grace Nakato';
+    state.order.waiter_name = 'Grace Sample';
     await renderOrders();
-    onlyElementWithText(orderCard(), 'Grace Nakato');
-    onlyElementWithText(detailPane(), 'Grace Nakato');
+    onlyElementWithText(orderCard(), 'Grace Sample');
+    onlyElementWithText(detailPane(), 'Grace Sample');
   });
 
   it('leaves out the waiter row entirely when the check has no waiter', async () => {

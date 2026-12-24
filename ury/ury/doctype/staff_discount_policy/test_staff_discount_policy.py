@@ -78,7 +78,7 @@ class StaffBenefits(unittest.TestCase):
     def apply(self):
         invoices.apply_staff_discount_policy(self.doc)
 
-    def test_invoice_staff_fields_fit_salama_freeze(self):
+    def test_invoice_staff_fields_fit_row_size_limit(self):
         fixture = Path(__file__).resolve().parents[3] / "fixtures" / "custom_field.json"
         fields = {f["fieldname"]: f for f in json.loads(fixture.read_text()) if f["dt"] == "POS Invoice"}
         beneficiary = fields["custom_staff_beneficiary"]

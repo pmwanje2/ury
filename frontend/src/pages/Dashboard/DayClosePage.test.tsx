@@ -243,7 +243,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
   it('renders RecentlyClosedStrip and early_blocked gate without override CTA for non-override role', async () => {
     vi.mocked(uryDashboardService.getCloseDayContext).mockResolvedValueOnce(
       makeContext({
-        branch_now: '2026-12-12T03:05:18+03:00',
+        branch_now: '2026-12-12T03:05:00+03:00',
         business_date: '2026-12-12',
         last_closed_day: {
           day_close: 'BDC-2026-12-11-Kozhikode',
@@ -252,8 +252,8 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
           run_trigger: 'Scheduled',
           closed_by: 'Administrator',
           closed_by_name: 'Automatic Day Close',
-          closed_at_utc: '2026-12-12T00:00:55Z',
-          closed_at_local: '2026-12-12T03:00:55+03:00',
+          closed_at_utc: '2026-12-12T00:00:00Z',
+          closed_at_local: '2026-12-12T03:00:00+03:00',
           elapsed_minutes: 4,
           open_tills_count: 0,
           early_close_override: false,
@@ -263,7 +263,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
           expected_business_date: '2026-12-12',
           earliest_manual_close_time: '22:00',
           eligible_at_local: '2026-12-12T22:00:00+03:00',
-          cooldown_until_local: '2026-12-12T05:00:55+03:00',
+          cooldown_until_local: '2026-12-12T05:00:00+03:00',
           seconds_until_eligible: 68082,
           recently_closed: true,
           early_close_override_allowed: false,
@@ -325,7 +325,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
     vi.mocked(uryDashboardService.getCloseDayContext).mockResolvedValueOnce(
       makeContext({
         branch_date: '2026-12-12',
-        branch_now: '2026-12-12T03:05:18+03:00',
+        branch_now: '2026-12-12T03:05:00+03:00',
         business_date: '2026-12-12',
         close_window: {
           state: 'early_override_eligible',
@@ -399,7 +399,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
         expected: {
           current_business_date: '2026-12-12',
           closed_trigger: 'Scheduled',
-          closed_at_local: '2026-12-12T03:00:55+03:00',
+          closed_at_local: '2026-12-12T03:00:00+03:00',
         },
         last_closed_day: {
           day_close: 'BDC-2026-12-11-Kozhikode',
@@ -407,7 +407,7 @@ describe('DayClosePage operational guardrails, CAS & Fiori dialogs', () => {
           status: 'Completed',
           run_trigger: 'Scheduled',
           closed_by_name: 'Automatic Day Close',
-          closed_at_local: '2026-12-12T03:00:55+03:00',
+          closed_at_local: '2026-12-12T03:00:00+03:00',
           elapsed_minutes: 4,
           open_tills_count: 0,
           early_close_override: false,

@@ -841,7 +841,7 @@ class TestFloorPin(FloorPinTestCase):
 			"system@example.test": ["URY Captain", "System Manager"],
 		}
 		full_names = {
-			"waiter@example.test": "Amina Waiter",
+			"waiter@example.test": "Alex Waiter",
 			"second-waiter@example.test": "Brian Waiter",
 		}
 		self.frappe.get_roles.side_effect = roles.__getitem__
@@ -851,7 +851,7 @@ class TestFloorPin(FloorPinTestCase):
 			if field == "enabled":
 				return user != "disabled@example.test"
 			if field == "custom_floor_pin_hash":
-				return "digest-for-amina" if user == "waiter@example.test" else None
+				return "digest-for-alex" if user == "waiter@example.test" else None
 			return 1
 
 		self.frappe.db.get_value.side_effect = get_value
@@ -874,9 +874,9 @@ class TestFloorPin(FloorPinTestCase):
 		])
 
 	def test_pin_staff_has_pin_flag_never_returns_hash(self):
-		digest = "digest-for-amina"
+		digest = "digest-for-alex"
 		self.frappe.get_all.side_effect = [[self.user]]
-		self.frappe.utils.get_fullname.return_value = "Amina Waiter"
+		self.frappe.utils.get_fullname.return_value = "Alex Waiter"
 		self.frappe.db.get_value.side_effect = lambda _doctype, _user, field=None, **_kwargs: (
 			digest if field == "custom_floor_pin_hash" else 1
 		)

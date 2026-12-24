@@ -6,7 +6,7 @@ import ReopenAdjustCheckDialog from '../src/components/ReopenAdjustCheckDialog';
 
 function makeBill(overrides: Record<string, unknown> = {}) {
   return {
-    name: 'THI00265',
+    name: 'EXH00104',
     pos_profile: 'Till A',
     currency: 'UGX',
     grand_total: 50000,
@@ -19,7 +19,7 @@ function makeBill(overrides: Record<string, unknown> = {}) {
 
 function makeReturnablePayload(overrides: Record<string, unknown> = {}) {
   return {
-    invoice: 'THI00265',
+    invoice: 'EXH00104',
     pos_profile: 'Till A',
     branch: 'Branch A',
     customer: 'Acme Corp',
@@ -108,9 +108,9 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     const postSpy = vi.spyOn(call, 'post').mockResolvedValue({
       message: {
         action: 'adjust_closed_check',
-        original_invoice: 'THI00265',
-        reversal_return: 'THI00266',
-        replacement_invoice: 'THI00267',
+        original_invoice: 'EXH00104',
+        reversal_return: 'EXH00105',
+        replacement_invoice: 'EXH00106',
         approver: 'mgr@example.com',
         credit_and_rebill: false,
       },
@@ -145,7 +145,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     expect(postSpy).toHaveBeenCalledWith(
       'ury.ury_pos.void_return_reopen.adjust_closed_check',
       expect.objectContaining({
-        invoice_id: 'THI00265',
+        invoice_id: 'EXH00104',
         payments: [],
         on_account: 1,
         reason: 'REOPEN-TENDER',
@@ -225,9 +225,9 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
         return {
           message: {
             action: 'adjust_closed_check',
-            original_invoice: 'THI00265',
-            reversal_return: 'THI00266',
-            replacement_invoice: 'THI00267',
+            original_invoice: 'EXH00104',
+            reversal_return: 'EXH00105',
+            replacement_invoice: 'EXH00106',
             approver: 'mgr@example.com',
             credit_and_rebill: false,
           },
@@ -294,7 +294,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
 
     const creditAuth = authoriseCalls.filter((c) => c.privilege === 'on_account_over_limit').at(-1)!;
-    expect(creditAuth.reference_name).toBe('THI00265');
+    expect(creditAuth.reference_name).toBe('EXH00104');
     const parsedCreditClaim =
       typeof creditAuth.claim === 'string' ? JSON.parse(creditAuth.claim) : creditAuth.claim;
     expect(parsedCreditClaim).toEqual(
@@ -313,7 +313,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
       typeof adjustAuth.claim === 'string' ? JSON.parse(adjustAuth.claim) : adjustAuth.claim;
     expect(parsedAdjustClaim).toEqual(
       expect.objectContaining({
-        original_invoice: 'THI00265',
+        original_invoice: 'EXH00104',
         payments: [],
         on_account: 1,
         customer: 'Acme Corp',
@@ -324,7 +324,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     const finalAdjust = adjustCalls.at(-1)!;
     expect(finalAdjust).toEqual(
       expect.objectContaining({
-        invoice_id: 'THI00265',
+        invoice_id: 'EXH00104',
         payments: [],
         on_account: 1,
         on_account_approval: 'tok-credit-1',
@@ -394,7 +394,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
       if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
         return {
           message: makeReturnablePayload({
-            invoice: 'THI00270',
+            invoice: 'EXH00107',
             customer: 'Acme Corp',
             original_payments: [],
             net_paid_amount: 0,
@@ -414,9 +414,9 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     const postSpy = vi.spyOn(call, 'post').mockResolvedValue({
       message: {
         action: 'adjust_closed_check',
-        original_invoice: 'THI00270',
-        reversal_return: 'THI00271',
-        replacement_invoice: 'THI00272',
+        original_invoice: 'EXH00107',
+        reversal_return: 'EXH00108',
+        replacement_invoice: 'EXH00109',
         approver: 'mgr@example.com',
         credit_and_rebill: false,
       },
@@ -426,7 +426,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     render(
       <ReopenAdjustCheckDialog
         open
-        bill={makeBill({ name: 'THI00270', payments: [] })}
+        bill={makeBill({ name: 'EXH00107', payments: [] })}
         onCompleted={onCompleted}
         onClose={vi.fn()}
       />,
@@ -443,7 +443,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     expect(postSpy).toHaveBeenCalledWith(
       'ury.ury_pos.void_return_reopen.adjust_closed_check',
       expect.objectContaining({
-        invoice_id: 'THI00270',
+        invoice_id: 'EXH00107',
         payments: [{ mode_of_payment: 'Cash', amount: 50000 }],
       }),
     );
@@ -511,7 +511,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
       if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
         return {
           message: makeReturnablePayload({
-            invoice: 'THI00280',
+            invoice: 'EXH00115',
             currency: 'USD',
             precision: 2,
             conversion_rate: 3650.04,
@@ -582,7 +582,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
       <ReopenAdjustCheckDialog
         open
         bill={makeBill({
-          name: 'THI00280',
+          name: 'EXH00115',
           currency: 'USD',
           conversion_rate: 3650.04,
           grand_total: 10,
@@ -638,7 +638,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
         // even after refresh suppose balance is 50000 (projected === limit on 0dp client while backend saw fractional/concurrent overage).
         return {
           message: makeReturnablePayload({
-            invoice: 'THI00281',
+            invoice: 'EXH00116',
             on_account: {
               enabled: true,
               selectable: true,
@@ -701,9 +701,9 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
         return {
           message: {
             action: 'adjust_closed_check',
-            original_invoice: 'THI00281',
-            reversal_return: 'THI00282',
-            replacement_invoice: 'THI00283',
+            original_invoice: 'EXH00116',
+            reversal_return: 'EXH00117',
+            replacement_invoice: 'EXH00118',
             approver: 'mgr@example.com',
             credit_and_rebill: false,
           },
@@ -716,7 +716,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     render(
       <ReopenAdjustCheckDialog
         open
-        bill={makeBill({ name: 'THI00281' })}
+        bill={makeBill({ name: 'EXH00116' })}
         onCompleted={onCompleted}
         onClose={vi.fn()}
       />,
@@ -751,7 +751,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
     await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
     expect(adjustCalls.at(-1)).toEqual(
       expect.objectContaining({
-        invoice_id: 'THI00281',
+        invoice_id: 'EXH00116',
         on_account: 1,
         on_account_approval: 'tok-credit-server-1',
       }),
@@ -763,7 +763,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
       if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
         return {
           message: makeReturnablePayload({
-            invoice: 'THI00284',
+            invoice: 'EXH00119',
             currency: 'USD',
             precision: 2,
             conversion_rate: 3650.04,
@@ -806,7 +806,7 @@ describe('ReopenAdjustCheckDialog direct Cash <-> On Account flow', () => {
       <ReopenAdjustCheckDialog
         open
         bill={makeBill({
-          name: 'THI00284',
+          name: 'EXH00119',
           currency: 'USD',
           conversion_rate: 3650.04,
           grand_total: 10,

@@ -13,7 +13,7 @@ from ury.ury.api.minimal import setup_organization as organization
 class TestMinimalSetupAuthorization(IntegrationTestCase):
     def setUp(self):
         super().setUp()
-        if frappe.local.site != "test_tankhill_pages.local":
+        if frappe.local.site != "test_minimal_setup.local":
             raise RuntimeError("Use the isolated minimal-setup test site only")
         frappe.set_user("Administrator")
         self.original_user = "Administrator"

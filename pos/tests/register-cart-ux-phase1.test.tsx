@@ -45,9 +45,9 @@ const posState = vi.hoisted(() => ({
   error: null as string | null,
   isInitializing: false,
   posProfile: {
-    name: 'Tankhill Grill Room POS',
-    branch: 'Tankhill',
-    company: 'SEB HOTEL MUYENGA LTD',
+    name: 'Example Grill Room POS',
+    branch: 'Branch A',
+    company: 'EXAMPLE HOTEL LTD',
     currency: 'UGX',
     active_business_date: '2026-11-30',
   } as any,
@@ -57,7 +57,7 @@ const posState = vi.hoisted(() => ({
   selectedRoom: 'Grill Room',
   tableOrder: null,
   editCustomer: null,
-  selectedCustomer: { id: 'Walk-in', name: 'Tankhill Inn By SEB Walk-in Guest' },
+  selectedCustomer: { id: 'Walk-in', name: 'Example Inn Walk-in Guest' },
   selectedAggregator: null,
   isUpdatingOrder: false,
   orderId: null as string | null,
@@ -73,7 +73,7 @@ const posState = vi.hoisted(() => ({
   orderLoading: false,
   searchQuery: '',
   activeServingPeriod: null as any,
-  activeTaxSummary: { label: 'VAT 18% Inclusive - THI' } as any,
+  activeTaxSummary: { label: 'VAT 18% Inclusive - EXH' } as any,
   setSearchQuery: vi.fn(),
   setShowVoluntaryClosing: vi.fn(),
   setActiveSeat: vi.fn(),
@@ -103,7 +103,7 @@ const cashierRoles = vi.hoisted(() => ['Cashier']);
 vi.mock('../src/store/root-store', () => ({
   useRootStore: (selector?: (s: any) => any) => {
     const rootState = {
-      user: { name: 'paul@example.com', full_name: 'Paul Mwanje', roles: cashierRoles },
+      user: { name: 'alex@example.com', full_name: 'Alex Cashier', roles: cashierRoles },
       orderSearchQuery: '',
       setOrderSearchQuery: vi.fn(),
     };
@@ -337,7 +337,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     expect(toggle).toHaveTextContent(/Dine In/);
     expect(toggle).toHaveTextContent(/T-01/);
     expect(toggle).toHaveTextContent(/1/);
-    expect(toggle).toHaveTextContent(/Tankhill Inn By SEB Walk-in Guest/);
+    expect(toggle).toHaveTextContent(/Example Inn Walk-in Guest/);
 
     // Setup forms are collapsed behind Order details while ringing items
     expect(screen.queryByTestId('order-type-select-mock')).not.toBeInTheDocument();
@@ -496,7 +496,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
 
   it('keeps serving period and tax status accessible at 1024px and via a compact header status control on narrower viewports', () => {
     posState.activeServingPeriod = { period_name: 'Happy Hour', start_time: '16:00', end_time: '19:00' };
-    posState.activeTaxSummary = { label: 'VAT 18% Inclusive - THI' };
+    posState.activeTaxSummary = { label: 'VAT 18% Inclusive - EXH' };
     render(
       <MemoryRouter initialEntries={['/register']}>
         <Header />
@@ -511,7 +511,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     expect(compactStatusBtn).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(compactStatusBtn);
     expect(compactStatusBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('header-status-popover')).toHaveTextContent(/Happy Hour.*VAT 18% Inclusive - THI/s);
+    expect(screen.getByTestId('header-status-popover')).toHaveTextContent(/Happy Hour.*VAT 18% Inclusive - EXH/s);
   });
 
   it('keeps zero-amount server service-charge rows inside the expanded breakdown and preserves override access', async () => {
@@ -588,7 +588,7 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
 
   it('clamps the compact header status popover inside 320px phone viewports', () => {
     posState.activeServingPeriod = { period_name: 'Happy Hour', start_time: '16:00', end_time: '19:00' };
-    posState.activeTaxSummary = { label: 'VAT 18% Inclusive - THI' };
+    posState.activeTaxSummary = { label: 'VAT 18% Inclusive - EXH' };
     render(
       <MemoryRouter initialEntries={['/register']}>
         <Header />
@@ -611,9 +611,9 @@ describe('Phase 1 POS Register & Cart Layout UX', () => {
     const rightGroup = toggle.parentElement?.parentElement as HTMLElement;
     expect(rightGroup.className).toContain('min-w-0');
     expect(rightGroup.className).not.toMatch(/\bshrink-0\b/);
-    const userButton = screen.getByRole('button', { name: /Paul Mwanje/i });
+    const userButton = screen.getByRole('button', { name: /Alex Cashier/i });
     expect(userButton.className).toContain('min-w-0');
-    const userLabel = within(userButton).getByText('Paul Mwanje');
+    const userLabel = within(userButton).getByText('Alex Cashier');
     expect(userLabel.className).toContain('sr-only');
     expect(userLabel.className).toContain('sm:not-sr-only');
   });

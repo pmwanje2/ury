@@ -16,7 +16,7 @@ class TestSplitCheckUpdates(unittest.TestCase):
         fixture = Path(frappe.get_app_path("ury", "fixtures", "custom_field.json"))
         field, = (row for row in json.loads(fixture.read_text()) if row["name"] == "POS Invoice-custom_offline_fee_family")
         setup_field, = (row for row in get_custom_fields()["POS Invoice"] if row["fieldname"] == field["fieldname"])
-        # Salama budgets 59,938 bytes for the other columns. Small Text costs
+        # The row-size budget keeps 59,938 bytes for the other columns. Small Text costs
         # 10 bytes here, while utf8mb4 VARCHAR(64) reserves 258.
         for source, row in (("fixture", field), ("setup", setup_field)):
             with self.subTest(source=source):

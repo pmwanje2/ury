@@ -97,21 +97,21 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 
 		self.profile = _PermAwareProfile(
 			lambda: self.current_roles,
-			name="Tankhill Grill Room POS",
+			name="Example Grill Room POS",
 			owner="Administrator",
 			creation="2026-11-01 08:00:00",
 			modified="2026-12-11 10:00:00",
 			modified_by="owner@example.test",
 			docstatus=0,
 			idx=0,
-			company="Tankhill Hotel",
+			company="Example Hotel",
 			customer="Walk-In",
 			country="Uganda",
 			disabled=0,
-			warehouse="Grill Bar - TH",
+			warehouse="Grill Bar - EH",
 			company_address=None,
-			restaurant="Tankhill Grill",
-			branch="Tankhill Grill",
+			restaurant="Example Grill",
+			branch="Example Grill",
 			currency="UGX",
 			paid_limit=0,
 			print_format="Thermal Receipt",
@@ -127,7 +127,7 @@ class TestPosProfileFloorConfig(unittest.TestCase):
 		self.frappe.get_doc.return_value = self.profile
 
 		self.enterContext(patch.object(self.api, "frappe", self.frappe))
-		self.enterContext(patch.object(self.api, "getBranch", return_value="Tankhill Grill"))
+		self.enterContext(patch.object(self.api, "getBranch", return_value="Example Grill"))
 		self.enterContext(patch.object(self.api, "_profile_business_date_meta", return_value={}))
 		self.enterContext(patch.object(self.api, "get_default_customer_config", return_value={}))
 

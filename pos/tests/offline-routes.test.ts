@@ -39,7 +39,7 @@ const READS = [
   '/api/method/ury.ury_pos.api.getModeOfPayment',
   '/api/resource/URY%20Table?fields=%5B%22name%22%5D',
   '/api/resource/URY%20Table/T-1',
-  '/api/resource/POS%20Profile/Salama%20POS',
+  '/api/resource/POS%20Profile/Example%20POS',
   '/api/method/frappe.client.get_list?doctype=URY+Table&fields=%5B%22name%22%5D',
 ];
 const SHELL = ['/pos', '/pos/pos', '/pos/tables'];
@@ -50,7 +50,7 @@ const DENIED: Array<[string, string]> = [
   [ORIGIN + '/api/method/ury.ury_pos.api.getModeOfPayment', 'PUT'],
   [ORIGIN + '/api/resource/URY%20Table', 'POST'],
   [ORIGIN + '/api/resource/URY%20Table/T-1', 'PUT'],
-  [ORIGIN + '/api/resource/POS%20Profile/Salama%20POS', 'DELETE'],
+  [ORIGIN + '/api/resource/POS%20Profile/Example%20POS', 'DELETE'],
   [ORIGIN + '/pos', 'POST'],
   [ORIGIN + '/api/method/ury.ury_pos.api.sync_order', 'GET'],
   [ORIGIN + '/api/method/ury.ury.doctype.ury_order.ury_order.get_order_invoice?table=T-1', 'GET'],

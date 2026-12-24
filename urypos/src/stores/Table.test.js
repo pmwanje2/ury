@@ -190,7 +190,7 @@ it('searchCaptian matches full name as well as user id', () => {
   const store = useTableStore();
   store.captain = [
     { name: 'waiter3@fixture.invalid', full_name: 'Test Waiter Three' },
-    { name: 'other@fixture.invalid', full_name: 'Amina Nakato' },
+    { name: 'other@fixture.invalid', full_name: 'Waiter One' },
   ];
   for (const search of ['THREE', 'waiter3@']) {
     store.newCaptain = search;
@@ -727,8 +727,8 @@ describe('idle floor-plan rendering', () => {
 });
 
 describe('floor plan shows the table owner', () => {
-  const waiter = 'amina.nakato@salama.example';
-  const owner = 'Amina Nakato';
+  const waiter = 'waiter.one@floor.example';
+  const owner = 'Waiter One';
   const draft = {
     name: 'POS-INV-2026-00005',
     restaurant_table: 'T-05',
@@ -842,7 +842,7 @@ describe('floor plan shows the table owner', () => {
     );
     store.auth.hasAccess = false;
     store.auth.cashier = false;
-    store.auth.sessionUser = 'betty.namuli@salama.example';
+    store.auth.sessionUser = 'waiter.four@floor.example';
     store.alert.createAlert = vi.fn(() => new Promise(() => {}));
     store.tableMenu = [];
     store.menu.cart = [];
@@ -885,7 +885,7 @@ describe('floor plan shows the table owner', () => {
 
     await mountFloor();
 
-    expect(cardText('T-05')).toContain('amina.nakato');
+    expect(cardText('T-05')).toContain('waiter.one');
     expect(cardText('T-05')).not.toContain(waiter);
     expect(cardText('T-05')).not.toContain(owner);
   });
@@ -900,12 +900,12 @@ describe('floor plan shows the table owner', () => {
       ],
       [
         { name: 'POS-05', restaurant_table: 'T-05', custom_merged_tables: '', waiter, creation: '2026-10-14 12:00:00' },
-        { name: 'POS-06', restaurant_table: 'T-06', custom_merged_tables: '', waiter: 'betty.namuli@salama.example', creation: '2026-10-14 11:30:00' },
+        { name: 'POS-06', restaurant_table: 'T-06', custom_merged_tables: '', waiter: 'waiter.four@floor.example', creation: '2026-10-14 11:30:00' },
         { name: 'POS-07', restaurant_table: 'T-07', custom_merged_tables: '', waiter, creation: '2026-10-14 11:00:00' },
       ],
       [
         { name: waiter, full_name: owner },
-        { name: 'betty.namuli@salama.example', full_name: 'Betty Namuli' },
+        { name: 'waiter.four@floor.example', full_name: 'Waiter Four' },
       ],
     );
 
@@ -915,9 +915,9 @@ describe('floor plan shows the table owner', () => {
   });
 
   it('does not take an owner from another branch or a lookalike table id', async () => {
-    const betty = 'betty.namuli@salama.example';
+    const waiterFour = 'waiter.four@floor.example';
     const foreignWaiter = 'foreign.waiter@other.example';
-    const collider = 'collider.waiter@salama.example';
+    const collider = 'collider.waiter@floor.example';
     const store = await loadFloor(
       [
         { name: 'T-05', occupied: 1, is_take_away: 0, latest_invoice_time: '12:00:00' },
@@ -934,7 +934,7 @@ describe('floor plan shows the table owner', () => {
         },
         {
           name: 'POS-MERGED', branch: activeBranch, docstatus: 0, restaurant_table: 'Patio-9',
-          custom_merged_tables: ' T-06 ', waiter: betty, creation: '2026-10-14 11:00:00',
+          custom_merged_tables: ' T-06 ', waiter: waiterFour, creation: '2026-10-14 11:00:00',
         },
         {
           name: 'POS-FOREIGN', branch: 'Other Branch', docstatus: 0, restaurant_table: 'T-05',
@@ -943,7 +943,7 @@ describe('floor plan shows the table owner', () => {
       ],
       [
         { name: waiter, full_name: owner },
-        { name: betty, full_name: 'Betty Namuli' },
+        { name: waiterFour, full_name: 'Waiter Four' },
         { name: foreignWaiter, full_name: 'Foreign Waiter' },
         { name: collider, full_name: 'Collider Waiter' },
       ],
@@ -955,11 +955,11 @@ describe('floor plan shows the table owner', () => {
     expect(cardText('T-05')).toContain(owner);
     expect(cardText('T-05')).not.toContain('Foreign Waiter');
     expect(cardText('T-05')).not.toContain('Collider Waiter');
-    expect(cardText('T-06')).toContain('Betty Namuli');
+    expect(cardText('T-06')).toContain('Waiter Four');
     expect(store.db.getDocList).toHaveBeenCalledWith('POS Invoice', activeInvoiceQuery(['T-05', 'T-06']));
     expect(store.db.getDocList).toHaveBeenCalledWith('User', {
       fields: ['name', 'full_name'],
-      filters: [['name', 'in', [waiter, betty]]],
+      filters: [['name', 'in', [waiter, waiterFour]]],
       limit: 2,
     });
     expect(store.db.getDocList.mock.calls.filter(([doctype]) => doctype === 'POS Invoice')).toHaveLength(1);
@@ -980,7 +980,7 @@ describe('refused order invoice keeps another waiter on the floor', () => {
     const store = useTableStore();
     store.auth.hasAccess = false;
     store.auth.cashier = false;
-    store.auth.sessionUser = 'waiter.three@salama.example';
+    store.auth.sessionUser = 'waiter.three@floor.example';
     store.tableMenu = [];
     store.menu.cart = [];
     store.alert.createAlert = vi.fn(() => Promise.resolve());
@@ -1014,7 +1014,7 @@ describe('refused order invoice keeps another waiter on the floor', () => {
 
   it('uses the loaded owner label when the card has no owner name', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const waiter = 'waiter.two@salama.example';
+    const waiter = 'waiter.two@floor.example';
     const store = waiterStore();
     store.ownerNames[waiter] = ownerName;
     store.call.get.mockRejectedValue(permissionError);
@@ -1083,7 +1083,7 @@ describe('refused order invoice keeps another waiter on the floor', () => {
   });
 
   it("still loads the signed-in waiter's own table", async () => {
-    const waiter = 'waiter.two@salama.example';
+    const waiter = 'waiter.two@floor.example';
     const store = waiterStore();
     store.auth.sessionUser = waiter;
     const item = { item_code: 'COFFEE', item_name: 'Coffee', qty: 1, rate: 5000, comment: '' };

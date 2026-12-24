@@ -37,7 +37,7 @@ class Invoice(frappe._dict):
 class TestSettlementItemTaxes(unittest.TestCase):
 	def bill(self, name, new_tax=False, recalculate=False):
 		items = [
-			frappe._dict(name=f"{name}-{code}", item_code=code, item_tax_rate='{"VAT - THI": 18}')
+			frappe._dict(name=f"{name}-{code}", item_code=code, item_tax_rate='{"VAT - EXH": 18}')
 			for code in ("English Breakfast", "Americano")
 		]
 		tax = frappe._dict(

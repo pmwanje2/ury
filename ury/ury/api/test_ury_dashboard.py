@@ -525,7 +525,7 @@ class TestStaleSessionAlert(TestCase):
         profile_cutoff = {"value": None}
         openings = [
             frappe._dict(
-                name="POS-OPE-2026-00020",
+                name="POS-OPE-2026-00001",
                 pos_profile="West Till",
                 user="cashier@example.test",
                 posting_date="2026-12-10",
@@ -622,7 +622,7 @@ class TestStaleSessionAlert(TestCase):
             stale_closed = [a for a in alerts_closed if a["type"] == "unclosed_pos_session"]
             self.assertEqual(len(stale_closed), 1)
             self.assertEqual(stale_closed[0]["severity"], "high")
-            self.assertEqual(stale_closed[0]["reference"]["names"], ["POS-OPE-2026-00020"])
+            self.assertEqual(stale_closed[0]["reference"]["names"], ["POS-OPE-2026-00001"])
             self.assertIn("2026-12-10", stale_closed[0]["message"])
 
             # 3. Shift opened after midnight (posting_date == today == 12-11) on closed business_date 12-10 -> STILL caught!

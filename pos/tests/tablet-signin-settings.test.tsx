@@ -36,7 +36,7 @@ vi.mock('../src/offline/use-outbox', () => ({
   useOutbox: () => ({ offline: false, replaying: false, rows: [] }),
 }));
 
-const PROFILE_NAME = 'Tankhill Grill Room POS';
+const PROFILE_NAME = 'Example Grill Room POS';
 const PROFILE_URL = `/api/resource/POS%20Profile/${encodeURIComponent(PROFILE_NAME)}`;
 
 function makeProfile(overrides: Partial<PosProfileCombined> = {}): PosProfileCombined {
@@ -49,15 +49,15 @@ function makeProfile(overrides: Partial<PosProfileCombined> = {}): PosProfileCom
     modified_by: 'owner@example.test',
     docstatus: 0,
     idx: 0,
-    company: 'Tankhill Hotel',
+    company: 'Example Hotel',
     customer: 'Walk-In',
     country: 'Uganda',
     disabled: 0,
-    warehouse: 'Grill Bar - TH',
+    warehouse: 'Grill Bar - EH',
     campaign: null,
     company_address: null,
-    restaurant: 'Tankhill Grill',
-    branch: 'Tankhill Grill',
+    restaurant: 'Example Grill',
+    branch: 'Example Grill',
     currency: 'UGX',
     role_allowed_for_billing: [],
     waiter: 'waiter@example.test',

@@ -284,7 +284,7 @@ class ReturnHarness:
         self.auth_logs = []
         self.for_update_locks = []
         self.on_lock_original = None  # hook for simulating concurrent consolidation race!
-        self.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+        self.naming_series_options = "ACC-PSINV-.YYYY.-\nEXH"
         self.custom_fields_present = {
             ("POS Profile", "custom_unreferenced_return_roles"),
             ("POS Invoice", "custom_return_approver"),
@@ -1413,20 +1413,20 @@ class TestPOSReturnAndRefund(unittest.TestCase):
     def test_create_pos_return_preserves_naming_series_restaurant_and_handles_unpaid_return(self):
         """Defect 1 & 2: create_pos_return preserves valid naming_series & restaurant and keeps a 0-amount payment row for Unpaid checks."""
         self.h.frappe.session.user = "manager2@example.test"
-        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nTHI"
+        self.h.naming_series_options = "ACC-PSINV-.YYYY.-\nEXH"
 
         inv = self.h.add_closed_check(
-            "THI00270",
-            naming_series="THI",
-            restaurant="Tankhill Inn",
+            "EXH00107",
+            naming_series="EXH",
+            restaurant="Example Inn",
             payments=[],
             outstanding_amount=30000.0,
             status="Unpaid",
         )
         res = self.mod.create_pos_return(inv.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
         ret = self.h.invoices[res["return_invoice"]]
-        self.assertEqual(ret.get("naming_series"), "THI")
-        self.assertEqual(ret.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(ret.get("naming_series"), "EXH")
+        self.assertEqual(ret.get("restaurant"), "Example Inn")
         # Unpaid check return refunds zero cash while keeping 1 zero-amount payment row for ERPNext validate_mode_of_payment()
         self.assertEqual(res["refund_payments"], [])
         self.assertEqual(res["unpaid_credit_reduction"], 10000.0)
@@ -1438,78 +1438,78 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         inv_bad_ns = self.h.add_closed_check(
             "LEGACY-RET-1",
             naming_series="RETIRED-SERIES-",
-            restaurant="Tankhill Inn",
+            restaurant="Example Inn",
         )
         res_bad = self.mod.create_pos_return(inv_bad_ns.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
         ret_bad = self.h.invoices[res_bad["return_invoice"]]
         self.assertIsNone(ret_bad.get("naming_series"))
-        self.assertEqual(ret_bad.get("restaurant"), "Tankhill Inn")
+        self.assertEqual(ret_bad.get("restaurant"), "Example Inn")
 
     def test_partial_and_full_split_return_collapses_duplicate_scoped_vat_rows(self):
         """Partial and full returns of a split check with 4 scoped VAT 18% inclusive rows must collapse to 1 VAT row."""
         self.h.frappe.session.user = "manager2@example.test"
         items = [
-            {"name": "R1", "item_code": "EX0001", "item_name": "Water", "qty": 1, "rate": 6000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R2", "item_code": "MN0032", "item_name": "Main", "qty": 1, "rate": 47000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R3", "item_code": "THI-FOOD-017", "item_name": "Platter", "qty": 1, "rate": 49000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R4", "item_code": "SH0002", "item_name": "Fries", "qty": 1, "rate": 10000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R5", "item_code": "TT0001", "item_name": "Tea 1", "qty": 1, "rate": 13000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R6", "item_code": "TT0002", "item_name": "Tea 2", "qty": 1, "rate": 10000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
-            {"name": "R7", "item_code": "SD0001", "item_name": "Soda", "qty": 1, "rate": 5000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+            {"name": "R1", "item_code": "ITEM-1", "item_name": "Water", "qty": 1, "rate": 8000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R2", "item_code": "ITEM-2", "item_name": "Main", "qty": 1, "rate": 45000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R3", "item_code": "ITEM-3", "item_name": "Platter", "qty": 1, "rate": 52000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R4", "item_code": "ITEM-4", "item_name": "Fries", "qty": 1, "rate": 12000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R5", "item_code": "ITEM-5", "item_name": "Tea 1", "qty": 1, "rate": 14000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R6", "item_code": "ITEM-6", "item_name": "Tea 2", "qty": 1, "rate": 9000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
+            {"name": "R7", "item_code": "ITEM-7", "item_name": "Soda", "qty": 1, "rate": 6000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
         ]
         taxes = [
-            {"idx": 1, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 8085.0, "cost_center": "Main - THI"},
-            {"idx": 2, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 7475.0, "cost_center": "Main - THI"},
-            {"idx": 3, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 1525.0, "cost_center": "Main - THI"},
-            {"idx": 4, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 4271.0, "cost_center": "Main - THI"},
+            {"idx": 1, "charge_type": "On Net Total", "account_head": "VAT - EXH", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 8084.0, "cost_center": "Main - EXH"},
+            {"idx": 2, "charge_type": "On Net Total", "account_head": "VAT - EXH", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 7932.0, "cost_center": "Main - EXH"},
+            {"idx": 3, "charge_type": "On Net Total", "account_head": "VAT - EXH", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 1831.0, "cost_center": "Main - EXH"},
+            {"idx": 4, "charge_type": "On Net Total", "account_head": "VAT - EXH", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 4424.0, "cost_center": "Main - EXH"},
         ]
         split_json = json.dumps({
             "items": {r["name"]: {"qty": 1, "amount": r["rate"]} for r in items},
-            "taxes": [{"account_head": "VAT - THI", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1} for _ in range(4)],
+            "taxes": [{"account_head": "VAT - EXH", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1} for _ in range(4)],
             "details": [
-                {"item": "R1", "tax": 0, "amount": 915.0},
-                {"item": "R2", "tax": 0, "amount": 7170.0},
-                {"item": "R3", "tax": 1, "amount": 7475.0},
-                {"item": "R4", "tax": 2, "amount": 1525.0},
-                {"item": "R5", "tax": 3, "amount": 1983.0},
-                {"item": "R6", "tax": 3, "amount": 1525.0},
-                {"item": "R7", "tax": 3, "amount": 763.0},
+                {"item": "R1", "tax": 0, "amount": 1220.0},
+                {"item": "R2", "tax": 0, "amount": 6864.0},
+                {"item": "R3", "tax": 1, "amount": 7932.0},
+                {"item": "R4", "tax": 2, "amount": 1831.0},
+                {"item": "R5", "tax": 3, "amount": 2136.0},
+                {"item": "R6", "tax": 3, "amount": 1373.0},
+                {"item": "R7", "tax": 3, "amount": 915.0},
             ],
         })
 
-        # Partial return of R3 (49,000, VAT 7,475) -> single collapsed VAT row (-7,475), never 4 rows
+        # Partial return of R3 (52,000, VAT 7,932) -> single collapsed VAT row (-7,932), never 4 rows
         inv = self.h.add_closed_check(
-            "THI00254-PARTIAL",
+            "EXH00103-PARTIAL",
             currency="UGX",
             items=items,
             taxes=taxes,
-            payments=[{"mode_of_payment": "Cash", "amount": 140000.0}],
+            payments=[{"mode_of_payment": "Cash", "amount": 146000.0}],
         )
         inv.custom_split_balance = split_json
-        inv.net_total = 118644.0
-        inv.total_taxes_and_charges = 21356.0
-        inv.grand_total = inv.rounded_total = 140000.0
+        inv.net_total = 123729.0
+        inv.total_taxes_and_charges = 22271.0
+        inv.grand_total = inv.rounded_total = 146000.0
 
         res_part = self.mod.create_pos_return(inv.name, [{"item_row_name": "R3", "qty": 1}], reason="RET-QUALITY")
         ret_part = self.h.invoices[res_part["return_invoice"]]
         self.assertEqual(len(ret_part.taxes), 1)
-        self.assertEqual(ret_part.taxes[0].account_head, "VAT - THI")
+        self.assertEqual(ret_part.taxes[0].account_head, "VAT - EXH")
         self.assertEqual(float(ret_part.taxes[0].rate), 18.0)
         self.assertEqual(int(ret_part.taxes[0].included_in_print_rate), 1)
-        self.assertEqual(float(ret_part.taxes[0].tax_amount), -7475.0)
+        self.assertEqual(float(ret_part.taxes[0].tax_amount), -7932.0)
 
-        # Full return of a 4-row split check -> single collapsed VAT row (-21,356)
+        # Full return of a 4-row split check -> single collapsed VAT row (-22,271)
         inv_full = self.h.add_closed_check(
-            "THI00254-FULL",
+            "EXH00103-FULL",
             currency="UGX",
             items=items,
             taxes=taxes,
-            payments=[{"mode_of_payment": "Cash", "amount": 140000.0}],
+            payments=[{"mode_of_payment": "Cash", "amount": 146000.0}],
         )
         inv_full.custom_split_balance = split_json
-        inv_full.net_total = 118644.0
-        inv_full.total_taxes_and_charges = 21356.0
-        inv_full.grand_total = inv_full.rounded_total = 140000.0
+        inv_full.net_total = 123729.0
+        inv_full.total_taxes_and_charges = 22271.0
+        inv_full.grand_total = inv_full.rounded_total = 146000.0
 
         res_full = self.mod.create_pos_return(
             inv_full.name,
@@ -1518,7 +1518,7 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         )
         ret_full = self.h.invoices[res_full["return_invoice"]]
         self.assertEqual(len(ret_full.taxes), 1)
-        self.assertEqual(float(ret_full.taxes[0].tax_amount), -21356.0)
+        self.assertEqual(float(ret_full.taxes[0].tax_amount), -22271.0)
 
         # Exclusive 2-row duplicate split check -> collapses to 1 exclusive VAT row with summed proportional tax
         inv_excl = self.h.add_closed_check(
@@ -1547,29 +1547,29 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         """R2 P2-1 / P2-2 / P3-1: returned-subset item_tax_rate coverage, JSON null rejection, and dangling row_id coercion."""
         self.h.frappe.session.user = "manager2@example.test"
 
-        # P2-1: Returned line A has item_tax_rate {"VAT - THI": 18.0}, unreturned sibling B has {}.
+        # P2-1: Returned line A has item_tax_rate {"VAT - EXH": 18.0}, unreturned sibling B has {}.
         # Coverage MUST evaluate over returned lines only, collapsing the 18% and 0% VAT rows to 1 row.
         with self.subTest("P2-1_returned_subset_item_tax_rate"):
             inv_sub = self.h.add_closed_check(
-                "THI-R2-SUBSET",
+                "EXH-R2-SUBSET",
                 currency="UGX",
                 items=[
-                    {"name": "A1", "item_code": "FOOD", "item_name": "Food", "qty": 1, "rate": 59000.0, "item_tax_rate": '{"VAT - THI": 18.0}'},
+                    {"name": "A1", "item_code": "FOOD", "item_name": "Food", "qty": 1, "rate": 59000.0, "item_tax_rate": '{"VAT - EXH": 18.0}'},
                     {"name": "B1", "item_code": "EXEMPT", "item_name": "Exempt", "qty": 1, "rate": 10000.0, "item_tax_rate": "{}"},
                 ],
                 taxes=[
-                    {"idx": 1, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 9000.0},
-                    {"idx": 2, "charge_type": "On Net Total", "account_head": "VAT - THI", "description": "VAT 0%", "rate": 0.0, "included_in_print_rate": 1, "tax_amount": 0.0},
+                    {"idx": 1, "charge_type": "On Net Total", "account_head": "VAT - EXH", "description": "VAT 18%", "rate": 18.0, "included_in_print_rate": 1, "tax_amount": 9000.0},
+                    {"idx": 2, "charge_type": "On Net Total", "account_head": "VAT - EXH", "description": "VAT 0%", "rate": 0.0, "included_in_print_rate": 1, "tax_amount": 0.0},
                 ],
                 payments=[{"mode_of_payment": "Cash", "amount": 69000.0}],
             )
-            inv_sub.items[0].item_tax_rate = '{"VAT - THI": 18.0}'
+            inv_sub.items[0].item_tax_rate = '{"VAT - EXH": 18.0}'
             inv_sub.items[1].item_tax_rate = "{}"
             inv_sub.custom_split_balance = json.dumps({
                 "items": {"A1": {"qty": 1, "amount": 59000.0}, "B1": {"qty": 1, "amount": 10000.0}},
                 "taxes": [
-                    {"account_head": "VAT - THI", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1},
-                    {"account_head": "VAT - THI", "charge_type": "On Net Total", "rate": 0.0, "included_in_print_rate": 1},
+                    {"account_head": "VAT - EXH", "charge_type": "On Net Total", "rate": 18.0, "included_in_print_rate": 1},
+                    {"account_head": "VAT - EXH", "charge_type": "On Net Total", "rate": 0.0, "included_in_print_rate": 1},
                 ],
                 "details": [{"item": "A1", "tax": 0, "amount": 9000.0}, {"item": "B1", "tax": 1, "amount": 0.0}],
             })
@@ -1583,18 +1583,18 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         with self.subTest("P3-1_reject_json_null_item_tax_rate"):
             inv_null = Doc(
                 custom_split_balance='{"items":{}}',
-                items=[Doc(qty=1.0, item_tax_rate='{"VAT - THI": null}')],
+                items=[Doc(qty=1.0, item_tax_rate='{"VAT - EXH": null}')],
             )
-            self.assertFalse(self.mod._all_items_have_account_tax_rate(inv_null, "VAT - THI"))
+            self.assertFalse(self.mod._all_items_have_account_tax_rate(inv_null, "VAT - EXH"))
             # Numeric rate and "N/A" remain valid explicit overrides
             inv_na = Doc(
                 custom_split_balance='{"items":{}}',
                 items=[
-                    Doc(qty=1.0, item_tax_rate='{"VAT - THI": 18.0}'),
-                    Doc(qty=1.0, item_tax_rate='{"VAT - THI": "N/A"}'),
+                    Doc(qty=1.0, item_tax_rate='{"VAT - EXH": 18.0}'),
+                    Doc(qty=1.0, item_tax_rate='{"VAT - EXH": "N/A"}'),
                 ],
             )
-            self.assertTrue(self.mod._all_items_have_account_tax_rate(inv_na, "VAT - THI"))
+            self.assertTrue(self.mod._all_items_have_account_tax_rate(inv_na, "VAT - EXH"))
 
         # P2-2: Dangling row_id (referencing skipped idx=1 or out-of-range idx=10) must coerce to Actual with no row_id,
         # and falsy row_id=0 must NOT emit row_id="0".
@@ -1603,9 +1603,9 @@ class TestPOSReturnAndRefund(unittest.TestCase):
 
             src_dummy = Doc(items=[], custom_split_balance=None)
             dangling_rows = [
-                (2, Doc(idx=2, charge_type="On Previous Row Amount", row_id="1", account_head="VAT - THI", description="VAT on skipped", rate=18.0, included_in_print_rate=1), Decimal("-540")),
-                (30, Doc(idx=30, charge_type="On Previous Row Total", row_id="10", account_head="Levy - THI", description="Levy on missing", rate=2.0, included_in_print_rate=0), Decimal("-100")),
-                (40, Doc(idx=40, charge_type="On Net Total", row_id=0, account_head="VAT - THI", description="VAT 18%", rate=18.0, included_in_print_rate=1), Decimal("-900")),
+                (2, Doc(idx=2, charge_type="On Previous Row Amount", row_id="1", account_head="VAT - EXH", description="VAT on skipped", rate=18.0, included_in_print_rate=1), Decimal("-540")),
+                (30, Doc(idx=30, charge_type="On Previous Row Total", row_id="10", account_head="Levy - EXH", description="Levy on missing", rate=2.0, included_in_print_rate=0), Decimal("-100")),
+                (40, Doc(idx=40, charge_type="On Net Total", row_id=0, account_head="VAT - EXH", description="VAT 18%", rate=18.0, included_in_print_rate=1), Decimal("-900")),
             ]
             out = self.mod._clone_collapsed_tax_rows(src_dummy, dangling_rows)
             self.assertEqual(len(out), 3)
