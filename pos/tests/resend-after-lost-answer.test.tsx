@@ -444,6 +444,23 @@ describe('the register is opened again while Send still waits for its answer', (
     expect(await outbox().list()).toEqual([]);
   });
 
+  it('the late answer to a table order leaves a waiting Take Away in the cart, so it can still be captured', async () => {
+    await till(1, 'T1'); answers = ['late', 'late'];
+    await act(async () => button().click());
+    await vi.waitFor(() => expect(late).toHaveLength(1));
+    await close(); await open();
+    await act(async () => store.getState().setSelectedOrderType('Take Away'));
+    await add('PIE');
+    await act(async () => button().click());
+    await vi.waitFor(() => expect(late).toHaveLength(2));
+    await settle(); // the table order is saved
+    const inCart = store.getState().activeOrders.map((row) => row.name);
+    await settle(503); // the Take Away is not
+    const queued = (await outbox().list()).map((row) => row.client_order_id);
+    expect([inCart, queued]).toEqual([['PIE'], [sent[1].client_order_id]]);
+    expect(store.getState().activeOrders).toEqual([]);
+  });
+
   it('the late answer to a discarded order leaves the next order and its key alone', async () => {
     await sendAndComeBack();
     await clear();
