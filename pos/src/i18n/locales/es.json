@@ -1806,6 +1806,7 @@
     "resend": "Es posible que este pedido ya esté guardado. Pulse «{{send}}» de nuevo. No recargue la página ni vuelva a introducirlo.",
     "change_saved": "Es posible que este pedido ya esté guardado. Ábralo en «{{orders}}» y cámbielo allí. No lo descarte para volver a introducirlo.",
     "not_kept_offline": "No hay conexión, y este pedido modificado no se guardó sin conexión: es posible que los primeros artículos ya estén guardados y se introducirían dos veces. Deje el pedido aquí, no lo descarte. Cuando vuelva la conexión, pulse «{{send}}» de nuevo.",
+    "confirm_discard": "Es posible que este pedido ya esté guardado. Compruébelo primero en «{{orders}}». ¿Descartarlo de todos modos?",
     "paid": "Este pedido ya está guardado como cuenta {{bill}} y esa cuenta ya se pagó. No se creó una segunda cuenta. Pulse «{{discard}}» antes de empezar el siguiente pedido.",
     "cancelled": "Este pedido se guardó como cuenta {{bill}}, pero esa cuenta se canceló. No se creó una cuenta nueva y la cocina no lo preparará. Si el cliente aún lo quiere, pulse «{{discard}}» e introdúzcalo de nuevo.",
     "closed": "Este pedido ya se había guardado y su cuenta se pagó o se canceló después. No se añadió nada ni se creó una cuenta nueva. Pulse «{{discard}}» e introduzca solo lo que falte."

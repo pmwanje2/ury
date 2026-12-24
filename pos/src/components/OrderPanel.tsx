@@ -14,7 +14,7 @@ import ProductDialog from './ProductDialog';
 import OrderTypeSelect from './OrderTypeSelect';
 import CommentDialog from './CommentDialog';
 import CheckPrivilegedDialog from './CheckPrivilegedDialog';
-import { Button, Badge } from '@ury/ui';
+import { Button, Badge, ConfirmDialog } from '@ury/ui';
 import { getOrderKotStatus, type KotItemState } from '../lib/kot-status-api';
 import { Spinner } from '@ury/ui';
 import { HoldFireControls } from './HoldFireControls';
@@ -148,6 +148,14 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   const [editingItem, setEditingItem] = useState<typeof activeOrders[0] | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const notice = useUnsentNotice();
+  // Discarding forgets the order key, so entering a saved order again would make a second bill.
+  const maybeSaved = !!notice && ['resend', 'change_saved', 'not_kept_offline'].includes(notice.state);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const discardUnsent = () => {
+    unsentDelta.forEach(row => updateQuantity(row.uniqueId!, sentQtyOf(row)));
+    unsent.forEach(row => removeFromOrder(row.uniqueId!));
+    setConfirmDiscard(false);
+  };
   const [showCommentDialog, setShowCommentDialog] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [seatNameOpen, setSeatNameOpen] = useState(false);
@@ -1099,10 +1107,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
             {!!activeOrders.length && orderId && <OpenVoidLines invoice={orderId} revision={lastModifiedTime} currency={posProfile?.currency} />}
             {(unsent.length > 0 || unsentDelta.length > 0) && (
               <Button
-                onClick={() => {
-                  unsentDelta.forEach(row => updateQuantity(row.uniqueId!, sentQtyOf(row)));
-                  unsent.forEach(row => removeFromOrder(row.uniqueId!));
-                }}
+                onClick={() => maybeSaved ? setConfirmDiscard(true) : discardUnsent()}
                 variant="ghost"
                 size="sm"
                 className="w-full text-gray-600 hover:text-gray-800 my-2"
@@ -1341,6 +1346,10 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
           </div>
         </>
       )}
+
+      {confirmDiscard && <ConfirmDialog open onOpenChange={setConfirmDiscard} title={t('floor.discard_unsent')}
+        description={t('unsent_order.confirm_discard', { orders: t('footer.orders') })} cancelLabel={t('common.cancel')}
+        confirmLabel={t('floor.discard_unsent')} confirmVariant="danger" onConfirm={discardUnsent} />}
 
       {reasonRequest && <div role="dialog" aria-label={t('floor.reason_required')} className="fixed inset-0 z-50 grid place-items-center bg-black/40">
         <form className="space-y-3 rounded bg-white p-4" onSubmit={event => {
