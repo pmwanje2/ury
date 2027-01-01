@@ -2170,14 +2170,22 @@ def _preflight_period_lock_issue(company: str, invoices: list[Any], *, blind: bo
 				locked_periods.append(str(period.get("name")))
 			locked_dates.update(d.isoformat() for d in overlapping)
 
-	frozen_upto = _coerce_preflight_date(
-		frappe.db.get_single_value("Accounts Settings", "acc_frozen_upto")
+	frozen_upto = (
+		_coerce_preflight_date(
+			frappe.db.get_value("Company", company, "accounts_frozen_till_date")
+		)
+		if company
+		else None
 	)
 	frozen_dates: list[str] = []
 	if frozen_upto:
-		raw_modifier = frappe.db.get_single_value("Accounts Settings", "frozen_accounts_modifier")
+		raw_modifier = frappe.db.get_value("Company", company, "role_allowed_for_frozen_entries")
 		modifier_role = raw_modifier.strip() if isinstance(raw_modifier, str) else ""
-		if not modifier_role or modifier_role not in user_roles:
+		if (
+			frappe.session.user == "Administrator"
+			or not modifier_role
+			or modifier_role not in user_roles
+		):
 			frozen_dates = [d.isoformat() for d in invoice_dates if d <= frozen_upto]
 
 	if not locked_periods and not frozen_dates:
