@@ -126,6 +126,11 @@ _COMP_APPROVE = "MX_BC_POS_COMP_APPROVE_PROC"
 _FLOOR_APPROVE = "MX_BC_POS_FLOOR_OVERRIDE_APPROVE_PROC"
 
 _MGR_ROLES = ("URY Manager", "URY Admin", "Accounts Manager")
+# Roles that run the system or that every login holds. They never approve at a till.
+_SYSTEM_ROLES = frozenset({
+    "administrator", "system manager", "script manager", "all", "guest", "desk user", "read-agent",
+    "maximus tenant admin", "employee", "employee self service", "website manager",
+})
 _FLOOR_AND_MGR = ("URY Captain", "URY Cashier", "URY Manager", "URY Admin", "Accounts Manager")
 _CASHIER_AND_MGR = ("URY Cashier", "URY Manager", "URY Admin", "Accounts Manager")
 
@@ -1307,27 +1312,38 @@ def may_perform(
     )
 
 
-def _eligible_approval_roles(roles) -> set[str]:
-    """Exclude bypass and security administration roles from all PIN grants (DOA-002)."""
-    reserved = {"administrator", "system manager", "script manager", "all", "guest", "desk user",
-                "read-agent", "maximus tenant admin", "employee", "employee self service", "website manager"}
-    reserved.update(role.casefold() for role in frappe.get_hooks("pos_bypass_roles") or () if isinstance(role, str))
-    candidates = [role for role in roles if role.casefold() not in reserved]
+def _named_approval_roles(roles) -> set[str]:
+    """Roles a company may name as till approver: every role except those that run the system (DOA-002)."""
+    return {role for role in roles if role.casefold() not in _SYSTEM_ROLES}
+
+
+def _floor_approval_roles(roles) -> set[str]:
+    bypass = {role.casefold() for role in frappe.get_hooks("pos_bypass_roles") or () if isinstance(role, str)}
+    return {role for role in _named_approval_roles(roles) if role.casefold() not in bypass}
+
+
+def _tier_approval_roles(roles) -> set[str]:
+    """Roles that get a PIN grant from a tier alone, without a rule: none that can change such settings."""
+    candidates = _floor_approval_roles(roles)
     if not candidates:
         return set()
-    security_doctypes = [
+    settings = [
         "User", "User Permission", "Role", "Role Profile", "DocType", "Custom DocPerm", "Server Script",
         "Approval Limit", "POS Privilege Rule",
     ]
-    for doctype in ("DocPerm", "Custom DocPerm"):
-        writers = frappe.get_all(
+    # As in Frappe, custom rows replace every delivered row of a DocType.
+    customised = set(frappe.get_all("Custom DocPerm", filters={"parent": ["in", settings]}, pluck="parent"))
+    writers = set()
+    for doctype, parents in (
+        ("Custom DocPerm", settings), ("DocPerm", [name for name in settings if name not in customised]),
+    ):
+        writers.update(frappe.get_all(
             doctype,
-            filters={"parent": ["in", security_doctypes], "role": ["in", candidates]},
+            filters={"parent": ["in", parents], "role": ["in", sorted(candidates)]},
             or_filters={"create": 1, "write": 1, "delete": 1},
             pluck="role",
-        )
-        reserved.update(role.casefold() for role in writers)
-    return {role for role in candidates if role.casefold() not in reserved}
+        ))
+    return candidates - writers
 
 
 def _matching_authorise_rules(
@@ -1346,7 +1362,7 @@ def _matching_authorise_rules(
     roles = set(frappe.get_roles(approver))
     if AGENT_ROLES & roles:
         return []
-    roles = _eligible_approval_roles(roles)
+    roles = _named_approval_roles(roles)
     if not roles:
         return []
 
@@ -1383,7 +1399,9 @@ def _matching_authorise_rules(
             if top in roles:
                 covered.add(top)
             effective = {role: rule for role, rule in effective.items() if role in covered}
+            # A rule or the chosen approver role is the company's explicit grant; a tier alone isn't.
             implicit = covered - effective.keys()
+            implicit = _tier_approval_roles(implicit - {top}) | (implicit & {top})
             floor_roles = None
             for role in implicit:
                 if role not in policy.override_roles and role not in (capability, top):
@@ -1576,7 +1594,7 @@ def _floor_roles_for_amount(company, amount):
     raw = limit.get("custom_floor_override_approver_roles") or ""
     configured = [role.strip() for role in re.split(r"[,\n]", raw) if role.strip()]
     active = frappe.get_all("Role", filters={"name": ["in", configured], "disabled": 0}, pluck="name")
-    return {role.casefold() for role in _eligible_approval_roles(active)}
+    return {role.casefold() for role in _floor_approval_roles(active)}
 
 
 @frappe.whitelist(methods=["GET"])
