@@ -27,6 +27,7 @@ import {
 } from '@ury/ui';
 import { useNavigate } from 'react-router-dom';
 import { usePOSStore } from '../store/pos-store';
+import { askBeforeDiscard } from '../offline/unsent-order';
 import { t } from '../i18n';
 import {
   extractErrorMessage,
@@ -337,6 +338,8 @@ export default function Reservations() {
   // Seating the party opens its table order; the bill closing completes the reservation.
   const handleConfirmSeat = async () => {
     if (!seatReservation) return;
+    const ask = askBeforeDiscard();
+    if (ask && !(await ask)) return;
     setSeatLoading(true);
     try {
       await updateTableReservationStatus(seatReservation.name, 'Seated');

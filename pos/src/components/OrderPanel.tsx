@@ -21,6 +21,7 @@ import { HoldFireControls } from './HoldFireControls';
 import { useOutbox } from '../offline/use-outbox';
 import { roundItems } from '../offline/outbox';
 import { submitOrderOfflineAware } from '../offline/cashier';
+import { askBeforeDiscard, closedOrder, isTablelessNewOrder, unsentNotice, useUnsentNotice } from '../offline/unsent-order';
 import { syncOrder, type SavedInvoice, type SyncOrderRequest } from '../lib/order-api';
 import { formatPreviewTaxLabel } from '../lib/tax-preview-label';
 import { useOrderPreview } from '../lib/use-order-preview';
@@ -146,6 +147,19 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   const target = outbox.rows.find((row) => row.client_order_id === offlineTarget && row.state === 'pending');
   const [editingItem, setEditingItem] = useState<typeof activeOrders[0] | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const notice = useUnsentNotice();
+  const discardUnsent = async () => {
+    const ask = askBeforeDiscard();
+    if (ask && !(await ask)) return;
+    unsentDelta.forEach(row => updateQuantity(row.uniqueId!, sentQtyOf(row)));
+    unsent.forEach(row => removeFromOrder(row.uniqueId!));
+  };
+  const removeLine = async (line: typeof activeOrders[0]) => {
+    const key = line.reservationLineKey || line.uniqueId;
+    const emptiesCart = activeOrders.every(row => row === line || row.parentLineKey === key);
+    const ask = emptiesCart ? askBeforeDiscard() : null;
+    if (!ask || await ask) removeFromOrder(line.uniqueId!);
+  };
   const [showCommentDialog, setShowCommentDialog] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [seatNameOpen, setSeatNameOpen] = useState(false);
@@ -396,6 +410,8 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
   const submitSyncPayload = async (orderData: SyncOrderRequest, allowPromptOnAuthRequired: boolean) => {
     if (!posProfile || !user?.name || shiftExpired) return;
     setIsSubmitting(true);
+    // Only a new order without a table keeps its key and line keys from one try to the next.
+    const ownOrder = !target && isTablelessNewOrder({ ...orderData, invoice: orderData.invoice ?? null, last_invoice: orderData.last_invoice ?? null });
     try {
       const submission = await submitOrderOfflineAware({
         profile: posProfile,
@@ -409,7 +425,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
             ...(ids && {
               client_order_id: ids.clientOrderId,
               round_id: ids.roundId,
-              items: roundItems(orderData.items, ids.roundId),
+              items: ownOrder ? orderData.items : roundItems(orderData.items, ids.roundId),
             }),
           }),
       });
@@ -427,9 +443,14 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
         throw new Error(parseFrappeError(result, t('errors.order_sync_failed')));
       }
 
-      // Reset all states after successful order submission
-      resetOrderState();
-      setOfflineTarget('');
+      if (ownOrder && closedOrder(result)) return; // the notice above Send says so
+
+      // Reset all states after successful order submission, unless the cart holds something else by now
+      const late = 'late' in submission;
+      if (!late) {
+        resetOrderState();
+        setOfflineTarget('');
+      }
       showToast.success(
         submission.offline
           ? t('offline.saved')
@@ -437,7 +458,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
             ? t('success.order_updated')
             : t('success.order_created'),
       );
-      if (result?.message && 'name' in result.message && hasTillRole(user, posProfile)) {
+      if (!late && result?.message && 'name' in result.message && hasTillRole(user, posProfile)) {
         const previous = new Map(originalSentItems.map(row => [row.reservation_line_key, row.qty]));
         const round = activeOrders.map(line => ({
           ...line, quantity: line.quantity - (previous.get(line.reservationLineKey || '') || 0),
@@ -446,6 +467,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
         onCashierCheck?.(result.message);
       }
     } catch (error) {
+      if (ownOrder && (closedOrder(null, error) || unsentNotice()?.state === 'not_kept_offline')) return;
       if (isUpdatingOrder && orderId && !orderData.void_reason && isReasonRequiredError(error)) {
         const choices = await listReasons('void_sent_item').catch(() => []);
         setReasonChoices(choices);
@@ -981,7 +1003,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                           // Unsent units come off freely; the sent floor needs Void + Manager PIN.
                           const newQuantity = Math.max(sentQtyOf(item), Math.round((item.quantity - 1) * 1000) / 1000);
                           if (newQuantity <= 0) {
-                            removeFromOrder(item.uniqueId!);
+                            removeLine(item);
                           } else {
                             updateQuantity(item.uniqueId!, newQuantity);
                           }
@@ -1043,7 +1065,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
                         <Edit className="w-3.5 h-3.5" />
                       </Button>
                       <Button
-                        onClick={() => removeFromOrder(item.uniqueId!)}
+                        onClick={() => removeLine(item)}
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 text-red-500 hover:text-red-600"
@@ -1092,10 +1114,7 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
             {!!activeOrders.length && orderId && <OpenVoidLines invoice={orderId} revision={lastModifiedTime} currency={posProfile?.currency} />}
             {(unsent.length > 0 || unsentDelta.length > 0) && (
               <Button
-                onClick={() => {
-                  unsentDelta.forEach(row => updateQuantity(row.uniqueId!, sentQtyOf(row)));
-                  unsent.forEach(row => removeFromOrder(row.uniqueId!));
-                }}
+                onClick={discardUnsent}
                 variant="ghost"
                 size="sm"
                 className="w-full text-gray-600 hover:text-gray-800 my-2"
@@ -1311,6 +1330,9 @@ const OrderPanel = ({ onCheckAction, onCashierCheck, onRoundSent, availabilityMa
             {shiftState === 'lagging' && <p className="rounded bg-amber-100 px-2 text-amber-900">{t('floor.day_close')}</p>}
             {shiftState === 'expiring' && <p className="rounded bg-red-100 px-2 text-red-800">{t('floor.expires', { time: shift?.shift_post_until?.slice(11, 16) ?? '' })}</p>}
             {shiftExpired && <p role="alert" className="rounded bg-red-100 p-2 text-red-900">{t('floor.expired_send')}</p>}
+            {notice && <p role="alert" className="mb-2 rounded bg-red-100 p-2 text-red-900">{t(`unsent_order.${notice.state}`, {
+              bill: 'bill' in notice ? notice.bill : '', discard: t('floor.discard_unsent'),
+              send: t('checks.send'), orders: t('footer.orders') })}</p>}
             <div className="grid grid-cols-2 gap-1">
               <Button className="col-span-2 min-h-11" onClick={handleSubmit} disabled={!dirty || actionPending || isInteractionDisabled || shiftExpired}>
                 {isSubmitting && <Loader2 className="me-2 size-4 animate-spin" />}

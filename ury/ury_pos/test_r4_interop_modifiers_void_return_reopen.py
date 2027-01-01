@@ -652,6 +652,7 @@ class InteropHarness:
             return []
 
         def _wrap_pos_invoice(d: Doc):
+            d.validate_pos_opening_entry = MagicMock()
             d._is_new = True
             d.docstatus = 0
             d.setdefault("items", [])
@@ -766,7 +767,7 @@ class InteropHarness:
         fw.new_doc = _new_doc
         fw.get_all = _get_all
         fw.cache = lambda: SimpleNamespace(get_value=lambda *a, **k: None, set_value=lambda *a, **k: None, delete_value=lambda *a, **k: None)
-        fw.local = SimpleNamespace()
+        fw.local = SimpleNamespace(message_log=[])
         install_transaction_callbacks(fw)
         return fw
 

@@ -59,6 +59,7 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_split_tax_parity
           PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_order.test_split_covers
           PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_order.test_cancel_order_reason
+          PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_order.test_repeated_round
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_floor_pin
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.tests.test_floor_pin_central_login
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.tests.test_pos_profile_floor_config
@@ -87,6 +88,7 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_package_allowance
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_till_cash_controls
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_till_close_controls
+          PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_pos_return
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_tender_halo
           PYTHONPATH=.. python3 -m unittest ury.ury.doctype.ury_print_job.test_ury_print_job
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_tax_determination
@@ -99,6 +101,7 @@ jobs:
           PYTHONPATH=.. python3 -m unittest ury.ury.report.unrouted_menu_items.test_unrouted_menu_items
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_opening_kitchen_routing
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_reopen_adjust_check
+          PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_combined_check_return_vat
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_r4_interop_modifiers_void_return_reopen
           PYTHONPATH=.. python3 -m unittest ury.ury.hooks.test_ury_pos_opening_entry
           PYTHONPATH=.. python3 -m unittest ury.ury_pos.test_checklist_period

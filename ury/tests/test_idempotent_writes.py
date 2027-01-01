@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils import flt
 
 from ury.tests.offline_pos_utils import make_offline_pos, send_order, settle_order
 
@@ -258,6 +259,202 @@ class TestIdempotentWrites(IntegrationTestCase):
         self.assertEqual(frappe.db.get_value("POS Invoice", child, "docstatus"), 0)
 
 
+class TestResentTakeAway(IntegrationTestCase):
+    """The till repeats an unanswered Take Away under its order key, also without offline capture."""
+
+    def setUp(self):
+        super().setUp()
+        self.pos = make_offline_pos()
+        frappe.db.set_value("POS Profile", self.pos.profile.name, "ury_offline_capture", 0)
+        self.key = str(uuid4())
+
+    def tearDown(self):
+        frappe.set_user("Administrator")
+        super().tearDown()
+
+    def line(self, key, qty=1):
+        return {"item": self.pos.item.name, "item_name": self.pos.item.item_name, "qty": qty, "reservation_line_key": key}
+
+    def send(self, *lines, key=None, round_id="round-1", **kwargs):
+        return send_order(self.pos, items=list(lines) or [self.line("tea")], order_type="Take Away",
+                          client_order_id=key or self.key, round_id=round_id, **kwargs)
+
+    def bills(self):
+        return frappe.get_all("POS Invoice", filters={"pos_profile": self.pos.profile.name},
+                              fields=["name", "docstatus", "grand_total"], order_by="creation")
+
+    def tickets(self):
+        names = frappe.get_all("URY KOT", filters={"pos_profile": self.pos.profile.name, "docstatus": 1},
+                               order_by="creation", pluck="name")
+        return [[flt(row.quantity) for row in frappe.get_doc("URY KOT", name).kot_items] for name in names]
+
+    def assert_unchanged(self, order, docstatus):
+        self.assertEqual([(row.name, row.docstatus, row.grand_total) for row in self.bills()], [(order.name, docstatus, 100)])
+        self.assertEqual([row.qty for row in frappe.get_doc("POS Invoice", order.name).items], [1])
+
+    def test_the_same_order_sent_twice_returns_the_first_bill(self):
+        first, second = self.send(), self.send()
+        self.assertEqual(second.name, first.name)
+        self.assertEqual((len(self.bills()), self.tickets()), (1, [[1]]))
+
+    def test_an_item_added_after_a_lost_answer_goes_on_the_same_bill(self):
+        first = self.send()
+        second = self.send(self.line("tea"), self.line("more-tea", 2), round_id="round-2")
+        self.assertEqual(second.name, first.name)
+        self.assertEqual([(row.name, row.grand_total) for row in self.bills()], [(first.name, 300)])
+        self.assertEqual(self.tickets(), [[1], [2]], "the kitchen gets only the added items")
+
+    def test_a_waiter_without_billing_rights_can_add_an_item_after_a_lost_answer(self):
+        frappe.db.set_value("Role Permitted", {"parent": self.pos.profile.name}, "role", "System Manager")
+        first = self.send()
+        second = self.send(self.line("tea"), self.line("more-tea", 2), round_id="round-2")
+        self.assertEqual(second.get("name"), first.name, second)
+        self.assertEqual([(row.name, row.grand_total) for row in self.bills()], [(first.name, 300)])
+
+    def manager(self, change, action="void_sent_item"):
+        """The same check, changed by a manager from Orders while the cashier still has the unanswered cart."""
+        frappe.set_user("Administrator")
+        self.pos.user.add_roles("URY Manager")
+        reason = frappe.get_doc({"doctype": "POS Reason", "code": f"SPILT-{frappe.generate_hash(length=6)}",
+                                 "description": "Spilt", "applies_to": action}).insert()
+        frappe.set_user(self.pos.user.name)
+        change(reason.name)
+        frappe.set_user("Administrator")
+        self.pos.user.remove_roles("URY Manager")
+        frappe.set_user(self.pos.user.name)
+
+    def refusal(self, *lines, **kwargs):
+        try:
+            self.send(*lines, **kwargs)
+        except (frappe.ValidationError, frappe.PermissionError) as error:
+            return str(error)
+        return ""
+
+    def saved_lines(self, order):
+        return [(row.reservation_line_key, row.qty, row.rate) for row in frappe.get_doc("POS Invoice", order.name).items]
+
+    def test_an_item_a_manager_voided_does_not_come_back_with_a_changed_order(self):
+        first = self.send(self.line("tea"), self.line("cake"))
+        self.manager(lambda reason: send_order(
+            self.pos, items=[self.line("tea")], order_type="Take Away", invoice=first.name, last_invoice=first.name,
+            last_modified_time=str(first.modified), void_reason=reason))
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100)])
+        refusal = self.refusal(self.line("tea"), self.line("cake"), self.line("more-tea"), round_id="round-2")
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100)], "the voided item came back without approval")
+        self.assertIn("URY_ORDER_CHANGED", refusal)
+        # The same order again changes nothing, so it still just gets the bill as it is now.
+        self.assertEqual(self.send(self.line("tea"), self.line("cake")).name, first.name)
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100)])
+
+    def test_a_price_a_manager_set_is_not_undone_by_a_changed_order(self):
+        from ury.ury_pos.pricing_actions import override_line_price
+
+        first = self.send()
+        row = first["items"][0].name
+        frappe.db.set_value("POS Profile", self.pos.profile.name, "allow_rate_change", 1)
+        self.manager(lambda reason: override_line_price(first.name, self.pos.profile.name, row, 60, reason), "price_override")
+        refusal = self.refusal(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 60)], "the manager's price was undone")
+        self.assertIn("URY_ORDER_CHANGED", refusal)
+
+    def discount(self, order, **kwargs):
+        """The same check gets a discount. The company lets its staff give up to 20% without a manager."""
+        from ury.ury.doctype.ury_order.ury_order import apply_check_discount
+        from ury.ury_pos import discount
+
+        frappe.db.set_value("POS Profile", self.pos.profile.name, "allow_discount_change", 1)
+        limit = {"base_limit": 20.0, "role_limits": {}, "approver_role": None, "has_approval_limit": True}
+        self.enterContext(patch.object(discount, "company_discount_policy", return_value=limit))
+        apply_check_discount(order.name, self.pos.profile.name, discount_reason="Complaint", **kwargs)
+
+    def assert_change_is_kept(self, order, *fields):
+        """A changed cart that does not know about the change is refused, and the bill stays as it is."""
+        def read():
+            bill = frappe.db.get_value("POS Invoice", order.name, ["grand_total", *fields])
+            lines = frappe.get_all("POS Invoice Item", {"parent": order.name}, ["discount_percentage", "comment"], order_by="idx")
+            return self.saved_lines(order), bill, lines
+
+        before = read()
+        refusal = self.refusal(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assertEqual(read(), before, "the changed order undid what somebody else did on the bill")
+        self.assertIn("URY_ORDER_CHANGED", refusal)
+
+    def test_a_line_discount_is_not_undone_by_a_changed_order(self):
+        first = self.send()
+        self.discount(first, line_discounts=[{"row": first["items"][0].name, "percent": 10}])
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 90)])
+        # Sent by somebody who may take a discount away.
+        self.manager(lambda _reason: self.assert_change_is_kept(first))
+
+    def test_a_discount_on_the_whole_bill_is_not_spread_over_added_items(self):
+        first = self.send()
+        self.discount(first, discount_percent=10)
+        self.assertEqual(frappe.db.get_value("POS Invoice", first.name, "grand_total"), 90)
+        self.assert_change_is_kept(first, "additional_discount_percentage", "discount_amount")
+
+    def test_a_note_somebody_wrote_on_a_line_is_not_lost_with_a_changed_order(self):
+        first = self.send()
+        noted = {**self.line("tea"), "name": first["items"][0].name, "comment": "no nuts"}
+        self.manager(lambda reason: send_order(
+            self.pos, items=[noted], order_type="Take Away", invoice=first.name, last_invoice=first.name,
+            last_modified_time=str(first.modified), void_reason=reason))
+        self.assertEqual(frappe.db.get_value("POS Invoice Item", {"parent": first.name}, "comment"), "no nuts")
+        self.assert_change_is_kept(first)
+
+    def test_an_order_may_change_more_than_once_before_an_answer_arrives(self):
+        first = self.send()
+        self.send(self.line("tea"), self.line("cake"), round_id="round-2")
+        self.send(self.line("tea"), self.line("cake"), self.line("more-tea", 2), round_id="round-3")
+        self.assertEqual(self.saved_lines(first), [("tea", 1, 100), ("cake", 1, 100), ("more-tea", 2, 100)])
+        self.assertEqual((len(self.bills()), self.tickets()), (1, [[1], [1], [2]]))
+
+    def test_a_new_order_key_does_not_hold_up_another_till(self):
+        """A locking read of a missing key would also lock the place where the next till's key goes."""
+        from ury.ury.doctype.ury_order.ury_order import _client_order_invoice
+
+        near = str(uuid4())[:-1]
+        with self.primary_connection():
+            self.assertIsNone(_client_order_invoice(near + "0"))
+        with self.secondary_connection():
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 1")
+            try:
+                frappe.db.sql("INSERT INTO `tabPOS Invoice` (name, ury_client_order_id) VALUES (%s, %s)", (near, near + "1"))
+            except frappe.QueryTimeoutError:
+                self.fail("the next till has to wait for a key that does not exist")
+            finally:
+                frappe.db.rollback()
+
+    def test_two_guests_with_the_same_order_get_two_bills(self):
+        first, second = self.send(), self.send(key=str(uuid4()), round_id="round-9")
+        self.assertNotEqual(second.name, first.name)
+        self.assertEqual((len(self.bills()), self.tickets()), (2, [[1], [1]]))
+
+    def test_a_paid_bill_is_neither_repeated_nor_changed(self):
+        order = self.send()
+        settle_order(self.pos, order.name)
+        again = self.send()
+        self.assertEqual((again.name, again.docstatus), (order.name, 1))
+        with self.assertRaisesRegex(frappe.ValidationError, "URY_ORDER_NOT_OPEN"):
+            self.send(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assert_unchanged(order, 1)
+
+    def test_a_cancelled_bill_is_neither_repeated_nor_changed(self):
+        from ury.ury.doctype.ury_order.ury_order import cancel_order
+
+        order = self.send()
+        frappe.set_user("Administrator")
+        reason = frappe.get_doc({"doctype": "POS Reason", "code": f"LEFT-{frappe.generate_hash(length=6)}",
+                                 "description": "Guest left", "applies_to": "cancel_check"}).insert()
+        self.pos.user.add_roles("URY Manager")
+        frappe.set_user(self.pos.user.name)
+        cancel_order(order.name, reason.name)
+        again = self.send()
+        self.assertEqual((again.name, again.docstatus), (order.name, 2))
+        with self.assertRaisesRegex(frappe.ValidationError, "URY_ORDER_NOT_OPEN"):
+            self.send(self.line("tea"), self.line("more-tea"), round_id="round-2")
+        self.assert_unchanged(order, 2)
+
+
 class TestOfflineRefusalVocabulary(IntegrationTestCase):
     def test_offline_refusal_ids_are_a_closed_append_only_set(self):
         from ury.ury.doctype.ury_order import ury_order
@@ -276,5 +473,6 @@ class TestOfflineRefusalVocabulary(IntegrationTestCase):
                 "URY_OFFLINE_CAPTURE_DISABLED",
                 "URY_ROUND_PAYLOAD_MISMATCH",
                 "URY_CLIENT_ORDER_ID_IN_USE",
+                "URY_ORDER_CHANGED",
             ),
         )

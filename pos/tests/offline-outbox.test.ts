@@ -102,6 +102,45 @@ test.each(['URY_OFFLINE_OUTSIDE_SHIFT', 'URY_OFFLINE_TOTAL_MISMATCH', 'Permissio
   expect(sends.map((s) => s.data.customer)).toEqual(['B']);
 });
 
+test('an order whose bill was cancelled before the replay needs attention, and leaves only when the cashier has seen it', async () => {
+  const q = await outbox();
+  const lost = await q.capture(data, 100);
+  await q.capture({ ...data, customer: 'B' }, 100);
+  request.mockImplementationOnce(async () => json(user.name))
+    .mockImplementationOnce(async () => json({ name: 'BILL-7', docstatus: 2 }));
+  await q.replay();
+  expect(sends.map((s) => s.data.customer), 'the next order still goes out').toEqual(['B']);
+  const rows = await q.list();
+  expect(rows.map((row: any) => [row.client_order_id, row.state, row.cancelled_bill])).toEqual([[lost.client_order_id, 'review', 'BILL-7']]);
+  expect(rows[0].reason).toMatch(/BILL-7.*cancelled.*no new bill/i);
+  await expect(q.assertEmpty()).rejects.toThrow();
+  await q.dismissCancelled(lost.client_order_id);
+  await q.assertEmpty();
+});
+
+test('only an order with a cancelled bill can be dismissed', async () => {
+  const q = await outbox();
+  const pending = await q.capture(data, 100);
+  await expect(q.dismissCancelled(pending.client_order_id)).rejects.toThrow();
+  request.mockImplementationOnce(async () => json(user.name)).mockImplementationOnce(async () => json('URY_ORDER_NOT_OPEN', 417));
+  await q.replay();
+  expect((await q.list())[0].state).toBe('review');
+  await expect(q.dismissCancelled(pending.client_order_id)).rejects.toThrow();
+  expect(await q.list()).toHaveLength(1);
+});
+
+test('a paid order whose bill was cancelled keeps its payment and the reason of the server', async () => {
+  const q = await outbox();
+  const paid = await q.capture(data, 100);
+  await q.settle(paid.client_order_id, { kind: 'cash', mode_of_payment: 'Cash', amount: 100 });
+  request.mockImplementation(async (url: string) => url.includes('get_logged_user') ? json(user.name)
+    : url.includes('sync_order') ? json({ name: 'BILL-7', docstatus: 2 })
+      : url.includes('make_invoice') ? json('URY_ORDER_NOT_OPEN', 417) : json(true));
+  await q.replay();
+  expect((await q.list())[0]).toMatchObject({ state: 'review', settlement: { amount: 100 } });
+  await expect(q.dismissCancelled(paid.client_order_id)).rejects.toThrow();
+});
+
 test.each([
   new Response(JSON.stringify({ exc_type: 'SessionExpired' }), { status: 401, headers: { 'Content-Type': 'application/json' } }),
   new Response(JSON.stringify({ exc_type: 'CSRFTokenError' }), { status: 400, headers: { 'Content-Type': 'application/json' } }),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { call, parseFrappeError } from '@ury/core';
-import { Button, Input } from '@ury/ui';
+import { Button, Input, showToast } from '@ury/ui';
 import { t, tData } from '../i18n';
 import { isAuthRequiredError, overrideActionErrorMessage } from '../lib/override-api';
 import { extractAuthChallenge, isReasonRequiredError } from '../lib/privileged-actions-api';
@@ -11,6 +11,7 @@ import { usePOSStore } from '../store/pos-store';
 import { usePendingBillCopies } from '../lib/pending-bill-copy';
 import { deliverReservedCopy, printOrder, type PrintBillCopyResult } from '../lib/print';
 import { resolvePrintFormat } from '../lib/invoice-api';
+import { useShowReopenedCheck } from '../lib/open-check';
 import { formatMoneyAmount } from '../lib/void-return-api';
 import ReturnCheckDialog from '../components/ReturnCheckDialog';
 import ReopenAdjustCheckDialog from '../components/ReopenAdjustCheckDialog';
@@ -61,6 +62,7 @@ function businessScope(params: Record<string, string>, activeDate: string) {
 export default function SettledBills() {
   const location = useLocation();
   const navigate = useNavigate();
+  const showReopenedCheck = useShowReopenedCheck();
   const query = new URLSearchParams(location.search);
   const setQuery = (next:URLSearchParams) => navigate({pathname:location.pathname,search:next.toString()});
   const linkedCheck = query.get('check');
@@ -276,12 +278,14 @@ export default function SettledBills() {
     }
   }
 
-  const canModifyClosed = Boolean(
-    bill && bill.docstatus !== 2 &&
-      !bill.consolidated_invoice &&
-      bill.status !== 'Consolidated' &&
-      Number(bill.is_return || 0) !== 1,
+  const isConsolidated = Boolean(
+    bill && (bill.consolidated_invoice || bill.status === 'Consolidated'),
   );
+  const canReturnClosed = Boolean(
+    bill && bill.docstatus !== 2 && Number(bill.is_return || 0) !== 1,
+  );
+  const canModifyClosed = Boolean(canReturnClosed && !isConsolidated);
+  const noOpenShift = profile?.active_opening_entry === null && profile.name === bill?.pos_profile;
 
   return (
     <main className="flex-1 overflow-auto p-4 space-y-4">
@@ -464,7 +468,7 @@ export default function SettledBills() {
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={busy || !canModifyClosed}
+                    disabled={busy || !canReturnClosed}
                     className="min-h-11"
                     onClick={() => setShowReturnDialog(true)}
                   >
@@ -480,6 +484,9 @@ export default function SettledBills() {
                     {t('void_return.reopen_adjust_action')}
                   </Button>
                 </div>
+                {canReturnClosed && noOpenShift && (
+                  <p className="text-xs text-gray-600">{t('void_return.no_open_shift', { till: bill.pos_profile })}</p>
+                )}
                 {!canModifyClosed && (
                   <p className="text-xs text-gray-600">
                     {bill.docstatus===2 ? label('Cancelled checks have no guest receipt') : bill.is_return ? label('Return locked') : t('void_return.consolidated_locked_hint')}
@@ -497,6 +504,7 @@ export default function SettledBills() {
         <ReturnCheckDialog
           open={showReturnDialog}
           invoiceId={bill.name}
+          originalPosProfile={bill.pos_profile}
           onCompleted={async (res) => {
             setShowReturnDialog(false);
             setMessage(
@@ -534,13 +542,14 @@ export default function SettledBills() {
               res.action === 'adjust_closed_check'
                 ? res.replacement_invoice
                 : res.reopened_invoice;
-            setMessage(
+            showToast.success(
               t('void_return.reopen_success', {
                 replacement: target,
                 reversal: res.reversal_return,
               }),
             );
             void search(filtersUsed, start);
+            if (res.action === 'reopen_closed_check') void showReopenedCheck(target);
           }}
           onClose={() => setShowReopenDialog(false)}
         />

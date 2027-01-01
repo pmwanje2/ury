@@ -70,8 +70,6 @@ class ConsolidationReadinessBase(LoadedSlice2):
         self.single_values: dict[tuple[str, str], object] = {
             ("POS Settings", "invoice_type"): "POS Invoice",
             ("Accounts Settings", "allow_multi_currency_invoices_against_single_party_account"): 0,
-            ("Accounts Settings", "acc_frozen_upto"): None,
-            ("Accounts Settings", "frozen_accounts_modifier"): None,
         }
         self.party_gle_currency_map: dict[tuple[str, str, str], str | None] = {}
 
@@ -249,7 +247,12 @@ class ConsolidationReadinessBase(LoadedSlice2):
         self.frappe.get_all.side_effect = get_all
         self.frappe.get_list.side_effect = get_all
         self.frappe.get_doc.side_effect = get_doc
-        self.frappe.db.get_single_value.side_effect = lambda dt, f: self.single_values.get((dt, f))
+        def get_single_value(dt, fieldname, *args, **kwargs):
+            if (dt, fieldname) not in self.single_values:
+                self.frappe.throw(f"Field {fieldname} does not exist on {dt}")
+            return self.single_values[(dt, fieldname)]
+
+        self.frappe.db.get_single_value.side_effect = get_single_value
         self.frappe.utils.strip_html = lambda text: text
         self.frappe.utils.getdate = lambda v: v
         self.frappe.log_error = MagicMock()
@@ -664,16 +667,43 @@ class TestPreCloseReadinessDiagnostics(ConsolidationReadinessBase):
         ]
         self.assertEqual(self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")["consolidation_issues"], [])
 
-        # Frozen accounting date in Accounts Settings also blocks non-exempt operator
+        # Frozen accounting date on another company does not block this shift's company
         self.accounting_periods.clear()
-        self.single_values[("Accounts Settings", "acc_frozen_upto")] = "2026-11-30"
-        self.single_values[("Accounts Settings", "frozen_accounts_modifier")] = "Accounts Manager"
+        self.store.companies["Other Co"] = Row(
+            name="Other Co",
+            default_currency="UGX",
+            accounts_frozen_till_date="2026-11-30",
+        )
+        self.assertEqual(self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")["consolidation_issues"], [])
+
+        # Dates strictly after Company.accounts_frozen_till_date are not frozen; on or before are frozen
+        self.store.companies["Hotel Co"]["accounts_frozen_till_date"] = "2026-11-23"
+        self.assertEqual(self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")["consolidation_issues"], [])
+
+        self.store.companies["Hotel Co"]["accounts_frozen_till_date"] = "2026-11-24"
+        equal_preview = self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")
+        self.assertEqual([i["code"] for i in equal_preview["consolidation_issues"]], ["POS-CLOSE-PERIOD-LOCKED"])
+        self.assertEqual(equal_preview["consolidation_issues"][0]["severity"], "error")
+
+        # Frozen accounting date on Company blocks non-exempt operator and Administrator, exempts allowed role
+        self.store.companies["Hotel Co"]["accounts_frozen_till_date"] = "2026-11-30"
+        self.store.companies["Hotel Co"]["role_allowed_for_frozen_entries"] = None
+        no_role_preview = self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")
+        self.assertEqual([i["code"] for i in no_role_preview["consolidation_issues"]], ["POS-CLOSE-PERIOD-LOCKED"])
+
+        self.store.companies["Hotel Co"]["role_allowed_for_frozen_entries"] = "Accounts Manager"
         frozen_preview = self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")
         self.assertEqual([i["code"] for i in frozen_preview["consolidation_issues"]], ["POS-CLOSE-PERIOD-LOCKED"])
         self.assertEqual(frozen_preview["consolidation_issues"][0]["severity"], "error")
 
         self.store.user_roles["cashier@example.com"] = ["URY Cashier", "Accounts Manager"]
         self.assertEqual(self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")["consolidation_issues"], [])
+
+        self.store.current_user = "Administrator"
+        self.store.user_roles["Administrator"] = ["System Manager", "Accounts Manager"]
+        admin_preview = self.tc.get_till_close_preview("Main Till", "OPEN-MAIN-1")
+        self.assertEqual([i["code"] for i in admin_preview["consolidation_issues"]], ["POS-CLOSE-PERIOD-LOCKED"])
+        self.assertEqual(admin_preview["consolidation_issues"][0]["severity"], "error")
 
     def test_detects_missing_and_invalid_mode_of_payment_account(self):
         # Tendered MOP missing company default_account -> error

@@ -701,6 +701,7 @@ class ReopenHarness:
             return []
 
         def _wrap_inv(d):
+            d.validate_pos_opening_entry = MagicMock()
             d._is_new = True
             d.docstatus = 0
             d.setdefault("items", [])
@@ -776,7 +777,7 @@ class ReopenHarness:
         fw.new_doc = lambda dt: _wrap_inv(Doc(doctype=dt))
         fw.get_all = _get_all
         fw.get_precision = lambda *a, **kw: 0
-        fw.local = SimpleNamespace()
+        fw.local = SimpleNamespace(message_log=[])
         install_transaction_callbacks(fw)
         return fw
 

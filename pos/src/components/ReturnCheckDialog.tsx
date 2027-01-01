@@ -39,9 +39,36 @@ function requiredChildReturnQty(
   return 0;
 }
 
+function formatReturnError(err: unknown, fallback: string, till?: string, preferOverride = false): string {
+  const parsed = parseFrappeError(err, '') || (err instanceof Error ? err.message : '');
+  if (parsed.includes('[POS-RETURN-CONSOLIDATED]')) {
+    return t('void_return.consolidation_in_progress');
+  }
+  if (parsed.includes('[POS-RETURN-SHIFT-OUTDATED]')) {
+    return till
+      ? t('void_return.outdated_shift', { till })
+      : t('void_return.outdated_shift_unknown_till');
+  }
+  if (parsed.includes('[POS-RETURN-SHIFT-MULTIPLE]')) {
+    return till
+      ? t('void_return.multiple_open_shifts', { till })
+      : t('void_return.multiple_open_shifts_unknown_till');
+  }
+  if (parsed.includes('[POS-RETURN-NO-OPEN-SHIFT]')) {
+    return till
+      ? t('void_return.no_open_shift', { till })
+      : t('void_return.no_open_shift_unknown_till');
+  }
+  if (preferOverride) {
+    return overrideActionErrorMessage(err) || parsed || fallback;
+  }
+  return parsed || fallback;
+}
+
 export interface ReturnCheckDialogProps {
   open: boolean;
   invoiceId: string;
+  originalPosProfile?: string;
   onCompleted: (result: CreatePosReturnResponse) => void;
   onClose: () => void;
 }
@@ -49,6 +76,7 @@ export interface ReturnCheckDialogProps {
 export default function ReturnCheckDialog({
   open,
   invoiceId,
+  originalPosProfile,
   onCompleted,
   onClose,
 }: ReturnCheckDialogProps) {
@@ -100,7 +128,7 @@ export default function ReturnCheckDialog({
       })
       .catch((err) => {
         if (active) {
-          setError(parseFrappeError(err, t('void_return.load_check_failed')));
+          setError(formatReturnError(err, t('void_return.load_check_failed'), originalPosProfile));
         }
       })
       .finally(() => {
@@ -110,7 +138,7 @@ export default function ReturnCheckDialog({
     return () => {
       active = false;
     };
-  }, [open, invoiceId]);
+  }, [open, invoiceId, originalPosProfile]);
 
   const selectedItems = useMemo(() => {
     if (!checkData) {
@@ -181,7 +209,7 @@ export default function ReturnCheckDialog({
       })
       .catch((err) => {
         if (active) {
-          setError(parseFrappeError(err, t('void_return.preview_failed')));
+          setError(formatReturnError(err, t('void_return.preview_failed'), checkData.pos_profile || originalPosProfile));
         }
       })
       .finally(() => {
@@ -190,7 +218,7 @@ export default function ReturnCheckDialog({
     return () => {
       active = false;
     };
-  }, [open, checkData, selectedItems, allowDifferentTender]);
+  }, [open, checkData, selectedItems, allowDifferentTender, originalPosProfile]);
 
   const reasons = checkData?.reasons || [];
   const selectedReason = useMemo(
@@ -280,7 +308,7 @@ export default function ReturnCheckDialog({
           },
         });
       } else {
-        setError(overrideActionErrorMessage(err) || msg || t('void_return.return_failed'));
+        setError(formatReturnError(err, t('void_return.return_failed'), checkData.pos_profile || originalPosProfile, true));
       }
     } finally {
       setSubmitting(false);

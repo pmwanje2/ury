@@ -10,6 +10,7 @@ import { call } from '@ury/core';
 import { showToast } from '@ury/ui';
 import { initI18n } from '../i18n';
 import SettledBills from '../pages/SettledBills';
+import { usePOSStore } from '../store/pos-store';
 import VoidItemDialog from './VoidItemDialog';
 import ReturnCheckDialog from './ReturnCheckDialog';
 import ReopenAdjustCheckDialog from './ReopenAdjustCheckDialog';
@@ -543,6 +544,145 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
 
     expect(screen.getByRole('button', { name: /return \/ refund/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /reopen \/ adjust/i })).toBeTruthy();
+  });
+
+  it('keeps Return / Refund open for consolidated bills on SettledBills while keeping Reopen / Adjust locked', async () => {
+    const prevProfile = usePOSStore.getState().posProfile;
+    usePOSStore.setState({
+      posProfile: { ...(prevProfile || {}), name: 'Till A', active_opening_entry: 'POS-OPE-TODAY' } as NonNullable<typeof prevProfile>,
+    });
+    vi.spyOn(call, 'get').mockResolvedValue(settledPage([
+      {
+        name: 'INV-CONS-1',
+        status: 'Consolidated',
+        posting_date: '2026-11-23',
+        posting_time: '19:00:00',
+        currency: 'UGX',
+        pos_profile: 'Till A',
+        restaurant_table: 'T2',
+        consolidated_invoice: 'SINV-2026-001',
+        is_return: 0,
+        grand_total: 30000,
+        rounded_total: 30000,
+        outstanding_amount: 0,
+        total_taxes_and_charges: 0,
+        items: [{ name: 'ROW-1', item_code: 'BURGER', item_name: 'Burger', qty: 3, rate: 10000, amount: 30000 }],
+        taxes: [],
+        payments: [{ mode_of_payment: 'Cash', amount: 30000 }],
+      },
+    ]));
+
+    try {
+      render(<MemoryRouter><SettledBills /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.click(await screen.findByRole('button', { name: /INV-CONS-1/ }));
+
+      const returnBtn = screen.getByRole('button', { name: /return \/ refund/i }) as HTMLButtonElement;
+      const reopenBtn = screen.getByRole('button', { name: /reopen \/ adjust/i }) as HTMLButtonElement;
+      expect(returnBtn.disabled).toBe(false);
+      expect(reopenBtn.disabled).toBe(true);
+    } finally {
+      usePOSStore.setState({ posProfile: prevProfile });
+    }
+  });
+
+  it.each([
+    ['en', 'This check is currently being consolidated. [POS-RETURN-CONSOLIDATED]',
+      "This bill is being merged into the day's sales right now. Wait a minute and try again."],
+    ['fr', 'This check is currently being consolidated. [POS-RETURN-CONSOLIDATED]',
+      'Cette addition est en cours d’intégration aux ventes du jour. Attendez une minute et réessayez.'],
+    ['en', 'Session non valide. [POS-RETURN-SHIFT-OUTDATED]',
+      'The open shift is from an earlier day. Close it, open a new one and try again.'],
+    ['es', 'La sesión ha caducado. [POS-RETURN-SHIFT-OUTDATED]',
+      'El turno abierto es de un día anterior. Ciérrelo, abra uno nuevo y vuelva a intentarlo.'],
+    ['en', 'Plusieurs sessions ouvertes. [POS-RETURN-SHIFT-MULTIPLE]',
+      'This till has more than one open shift. Close the older one and try again.'],
+    ['ar', 'Plusieurs sessions ouvertes. [POS-RETURN-SHIFT-MULTIPLE]',
+      'هناك أكثر من وردية مفتوحة على هذا الصندوق. أغلق الوردية الأقدم ثم حاول مرة أخرى.'],
+  ])('shows return guidance in %s for %s', async (lang, message, guidance) => {
+    await initI18n(lang);
+    vi.spyOn(call, 'get').mockRejectedValue(new Error(message));
+    render(<ReturnCheckDialog open invoiceId="INV-RETURN" onCompleted={vi.fn()} onClose={vi.fn()} />);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(guidance);
+  });
+
+  it.each([
+    ['en', 'OUTDATED', 'The open shift on Till A is from an earlier day. Close it, open a new one and try again.'],
+    ['en', 'MULTIPLE', 'Till A has more than one open shift. Close the older one and try again.'],
+    ['es', 'OUTDATED', 'El turno abierto en la caja Till A es de un día anterior. Ciérrelo, abra uno nuevo y vuelva a intentarlo.'],
+    ['fr', 'MULTIPLE', 'Plusieurs sessions sont ouvertes sur la caisse Till A. Fermez la plus ancienne et réessayez.'],
+  ])('names the till whose shift stops the refund in %s: %s', async (lang, code, guidance) => {
+    await initI18n(lang);
+    vi.spyOn(call, 'get').mockRejectedValue(new Error(`Session non valide. [POS-RETURN-SHIFT-${code}]`));
+    render(<ReturnCheckDialog open invoiceId="INV-RETURN" originalPosProfile="Till A" onCompleted={vi.fn()} onClose={vi.fn()} />);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(guidance);
+  });
+
+  it.each([
+    'Outdated POS Opening Entry',
+    'No open POS Opening Entry',
+    'The POS profile must have exactly one open shift.',
+    'POS-RETURN-SHIFT-MULTIPLE',
+    'POS-RETURN-NO-OPEN-SHIFT',
+    'POS-RETURN-CONSOLIDATED',
+  ])('does not infer a return code from unbracketed text: %s', async (message) => {
+    vi.spyOn(call, 'get').mockRejectedValue(new Error(message));
+    render(<ReturnCheckDialog open invoiceId="INV-RETURN" onCompleted={vi.fn()} onClose={vi.fn()} />);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+  });
+
+  it.each([
+    { name: 'Till A', active_opening_entry: null },
+    { name: 'Till B', active_opening_entry: 'POS-OPEN-B' },
+  ])('names the original till when refunding from $name', async (profile) => {
+    const prevProfile = usePOSStore.getState().posProfile;
+    usePOSStore.setState({
+      posProfile: { ...(prevProfile || {}), ...profile } as NonNullable<typeof prevProfile>,
+    });
+    vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
+      if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
+        throw new Error('Aucune session ouverte. [POS-RETURN-NO-OPEN-SHIFT]');
+      }
+      return settledPage([
+        {
+          name: 'INV-CONS-NO-SHIFT',
+          status: 'Consolidated',
+          posting_date: '2026-11-23',
+          posting_time: '19:00:00',
+          currency: 'UGX',
+          pos_profile: 'Till A',
+          restaurant_table: 'T2',
+          consolidated_invoice: 'SINV-2026-002',
+          is_return: 0,
+          grand_total: 20000,
+          rounded_total: 20000,
+          outstanding_amount: 0,
+          total_taxes_and_charges: 0,
+          items: [{ name: 'ROW-1', item_code: 'BURGER', item_name: 'Burger', qty: 2, rate: 10000, amount: 20000 }],
+          taxes: [],
+          payments: [{ mode_of_payment: 'Cash', amount: 20000 }],
+        },
+      ]);
+    });
+
+    try {
+      render(<MemoryRouter><SettledBills /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.click(await screen.findByRole('button', { name: /INV-CONS-NO-SHIFT/ }));
+
+      const guidance = "Open a shift on Till A first. The refund is paid out of today's till.";
+      if (!profile.active_opening_entry) expect(screen.getByText(guidance)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: /return \/ refund/i }));
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe(guidance);
+      expect(alert.textContent).not.toContain('POS-RETURN-NO-OPEN-SHIFT');
+    } finally {
+      usePOSStore.setState({ posProfile: prevProfile });
+    }
   });
 
   it('ships complete en/fr/es/ar void_return translations with zero vendor names (URY/HUF/Kamra)', () => {

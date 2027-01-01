@@ -12,8 +12,9 @@ Covers:
   its own configured `POS Profile.custom_unreferenced_return_roles` + distinct manager PIN + reason
 - Adversarial cases:
   - Double return (second return exceeding remaining qty refused)
-  - Return after day close / consolidated check refused
-  - Concurrent return & consolidation (`for_update=True` re-check against `consolidated_invoice` / Merge Log)
+  - Return after shift close / consolidated check posts a return bill dated today in today's open shift
+  - Return without an open shift refused ("Open a shift first. The refund is paid out of today's till.")
+  - Concurrent return & consolidation (`for_update=True` re-check against in-flight Merge Log / Queued closing)
   - Return of a room charge (Cash/Card refused; Room Charge folio credit allowed preserving `room_number`)
   - Partially paid check (refund tender capped at remaining paid amount; excess reduces outstanding)
   - Split check (return isolated to Split A; Split B untouched)
@@ -278,6 +279,7 @@ class ReturnHarness:
             Doc(code="OTHER", description="Other", applies_to="", requires_note=1, sort_order=999, disabled=0),
         ]
         self.invoices = {}
+        self.open_shifts = None  # None = default open shift today for every profile in self.profiles; list = explicit shifts
         self.closing_entries = []  # [{"name": "PCE-1", "docstatus": 1, "invoices": ["POS-INV-1"]}]
         self.merge_logs = []  # [{"name": "PIML-1", "docstatus": 1, "invoices": ["POS-INV-1"]}]
         self.e_invoices = {}  # invoice_name -> {"irn": ...}
@@ -287,6 +289,8 @@ class ReturnHarness:
         self.naming_series_options = "ACC-PSINV-.YYYY.-\nEXH"
         self.custom_fields_present = {
             ("POS Profile", "custom_unreferenced_return_roles"),
+            ("POS Opening Entry", "custom_business_date"),
+            ("POS Invoice", "custom_business_date"),
             ("POS Invoice", "custom_return_approver"),
             ("POS Invoice", "cancel_reason"),
             ("POS Invoice", "efris_creditnote_reasoncode"),
@@ -416,8 +420,11 @@ class ReturnHarness:
         fw.whitelist = lambda *a, **kw: (lambda fn: fn)
         fw.session = SimpleNamespace(user="manager2@example.test")
         fw.flags = SimpleNamespace()
+        fw.local = SimpleNamespace(message_log=[])
+        fw.log_error = MagicMock()
 
         def _throw(msg, exc=None, **kw):
+            fw.local.message_log.append({"message": msg})
             raise (exc or fw.ValidationError)(msg)
 
         fw.throw = _throw
@@ -439,7 +446,7 @@ class ReturnHarness:
         def _table_exists(dt):
             return dt in (
                 "POS Reason", "POS Privilege Rule", "POS Authorisation Log",
-                "POS Invoice", "POS Closing Entry", "POS Closing Entry Detail",
+                "POS Invoice", "POS Opening Entry", "POS Closing Entry", "POS Closing Entry Detail",
                 "POS Invoice Merge Log", "POS Invoice Reference", "E Invoice",
             )
 
@@ -504,6 +511,29 @@ class ReturnHarness:
                     else:
                         out.append(inv)
                 return out
+            if dt == "POS Opening Entry":
+                if h.open_shifts is None:
+                    source = [
+                        Doc(
+                            name=f"POS-OPEN-{prof}",
+                            pos_profile=prof,
+                            user="cashier@example.test",
+                            period_start_date="2026-11-24 08:00:00",
+                            posting_date="2026-11-24",
+                            custom_business_date="2026-11-24",
+                            docstatus=1,
+                            status="Open",
+                        )
+                        for prof in h.profiles
+                    ]
+                else:
+                    source = list(h.open_shifts)
+                out = []
+                for entry in source:
+                    if isinstance(filters, dict) and not all(entry.get(k) == v for k, v in filters.items()):
+                        continue
+                    out.append(entry.get(pluck) if pluck else entry)
+                return out
             if dt == "POS Reason":
                 return [r for r in h.reasons if int(r.get("disabled") or 0) == 0]
             return []
@@ -523,16 +553,21 @@ class ReturnHarness:
                 return [{"name": m.name} for m in matches] if as_dict else [(m.name,) for m in matches]
             if "tabpos closing entry" in q:
                 orig_name = params[0] if isinstance(params, (list, tuple)) else params
+                want_queued = "status = 'queued'" in q
                 rows = [
                     ce["name"] for ce in h.closing_entries
-                    if ce.get("docstatus") == 1 and orig_name in ce.get("invoices", [])
+                    if ce.get("docstatus") == 1
+                    and (not want_queued or ce.get("status") == "Queued")
+                    and orig_name in ce.get("invoices", [])
                 ]
                 return [{"parent": r} for r in rows] if as_dict else [(r,) for r in rows]
             if "tabpos invoice merge log" in q:
                 orig_name = params[0] if isinstance(params, (list, tuple)) else params
+                allow_draft = "in (0, 1)" in q
                 rows = [
                     ml["name"] for ml in h.merge_logs
-                    if ml.get("docstatus") == 1 and orig_name in ml.get("invoices", [])
+                    if (ml.get("docstatus") in (0, 1) if allow_draft else ml.get("docstatus") == 1)
+                    and orig_name in ml.get("invoices", [])
                 ]
                 return [{"parent": r} for r in rows] if as_dict else [(r,) for r in rows]
             return []
@@ -563,6 +598,7 @@ class ReturnHarness:
             raise fw.DoesNotExistError(f"{dt}:{name}")
 
         def _wrap_new_pos_invoice(d):
+            d.validate_pos_opening_entry = MagicMock()
             d._is_new = True
             d.docstatus = 0
             d.setdefault("items", [])
@@ -995,19 +1031,46 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-OFFLINE-NOT-ALLOWED"):
             self.mod.create_pos_return(inv_off.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY", offline_captured=1)
 
-        # Return after day close (consolidated_invoice set) -> REFUSED
-        inv_closed = self.h.add_closed_check("POS-DAY-CLOSED", status="Consolidated", consolidated_invoice="SINV-2026-001")
-        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-CONSOLIDATED"):
-            self.mod.create_pos_return(inv_closed.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+        # Return after day close (status="Consolidated", consolidated_invoice set) -> creates a native
+        # POS Return dated today in the currently open shift (ERPNext consolidates the return into a
+        # credit note against orig.consolidated_invoice when today's shift closes).
+        inv_closed = self.h.add_closed_check(
+            "POS-DAY-CLOSED",
+            posting_date="2026-11-23",
+            status="Consolidated",
+            consolidated_invoice="SINV-2026-001",
+        )
+        self.h.merge_logs.append({"name": "PIML-CLOSED", "docstatus": 1, "invoices": [inv_closed.name]})
+        self.h.closing_entries.append({"name": "PCE-CLOSED", "docstatus": 1, "status": "Submitted", "invoices": [inv_closed.name]})
+        res_closed = self.mod.create_pos_return(inv_closed.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+        ret_closed = self.h.invoices[res_closed["return_invoice"]]
+        self.assertEqual(ret_closed.is_return, 1)
+        self.assertEqual(ret_closed.return_against, inv_closed.name)
+        self.assertEqual(ret_closed.docstatus, 1)
+        self.assertEqual(ret_closed.posting_date, "2026-11-24")
+        self.assertEqual(ret_closed.get("custom_business_date"), "2026-11-24")
+        self.assertIsNone(ret_closed.get("consolidated_invoice"))
+        self.assertEqual(ret_closed.pos_profile, inv_closed.pos_profile)
+        self.assertEqual(res_closed["refund_total"], 10000.0)
+        self.assertEqual(res_closed["refund_payments"], [{"mode_of_payment": "Cash", "amount": 10000.0}])
 
-        # Return after POS Closing Entry submitted (even before consolidated_invoice field backfilled) -> REFUSED
-        inv_pce = self.h.add_closed_check("POS-PCE-1")
-        self.h.closing_entries.append({"name": "PCE-1", "docstatus": 1, "invoices": [inv_pce.name]})
-        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-AFTER-DAY-CLOSE"):
-            self.mod.create_pos_return(inv_pce.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+        # Return of a check named in a submitted POS Closing Entry -> creates a return bill dated today
+        # in the currently open shift (native ERPNext return path, no refusal).
+        inv_pce = self.h.add_closed_check("POS-PCE-1", posting_date="2026-11-23")
+        self.h.closing_entries.append({"name": "PCE-1", "docstatus": 1, "status": "Submitted", "invoices": [inv_pce.name]})
+        res_pce = self.mod.create_pos_return(inv_pce.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+        ret_pce = self.h.invoices[res_pce["return_invoice"]]
+        self.assertEqual(ret_pce.is_return, 1)
+        self.assertEqual(ret_pce.return_against, inv_pce.name)
+        self.assertEqual(ret_pce.docstatus, 1)
+        self.assertEqual(ret_pce.posting_date, "2026-11-24")
+        self.assertEqual(ret_pce.get("custom_business_date"), "2026-11-24")
+        self.assertIsNone(ret_pce.get("consolidated_invoice"))
 
-        # Concurrent return and consolidation: consolidation lands while acquiring FOR UPDATE lock -> REFUSED!
+        # Concurrent return and consolidation: consolidation starts while acquiring FOR UPDATE lock
+        # (merge log exists while orig is not yet marked Consolidated) -> STILL REFUSED, never half posted!
         inv_race = self.h.add_closed_check("POS-RACE-1")
+        invoices_before_race = set(self.h.invoices)
 
         def _simulate_concurrent_merge(locked_name):
             if locked_name == inv_race.name:
@@ -1017,6 +1080,156 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-CONSOLIDATED"):
             self.mod.create_pos_return(inv_race.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
         self.assertIn(("POS Invoice", inv_race.name), self.h.for_update_locks)
+        self.assertEqual(set(self.h.invoices), invoices_before_race)
+        self.h.on_lock_original = None
+
+        # Queued consolidation in progress (POS Closing Entry docstatus=1, status="Queued", orig not yet Consolidated) -> REFUSED
+        inv_queued = self.h.add_closed_check("POS-QUEUED-1")
+        self.h.closing_entries.append({"name": "PCE-QUEUED", "docstatus": 1, "status": "Queued", "invoices": [inv_queued.name]})
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-CONSOLIDATED"):
+            self.mod.create_pos_return(inv_queued.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+
+    def test_get_returnable_check_replaces_only_the_shift_refusal_before_item_selection(self):
+        inv = self.h.add_closed_check()
+        fr = self.h.frappe
+        previous = {"message": "Earlier notice"}
+        for count, code in ((1, "OUTDATED"), (2, "MULTIPLE")):
+            with self.subTest(count=count):
+                self.h.open_shifts = [
+                    Doc(pos_profile=inv.pos_profile, status="Open", docstatus=1,
+                        name=f"SHIFT-{i}", period_start_date="2026-11-23 09:00:00")
+                    for i in range(count)
+                ]
+                fr.local.message_log[:] = [previous]
+                probe = fr.new_doc("POS Invoice")
+                probe.validate_pos_opening_entry.side_effect = lambda: fr.throw("Session non valide.")
+                with patch.object(fr, "new_doc", return_value=probe) as create:
+                    with self.assertRaises(fr.ValidationError) as caught:
+                        self.mod.get_returnable_check(inv.name)
+                create.assert_called_once_with("POS Invoice")
+                probe.validate_pos_opening_entry.assert_called_once_with()
+                self.assertEqual((probe.pos_profile, probe.company, probe.is_return), (inv.pos_profile, inv.company, 1))
+                self.assertEqual(str(probe.posting_date), "2026-11-24")
+                self.assertEqual(str(probe.posting_time), "11:30:00")
+                self.assertTrue(probe._is_new)
+                message = str(caught.exception)
+                self.assertTrue(message.endswith(f"[POS-RETURN-SHIFT-{code}]"))
+                self.assertNotIn("Session non valide.", message)
+                self.assertIn(f"{inv.pos_profile} ", message)
+                self.assertEqual(fr.local.message_log, [previous, {"message": message}])
+
+    def test_return_shift_propagates_unexpected_invoice_errors(self):
+        inv = self.h.add_closed_check()
+        fr = self.h.frappe
+        probe = fr.new_doc("POS Invoice")
+        probe.validate_pos_opening_entry.side_effect = RuntimeError("Unavailable")
+        with patch.object(fr, "new_doc", return_value=probe):
+            with self.assertRaisesRegex(RuntimeError, "Unavailable"):
+                self.mod.get_returnable_check(inv.name)
+
+    def test_return_shift_logs_business_date_failure_without_private_details(self):
+        inv = self.h.add_closed_check()
+        self.h.open_shifts = [Doc(pos_profile=inv.pos_profile, status="Open", docstatus=1, name="SHIFT")]
+        with patch.object(self.mod, "_shift_context", side_effect=RuntimeError("private details")):
+            result = self.mod._require_open_shift_for_return(inv)
+        self.assertEqual(result["business_date"], "2026-11-24")
+        self.h.frappe.log_error.assert_called_once()
+        log = self.h.frappe.log_error.call_args.kwargs
+        self.assertTrue(log["title"])
+        self.assertTrue(log["message"])
+        self.assertNotIn("private details", str(log))
+
+    def test_return_after_shift_close_requires_open_shift_and_keeps_return_rules(self):
+        self.h.frappe.session.user = "manager2@example.test"
+        inv_closed = self.h.add_closed_check(
+            "POS-CLOSED-SHIFT-1",
+            posting_date="2026-11-23",
+            status="Consolidated",
+            consolidated_invoice="SINV-2026-002",
+        )
+
+        # An open shift on another till cannot pay out this bill's refund.
+        self.h.open_shifts = [Doc(pos_profile="Till B", docstatus=1, status="Open")]
+        expected_msg = r"Open a shift on Till A first\. The refund is paid out of today's till\..*POS-RETURN-NO-OPEN-SHIFT"
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, expected_msg):
+            self.mod.get_returnable_check(inv_closed.name)
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, expected_msg):
+            self.mod.preview_pos_return(inv_closed.name, [{"item_row_name": "ROW-1", "qty": 1}])
+        before_count = len(self.h.invoices)
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, expected_msg):
+            self.mod.create_pos_return(inv_closed.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+        self.assertEqual(len(self.h.invoices), before_count)
+
+        desk_ret_no_shift = Doc(
+            doctype="POS Invoice", name="POS-RET-DESK-NO-SHIFT", _is_new=True, is_return=1, return_against=inv_closed.name,
+            pos_profile="Till A", company="Hotel Co", branch="Branch A",
+            waiter="manager2@example.test", cashier="manager2@example.test", modified_by="manager2@example.test",
+            cancel_reason="RET-QUALITY", grand_total=-10000.0, rounded_total=-10000.0,
+            items=[Doc(item_code="BURGER", pos_invoice_item="ROW-1", qty=-1.0, rate=10000.0, owner="manager2@example.test")],
+            payments=[Doc(mode_of_payment="Cash", amount=-10000.0)],
+        )
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, expected_msg):
+            self.inv_hook.validate_invoice(desk_ret_no_shift, "validate")
+
+        # Open today's shift -> get_returnable_check, preview_pos_return, and Desk/REST validate all work on Consolidated check
+        self.h.open_shifts = [
+            Doc(
+                name="POS-OPEN-TODAY",
+                pos_profile="Till A",
+                user="cashier@example.test",
+                period_start_date="2026-11-24 08:00:00",
+                posting_date="2026-11-24",
+                custom_business_date="2026-11-24",
+                docstatus=1,
+                status="Open",
+            )
+        ]
+        info = self.mod.get_returnable_check(inv_closed.name)
+        self.assertEqual(info["invoice"], inv_closed.name)
+        self.assertEqual(info["items"][0]["remaining_qty"], 3.0)
+
+        prev = self.mod.preview_pos_return(inv_closed.name, [{"item_row_name": "ROW-1", "qty": 1}])
+        self.assertEqual(prev["refund_total"], 10000.0)
+
+        # Direct Desk/office-view return of a Consolidated check passes validate & before_submit (still logging approval)
+        desk_ret_ok = Doc(
+            doctype="POS Invoice", name="POS-RET-DESK-CONS", _is_new=True, is_return=1, return_against=inv_closed.name,
+            pos_profile="Till A", company="Hotel Co", branch="Branch A",
+            order_type="Dine In", no_of_pax=0,
+            waiter="manager2@example.test", cashier="manager2@example.test", modified_by="manager2@example.test",
+            cancel_reason="RET-QUALITY", grand_total=-10000.0, rounded_total=-10000.0,
+            items=[Doc(item_code="BURGER", pos_invoice_item="ROW-1", qty=-1.0, rate=10000.0, owner="manager2@example.test")],
+            payments=[Doc(mode_of_payment="Cash", amount=-10000.0)],
+        )
+        self.inv_hook.validate_invoice(desk_ret_ok, "validate")
+        self.assertEqual(desk_ret_ok.get("custom_business_date"), "2026-11-24")
+
+        # All existing return rules remain enforced on a Consolidated check
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-OVER-QTY"):
+            self.mod.create_pos_return(inv_closed.name, [{"item_row_name": "ROW-1", "qty": 4}], reason="RET-QUALITY")
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-DIFFERENT-TENDER"):
+            self.mod.create_pos_return(
+                inv_closed.name,
+                [{"item_row_name": "ROW-1", "qty": 1}],
+                reason="RET-QUALITY",
+                refund_payments=[{"mode_of_payment": "Card", "amount": 10000.0}],
+            )
+        inv_rc_closed = self.h.add_closed_check(
+            "POS-RC-CLOSED",
+            posting_date="2026-11-23",
+            status="Consolidated",
+            consolidated_invoice="SINV-2026-003",
+            room_number="304",
+            payments=[{"mode_of_payment": "Room Charge", "amount": 30000.0}],
+        )
+        with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-ROOM-CHARGE"):
+            self.mod.create_pos_return(
+                inv_rc_closed.name,
+                [{"item_row_name": "ROW-1", "qty": 1}],
+                reason="RET-QUALITY",
+                refund_payments=[{"mode_of_payment": "Cash", "amount": 10000.0}],
+                allow_different_tender=1,
+            )
 
     # --- 8. Mutation-level REST / Desk bypass blocked on return POS Invoices ---
 

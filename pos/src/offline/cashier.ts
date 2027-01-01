@@ -19,6 +19,7 @@ import {
   type OfflineSettlement,
 } from './outbox';
 import { gatewayStatusOf } from './gateway';
+import { forgetUnsentOrder, holdsSentOrder, isInCart, isTablelessNewOrder, noteAnswer, noteFailedSend, noteSending, unsentOrder } from './unsent-order';
 import { readOpenTableCheck } from './open-table-checks';
 import { triggerPostReplayFiscalPrint } from '../lib/efris-print';
 
@@ -83,23 +84,36 @@ export async function submitOrderOfflineAware<T>({ profile, user, order, total, 
     onlineSubmit: (ids?: { clientOrderId: string; roundId: string }) => Promise<T>; clientOrderId?: string }) {
   const queue = cashierOutbox(profile, user);
   queue.assertSessionAllowed();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false || !queue.reachable || clientOrderId) {
-    const entry = await queue.capture(order, total, clientOrderId);
+  const own = !clientOrderId && isTablelessNewOrder(order) ? unsentOrder(order) : undefined;
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!own?.liveOnly && (!online || !queue.reachable || clientOrderId)) {
+    const entry = await queue.capture(order, total, clientOrderId, own);
+    if (own) forgetUnsentOrder();
     return { offline: true as const, entry };
   }
   // The id goes out on the live write. A free table keeps that id if the
   // gateway drops the ack. An occupied table reuses its open check id.
   const queueable = canCaptureOfflineOrder(profile, user, order.order_type) && !order.invoice && !order.last_invoice;
   const occupied = queueable && order.table ? await openClientForTable(queue, user.name, order.table) : undefined;
-  const ids = queueable ? { clientOrderId: occupied || uuid(), roundId: uuid() } : undefined;
+  const ids = own ?? (queueable ? { clientOrderId: occupied || uuid(), roundId: uuid() } : undefined);
+  // While this send waited the cart was emptied, changed or filled with another order. The caller must leave it alone.
+  const answersLate = () => ((own ? !isInCart(own) : holdsSentOrder()) ? { late: true as const } : {});
+  if (own) noteSending();
   try {
-    return { offline: false as const, response: await onlineSubmit(ids) };
+    const response = await onlineSubmit(ids);
+    const late = answersLate();
+    if (own) noteAnswer(own, response);
+    return { offline: false as const, response, ...late };
   } catch (error) {
-    if (!ids || !gatewayStatusOf(error)) throw error;
+    if (own) noteFailedSend(own, error, { online, queueable });
+    // An order that left the cart was discarded, or changed and sent again: its first version must not come back.
+    if (!queueable || own?.liveOnly || (own && !isInCart(own)) || !gatewayStatusOf(error)) throw error;
     queue.reachable = false;
     // Same client and round id as the live write, free or occupied table.
     const entry = await queue.capture(order, total, undefined, ids);
-    return { offline: true as const, entry };
+    const late = answersLate();
+    if (own && !('late' in late)) forgetUnsentOrder();
+    return { offline: true as const, entry, ...late };
   }
 }
 

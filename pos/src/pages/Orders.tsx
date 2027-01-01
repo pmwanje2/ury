@@ -44,6 +44,7 @@ import {
   type POSInvoice,
   type SplitGroupInvoice,
 } from '../lib/invoice-api';
+import { useShowReopenedCheck } from '../lib/open-check';
 import {
   reduceOrderItemQty,
   isOrderTypeNotAllowedError,
@@ -64,6 +65,7 @@ import {
   type PrintWarningInput,
 } from '../lib/invoice-print-warning';
 import { orderTypeLabel } from '../data/order-types';
+import { askBeforeDiscard } from '../offline/unsent-order';
 import { useSessionOwner } from '../lib/use-session-owner';
 import BillRequestStrip, { type BillRequest } from '../components/BillRequestStrip';
 import { formatGuestSubtitle, formatStaffDisplayName } from '../lib/order-display';
@@ -349,14 +351,20 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
     }
   }, [selectedOrder?.name]);
 
+  const showReopenedCheck = useShowReopenedCheck();
   useEffect(() => {
-    const check = (location.state as { floorPaymentCheck?: POSInvoice } | null)?.floorPaymentCheck;
+    const handover = location.state as { floorPaymentCheck?: POSInvoice; openCheck?: POSInvoice } | null;
+    const check = handover?.floorPaymentCheck ?? handover?.openCheck;
+    const pay = !!handover?.floorPaymentCheck;
     if (!check || !owner) return;
     navigate(location.pathname, { replace: true, state: null });
-    if (!check.name || !isOrderEditable(check.status) || (check.branch && check.branch !== posStore.posProfile?.branch)) return;
+    const branchMismatch = pay
+      ? Boolean(check.branch && check.branch !== posStore.posProfile?.branch)
+      : !check.branch || check.branch !== posStore.posProfile?.branch;
+    if (!check.name || !isOrderEditable(check.status) || branchMismatch) return;
     const branch = check.branch || posStore.posProfile?.branch;
     const payable = { ...check, branch };
-    void selectOrder(payable).then((loaded) => { if (loaded) setShowPaymentDialog(true); });
+    void selectOrder(payable).then((loaded) => { if (loaded && pay) setShowPaymentDialog(true); });
   }, [location.pathname, location.state, navigate, owner, posStore.posProfile?.branch, selectOrder]);
 
   const canSplitBill = useMemo(() => {
@@ -610,6 +618,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
       if (!res.ok) throw Object.assign(new Error(t('errors.failed_fetch_order')), { httpStatus: res.status });
       const data = await res.json();
       const order = data.message;
+      const ask = askBeforeDiscard(order?.ury_client_order_id);
+      if (ask && !(await ask)) return;
       if (order?.name !== selectedOrder.name || owner !== getSessionUser()) throw new Error(t('errors.failed_edit_order'));
       // Fill POS store
       posStore.resetOrderState();
@@ -1845,7 +1855,11 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                     {t('order.settle_bill')}
                   </Button>
                 )}
-                {(selectedOrder.status === 'Paid' || selectedOrder.status === 'Recently Paid') &&
+                {(selectedOrder.status === 'Paid' ||
+                  selectedOrder.status === 'Recently Paid' ||
+                  selectedOrder.status === 'Consolidated') &&
+                  Number(selectedOrder.is_return || 0) !== 1 &&
+                  Number(selectedOrder.grand_total || 0) >= 0 &&
                   !isMergedBill(selectedOrder) && (
                     <>
                       <Button
@@ -1856,14 +1870,16 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
                       >
                         {t('void_return.return_refund_action')}
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="min-h-11 shrink-0"
-                        onClick={() => setShowReopenDialog(true)}
-                      >
-                        {t('void_return.reopen_adjust_action')}
-                      </Button>
+                      {selectedOrder.status !== 'Consolidated' && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11 shrink-0"
+                          onClick={() => setShowReopenDialog(true)}
+                        >
+                          {t('void_return.reopen_adjust_action')}
+                        </Button>
+                      )}
                     </>
                   )}
                 {/* Total */}
@@ -2042,6 +2058,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
         <ReturnCheckDialog
           open={showReturnDialog}
           invoiceId={selectedOrder.name}
+          originalPosProfile={selectedOrder.pos_profile}
           onCompleted={async (res) => {
             setShowReturnDialog(false);
             showToast.success(
@@ -2104,6 +2121,8 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
               }),
             );
             fetchOrders();
+            // The copy is a new open bill: show it, so that nobody enters the order again and leaves the copy behind.
+            if (res.action === 'reopen_closed_check') void showReopenedCheck(target);
           }}
           onClose={() => setShowReopenDialog(false)}
         />

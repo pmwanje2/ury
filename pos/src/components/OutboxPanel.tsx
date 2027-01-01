@@ -275,8 +275,8 @@ export default function OutboxPanel({ posProfile, user, currency }: {
                 {row.client_order_id.slice(0, 8)} ·{' '}
                 {parseFrappeError({ _server_messages: row.reason }, row.reason || '')}
               </span>
-              {!offlineCaptureEnabled(posProfile) && (
-                <details>
+              {(row.cancelled_bill || !offlineCaptureEnabled(posProfile)) && (
+                <details open={!!row.cancelled_bill}>
                   <summary>{row.order.customer || row.order.table} · {formatAmount(row.rounds[row.rounds.length - 1].expected_total)}</summary>
                   <ul>{row.rounds.flatMap((round) => round.items.map((item, index) => (
                     <li key={round.round_id + ':' + index}>{item.qty} × {item.item_name} · {formatAmount(item.rate)}</li>
@@ -284,7 +284,7 @@ export default function OutboxPanel({ posProfile, user, currency }: {
                   {row.settlement && <p>{row.settlement.mode_of_payment} · {formatAmount(row.settlement.amount)} {row.settlement.reference}</p>}
                 </details>
               )}
-              {!offlineCaptureEnabled(posProfile) && queue && !offline &&
+              {!row.cancelled_bill && !offlineCaptureEnabled(posProfile) && queue && !offline &&
                 canRecoverOfflineOrder(posProfile, user, row.order.order_type) && (!row.settlement || canRecoverOfflineTender(posProfile, user)) && (
                 <Button size="sm" variant="outline" disabled={replaying} onClick={() => {
                   const receipt = window.prompt(t('offline.invoice_prompt', {
@@ -296,7 +296,13 @@ export default function OutboxPanel({ posProfile, user, currency }: {
                     .catch((error) => showToast.error(parseFrappeError(error, t('offline.invoice_mismatch'))));
                 }}>{t('offline.reconcile_invoice')}</Button>
               )}
-              {!row.needs_approval && queue && !offline && (
+              {row.cancelled_bill && queue && (
+                <Button size="sm" variant="outline" disabled={replaying} onClick={() => {
+                  if (!confirmed()) return;
+                  void queue.dismissCancelled(row.client_order_id).catch((error) => showToast.error(parseFrappeError(error, t('offline.retry_unavailable'))));
+                }}>{t('offline.cancelled_seen')}</Button>
+              )}
+              {!row.cancelled_bill && !row.needs_approval && queue && !offline && (
                 <Button size="sm" variant="outline" disabled={replaying} onClick={() => {
                   if (!confirmed()) return;
                   void queue.retryReviewed(row.client_order_id).catch((error) => showToast.error(parseFrappeError(error, t('offline.retry_unavailable'))));
