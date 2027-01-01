@@ -2051,6 +2051,7 @@ function OwnerOrders({ owner, onRegister, intent, consumeIntent }: OrdersProps &
         <ReturnCheckDialog
           open={showReturnDialog}
           invoiceId={selectedOrder.name}
+          originalPosProfile={selectedOrder.pos_profile}
           onCompleted={async (res) => {
             setShowReturnDialog(false);
             showToast.success(

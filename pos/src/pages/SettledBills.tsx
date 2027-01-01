@@ -283,7 +283,7 @@ export default function SettledBills() {
     bill && bill.docstatus !== 2 && Number(bill.is_return || 0) !== 1,
   );
   const canModifyClosed = Boolean(canReturnClosed && !isConsolidated);
-  const noOpenShift = Boolean(profile && profile.active_opening_entry === null);
+  const noOpenShift = profile?.active_opening_entry === null && profile.name === bill?.pos_profile;
 
   return (
     <main className="flex-1 overflow-auto p-4 space-y-4">
@@ -483,7 +483,7 @@ export default function SettledBills() {
                   </Button>
                 </div>
                 {canReturnClosed && noOpenShift && (
-                  <p className="text-xs text-gray-600">{t('void_return.no_open_shift')}</p>
+                  <p className="text-xs text-gray-600">{t('void_return.no_open_shift', { till: bill.pos_profile })}</p>
                 )}
                 {!canModifyClosed && (
                   <p className="text-xs text-gray-600">
@@ -502,6 +502,7 @@ export default function SettledBills() {
         <ReturnCheckDialog
           open={showReturnDialog}
           invoiceId={bill.name}
+          originalPosProfile={bill.pos_profile}
           onCompleted={async (res) => {
             setShowReturnDialog(false);
             setMessage(

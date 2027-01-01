@@ -78,7 +78,6 @@ CODE_OFFLINE_NOT_ALLOWED = "POS-OFFLINE-NOT-ALLOWED"
 CODE_RETURN_NOT_CLOSED = "POS-RETURN-NOT-CLOSED"
 CODE_RETURN_OF_RETURN = "POS-RETURN-OF-RETURN"
 CODE_RETURN_CONSOLIDATED = "POS-RETURN-CONSOLIDATED"
-CODE_RETURN_AFTER_DAY_CLOSE = "POS-RETURN-AFTER-DAY-CLOSE"
 CODE_RETURN_NO_OPEN_SHIFT = "POS-RETURN-NO-OPEN-SHIFT"
 CODE_RETURN_MERGED = "POS-RETURN-MERGED"
 CODE_RETURN_OVER_QTY = "POS-RETURN-OVER-QTY"
@@ -1744,7 +1743,7 @@ def _require_open_shift_for_return(orig) -> dict[str, Any] | None:
     if not profile_name:
         _refuse(
             CODE_RETURN_NO_OPEN_SHIFT,
-            "Open a shift first. The refund is paid out of today's till.",
+            "Open a shift on the till that sold this bill first. The refund is paid out of today's till.",
             fr.ValidationError,
         )
     opening_fields = ["name", "period_start_date", "posting_date"]
@@ -1762,8 +1761,9 @@ def _require_open_shift_for_return(orig) -> dict[str, Any] | None:
     if not openings:
         _refuse(
             CODE_RETURN_NO_OPEN_SHIFT,
-            "Open a shift first. The refund is paid out of today's till.",
+            "Open a shift on {0} first. The refund is paid out of today's till.",
             fr.ValidationError,
+            profile_name,
         )
     opening = openings[0]
     business_date = _field(opening, "custom_business_date")
