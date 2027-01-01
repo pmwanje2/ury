@@ -608,6 +608,19 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
   });
 
   it.each([
+    ['en', 'OUTDATED', 'The open shift on Till A is from an earlier day. Close it, open a new one and try again.'],
+    ['en', 'MULTIPLE', 'Till A has more than one open shift. Close the older one and try again.'],
+    ['es', 'OUTDATED', 'El turno abierto en la caja Till A es de un día anterior. Ciérrelo, abra uno nuevo y vuelva a intentarlo.'],
+    ['fr', 'MULTIPLE', 'Plusieurs sessions sont ouvertes sur la caisse Till A. Fermez la plus ancienne et réessayez.'],
+  ])('names the till whose shift stops the refund in %s: %s', async (lang, code, guidance) => {
+    await initI18n(lang);
+    vi.spyOn(call, 'get').mockRejectedValue(new Error(`Session non valide. [POS-RETURN-SHIFT-${code}]`));
+    render(<ReturnCheckDialog open invoiceId="INV-RETURN" originalPosProfile="Till A" onCompleted={vi.fn()} onClose={vi.fn()} />);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(guidance);
+  });
+
+  it.each([
     'Outdated POS Opening Entry',
     'No open POS Opening Entry',
     'The POS profile must have exactly one open shift.',

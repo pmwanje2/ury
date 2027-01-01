@@ -1115,6 +1115,7 @@ class TestPOSReturnAndRefund(unittest.TestCase):
                 message = str(caught.exception)
                 self.assertTrue(message.endswith(f"[POS-RETURN-SHIFT-{code}]"))
                 self.assertNotIn("Session non valide.", message)
+                self.assertIn(f"{inv.pos_profile} ", message)
                 self.assertEqual(fr.local.message_log, [previous, {"message": message}])
 
     def test_return_shift_propagates_unexpected_invoice_errors(self):
