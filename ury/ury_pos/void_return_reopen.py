@@ -1787,13 +1787,15 @@ def _require_open_shift_for_return(orig) -> dict[str, Any] | None:
         if len(openings) > 1:
             _refuse(
                 CODE_RETURN_SHIFT_MULTIPLE,
-                "This till has more than one open shift. Close the older one and try again.",
+                "{0} has more than one open shift. Close the older one and try again.",
                 fr.ValidationError,
+                profile_name,
             )
         _refuse(
             CODE_RETURN_SHIFT_OUTDATED,
-            "The open shift is from an earlier day. Close it, open a new one and try again.",
+            "The open shift on {0} is from an earlier day. Close it, open a new one and try again.",
             fr.ValidationError,
+            profile_name,
         )
 
     opening = openings[0]

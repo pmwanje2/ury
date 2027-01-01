@@ -45,10 +45,14 @@ function formatReturnError(err: unknown, fallback: string, till?: string, prefer
     return t('void_return.consolidation_in_progress');
   }
   if (parsed.includes('[POS-RETURN-SHIFT-OUTDATED]')) {
-    return t('void_return.outdated_shift');
+    return till
+      ? t('void_return.outdated_shift', { till })
+      : t('void_return.outdated_shift_unknown_till');
   }
   if (parsed.includes('[POS-RETURN-SHIFT-MULTIPLE]')) {
-    return t('void_return.multiple_open_shifts');
+    return till
+      ? t('void_return.multiple_open_shifts', { till })
+      : t('void_return.multiple_open_shifts_unknown_till');
   }
   if (parsed.includes('[POS-RETURN-NO-OPEN-SHIFT]')) {
     return till
