@@ -41,13 +41,16 @@ function requiredChildReturnQty(
 
 function formatReturnError(err: unknown, fallback: string, till?: string, preferOverride = false): string {
   const parsed = parseFrappeError(err, '') || (err instanceof Error ? err.message : '');
-  if (/POS-RETURN-CONSOLIDATED/i.test(parsed)) {
+  if (parsed.includes('[POS-RETURN-CONSOLIDATED]')) {
     return t('void_return.consolidation_in_progress');
   }
-  if (/Outdated POS Opening Entry|POS Opening Entry - .+ is outdated/i.test(parsed)) {
+  if (parsed.includes('[POS-RETURN-SHIFT-OUTDATED]')) {
     return t('void_return.outdated_shift');
   }
-  if (/POS-RETURN-NO-OPEN-SHIFT|No open POS Opening Entry|must have exactly one open shift/i.test(parsed)) {
+  if (parsed.includes('[POS-RETURN-SHIFT-MULTIPLE]')) {
+    return t('void_return.multiple_open_shifts');
+  }
+  if (parsed.includes('[POS-RETURN-NO-OPEN-SHIFT]')) {
     return till
       ? t('void_return.no_open_shift', { till })
       : t('void_return.no_open_shift_unknown_till');

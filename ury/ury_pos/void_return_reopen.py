@@ -79,6 +79,8 @@ CODE_RETURN_NOT_CLOSED = "POS-RETURN-NOT-CLOSED"
 CODE_RETURN_OF_RETURN = "POS-RETURN-OF-RETURN"
 CODE_RETURN_CONSOLIDATED = "POS-RETURN-CONSOLIDATED"
 CODE_RETURN_NO_OPEN_SHIFT = "POS-RETURN-NO-OPEN-SHIFT"
+CODE_RETURN_SHIFT_MULTIPLE = "POS-RETURN-SHIFT-MULTIPLE"
+CODE_RETURN_SHIFT_OUTDATED = "POS-RETURN-SHIFT-OUTDATED"
 CODE_RETURN_MERGED = "POS-RETURN-MERGED"
 CODE_RETURN_OVER_QTY = "POS-RETURN-OVER-QTY"
 CODE_RETURN_INVALID_LINE = "POS-RETURN-INVALID-LINE"
@@ -1765,6 +1767,35 @@ def _require_open_shift_for_return(orig) -> dict[str, Any] | None:
             fr.ValidationError,
             profile_name,
         )
+
+    # Ask the invoice controller before the cashier selects items or requests approval.
+    probe = fr.new_doc("POS Invoice")
+    probe.pos_profile = profile_name
+    probe.company = _field(orig, "company")
+    probe.is_return = 1
+    now = _now_dt()
+    probe.posting_date = now.date().isoformat()
+    probe.posting_time = now.time().isoformat()
+    probe.set_posting_time = 0
+
+    message_count = len(fr.local.message_log)
+    try:
+        probe.validate_pos_opening_entry()
+    except fr.ValidationError:
+        # Remove the controller's translated refusal, preserving earlier notices.
+        del fr.local.message_log[message_count:]
+        if len(openings) > 1:
+            _refuse(
+                CODE_RETURN_SHIFT_MULTIPLE,
+                "This till has more than one open shift. Close the older one and try again.",
+                fr.ValidationError,
+            )
+        _refuse(
+            CODE_RETURN_SHIFT_OUTDATED,
+            "The open shift is from an earlier day. Close it, open a new one and try again.",
+            fr.ValidationError,
+        )
+
     opening = openings[0]
     business_date = _field(opening, "custom_business_date")
     if not business_date:
@@ -1774,7 +1805,11 @@ def _require_open_shift_for_return(orig) -> dict[str, Any] | None:
                 from ury.ury_pos.business_date import opening_business_date
 
                 business_date = opening_business_date(opening, ctx["cutoff"])
-        except Exception:
+        except Exception as exc:
+            fr.log_error(
+                title="POS refund business date unavailable",
+                message=f"Using today's date after {type(exc).__name__}.",
+            )
             business_date = None
     return {
         "opening": opening,

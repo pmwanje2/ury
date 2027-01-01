@@ -1868,6 +1868,7 @@
     "no_open_shift_unknown_till": "Open a shift on the till that sold this bill first. The refund is paid out of today's till.",
     "consolidation_in_progress": "This bill is being merged into the day's sales right now. Wait a minute and try again.",
     "outdated_shift": "The open shift is from an earlier day. Close it, open a new one and try again.",
+    "multiple_open_shifts": "This till has more than one open shift. Close the older one and try again.",
     "decrease_return_qty": "Decrease return quantity for {{item}}",
     "increase_return_qty": "Increase return quantity for {{item}}",
     "adjust_mode_reopen_only_hint": "Use Reopen check to settle with {{mode}}.",

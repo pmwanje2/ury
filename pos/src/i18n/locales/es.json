@@ -1643,6 +1643,7 @@
     "no_open_shift_unknown_till": "Abra primero un turno en la caja que registró esta venta. El reembolso se paga desde la caja de hoy.",
     "consolidation_in_progress": "Esta cuenta se está incorporando a las ventas del día. Espere un minuto y vuelva a intentarlo.",
     "outdated_shift": "El turno abierto es de un día anterior. Ciérrelo, abra uno nuevo y vuelva a intentarlo.",
+    "multiple_open_shifts": "Esta caja tiene más de un turno abierto. Cierre el más antiguo y vuelva a intentarlo.",
     "decrease_return_qty": "Disminuir cantidad a devolver de {{item}}",
     "increase_return_qty": "Aumentar cantidad a devolver de {{item}}",
     "adjust_mode_reopen_only_hint": "Use «Reabrir cuenta» para liquidar con {{mode}}.",
