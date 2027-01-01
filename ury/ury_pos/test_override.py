@@ -626,9 +626,13 @@ class TestOverrideContract(unittest.TestCase):
         def get_all(doctype, filters=None, fields=None, pluck=None, order_by=None, **kw):
             filters = filters or {}
             if doctype in ("DocPerm", "Custom DocPerm"):
+                self.assertTrue(filters["parent"][1], "never ask for an empty list of DocTypes")
+                if "role" in filters:
+                    self.assertEqual(kw["or_filters"], {"create": 1, "write": 1, "delete": 1})
+                # MariaDB compares role names without regard to upper and lower case.
+                wanted = {name.casefold() for name in filters["role"][1]} if "role" in filters else None
                 rows = [Doc(parent=parent, role=role) for parent, role in self.role_writes[doctype]
-                        if parent in filters["parent"][1]
-                        and ("role" not in filters or role in filters["role"][1])]
+                        if parent in filters["parent"][1] and (wanted is None or role.casefold() in wanted)]
                 return [row.get(pluck) for row in rows] if pluck else rows
             if doctype == "Role":
                 return filters["name"][1]
@@ -1099,7 +1103,7 @@ class TestOverrideContract(unittest.TestCase):
         api = self.api()
         user, profile = "manager@example.test", self.store.profiles["Main Till"]
         for role in ("System Manager", "Administrator", "Script Manager", "All", "Guest", "Desk User",
-                     "Maximus Tenant Admin", "Employee", "Website Manager"):
+                     "Read-Agent", "Maximus Tenant Admin", "Employee", "Employee Self Service", "Website Manager"):
             self.store.user_roles[user] = [role]
             self.store.approval_limits["Hotel Co"] = Doc(
                 discount_approver_role=role, pos_discount_override_limits_by_role=f"{role}: 100",
@@ -1114,7 +1118,7 @@ class TestOverrideContract(unittest.TestCase):
     def test_tier_without_a_rule_needs_a_role_that_cannot_write_it(self):
         api = self.api()
         user, profile = "manager@example.test", self.store.profiles["Main Till"]
-        self.hooks["pos_bypass_roles"] = ["Bypass"]
+        self.hooks["pos_bypass_roles"] = ["bypass"]
         self.role_writes = {"DocPerm": [("User", "User Editor"), ("Approval Limit", "Replaced Editor")],
                             "Custom DocPerm": [("Approval Limit", "Limit Editor")]}
         match = api._matching_authorise_rules
@@ -1137,6 +1141,23 @@ class TestOverrideContract(unittest.TestCase):
         self.store.approval_limits["Hotel Co"] = Doc(pos_discount_override_limits_by_role="Replaced Editor: 30")
         self.assertTrue(match(user, profile, "discount", percent=30))
         self.assertFalse(match(user, profile, "discount", percent=31))
+
+    def test_tier_without_a_rule_reads_every_settings_type_whatever_the_case_of_the_role(self):
+        api = self.api()
+        user, profile = "manager@example.test", self.store.profiles["Main Till"]
+        settings = ("User", "User Permission", "Role", "Role Profile", "DocType", "Custom DocPerm",
+                    "Server Script", "Approval Limit", "POS Privilege Rule")
+        self.store.user_roles[user] = ["Shift Lead"]
+        self.store.approval_limits["Hotel Co"] = Doc(pos_discount_override_limits_by_role="Shift Lead: 30")
+        match = api._matching_authorise_rules
+        for table in ("DocPerm", "Custom DocPerm"):
+            for parent in settings:
+                self.role_writes = {"DocPerm": [], "Custom DocPerm": [], table: [(parent, "shift lead")]}
+                with self.subTest(table=table, parent=parent):
+                    self.assertFalse(match(user, profile, "discount", percent=10))
+        self.role_writes = {"DocPerm": [("User", "Shift Lead")],
+                            "Custom DocPerm": [(parent, "Other") for parent in settings]}
+        self.assertTrue(match(user, profile, "discount", percent=10))
 
     def test_chosen_discount_approver_counts_whatever_else_the_role_may_do(self):
         api = self.api()
