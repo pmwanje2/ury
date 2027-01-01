@@ -1094,9 +1094,9 @@ class TestPOSReturnAndRefund(unittest.TestCase):
             consolidated_invoice="SINV-2026-002",
         )
 
-        # No open shift on Till A -> refused across till endpoints and direct REST/Desk hook with plain message
-        self.h.open_shifts = []
-        expected_msg = r"Open a shift first\. The refund is paid out of today's till\..*POS-RETURN-NO-OPEN-SHIFT"
+        # An open shift on another till cannot pay out this bill's refund.
+        self.h.open_shifts = [Doc(pos_profile="Till B", docstatus=1, status="Open")]
+        expected_msg = r"Open a shift on Till A first\. The refund is paid out of today's till\..*POS-RETURN-NO-OPEN-SHIFT"
         with self.assertRaisesRegex(self.h.frappe.ValidationError, expected_msg):
             self.mod.get_returnable_check(inv_closed.name)
         with self.assertRaisesRegex(self.h.frappe.ValidationError, expected_msg):

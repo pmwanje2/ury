@@ -586,10 +586,30 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
     }
   });
 
-  it('shows a plain open-shift message on SettledBills and ReturnCheckDialog when no shift is open', async () => {
+  it.each([
+    ['en', 'This check is currently being consolidated. [POS-RETURN-CONSOLIDATED]',
+      "This bill is being merged into the day's sales right now. Wait a minute and try again."],
+    ['fr', 'This check is currently being consolidated. [POS-RETURN-CONSOLIDATED]',
+      'Cette addition est en cours d’intégration aux ventes du jour. Attendez une minute et réessayez.'],
+    ['en', 'Outdated POS Opening Entry',
+      'The open shift is from an earlier day. Close it, open a new one and try again.'],
+    ['es', 'POS Opening Entry - POS-OPEN-1 is outdated. Please close the POS and create a new POS Opening Entry.',
+      'El turno abierto es de un día anterior. Ciérrelo, abra uno nuevo y vuelva a intentarlo.'],
+  ])('shows return guidance in %s for %s', async (lang, message, guidance) => {
+    await initI18n(lang);
+    vi.spyOn(call, 'get').mockRejectedValue(new Error(message));
+    render(<ReturnCheckDialog open invoiceId="INV-RETURN" onCompleted={vi.fn()} onClose={vi.fn()} />);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(guidance);
+  });
+
+  it.each([
+    { name: 'Till A', active_opening_entry: null },
+    { name: 'Till B', active_opening_entry: 'POS-OPEN-B' },
+  ])('names the original till when refunding from $name', async (profile) => {
     const prevProfile = usePOSStore.getState().posProfile;
     usePOSStore.setState({
-      posProfile: { ...(prevProfile || {}), name: 'Till A', active_opening_entry: null } as NonNullable<typeof prevProfile>,
+      posProfile: { ...(prevProfile || {}), ...profile } as NonNullable<typeof prevProfile>,
     });
     vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
       if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
@@ -622,11 +642,12 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Search' }));
       fireEvent.click(await screen.findByRole('button', { name: /INV-CONS-NO-SHIFT/ }));
 
-      expect(screen.getByText("Open a shift first. The refund is paid out of today's till.")).toBeTruthy();
+      const guidance = "Open a shift on Till A first. The refund is paid out of today's till.";
+      if (!profile.active_opening_entry) expect(screen.getByText(guidance)).toBeTruthy();
 
       fireEvent.click(screen.getByRole('button', { name: /return \/ refund/i }));
       const alert = await screen.findByRole('alert');
-      expect(alert.textContent).toContain("Open a shift first. The refund is paid out of today's till.");
+      expect(alert.textContent).toBe(guidance);
       expect(alert.textContent).not.toContain('POS-RETURN-NO-OPEN-SHIFT');
     } finally {
       usePOSStore.setState({ posProfile: prevProfile });
