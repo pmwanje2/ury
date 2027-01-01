@@ -1337,13 +1337,15 @@ def _tier_approval_roles(roles) -> set[str]:
     for doctype, parents in (
         ("Custom DocPerm", settings), ("DocPerm", [name for name in settings if name not in customised]),
     ):
-        writers.update(frappe.get_all(
+        if not parents:
+            continue
+        writers.update(role.casefold() for role in frappe.get_all(
             doctype,
             filters={"parent": ["in", parents], "role": ["in", sorted(candidates)]},
             or_filters={"create": 1, "write": 1, "delete": 1},
             pluck="role",
         ))
-    return candidates - writers
+    return {role for role in candidates if role.casefold() not in writers}
 
 
 def _matching_authorise_rules(
