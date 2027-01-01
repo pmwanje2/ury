@@ -591,16 +591,34 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
       "This bill is being merged into the day's sales right now. Wait a minute and try again."],
     ['fr', 'This check is currently being consolidated. [POS-RETURN-CONSOLIDATED]',
       'Cette addition est en cours d’intégration aux ventes du jour. Attendez une minute et réessayez.'],
-    ['en', 'Outdated POS Opening Entry',
+    ['en', 'Session non valide. [POS-RETURN-SHIFT-OUTDATED]',
       'The open shift is from an earlier day. Close it, open a new one and try again.'],
-    ['es', 'POS Opening Entry - POS-OPEN-1 is outdated. Please close the POS and create a new POS Opening Entry.',
+    ['es', 'La sesión ha caducado. [POS-RETURN-SHIFT-OUTDATED]',
       'El turno abierto es de un día anterior. Ciérrelo, abra uno nuevo y vuelva a intentarlo.'],
+    ['en', 'Plusieurs sessions ouvertes. [POS-RETURN-SHIFT-MULTIPLE]',
+      'This till has more than one open shift. Close the older one and try again.'],
+    ['ar', 'Plusieurs sessions ouvertes. [POS-RETURN-SHIFT-MULTIPLE]',
+      'هناك أكثر من وردية مفتوحة على هذا الصندوق. أغلق الوردية الأقدم ثم حاول مرة أخرى.'],
   ])('shows return guidance in %s for %s', async (lang, message, guidance) => {
     await initI18n(lang);
     vi.spyOn(call, 'get').mockRejectedValue(new Error(message));
     render(<ReturnCheckDialog open invoiceId="INV-RETURN" onCompleted={vi.fn()} onClose={vi.fn()} />);
 
     expect((await screen.findByRole('alert')).textContent).toBe(guidance);
+  });
+
+  it.each([
+    'Outdated POS Opening Entry',
+    'No open POS Opening Entry',
+    'The POS profile must have exactly one open shift.',
+    'POS-RETURN-SHIFT-MULTIPLE',
+    'POS-RETURN-NO-OPEN-SHIFT',
+    'POS-RETURN-CONSOLIDATED',
+  ])('does not infer a return code from unbracketed text: %s', async (message) => {
+    vi.spyOn(call, 'get').mockRejectedValue(new Error(message));
+    render(<ReturnCheckDialog open invoiceId="INV-RETURN" onCompleted={vi.fn()} onClose={vi.fn()} />);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
   });
 
   it.each([
@@ -613,7 +631,7 @@ describe('ReopenAdjustCheckDialog & SettledBills integration', () => {
     });
     vi.spyOn(call, 'get').mockImplementation(async (method: string) => {
       if (method === 'ury.ury_pos.void_return_reopen.get_returnable_check') {
-        throw new Error("Open a shift first. The refund is paid out of today's till. [POS-RETURN-NO-OPEN-SHIFT]");
+        throw new Error('Aucune session ouverte. [POS-RETURN-NO-OPEN-SHIFT]');
       }
       return settledPage([
         {

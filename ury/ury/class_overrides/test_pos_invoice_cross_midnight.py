@@ -149,6 +149,23 @@ class TestShiftWindow(unittest.TestCase):
 		self.invoice.custom_service_date = "2026-11-25"
 		self.assertEqual(self.validate_service_date(), "2026-11-22")
 
+	def test_return_preflight_accepts_previous_evening_shift_until_cutoff(self):
+		from ury.ury_pos import void_return_reopen as returns
+
+		self.db.table_exists.return_value = True
+		self.opening.custom_business_date = "2026-11-23"
+		original = frappe._dict(pos_profile=self.invoice.pos_profile, company="Test Company")
+		with (
+			patch.object(frappe, "new_doc", return_value=self.invoice) as new_doc,
+			patch.object(returns, "_now_dt", return_value=datetime(2026, 11, 24, 0, 30)),
+			patch.object(self.invoice, "validate_pos_opening_entry", wraps=self.invoice.validate_pos_opening_entry) as validate,
+		):
+			shift = returns._require_open_shift_for_return(original)
+		new_doc.assert_called_once_with("POS Invoice")
+		validate.assert_called_once_with()
+		self.assertEqual(self.invoice.is_return, 1)
+		self.assertEqual(shift["business_date"], "2026-11-23")
+
 	def test_automatic_cross_midnight(self):
 		self.invoice.set_posting_time = 0
 		self.check_allowed()

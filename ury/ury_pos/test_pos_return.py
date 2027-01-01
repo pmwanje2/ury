@@ -420,8 +420,11 @@ class ReturnHarness:
         fw.whitelist = lambda *a, **kw: (lambda fn: fn)
         fw.session = SimpleNamespace(user="manager2@example.test")
         fw.flags = SimpleNamespace()
+        fw.local = SimpleNamespace(message_log=[])
+        fw.log_error = MagicMock()
 
         def _throw(msg, exc=None, **kw):
+            fw.local.message_log.append({"message": msg})
             raise (exc or fw.ValidationError)(msg)
 
         fw.throw = _throw
@@ -595,6 +598,7 @@ class ReturnHarness:
             raise fw.DoesNotExistError(f"{dt}:{name}")
 
         def _wrap_new_pos_invoice(d):
+            d.validate_pos_opening_entry = MagicMock()
             d._is_new = True
             d.docstatus = 0
             d.setdefault("items", [])
@@ -1084,6 +1088,55 @@ class TestPOSReturnAndRefund(unittest.TestCase):
         self.h.closing_entries.append({"name": "PCE-QUEUED", "docstatus": 1, "status": "Queued", "invoices": [inv_queued.name]})
         with self.assertRaisesRegex(self.h.frappe.ValidationError, "POS-RETURN-CONSOLIDATED"):
             self.mod.create_pos_return(inv_queued.name, [{"item_row_name": "ROW-1", "qty": 1}], reason="RET-QUALITY")
+
+    def test_get_returnable_check_replaces_only_the_shift_refusal_before_item_selection(self):
+        inv = self.h.add_closed_check()
+        fr = self.h.frappe
+        previous = {"message": "Earlier notice"}
+        for count, code in ((1, "OUTDATED"), (2, "MULTIPLE")):
+            with self.subTest(count=count):
+                self.h.open_shifts = [
+                    Doc(pos_profile=inv.pos_profile, status="Open", docstatus=1,
+                        name=f"SHIFT-{i}", period_start_date="2026-11-23 09:00:00")
+                    for i in range(count)
+                ]
+                fr.local.message_log[:] = [previous]
+                probe = fr.new_doc("POS Invoice")
+                probe.validate_pos_opening_entry.side_effect = lambda: fr.throw("Session non valide.")
+                with patch.object(fr, "new_doc", return_value=probe) as create:
+                    with self.assertRaises(fr.ValidationError) as caught:
+                        self.mod.get_returnable_check(inv.name)
+                create.assert_called_once_with("POS Invoice")
+                probe.validate_pos_opening_entry.assert_called_once_with()
+                self.assertEqual((probe.pos_profile, probe.company, probe.is_return), (inv.pos_profile, inv.company, 1))
+                self.assertEqual(str(probe.posting_date), "2026-11-24")
+                self.assertEqual(str(probe.posting_time), "11:30:00")
+                self.assertTrue(probe._is_new)
+                message = str(caught.exception)
+                self.assertTrue(message.endswith(f"[POS-RETURN-SHIFT-{code}]"))
+                self.assertNotIn("Session non valide.", message)
+                self.assertEqual(fr.local.message_log, [previous, {"message": message}])
+
+    def test_return_shift_propagates_unexpected_invoice_errors(self):
+        inv = self.h.add_closed_check()
+        fr = self.h.frappe
+        probe = fr.new_doc("POS Invoice")
+        probe.validate_pos_opening_entry.side_effect = RuntimeError("Unavailable")
+        with patch.object(fr, "new_doc", return_value=probe):
+            with self.assertRaisesRegex(RuntimeError, "Unavailable"):
+                self.mod.get_returnable_check(inv.name)
+
+    def test_return_shift_logs_business_date_failure_without_private_details(self):
+        inv = self.h.add_closed_check()
+        self.h.open_shifts = [Doc(pos_profile=inv.pos_profile, status="Open", docstatus=1, name="SHIFT")]
+        with patch.object(self.mod, "_shift_context", side_effect=RuntimeError("private details")):
+            result = self.mod._require_open_shift_for_return(inv)
+        self.assertEqual(result["business_date"], "2026-11-24")
+        self.h.frappe.log_error.assert_called_once()
+        log = self.h.frappe.log_error.call_args.kwargs
+        self.assertTrue(log["title"])
+        self.assertTrue(log["message"])
+        self.assertNotIn("private details", str(log))
 
     def test_return_after_shift_close_requires_open_shift_and_keeps_return_rules(self):
         self.h.frappe.session.user = "manager2@example.test"
